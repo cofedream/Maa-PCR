@@ -82,6 +82,24 @@ internal static class AxisViewChecks
             SetByUnit = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal)
                 { [units[1].ToString()] = true }
         } });
+        // Clicking a step's SET button builds the per-unit editor; cancelling and
+        // clicking SET again rebuilds it. A rebuild must not re-add a control that
+        // still has a visual parent ("already has a visual parent" crash).
+        var stepRows = (System.Collections.IList)viewType
+            .GetField("stepRows", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var toggleSetEditor = viewType
+            .GetMethod("ToggleSetEditor", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Check(stepRows.Count == 2, "set_editor_rows_available");
+        var firstRow = stepRows[0]!;
+        var firstSetPanel = (Border)firstRow.GetType().GetProperty("SetPanel")!.GetValue(firstRow)!;
+        toggleSetEditor.Invoke(view, new[] { firstRow });
+        Check(firstSetPanel.IsVisible && firstSetPanel.Child != null, "set_editor_opens");
+        toggleSetEditor.Invoke(view, new[] { firstRow });
+        Check(!firstSetPanel.IsVisible, "set_editor_cancels");
+        toggleSetEditor.Invoke(view, new[] { firstRow });
+        Check(firstSetPanel.IsVisible && firstSetPanel.Child != null, "set_editor_reopens");
+        toggleSetEditor.Invoke(view, new[] { firstRow });
+        Check(!firstSetPanel.IsVisible, "set_editor_closed_before_team_change");
         var captured = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(captured.Units.SequenceEqual(units), "captures_five_units_in_order");
         Check(captured.Stars.Count == 5 && captured.Stars.All(star => star is >= 1 and <= 6), "captures_five_stars");
@@ -103,6 +121,12 @@ internal static class AxisViewChecks
             "saved_view_config_still_stops_before_execution");
 
         select.Invoke(view, new object?[] { 4, catalog.Units[5].UnitId });
+        // Replacing a team member obsoletes the expanded SET editor; the next SET
+        // click must rebuild it instead of reusing its stale visual parent.
+        toggleSetEditor.Invoke(view, new[] { firstRow });
+        Check(firstSetPanel.IsVisible && firstSetPanel.Child != null, "set_editor_reopens_after_team_change");
+        toggleSetEditor.Invoke(view, new[] { firstRow });
+        Check(!firstSetPanel.IsVisible, "set_editor_closes_after_team_change");
         persist.Invoke(view, new object?[] { false });
         Check(PcrAxisRunner.Read(statePath, out _).ConfirmedFor == null, "draft_save_clears_confirmation");
         RejectConfig(() => PcrAxisRunner.RequireStartAllowed(statePath, repository),

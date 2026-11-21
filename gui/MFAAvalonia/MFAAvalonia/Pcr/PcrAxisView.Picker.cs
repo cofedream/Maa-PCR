@@ -303,7 +303,10 @@ public sealed partial class PcrAxisView
     private void BuildSetEditor(StepRow row)
     {
         var chosen = ChosenUnits();
-        row.SetChoices.Children.Clear();
+        // The editor is rebuilt on every SET click, so its controls are created
+        // fresh here: reusing a panel that is still parented by the previous body
+        // would fail with "already has a visual parent".
+        var choices = new StackPanel { Spacing = 6 };
         var body = new StackPanel { Spacing = 6 };
         body.Children.Add(new TextBlock
         {
@@ -347,10 +350,10 @@ public sealed partial class PcrAxisView
                 line.Children.Add(unchanged);
                 line.Children.Add(on);
                 line.Children.Add(off);
-                row.SetChoices.Children.Add(line);
+                choices.Children.Add(line);
                 selections.Add((unit.UnitId, on, off));
             }
-            body.Children.Add(row.SetChoices);
+            body.Children.Add(choices);
             var confirm = new Button { Content = "确定" };
             confirm.Click += (_, _) =>
             {

@@ -79,7 +79,6 @@ public sealed partial class PcrAxisView : UserControl
         public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
         public Button Delete { get; } = new() { Content = "删除" };
         public Border SetPanel { get; set; } = null!;
-        public StackPanel SetChoices { get; } = new() { Spacing = 6 };
     }
 
     private readonly string repository;
@@ -612,7 +611,6 @@ public sealed partial class PcrAxisView : UserControl
                 UpdateStepSetLabel(row);
                 row.SetPanel.IsVisible = false;
                 row.SetPanel.Child = null;
-                row.SetChoices.Children.Clear();
             }
         }
         finally { displaying = wasDisplaying; }
