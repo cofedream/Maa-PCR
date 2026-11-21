@@ -673,13 +673,17 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     private void Toggle()
     {
         if (PcrFormalPreflight.SettingsOnly) return; // no Start in settings diagnostic
-        if (!IsRunning && IsAgentProfile)
+        if (!IsRunning && (IsAgentProfile || IsAxisProfile))
         {
-            try { PcrClanDailyExecution.RequireStartAllowed(PcrSettings.ClanExecutionMode); }
+            try
+            {
+                if (IsAgentProfile) PcrClanDailyExecution.RequireStartAllowed(PcrSettings.ClanExecutionMode);
+                else PcrAxisRunner.RequireStartAllowed(AppPaths.ConfigDirectory);
+            }
             catch (Exception ex)
             {
                 var feedbackRun = BeginPcrRunFeedback();
-                var message = "PCR Agent 拒绝启动：" + ex.Message;
+                var message = (IsAxisProfile ? "打轴器拒绝启动：" : "PCR Agent 拒绝启动：") + ex.Message;
                 ShowPcrStartError(feedbackRun, message);
                 Processor.AddLog(message, (Avalonia.Media.IBrush?)null);
                 return;
@@ -1471,7 +1475,9 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     public bool IsPcrMode => PcrAlphaPolicy.Enabled;
     public bool IsLabyrinthProfile => Processor.InstanceId == "pcr-labyrinth-v1";
     public bool IsAgentProfile => IsPcrMode && Processor.InstanceId == PcrClanGuide.ProfileId;
-    public bool IsDailyProfile => IsPcrMode && !IsLabyrinthProfile && !IsAgentProfile;
+    public bool IsAxisProfile => IsPcrMode && Processor.InstanceId == PcrAxisRunner.ProfileId;
+    public bool IsDailyProfile => IsPcrMode && !IsLabyrinthProfile && !IsAgentProfile && !IsAxisProfile;
+    public bool IsGuideReviewVisible => !IsAgentProfile && !IsAxisProfile;
     internal Func<string?>? PcrClanGuideConfirmation { get; set; }
     internal string PcrClanGuideConfirmationForStart() => PcrClanGuideConfirmation?.Invoke() is { Length: 64 } value
         ? value : throw new InvalidOperationException("会战当前模式的作业尚未确认保存；单队模拟与正式三目标确认不能混用。请核对后保存。");
@@ -1567,6 +1573,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.TargetMode == g.TargetModes[1] ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) { try { return PcrSettings.ClanExecutionMode == PcrClanDailyExecution.FormalDaily ? "本次：正式三目标预设 · 开始前核对校准与现场状态" : "本次：所选公会战作业 · 单次模拟"; } catch { return "会战执行模式无法读取，请重新打开核对"; } }
+            if (IsAxisProfile) return "本次：打轴器五人轴 · 执行适配尚未开放";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;
@@ -1591,7 +1598,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 TaskRunState.Failed => "最近执行未完成 · 请展开运行日志",
                 TaskRunState.Stopped => "最近执行已停止 · 可查看运行日志",
                 TaskRunState.Skipped => "最近执行已跳过 · 请查看运行日志",
-                _ => IsAgentProfile ? PcrSelectionSummary : "准备就绪 · 勾选模块后开始" };
+                _ => IsAgentProfile || IsAxisProfile ? PcrSelectionSummary : "准备就绪 · 勾选模块后开始" };
         }
     }
 

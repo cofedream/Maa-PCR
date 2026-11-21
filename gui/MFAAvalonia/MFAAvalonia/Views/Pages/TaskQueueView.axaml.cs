@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -50,7 +50,7 @@ public partial class TaskQueueView : UserControl
     private SukiWindow? guideReviewWindow;
     private void PcrGuideReview_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is TaskQueueViewModel { IsAgentProfile: false }) OpenGuideReview(false);
+        if (DataContext is TaskQueueViewModel { IsAgentProfile: false, IsAxisProfile: false }) OpenGuideReview(false);
     }
     private void OpenGuideReview(bool accountPage)
     {
@@ -98,6 +98,7 @@ public partial class TaskQueueView : UserControl
         Unloaded += OnUnloaded;
         DataContextChanged += OnDataContextChanged;
         PcrAgentGuideHost.EffectiveViewportChanged += (_, _) => EnsurePcrClanGuide();
+        PcrAxisHost.EffectiveViewportChanged += (_, _) => EnsurePcrAxis();
     }
 
     private void ConnectionStatusButton_OnClick(object? sender, RoutedEventArgs e)
@@ -120,6 +121,11 @@ public partial class TaskQueueView : UserControl
         {
             if (_pcrClanGuide?.Content is ScrollViewer scroll) scroll.Offset = default;
             PcrAgentGuideHost.BringIntoView();
+        }
+        else if (vm.IsAxisProfile)
+        {
+            if (_pcrAxis?.Content is ScrollViewer axisScroll) axisScroll.Offset = default;
+            PcrAxisHost.BringIntoView();
         }
         else
         {
@@ -159,11 +165,13 @@ public partial class TaskQueueView : UserControl
         UpdatePcrSettingsViewport();
         RefreshPcrWorkspace();
         EnsurePcrClanGuide();
+        EnsurePcrAxis();
     }
 
     private TaskQueueViewModel? _subscribedViewModel;
     private Func<string?>? _pcrClanGuideConfirmation;
     private MFAAvalonia.Pcr.PcrClanGuideView? _pcrClanGuide;
+    private MFAAvalonia.Pcr.PcrAxisView? _pcrAxis;
 
     private void EnsurePcrClanGuide()
     {
@@ -172,6 +180,13 @@ public partial class TaskQueueView : UserControl
         _pcrClanGuide.ExecutionModeChanged += OnPcrExecutionModeChanged;
         _pcrClanGuide.AccountRefreshRequested += (_, _) => OpenGuideReview(true);
         PcrAgentGuideHost.Content = _pcrClanGuide;
+    }
+
+    private void EnsurePcrAxis()
+    {
+        if (_pcrAxis != null || !IsLoaded || !IsEffectivelyVisible || DataContext is not TaskQueueViewModel { IsAxisProfile: true }) return;
+        _pcrAxis = new MFAAvalonia.Pcr.PcrAxisView();
+        PcrAxisHost.Content = _pcrAxis;
     }
 
     private void UpdateViewModelSubscription(TaskQueueViewModel? newVm)
@@ -2967,6 +2982,7 @@ public partial class TaskQueueView : UserControl
         UpdateViewModelSubscription(DataContext as TaskQueueViewModel);
         ApplyLiveViewCardState();
         EnsurePcrClanGuide();
+        EnsurePcrAxis();
     }
 
     private void ApplyLiveViewCardState()

@@ -1,0 +1,366 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using MFAAvalonia.Helper;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace MFAAvalonia.Pcr;
+
+// The axis runner is a fourth fixed profile. This file owns its saved data only;
+// starting it stays fail-closed until a battle UB adapter has real calibration.
+public sealed record PcrAxisUnit(int UnitId, string Name, string DisplayName, string SearchText)
+{
+    public override string ToString() => $"{DisplayName} · {UnitId.ToString(CultureInfo.InvariantCulture)}";
+}
+
+public sealed class PcrAxisCatalog
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private readonly Dictionary<int, PcrAxisUnit> byId;
+    private PcrAxisCatalog(IReadOnlyList<PcrAxisUnit> units, string sourceSha256)
+    {
+        Units = units; SourceSha256 = sourceSha256;
+        byId = units.ToDictionary(unit => unit.UnitId);
+    }
+    public IReadOnlyList<PcrAxisUnit> Units { get; }
+    public string SourceSha256 { get; }
+    public PcrAxisUnit? Find(int unitId) => byId.TryGetValue(unitId, out var unit) ? unit : null;
+    public string NameOf(int unitId) => byId.TryGetValue(unitId, out var unit)
+        ? unit.DisplayName : unitId.ToString(CultureInfo.InvariantCulture);
+    public static PcrAxisCatalog Load(string repository) => LoadFrom(Path.GetFullPath(repository));
+
+    public static PcrAxisCatalog LoadFrom(string repositoryRoot)
+    {
+        if (string.IsNullOrWhiteSpace(repositoryRoot) || !Path.IsPathFullyQualified(repositoryRoot))
+            throw new InvalidDataException("角色目录需要 checkout 或安装目录的绝对路径。");
+        var pack = Path.Combine(repositoryRoot, "assets", "labyrinth", "character-pack");
+        var bytes = ReadFile(Path.Combine(pack, "characters.landosolroster.json"), "原角色目录");
+        JObject root;
+        try
+        {
+            using var stream = new MemoryStream(bytes);
+            using var text = new StreamReader(stream, StrictUtf8);
+            using var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None, MaxDepth = 24 };
+            root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            if (reader.Read()) throw new InvalidDataException("原角色目录后有多余内容。");
+        }
+        catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
+        { throw new InvalidDataException("原角色目录格式无效或字段重复。", ex); }
+        if (root["schemaVersion"]?.Type != JTokenType.Integer || (int)root["schemaVersion"]! != 1
+            || root["characters"] is not JArray rows || rows.Count is < 1 or > 2000)
+            throw new InvalidDataException("原角色目录版本或角色列表无效。");
+        var units = new List<PcrAxisUnit>();
+        foreach (var row in rows)
+        {
+            if (row is not JObject entry) throw new InvalidDataException("原角色目录包含未知行。");
+            if ((string?)entry["id"] is not { Length: > 0 and <= 8 } rawId
+                || rawId.Any(c => c is < '0' or > '9') || rawId[0] == '0')
+                throw new InvalidDataException("原角色目录编号无效。");
+            var shortId = int.Parse(rawId, NumberStyles.None, CultureInfo.InvariantCulture);
+            if (entry["name"] is not JValue nameToken || nameToken.Type != JTokenType.String
+                || (string?)nameToken is not { Length: > 0 and <= 100 } name)
+                throw new InvalidDataException("原角色目录名称无效。");
+            if (entry["available"] is JValue available && available.Type == JTokenType.Boolean && !(bool)available)
+                continue;
+            // The pack keeps the four digit character id; battle plans use id * 100 + 1.
+            var unitId = shortId * 100 + 1;
+            if (shortId is <= 0 or > 1_000_000 || unitId is < 1 or > 100_000_000)
+                throw new InvalidDataException("原角色目录编号超出范围。");
+            if (shortId == 1000 || name == "未知角色") continue;
+            var official = entry["officialName"] is JValue officialToken && officialToken.Type == JTokenType.String
+                ? (string?)officialToken ?? "" : "";
+            var aliases = entry["aliases"] is JArray aliasRows
+                ? string.Join(" ", aliasRows.Values<string>().Where(alias => !string.IsNullOrWhiteSpace(alias)))
+                : "";
+            var display = official.Length > 0 ? official : name;
+            var search = string.Join(" ", new[] { name, official, aliases }.Where(value => value.Length > 0));
+            units.Add(new PcrAxisUnit(unitId, name, display, search));
+        }
+        if (units.Count is < 1 or > 2000 || units.Select(unit => unit.UnitId).Distinct().Count() != units.Count)
+            throw new InvalidDataException("原角色目录编号重复或数量异常。");
+        units.Sort((left, right) => left.UnitId.CompareTo(right.UnitId));
+        return new PcrAxisCatalog(units, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+    }
+
+    private static byte[] ReadFile(string path, string label)
+    {
+        if (!File.Exists(path)) throw new InvalidDataException(label + "缺失，请检查安装或 checkout 是否完整。");
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length is <= 0 or > 16 * 1024 * 1024) throw new InvalidDataException(label + "为空或超过 16 MiB。");
+        var data = new byte[(int)file.Length];
+        file.ReadExactly(data);
+        if (file.ReadByte() != -1) throw new IOException(label + "读取时发生变化，请重试。");
+        return data;
+    }
+
+    public int Resolve(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0) throw new InvalidDataException("角色尚未选择。");
+        var tail = text.Split('·').Last().Trim();
+        if (int.TryParse(tail, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && byId.ContainsKey(id)) return id;
+        var exact = Units.Where(unit => unit.DisplayName == text || unit.Name == text).ToArray();
+        if (exact.Length == 1) return exact[0].UnitId;
+        var loose = Units.Where(unit => unit.SearchText.Contains(text, StringComparison.OrdinalIgnoreCase)
+            || unit.DisplayName.Contains(text, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (exact.Length > 1 || loose.Length > 1) throw new InvalidDataException("角色名称对应多个形态，请选择带编号的一项。");
+        if (loose.Length == 1) return loose[0].UnitId;
+        throw new InvalidDataException("角色未对应原角色目录：" + text);
+    }
+}
+
+public sealed class PcrAxisStep
+{
+    [JsonProperty("remaining_seconds")] public int RemainingSeconds { get; set; }
+    [JsonProperty("unit_id")] public int UnitId { get; set; }
+    [JsonProperty("action")] public string Action { get; set; } = PcrAxisRunner.UbAction;
+    [JsonProperty("auto")] public bool? Auto { get; set; }
+    [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
+}
+
+public sealed class PcrAxisDocument
+{
+    public const int CurrentVersion = 1;
+    [JsonProperty("version")] public int Version { get; set; } = CurrentVersion;
+    [JsonProperty("units")] public List<int> Units { get; set; } = new();
+    [JsonProperty("stars")] public List<int> Stars { get; set; } = new();
+    [JsonProperty("battle_speed")] public int BattleSpeed { get; set; } = 2;
+    [JsonProperty("auto")] public bool Auto { get; set; } = true;
+    [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
+    [JsonProperty("axis")] public List<PcrAxisStep> Axis { get; set; } = new();
+    [JsonProperty("confirmed_for")] public string? ConfirmedFor { get; set; }
+}
+
+// Saved axis data and validation only. Nothing here creates a device, session or
+// Agent; RequireStartAllowed always fails closed for execution.
+public static class PcrAxisRunner
+{
+    public const string ProfileId = "pcr-axis-v1";
+    public const string ProfileName = "打轴器";
+    public const string UbAction = "ub";
+    public const string ConfigRequired = "[axis_runner_config_required]";
+    public const string ExecutionUnavailable = "[axis_runner_execution_unavailable]";
+    public const string CatalogUnavailable = "[axis_runner_catalog_unavailable]";
+    public const int MaxSteps = 90;
+    private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
+        { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
+    private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
+        { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
+    private static readonly HashSet<int> Speeds = new() { 1, 2, 4 };
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    public static string StatePath(string configDirectory) => Path.Combine(configDirectory, "axis-runner.json");
+    public static string DefaultStatePath => StatePath(AppPaths.ConfigDirectory);
+
+    public static string Fingerprint(PcrAxisDocument document)
+    {
+        var copy = JObject.FromObject(document);
+        copy.Remove("confirmed_for");
+        return PcrClanGuide.Hash(Encoding.UTF8.GetBytes(PcrClanGuide.Canonical(copy).ToString(Formatting.None)));
+    }
+
+    public static PcrAxisDocument Read(string path, out string? stamp) => Read(path, out stamp, PcrClanGuide.Stamp);
+    internal static PcrAxisDocument Read(string path, out string? stamp, Func<string, string?> readSavedStamp)
+    {
+        stamp = null;
+        if (!File.Exists(path)) return new();
+        var bytes = PcrGuideData.ReadLocal(Path.GetFullPath(path));
+        JObject root;
+        try
+        {
+            using var stream = new MemoryStream(bytes);
+            using var text = new StreamReader(stream, StrictUtf8);
+            using var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None, MaxDepth = 32 };
+            root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            if (reader.Read()) throw new InvalidDataException("打轴器配置后有多余内容。");
+        }
+        catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
+        { throw new InvalidDataException("打轴器配置格式无效或字段重复，请保留原文件。", ex); }
+        Shape(root);
+        PcrAxisDocument document;
+        try { document = root.ToObject<PcrAxisDocument>() ?? throw new InvalidDataException("打轴器配置为空。"); }
+        catch (Exception ex) when (ex is JsonException or InvalidCastException or FormatException or OverflowException)
+        { throw new InvalidDataException("打轴器配置字段类型无效，请保留原文件。", ex); }
+        document.Units ??= new(); document.Stars ??= new(); document.Axis ??= new();
+        document.SetByUnit ??= new(StringComparer.Ordinal);
+        if (document.Axis.Any(step => step == null)) throw new InvalidDataException("打轴器轴步骤为空。");
+        foreach (var step in document.Axis)
+        {
+            step.SetByUnit ??= new(StringComparer.Ordinal);
+            step.Action ??= "";
+        }
+        stamp = PcrClanGuide.Hash(bytes);
+        return document;
+    }
+
+    private static void Shape(JObject root)
+    {
+        if (root.Properties().Any(p => !DocumentKeys.Contains(p.Name)))
+            throw new InvalidDataException("打轴器配置包含未知字段，请保留原文件。");
+        if (Int(root["version"], "版本", 1, 1) != PcrAxisDocument.CurrentVersion)
+            throw new InvalidDataException("不支持此打轴器配置版本。");
+        if (root["units"] is not JArray units || units.Count > 5)
+            throw new InvalidDataException("打轴器五人数目无效。");
+        foreach (var unit in units) _ = Int(unit, "角色编号", 1, 100_000_000);
+        if (root["stars"] is not JArray stars || stars.Count > 5)
+            throw new InvalidDataException("打轴器星级数目无效。");
+        foreach (var star in stars) _ = Int(star, "战斗星级", 1, 6);
+        _ = Int(root["battle_speed"], "战斗倍速", 1, 4);
+        if (root["auto"]?.Type != JTokenType.Boolean) throw new InvalidDataException("打轴器开场 AUTO 无效。");
+        Object(root["set_by_unit"], "开场 SET");
+        if (root["axis"] is not JArray axis || axis.Count > MaxSteps)
+            throw new InvalidDataException("打轴器轴步骤过多。");
+        foreach (var token in axis)
+        {
+            if (token is not JObject step || step.Properties().Any(p => !StepKeys.Contains(p.Name)))
+                throw new InvalidDataException("打轴器轴步骤格式无效。");
+            _ = Int(step["remaining_seconds"], "剩余秒数", 0, 89);
+            _ = Int(step["unit_id"], "角色编号", 1, 100_000_000);
+            if (step["action"]?.Type != JTokenType.String || (string)step["action"]! != UbAction)
+                throw new InvalidDataException("打轴器轴动作只支持 UB。");
+            if (step["auto"]?.Type is not (JTokenType.Null or JTokenType.Boolean))
+                throw new InvalidDataException("打轴器轴 AUTO 只能为开启、关闭或不变。");
+            Object(step["set_by_unit"], "轴 SET");
+        }
+        if (root["confirmed_for"]?.Type is not (JTokenType.Null or JTokenType.String))
+            throw new InvalidDataException("打轴器确认摘要无效。");
+        if (root["confirmed_for"]?.Type == JTokenType.String)
+        {
+            var digest = (string)root["confirmed_for"]!;
+            if (digest.Length != 64 || digest.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f')))
+                throw new InvalidDataException("打轴器确认摘要无效。");
+        }
+    }
+
+    private static int Int(JToken? token, string label, int min, int max)
+    {
+        if (token?.Type != JTokenType.Integer || !long.TryParse(token.ToString(), out var value) || value < min || value > max)
+            throw new InvalidDataException("打轴器" + label + "无效。");
+        return (int)value;
+    }
+
+    private static void Object(JToken? token, string label)
+    {
+        if (token is not JObject map) throw new InvalidDataException("打轴器" + label + "格式无效。");
+        foreach (var property in map.Properties())
+        {
+            if (!int.TryParse(property.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                || id is < 1 or > 100_000_000 || property.Value.Type != JTokenType.Boolean)
+                throw new InvalidDataException("打轴器" + label + "只能对应本队角色。");
+        }
+    }
+
+    public static void Validate(PcrAxisDocument document, PcrAxisCatalog catalog)
+    {
+        if (document.Version != PcrAxisDocument.CurrentVersion)
+            throw new InvalidDataException("不支持此打轴器配置版本。");
+        var units = document.Units ?? new();
+        if (units.Count != 5 || units.Distinct().Count() != 5)
+            throw new InvalidDataException("请核对完整五人队伍，角色不得重复。");
+        if (units.Any(id => catalog.Find(id) == null))
+            throw new InvalidDataException("五人队伍包含原角色目录之外的角色。");
+        var stars = document.Stars ?? new();
+        if (stars.Count != 5 || stars.Any(star => star is < 1 or > 6))
+            throw new InvalidDataException("请核对五人的战斗星级（1～6）。");
+        if (!Speeds.Contains(document.BattleSpeed))
+            throw new InvalidDataException("战斗倍速只能为 1、2 或 4 倍。");
+        var sets = document.SetByUnit ?? new();
+        var keys = units.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray();
+        if (sets.Count != 5 || !sets.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(keys))
+            throw new InvalidDataException("开场 SET 必须对应本队五人的角色编号。");
+        var axis = document.Axis ?? new();
+        if (axis.Count > MaxSteps) throw new InvalidDataException("轴步骤不能超过 " + MaxSteps + " 条。");
+        var previous = 90;
+        foreach (var step in axis)
+        {
+            if (step == null) throw new InvalidDataException("轴步骤为空。");
+            if (step.RemainingSeconds is < 0 or > 89 || step.RemainingSeconds >= previous)
+                throw new InvalidDataException("轴须按剩余秒数严格递减，不得重复。");
+            previous = step.RemainingSeconds;
+            if (!units.Contains(step.UnitId)) throw new InvalidDataException("轴步骤的角色不在本队五人中。");
+            if (step.Action != UbAction) throw new InvalidDataException("轴动作只支持 UB。");
+            var stepSets = step.SetByUnit ?? new();
+            if (!stepSets.Keys.ToHashSet(StringComparer.Ordinal).IsSubsetOf(keys))
+                throw new InvalidDataException("轴步骤的 SET 只对应本队角色。");
+        }
+    }
+
+    public static string Save(PcrAxisDocument document, string path, string? expectedHash, bool confirm, PcrAxisCatalog catalog)
+        => Save(document, path, expectedHash, confirm, catalog, PcrClanGuide.Stamp);
+    internal static string Save(PcrAxisDocument document, string path, string? expectedHash, bool confirm,
+        PcrAxisCatalog catalog, Func<string, string?> readSavedStamp)
+    {
+        if (confirm) Validate(document, catalog);
+        document.ConfirmedFor = confirm ? Fingerprint(document) : null;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        using var gate = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (PcrClanGuide.Stamp(path) != expectedHash)
+            throw new IOException("打轴器配置已被其他窗口修改，请重新打开；原文件未覆盖。");
+        var json = JsonConvert.SerializeObject(document, Formatting.Indented);
+        JsonHelper.SaveJsonTextAtomicallyOrThrow(path, json);
+        var expected = PcrClanGuide.Hash(Encoding.UTF8.GetBytes(json));
+        if (readSavedStamp(path) != expected) throw new IOException("打轴器配置写后核对失败，请重新打开。");
+        return expected;
+    }
+
+    public static JObject CreateRequest(PcrAxisDocument document, PcrAxisCatalog catalog)
+    {
+        Validate(document, catalog);
+        if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
+            throw new InvalidOperationException("打轴器配置尚未核对保存。" + ConfigRequired);
+        var units = new JArray(document.Units.Select(id => new JObject
+            { ["unit_id"] = id, ["name"] = catalog.NameOf(id) }));
+        var axis = new JArray(document.Axis.Select(step => new JObject
+        {
+            ["remaining_seconds"] = step.RemainingSeconds,
+            ["unit_id"] = step.UnitId,
+            ["action"] = UbAction,
+            ["auto"] = step.Auto.HasValue ? new JValue(step.Auto.Value) : JValue.CreateNull(),
+            ["set_by_unit"] = JObject.FromObject(step.SetByUnit ?? new Dictionary<string, bool>())
+        }));
+        return new JObject
+        {
+            ["version"] = 1, ["kind"] = "axis_runner", ["units"] = units, ["stars"] = new JArray(document.Stars),
+            ["battle_speed"] = document.BattleSpeed, ["auto"] = document.Auto,
+            ["set_by_unit"] = JObject.FromObject(document.SetByUnit ?? new Dictionary<string, bool>()),
+            ["axis"] = axis, ["confirmed_for"] = document.ConfirmedFor,
+            ["adapter"] = "axis_runner_v1", ["execution_available"] = false, ["blocked_reason"] = ExecutionUnavailable
+        };
+    }
+
+    public static void RequireStartAllowed(string configDirectory)
+    {
+        var repository = string.IsNullOrWhiteSpace(PcrAlphaOwner.Repository)
+            ? PcrRuntimePaths.ResolveDataRepository(AppContext.BaseDirectory) : PcrAlphaOwner.Repository;
+        RequireStartAllowed(StatePath(configDirectory), repository);
+    }
+
+    public static void RequireStartAllowed(string statePath, string repository)
+    {
+        PcrAxisCatalog catalog;
+        try { catalog = PcrAxisCatalog.Load(repository); }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex);
+        }
+        var document = Read(statePath, out _);
+        try { Validate(document, catalog); }
+        catch (Exception ex) { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
+        if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
+            throw new InvalidOperationException("打轴器配置已修改或尚未核对保存。" + ConfigRequired);
+        throw new InvalidOperationException("打轴器执行适配尚未开放：需要战斗内 UB 点按校准与实机验证，本次不操作游戏。" + ExecutionUnavailable);
+    }
+
+    public static string Describe(PcrAxisDocument document, PcrAxisCatalog catalog)
+    {
+        if (document.Units is not { Count: 5 }) return "尚未选定五人。";
+        return string.Join(" / ", document.Units.Select((id, index) =>
+            (index + 1).ToString(CultureInfo.InvariantCulture) + "." + catalog.NameOf(id)))
+            + " · " + document.BattleSpeed + " 倍速 · 轴 " + (document.Axis?.Count ?? 0) + " 步";
+    }
+}

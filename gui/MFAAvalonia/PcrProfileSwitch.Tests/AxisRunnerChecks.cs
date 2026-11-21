@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using MFAAvalonia.Pcr;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+// Offline checks for the fourth fixed profile's saved data contract. The axis runner
+// must stay fail-closed: nothing here creates a device, session or Agent.
+internal static class AxisRunnerChecks
+{
+    internal static void Run(string sourceRoot, string directory)
+    {
+        var count = 0;
+        void Check(bool value, string name)
+        {
+            if (!value) throw new InvalidOperationException("axis_runner_" + name);
+            count++;
+        }
+        void Reject(Action action, string name)
+        {
+            try { action(); }
+            catch (InvalidDataException) { count++; return; }
+            throw new InvalidOperationException("axis_runner_expected_invalid_data_" + name);
+        }
+        void RejectStart(Action action, string name, string code)
+        {
+            try { action(); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains(code, StringComparison.Ordinal)) { count++; return; }
+            throw new InvalidOperationException("axis_runner_expected_start_rejection_" + name);
+        }
+        void RejectIo(Action action, string name)
+        {
+            try { action(); }
+            catch (Exception ex) when (ex.GetBaseException() is IOException) { count++; return; }
+            throw new InvalidOperationException("axis_runner_expected_io_rejection_" + name);
+        }
+
+        var root = Path.Combine(Path.GetFullPath(directory), "axis-runner", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var repository = Path.GetFullPath(sourceRoot);
+
+        // The checkout roster is the only unit source; roster 1001 keeps the battle id 100101.
+        var catalog = PcrAxisCatalog.Load(repository);
+        Check(catalog.Units.Count >= 300, "catalog_has_roster");
+        var first = catalog.Find(100101);
+        Check(first != null, "catalog_finds_100101");
+        Check(first!.DisplayName.Contains("日和", StringComparison.Ordinal), "catalog_display_name_contains_日和");
+        Check(catalog.Find(1001 * 100 + 1)?.UnitId == 100101 && catalog.NameOf(100101) == first!.DisplayName,
+            "catalog_maps_roster_id_to_battle_unit_id");
+        Check(catalog.Resolve("100101") == 100101, "resolve_unit_id");
+        Check(catalog.Resolve(first!.DisplayName) == 100101, "resolve_display_name");
+        Check(catalog.Resolve(first!.Name) == 100101, "resolve_roster_name");
+        Reject(() => catalog.Resolve("涅比亚"), "ambiguous_display_name");
+        Reject(() => catalog.Resolve("不存在的角色xyz"), "unknown_display_name");
+        Reject(() => catalog.Resolve("  "), "empty_text");
+
+        var team = catalog.Units.Take(5).Select(unit => unit.UnitId).ToArray();
+        var outside = catalog.Units[5].UnitId;
+        static string Key(int unitId) => unitId.ToString(CultureInfo.InvariantCulture);
+        static PcrAxisStep Step(int seconds, int unitId, string action = PcrAxisRunner.UbAction) => new()
+        {
+            RemainingSeconds = seconds,
+            UnitId = unitId,
+            Action = action
+        };
+        PcrAxisDocument Valid() => new()
+        {
+            Units = team.ToList(),
+            Stars = Enumerable.Repeat(5, 5).ToList(),
+            BattleSpeed = 2,
+            Auto = true,
+            SetByUnit = team.ToDictionary(id => Key(id), _ => false, StringComparer.Ordinal),
+            Axis = new List<PcrAxisStep> { Step(80, team[0]) }
+        };
+
+        PcrAxisRunner.Validate(Valid(), catalog);
+        count++;
+        void Invalid(Action<PcrAxisDocument> change, string name)
+        {
+            var document = Valid();
+            change(document);
+            Reject(() => PcrAxisRunner.Validate(document, catalog), name);
+        }
+        Invalid(document => document.Units = document.Units.Take(4).ToList(), "four_units");
+        Invalid(document => document.Units[1] = document.Units[0], "duplicate_unit");
+        Invalid(document => document.Units[0] = int.MaxValue, "unknown_unit");
+        Invalid(document => document.Stars[0] = 7, "seven_stars");
+        Invalid(document => document.Stars[0] = 0, "zero_star");
+        Invalid(document => document.BattleSpeed = 3, "speed_three");
+        Invalid(document => document.SetByUnit.Remove(Key(document.Units[0])), "missing_set_key");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(90, team[0]) }, "axis_seconds_ninety");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(80, team[1]) },
+            "duplicate_axis_seconds");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(85, team[1]) },
+            "non_decreasing_axis_seconds");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0], "set") }, "axis_action_set");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, outside) }, "axis_step_unit_not_in_team");
+        Invalid(document => document.Axis = new List<PcrAxisStep>
+        {
+            new PcrAxisStep
+            {
+                RemainingSeconds = 80,
+                UnitId = team[0],
+                SetByUnit = new Dictionary<string, bool>(StringComparer.Ordinal) { [Key(outside)] = true }
+            }
+        }, "axis_step_set_key_not_in_team");
+        Invalid(document => document.Axis = Enumerable.Range(0, 91).Select(_ => Step(80, team[0])).ToList(),
+            "too_many_axis_steps");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { null! }, "null_axis_step");
+
+        // Shape (unknown fields, duplicate properties, bad confirmation) must reject before
+        // anything is trusted; a saved valid file reads back with its file hash as stamp.
+        JObject Json() => JObject.FromObject(Valid());
+        void RejectRead(string name, Action<JObject> change, string label)
+        {
+            var value = Json();
+            change(value);
+            var path = Path.Combine(root, name);
+            File.WriteAllText(path, value.ToString(Formatting.None), new UTF8Encoding(false));
+            Reject(() => PcrAxisRunner.Read(path, out _), label);
+        }
+        RejectRead("unknown-top.json", value => value["extra"] = true, "unknown_top_level_field");
+        RejectRead("unknown-step.json", value => value["axis"]![0]!["extra"] = true, "unknown_step_field");
+        RejectRead("confirmed-short.json", value => value["confirmed_for"] = "deadbeef", "short_confirmation");
+        RejectRead("confirmed-chars.json", value => value["confirmed_for"] = new string('x', 64), "non_hex_confirmation");
+        RejectRead("units-string.json", value => value["units"]![0] = "100101", "string_unit_id");
+        var duplicate = Path.Combine(root, "duplicate-property.json");
+        File.WriteAllText(duplicate, "{\"version\":1,\"version\":1}", new UTF8Encoding(false));
+        Reject(() => PcrAxisRunner.Read(duplicate, out _), "duplicate_json_property");
+        var validPath = Path.Combine(root, "valid.json");
+        File.WriteAllText(validPath, Json().ToString(Formatting.Indented), new UTF8Encoding(false));
+        var validBytes = File.ReadAllBytes(validPath);
+        var read = PcrAxisRunner.Read(validPath, out var readStamp);
+        Check(readStamp == PcrClanGuide.Hash(validBytes) && readStamp!.Length == 64, "read_stamp_is_file_hash");
+        Check(read.Units.SequenceEqual(team) && read.Stars.SequenceEqual(Enumerable.Repeat(5, 5))
+            && read.BattleSpeed == 2 && read.Auto, "read_round_trips_team");
+        Check(read.Axis.Count == 1 && read.Axis[0].RemainingSeconds == 80 && read.Axis[0].UnitId == team[0]
+            && read.Axis[0].Action == PcrAxisRunner.UbAction, "read_round_trips_axis");
+        Check(read.ConfirmedFor == null, "read_absent_confirmation_is_null");
+
+        var document = Valid();
+        var fingerprint = PcrAxisRunner.Fingerprint(document);
+        Check(fingerprint.Length == 64 && PcrAxisRunner.Fingerprint(document) == fingerprint, "fingerprint_is_stable");
+        var extended = Valid();
+        extended.Axis.Add(Step(70, extended.Units[1]));
+        Check(PcrAxisRunner.Fingerprint(extended) != fingerprint, "fingerprint_changes_with_axis");
+        var confirmedPath = Path.Combine(root, "confirmed.json");
+        var savedHash = PcrAxisRunner.Save(document, confirmedPath, null, true, catalog);
+        Check(document.ConfirmedFor == fingerprint, "confirmed_save_stamps_fingerprint");
+        Check(savedHash.Length == 64 && PcrClanGuide.Stamp(confirmedPath) == savedHash, "confirmed_save_returns_file_hash");
+        var saved = PcrAxisRunner.Read(confirmedPath, out var savedStamp);
+        Check(savedStamp == savedHash && saved.ConfirmedFor == fingerprint, "confirmed_read_round_trips_stamp");
+        Check(PcrAxisRunner.Fingerprint(saved) == saved.ConfirmedFor, "confirmed_read_recomputes_same_fingerprint");
+        Check(saved.Units.SequenceEqual(team) && saved.Axis.Count == 1 && saved.Axis[0].RemainingSeconds == 80,
+            "confirmed_read_round_trips_document");
+        var draftPath = Path.Combine(root, "draft.json");
+        var draft = Valid();
+        var draftHash = PcrAxisRunner.Save(draft, draftPath, null, false, catalog);
+        Check(draft.ConfirmedFor == null && draftHash.Length == 64 && File.Exists(draftPath),
+            "draft_save_leaves_confirmation_null");
+        Check(PcrAxisRunner.Read(draftPath, out _).ConfirmedFor == null, "draft_read_has_no_confirmation");
+        var stalePath = Path.Combine(root, "stale.json");
+        var stale = Valid();
+        PcrAxisRunner.Save(stale, stalePath, null, true, catalog);
+        var staleBytes = File.ReadAllBytes(stalePath);
+        RejectIo(() => PcrAxisRunner.Save(stale, stalePath, new string('0', 64), true, catalog),
+            "stale_expected_hash_rejected");
+        Check(File.ReadAllBytes(stalePath).SequenceEqual(staleBytes), "stale_expected_hash_keeps_old_bytes");
+        var readbackSave = typeof(PcrAxisRunner).GetMethod("Save", BindingFlags.NonPublic | BindingFlags.Static, null,
+            new[] { typeof(PcrAxisDocument), typeof(string), typeof(string), typeof(bool), typeof(PcrAxisCatalog),
+                typeof(Func<string, string>) }, null);
+        Check(readbackSave != null, "internal_save_overload_available");
+        Func<string, string?> wrongReadback = _ => new string('d', 64);
+        var readbackPath = Path.Combine(root, "readback.json");
+        RejectIo(() => readbackSave!.Invoke(null, new object?[] { Valid(), readbackPath, null, true, catalog, wrongReadback }),
+            "post_write_readback_rejected");
+
+        var requestDocument = PcrAxisRunner.Read(confirmedPath, out _);
+        var request = PcrAxisRunner.CreateRequest(requestDocument, catalog);
+        Check(request["version"]?.Type == JTokenType.Integer && (int)request["version"]! == 1, "request_version_is_one");
+        Check((string?)request["kind"] == "axis_runner", "request_kind");
+        var requestUnits = request["units"] as JArray;
+        Check(requestUnits is { Count: 5 }, "request_lists_five_units");
+        Check(requestUnits!.All(row => row["unit_id"]?.Type == JTokenType.Integer && (int)row["unit_id"]! > 0
+            && !string.IsNullOrWhiteSpace((string?)row["name"])), "request_unit_rows_have_id_and_name");
+        Check((int)requestUnits[0]!["unit_id"]! == team[0] && (string?)requestUnits[0]!["name"] == catalog.NameOf(team[0]),
+            "request_names_match_catalog");
+        var requestStars = request["stars"] as JArray;
+        Check(requestStars is { Count: 5 } && requestStars.All(star => (int)star! == 5), "request_lists_five_stars");
+        Check(request["battle_speed"]?.Type == JTokenType.Integer && (int)request["battle_speed"]! == 2,
+            "request_has_battle_speed");
+        var requestAxis = request["axis"] as JArray;
+        Check(requestAxis is { Count: 1 }, "request_lists_axis");
+        var axisRow = requestAxis![0]!;
+        Check((int)axisRow["remaining_seconds"]! == 80 && (int)axisRow["unit_id"]! == team[0]
+            && (string?)axisRow["action"] == PcrAxisRunner.UbAction, "request_axis_row_uses_ub");
+        Check((string?)request["confirmed_for"] == requestDocument.ConfirmedFor, "request_carries_confirmation");
+        Check((string?)request["adapter"] == "axis_runner_v1", "request_adapter");
+        Check(request["execution_available"]?.Type == JTokenType.Boolean && !(bool)request["execution_available"]!,
+            "request_execution_unavailable");
+        Check((string?)request["blocked_reason"] == PcrAxisRunner.ExecutionUnavailable
+            && PcrAxisRunner.ExecutionUnavailable == "[axis_runner_execution_unavailable]", "request_blocked_reason");
+        RejectStart(() => PcrAxisRunner.CreateRequest(Valid(), catalog), "unconfirmed_request_rejected",
+            PcrAxisRunner.ConfigRequired);
+
+        var missingPath = PcrAxisRunner.StatePath(Path.Combine(root, "state-missing"));
+        Check(missingPath.EndsWith("axis-runner.json", StringComparison.Ordinal), "state_path_is_axis_runner_json");
+        Check(!File.Exists(missingPath), "state_fixture_starts_absent");
+        RejectStart(() => PcrAxisRunner.RequireStartAllowed(missingPath, repository), "missing_state_requires_config",
+            PcrAxisRunner.ConfigRequired);
+        Check(!File.Exists(missingPath), "start_check_never_creates_state");
+        var invalidDirectory = Path.Combine(root, "state-invalid");
+        Directory.CreateDirectory(invalidDirectory);
+        var invalidPath = PcrAxisRunner.StatePath(invalidDirectory);
+        var invalidDocument = Valid();
+        invalidDocument.Units = invalidDocument.Units.Take(4).ToList();
+        File.WriteAllText(invalidPath, JObject.FromObject(invalidDocument).ToString(Formatting.Indented),
+            new UTF8Encoding(false));
+        RejectStart(() => PcrAxisRunner.RequireStartAllowed(invalidPath, repository),
+            "validation_invalid_state_requires_config", PcrAxisRunner.ConfigRequired);
+        var draftStatePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-draft"));
+        PcrAxisRunner.Save(Valid(), draftStatePath, null, false, catalog);
+        RejectStart(() => PcrAxisRunner.RequireStartAllowed(draftStatePath, repository),
+            "unconfirmed_state_requires_config", PcrAxisRunner.ConfigRequired);
+        var confirmedStatePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-confirmed"));
+        PcrAxisRunner.Save(Valid(), confirmedStatePath, null, true, catalog);
+        RejectStart(() => PcrAxisRunner.RequireStartAllowed(confirmedStatePath, repository),
+            "confirmed_state_stops_before_execution", PcrAxisRunner.ExecutionUnavailable);
+        Check(PcrAlphaOwner.ControllerCreations == 0, "no_controller_created");
+        Check(PcrAlphaOwner.AgentCreations == 0, "no_agent_created");
+        Check(PcrAlphaOwner.Grants == 0, "no_grant_created");
+        Check(PcrAlphaOwner.SessionCreations == 0, "no_session_created");
+        Check(PcrAxisRunner.ProfileId == "pcr-axis-v1", "profile_id");
+        Check(PcrAxisRunner.ProfileName == "打轴器", "profile_name");
+
+        Console.WriteLine($"Axis runner checks passed: {count}; fixture={root}; controller/agent/grant/session starts=0");
+    }
+}

@@ -307,6 +307,8 @@
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAlphaOwner.Session.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAlphaOwner.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAlphaPolicy.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAxisRunner.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAxisView.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptchaHost.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptchaOverlay.axaml",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptchaOverlay.axaml.cs",

@@ -363,6 +363,24 @@
             </suki:GlassCard>
             <ContentControl x:Name="PcrAgentGuideHost" Grid.Row="1" />
         </Grid>
+        <Grid x:Name="PcrAxisWorkspace" Grid.Row="1" IsVisible="{Binding IsAxisProfile}" IsEnabled="{Binding CanEditPcrTarget}"
+              RowDefinitions="Auto,*" RowSpacing="8" MinHeight="0">
+            <suki:GlassCard Padding="14,8" IsAnimated="False">
+                <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" RowSpacing="5">
+                    <TextBlock Text="渠道" VerticalAlignment="Center" />
+                    <ComboBox x:Name="PcrAxisChannelSelector" Grid.Column="1" ItemsSource="{Binding PcrSettings.Channels}"
+                              SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" HorizontalAlignment="Stretch" PlaceholderText="请选择已收录渠道">
+                        <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Grid.Column="2" Content="多显示屏映射校验"
+                              IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
+                    <Button Grid.Column="3" Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" />
+                    <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="打轴器当前只保存五人时间轴配置；执行适配尚未开放，开始任务会停止且不会操作游戏。"
+                               FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
+                </Grid>
+            </suki:GlassCard>
+            <ContentControl x:Name="PcrAxisHost" Grid.Row="1" />
+        </Grid>
         <suki:GlassCard Grid.Row="0" Padding="14,10" IsAnimated="False">
             <Grid RowDefinitions="Auto,Auto" RowSpacing="5">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
@@ -385,7 +403,7 @@
                     <TextBlock Text="○ 未连接" Foreground="{DynamicResource SukiLowText}" IsVisible="{Binding !IsConnected}" FontSize="12" />
                     <TextBlock Grid.Column="1" Text="{Binding PcrDiscoveryStatus}" FontSize="12" Foreground="{DynamicResource SukiLowText}"
                                TextTrimming="CharacterEllipsis" MaxLines="1" ToolTip.Tip="{Binding PcrDiscoveryStatus}" />
-                    <Button Grid.Column="2" Content="攻略检查" Click="PcrGuideReview_OnClick" Padding="10,3" IsVisible="{Binding !IsAgentProfile}" />
+                    <Button Grid.Column="2" Content="攻略检查" Click="PcrGuideReview_OnClick" Padding="10,3" IsVisible="{Binding IsGuideReviewVisible}" />
                 </Grid>
             </Grid>
         </suki:GlassCard>

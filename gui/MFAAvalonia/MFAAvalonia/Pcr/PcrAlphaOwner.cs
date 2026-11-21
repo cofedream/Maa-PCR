@@ -130,6 +130,8 @@ public static partial class PcrAlphaOwner
     internal static void RequireProfileSelection(MaaProcessor processor, JObject selection)
     {
         var clan = selection["selected_modules"]!.Values<string>().Any(id => id is "clan_battle_simulation" or "clan_battle_daily");
+        if (processor.InstanceId == PcrAxisRunner.ProfileId)
+            throw new InvalidOperationException("打轴器只运行五人轴配置，请在打轴器页核对并保存轴后开始。" + PcrAxisRunner.ConfigRequired);
         if (processor.InstanceId == PcrClanGuide.ProfileId
             ? !clan || selection["selected_modules"]!.Count() != 1 || (bool?)selection["rewards_final"] != false
             : clan || processor.InstanceId == "pcr-labyrinth-v1")
@@ -161,6 +163,10 @@ public static partial class PcrAlphaOwner
         var handedToProcessor = false;
         try
         {
+            // Axis execution has no calibrated UB adapter yet: validate the saved
+            // axis first and stop before any device, controller or Agent allocation.
+            if (vm.Processor.InstanceId == PcrAxisRunner.ProfileId)
+                PcrAxisRunner.RequireStartAllowed(AppPaths.ConfigDirectory);
             PcrRuntimePaths.RequireUpdateComplete(AppContext.BaseDirectory, repository);
             lock (Gate) if (current != null && !current.Revoked) throw new InvalidOperationException("Previous owner has not closed");
             var offline = HasOfflineConstruction;

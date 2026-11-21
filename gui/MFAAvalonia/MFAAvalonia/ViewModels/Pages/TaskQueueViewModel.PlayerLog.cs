@@ -14,7 +14,7 @@ public partial class TaskQueueViewModel
     private bool pcrCleanupPending;
     private PcrPlayerRunLog? playerLog;
     internal long CurrentPcrFeedbackRun => Interlocked.Read(ref _pcrFeedbackRun);
-    internal string PlayerLogFunction => IsLabyrinthProfile ? "labyrinth" : IsAgentProfile ? "clan" : "daily";
+    internal string PlayerLogFunction => IsLabyrinthProfile ? "labyrinth" : IsAgentProfile ? "clan" : IsAxisProfile ? "axis" : "daily";
     internal PcrPlayerRunLog? PlayerLog
     {
         get

@@ -26,10 +26,10 @@ internal sealed class PcrPlayerRunLog
     internal bool IsFinished { get; private set; }
     internal string DirectoryPath { get; }
     private string FeatureDirectory => Path.GetDirectoryName(DirectoryPath)!;
-    internal string Title => Function switch { "labyrinth" => "黎明界", "clan" => "公会战", _ => "日常" };
+    internal string Title => Function switch { "labyrinth" => "黎明界", "clan" => "公会战", "axis" => "打轴器", _ => "日常" };
     private PcrPlayerRunLog(string root, string function, string run)
     {
-        if (function is not ("daily" or "labyrinth" or "clan") || !Id.IsMatch(run)) throw new ArgumentException("Invalid diagnostic identity");
+        if (function is not ("daily" or "labyrinth" or "clan" or "axis") || !Id.IsMatch(run)) throw new ArgumentException("Invalid diagnostic identity");
         Function = function; RunId = run;
         DirectoryPath = Path.Combine(Path.GetFullPath(root), ".runtime", "player-logs", function, run);
     }
