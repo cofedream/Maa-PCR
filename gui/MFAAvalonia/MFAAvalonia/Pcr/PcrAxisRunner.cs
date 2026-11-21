@@ -259,7 +259,7 @@ public sealed class PcrAxisDocument
     [JsonProperty("version")] public int Version { get; set; } = CurrentVersion;
     [JsonProperty("units")] public List<int> Units { get; set; } = new();
     [JsonProperty("stars")] public List<int> Stars { get; set; } = new();
-    [JsonProperty("battle_speed")] public int BattleSpeed { get; set; } = 2;
+    [JsonProperty("battle_speed")] public int BattleSpeed { get; set; } = 1;
     [JsonProperty("auto")] public bool Auto { get; set; } = true;
     [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
     [JsonProperty("axis")] public List<PcrAxisStep> Axis { get; set; } = new();
@@ -273,6 +273,10 @@ public static class PcrAxisRunner
     public const string ProfileId = "pcr-axis-v1";
     public const string ProfileName = "打轴器";
     public const string UbAction = "ub";
+    // 0 is not a player unit id, so the saved axis can name a BOSS UB step with
+    // unit_id 0 while character steps keep their real unit id.
+    public const int BossUnitId = 0;
+    public const string BossName = "BOSS";
     public const string ConfigRequired = "[axis_runner_config_required]";
     public const string ExecutionUnavailable = "[axis_runner_execution_unavailable]";
     public const string CatalogUnavailable = "[axis_runner_catalog_unavailable]";
@@ -350,7 +354,7 @@ public static class PcrAxisRunner
             if (token is not JObject step || step.Properties().Any(p => !StepKeys.Contains(p.Name)))
                 throw new InvalidDataException("打轴器轴步骤格式无效。");
             _ = Int(step["remaining_seconds"], "剩余秒数", 0, 89);
-            _ = Int(step["unit_id"], "角色编号", 1, 100_000_000);
+            _ = Int(step["unit_id"], "角色编号", 0, 100_000_000);
             if (step["action"]?.Type != JTokenType.String || (string)step["action"]! != UbAction)
                 throw new InvalidDataException("打轴器轴动作只支持 UB。");
             if (step["auto"]?.Type is not (JTokenType.Null or JTokenType.Boolean))
@@ -409,10 +413,14 @@ public static class PcrAxisRunner
         foreach (var step in axis)
         {
             if (step == null) throw new InvalidDataException("轴步骤为空。");
-            if (step.RemainingSeconds is < 0 or > 89 || step.RemainingSeconds >= previous)
-                throw new InvalidDataException("轴须按剩余秒数严格递减，不得重复。");
+            // Real axes can run several ordered actions on the same remaining second
+            // (UB -> SET change -> next UB). Rows must not go backwards in time, but
+            // equal seconds are allowed and execute in row order.
+            if (step.RemainingSeconds is < 0 or > 89 || step.RemainingSeconds > previous)
+                throw new InvalidDataException("轴须按剩余秒数从大到小排列；同一秒可有多行，按行的先后顺序执行。");
             previous = step.RemainingSeconds;
-            if (!units.Contains(step.UnitId)) throw new InvalidDataException("轴步骤的角色不在本队五人中。");
+            if (step.UnitId != BossUnitId && !units.Contains(step.UnitId))
+                throw new InvalidDataException("轴步骤的角色不在本队五人中。");
             if (step.Action != UbAction) throw new InvalidDataException("轴动作只支持 UB。");
             var stepSets = step.SetByUnit ?? new();
             if (!stepSets.Keys.ToHashSet(StringComparer.Ordinal).IsSubsetOf(keys))
@@ -449,6 +457,7 @@ public static class PcrAxisRunner
         {
             ["remaining_seconds"] = step.RemainingSeconds,
             ["unit_id"] = step.UnitId,
+            ["name"] = step.UnitId == BossUnitId ? BossName : catalog.NameOf(step.UnitId),
             ["action"] = UbAction,
             ["auto"] = step.Auto.HasValue ? new JValue(step.Auto.Value) : JValue.CreateNull(),
             ["set_by_unit"] = JObject.FromObject(step.SetByUnit ?? new Dictionary<string, bool>())

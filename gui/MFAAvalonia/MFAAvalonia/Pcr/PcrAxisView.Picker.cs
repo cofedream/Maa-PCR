@@ -21,8 +21,15 @@ public sealed partial class PcrAxisView
     private const int IconPixelSize = 64;
     private const int CandidateChunkSize = 60;
     private readonly Dictionary<int, Bitmap?> icons = new();
-    private readonly TextBox characterSearch = new() { Watermark = "输入角色名称搜索", MinWidth = 300 };
-    private readonly TextBlock selectionNote = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    // Keep the picker narrow: the filters and search sit in a left column and the
+    // candidate grid is width-limited, so the page can still be wheel-scrolled by
+    // pointing at the empty area beside it.
+    private const int CandidatePanelMaxWidth = 620;
+    private readonly TextBox characterSearch = new() { Watermark = "输入角色名称搜索", Width = 206 };
+    private readonly TextBlock selectionNote = new()
+    {
+        TextWrapping = TextWrapping.Wrap, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly TextBlock positionNote = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly WrapPanel attributeTabs = new();
     private readonly List<(Button Button, int Attribute)> attributeButtons = new();
@@ -37,18 +44,32 @@ public sealed partial class PcrAxisView
     private Control BuildCharacterPicker()
     {
         var panel = new StackPanel { Spacing = 6 };
-        panel.Children.Add(attributeTabs);
-        var searchRow = new WrapPanel();
-        searchRow.Children.Add(characterSearch);
-        searchRow.Children.Add(selectionNote);
-        panel.Children.Add(searchRow);
-        panel.Children.Add(positionNote);
-        panel.Children.Add(new ScrollViewer
+        var columns = new Grid
         {
-            Content = candidatePanel, MaxHeight = 250,
+            ColumnDefinitions = new ColumnDefinitions("220,*"), ColumnSpacing = 16
+        };
+        var left = new StackPanel { Spacing = 6 };
+        left.Children.Add(new TextBlock
+        {
+            Text = "角色筛选", FontSize = 12.5, FontWeight = FontWeight.SemiBold
+        });
+        left.Children.Add(attributeTabs);
+        left.Children.Add(characterSearch);
+        left.Children.Add(selectionNote);
+        Grid.SetColumn(left, 0);
+        var right = new StackPanel { Spacing = 4 };
+        right.Children.Add(new ScrollViewer
+        {
+            Content = candidatePanel, MaxHeight = 250, MaxWidth = CandidatePanelMaxWidth,
+            HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         });
-        panel.Children.Add(candidateEmpty);
+        right.Children.Add(candidateEmpty);
+        Grid.SetColumn(right, 1);
+        columns.Children.Add(left);
+        columns.Children.Add(right);
+        panel.Children.Add(columns);
+        panel.Children.Add(positionNote);
         selectionNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         positionNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiWarningColor"));
         candidateEmpty.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
@@ -219,7 +240,6 @@ public sealed partial class PcrAxisView
                 var unit = position <= ordered.Count ? ordered[position - 1] : null;
                 SetCardUnit(unitCards.Length - position, unit);
                 card.Stars.Value = unit == null ? 5 : starsByUnit.GetValueOrDefault(unit.UnitId, 5);
-                card.Set.IsChecked = unit != null && openingSetByUnit.GetValueOrDefault(unit.UnitId);
             }
         }
         finally { displaying = wasDisplaying; }
@@ -286,92 +306,6 @@ public sealed partial class PcrAxisView
         var loading = candidateBuildIndex < (catalog?.Units.Count ?? 0);
         candidateEmpty.Text = loading ? "正在载入角色…" : "没有匹配的角色";
         candidateEmpty.IsVisible = shown == 0;
-    }
-
-    private void ToggleSetEditor(StepRow row)
-    {
-        if (row.SetPanel.IsVisible)
-        {
-            row.SetPanel.IsVisible = false;
-            return;
-        }
-        BuildSetEditor(row);
-        row.SetPanel.IsVisible = true;
-        Dispatcher.UIThread.Post(() => row.SetPanel.BringIntoView(), DispatcherPriority.Background);
-    }
-
-    private void BuildSetEditor(StepRow row)
-    {
-        var chosen = ChosenUnits();
-        // The editor is rebuilt on every SET click, so its controls are created
-        // fresh here: reusing a panel that is still parented by the previous body
-        // would fail with "already has a visual parent".
-        var choices = new StackPanel { Spacing = 6 };
-        var body = new StackPanel { Spacing = 6 };
-        body.Children.Add(new TextBlock
-        {
-            Text = "本秒 SET 切换（不变表示该秒不切换）", FontSize = 12, FontWeight = FontWeight.SemiBold
-        });
-        var footer = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right
-        };
-        var cancel = new Button { Content = "取消" };
-        cancel.Click += (_, _) => row.SetPanel.IsVisible = false;
-        footer.Children.Add(cancel);
-        if (chosen.Count == 0)
-        {
-            body.Children.Add(Note("先在上方选择五人角色。"));
-        }
-        else
-        {
-            var group = "axis-set-" + Guid.NewGuid().ToString("N");
-            var selections = new List<(int UnitId, RadioButton On, RadioButton Off)>();
-            foreach (var (order, unit) in chosen)
-            {
-                var state = row.SetByUnit.TryGetValue(UnitKey(unit.UnitId), out var value) ? value : (bool?)null;
-                var unitGroup = group + "-" + unit.UnitId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var line = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal, Spacing = 10,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var icon = IconOf(unit.UnitId);
-                if (icon != null)
-                    line.Children.Add(new Image { Source = icon, Width = 24, Height = 24, Stretch = Stretch.Uniform });
-                line.Children.Add(new TextBlock
-                {
-                    Text = Circled(order) + " " + unit.DisplayName, Width = 170, TextWrapping = TextWrapping.Wrap,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                var unchanged = new RadioButton { Content = "不变", GroupName = unitGroup, IsChecked = state == null };
-                var on = new RadioButton { Content = "开", GroupName = unitGroup, IsChecked = state == true };
-                var off = new RadioButton { Content = "关", GroupName = unitGroup, IsChecked = state == false };
-                line.Children.Add(unchanged);
-                line.Children.Add(on);
-                line.Children.Add(off);
-                choices.Children.Add(line);
-                selections.Add((unit.UnitId, on, off));
-            }
-            body.Children.Add(choices);
-            var confirm = new Button { Content = "确定" };
-            confirm.Click += (_, _) =>
-            {
-                var map = new Dictionary<string, bool>(StringComparer.Ordinal);
-                foreach (var (unitId, on, off) in selections)
-                {
-                    if (on.IsChecked == true) map[UnitKey(unitId)] = true;
-                    else if (off.IsChecked == true) map[UnitKey(unitId)] = false;
-                }
-                row.SetByUnit = map;
-                UpdateStepSetLabel(row);
-                row.SetPanel.IsVisible = false;
-                Invalidate();
-            };
-            footer.Children.Add(confirm);
-        }
-        body.Children.Add(footer);
-        row.SetPanel.Child = body;
     }
 
     private Bitmap? IconOf(int unitId)

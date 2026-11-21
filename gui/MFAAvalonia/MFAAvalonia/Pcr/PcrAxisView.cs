@@ -6,9 +6,12 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.Threading;
 using MFAAvalonia.Helper;
 
 namespace MFAAvalonia.Pcr;
@@ -18,6 +21,16 @@ namespace MFAAvalonia.Pcr;
 // Character selection is inline and the five picks are auto-sorted by their
 // normal-attack distance, so ①号位 (front) is the right-most card (see
 // PcrAxisView.Picker.cs).
+//
+// The timeline itself is one table, matching the community axis sheets:
+//   剩余 | 角色 (five position columns, ⑤..① from left to right) | AUTO | 操作
+// The first body row is the fixed 开局 row (per-position opening SET and opening
+// AUTO). Every following row is one UB step: the 剩余 cell holds that second, a
+// position cell is picked for the UB actor, each position cell shows and toggles
+// that step's absolute SET for the station (开/关), the AUTO cell shows and
+// toggles the step's absolute AUTO (开/关), and the 操作 cell shows the action and
+// removes the row. A new row starts from the previous row's SET/AUTO, and the saved
+// document stores the per-step change relative to the previous row.
 public sealed partial class PcrAxisView : UserControl
 {
     private sealed record Choice(string Value, string Label)
@@ -57,28 +70,106 @@ public sealed partial class PcrAxisView : UserControl
         {
             Minimum = 1, Maximum = 6, Value = 5, Increment = 1, FormatString = "0", MinWidth = 64, Width = 78
         };
-        public CheckBox Set { get; } = new() { Content = "SET" };
         public PcrAxisUnit? Selected { get; set; }
+    }
+
+    // One position column of a step row. The upper button records the UB actor
+    // for that second; the lower button cycles the SET change for that position.
+    private sealed class PositionCell
+    {
+        public int Order { get; init; }
+        public Border Root { get; set; } = null!;
+        public Button Choose { get; } = new()
+        {
+            Padding = new Thickness(2), HorizontalContentAlignment = HorizontalAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Stretch, Classes = { "BasicTight" }
+        };
+        public Image Avatar { get; } = new()
+        {
+            Width = 24, Height = 24, Stretch = Stretch.Uniform, IsVisible = false
+        };
+        public TextBlock Name { get; } = new()
+        {
+            Text = "未选择", FontSize = 10.5, MaxWidth = 34, TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        public Border Badge { get; } = new()
+        {
+            IsVisible = false, Padding = new Thickness(2, 0), CornerRadius = new CornerRadius(4),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = "UB", FontSize = 9, FontWeight = FontWeight.Bold, Foreground = Brushes.White }
+        };
+        public Button Set { get; } = new()
+        {
+            Padding = new Thickness(2, 1), HorizontalContentAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(4, 0, 0, 0), FontSize = 10.5, Classes = { "BasicTight" }
+        };
+        public int? UnitId { get; set; }
     }
 
     private sealed class StepRow
     {
-        public StackPanel Root { get; set; } = null!;
-        public WrapPanel Panel { get; set; } = new();
-        public NumericUpDown Seconds { get; } = new()
+        // A plain fixed-size text box: SukiUI's numeric control wraps the digit field
+        // in a tall card with inner margins, which clipped two digit values at some
+        // scale factors. Two digits need a fixed, predictable box.
+        public TextBox Seconds { get; } = new()
         {
-            Minimum = 0, Maximum = 89, Increment = 1, FormatString = "0", MinWidth = 92
+            Width = 72, Height = 32, Padding = new Thickness(0), MaxLength = 3,
+            TextAlignment = TextAlignment.Center,
+            // Keep the inner presenter stretched: centering the template grid itself
+            // shrinks it to the text width and clips the last digit.
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 13
         };
-        public StackPanel UnitChoices { get; } = new()
+        public PositionCell[] Positions { get; } = CreatePositions();
+        public Button Auto { get; } = new()
         {
-            Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center
+            Padding = new Thickness(4, 2), HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
         };
+        public TextBlock ActionLabel { get; } = new()
+        {
+            Text = "UB", FontSize = 12, FontWeight = FontWeight.Bold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        public TextBlock ActionName { get; } = new()
+        {
+            Text = "未选角色", FontSize = 10.5, MaxWidth = 92, TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        public Button Delete { get; } = new()
+        {
+            Content = "删除", FontSize = 11, Padding = new Thickness(4, 1),
+            HorizontalAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
+        };
+        public Border SecondsCell { get; set; } = null!;
+        public Border AutoCell { get; set; } = null!;
+        // Marks a step whose UB is triggered by the BOSS instead of a team member.
+        public Button Boss { get; } = new()
+        {
+            Content = "BOSS", FontSize = 11, FontWeight = FontWeight.SemiBold, Padding = new Thickness(4, 2),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
+            Classes = { "BasicTight" }
+        };
+        public Border BossCell { get; set; } = null!;
+        public Border OperationCell { get; set; } = null!;
         public int? UnitId { get; set; }
-        public ComboBox Auto { get; } = new() { ItemsSource = new[] { "不变", "开", "关" }, SelectedIndex = 0, MinWidth = 92 };
-        public Button Set { get; } = new() { MinWidth = 112, HorizontalContentAlignment = HorizontalAlignment.Center };
-        public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
-        public Button Delete { get; } = new() { Content = "删除" };
-        public Border SetPanel { get; set; } = null!;
+        // Each row shows the absolute SET/AUTO state after that step (开/关 only).
+        // The saved document keeps the change relative to the previous row, so
+        // Capture/AddAxisRow translate between the two views.
+        public bool[] SetsByOrder { get; } = new bool[6];
+        public bool AutoOn { get; set; }
+        public int LastValidSeconds { get; set; }
+
+        private static PositionCell[] CreatePositions()
+        {
+            var cells = new PositionCell[6];
+            for (var order = 1; order <= 5; order++) cells[order] = new PositionCell { Order = order };
+            return cells;
+        }
     }
 
     private readonly string repository;
@@ -86,7 +177,7 @@ public sealed partial class PcrAxisView : UserControl
     private readonly string configDirectory;
     private readonly UnitCard[] unitCards = Enumerable.Range(0, 5).Select(_ => new UnitCard()).ToArray();
     // Unsorted picks; positions are assigned by normal-attack distance and the
-    // ①号位 (front) is drawn as the right-most card.
+    // ①号位 (front) is drawn as the right-most card and the right-most column.
     private readonly List<PcrAxisUnit> selection = new();
     private readonly Dictionary<int, int> starsByUnit = new();
     private readonly Dictionary<int, bool> openingSetByUnit = new();
@@ -94,12 +185,23 @@ public sealed partial class PcrAxisView : UserControl
     private readonly ComboBox battleSpeed = new()
     {
         ItemsSource = new[] { new Choice("1", "1 倍速"), new Choice("2", "2 倍速"), new Choice("4", "4 倍速") },
-        SelectedIndex = 1, MinWidth = 120
+        SelectedIndex = 0, MinWidth = 120
     };
-    private readonly ComboBox openingAuto = new() { ItemsSource = new[] { "开", "关" }, SelectedIndex = 0, MinWidth = 92 };
-    private readonly StackPanel axisRows = new() { Spacing = 4 };
+    private const int SecondsColumn = 0;
+    private const int FirstRoleColumn = 1;
+    private const int LastRoleColumn = 5;
+    private const int BossColumn = 6;
+    private const int AutoColumn = 7;
+    private const int OperationColumn = 8;
+    private readonly Grid axisTable = new()
+    {
+        // 剩余 | five 角色 columns | BOSS | AUTO | 操作
+        ColumnDefinitions = new ColumnDefinitions("84,*,*,*,*,*,84,88,108")
+    };
+    private readonly Border axisFrame = new() { BorderThickness = new Thickness(1, 1, 0, 0) };
     private readonly TextBlock summary = Note("");
     private readonly TextBlock status = Note("");
+    private bool openingAutoOn = true;
     private PcrAxisDocument document = new();
     private string? loadedHash;
     private bool loaded;
@@ -162,15 +264,17 @@ public sealed partial class PcrAxisView : UserControl
         for (var index = 0; index < unitCards.Length; index++) roster.Children.Add(BuildUnitCard(index));
         root.Children.Add(roster);
         root.Children.Add(BuildCharacterPicker());
-        AutomationProperties.SetName(battleSpeed, "战斗倍速");
-        AutomationProperties.SetName(openingAuto, "开场 AUTO");
-        root.Children.Add(Buttons(Note("战斗倍速"), battleSpeed, Note("开场 AUTO"), openingAuto));
         root.Children.Add(Heading("轴顺序编辑器"));
-        root.Children.Add(Note("步骤按剩余秒数从大到小执行；秒数必须严格递减且不得重复。每步的角色按五人号位点选；点 SET 后按号位选择开、关或不变（不变表示该秒不切换）。"));
-        root.Children.Add(axisRows);
+        AutomationProperties.SetName(battleSpeed, "战斗倍速");
+        root.Children.Add(Buttons(Note("战斗倍速"), battleSpeed));
+        axisFrame.Child = axisTable;
+        axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
+        root.Children.Add(axisFrame);
         var actions = new WrapPanel();
         actions.Children.Add(Button("＋添加步骤", AddStepFromButton));
-        actions.Children.Add(Button("按剩余秒数整理", SortSteps));
+        var sortButton = Button("按剩余秒数整理", SortSteps);
+        ToolTip.SetTip(sortButton, "按剩余秒数从大到小重排；同一秒的多行保持现在的先后顺序");
+        actions.Children.Add(sortButton);
         saveButton = Button("核对并保存轴", () => Persist(true));
         draftButton = Button("暂存草稿", () => Persist(false));
         actions.Children.Add(saveButton);
@@ -180,7 +284,7 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(summary);
         root.Children.Add(status);
         battleSpeed.SelectionChanged += (_, _) => { if (!displaying) Invalidate(); };
-        openingAuto.SelectionChanged += (_, _) => { if (!displaying) Invalidate(); };
+        RebuildAxisTable();
         return root;
     }
 
@@ -206,8 +310,7 @@ public sealed partial class PcrAxisView : UserControl
         {
             if (card.Selected is { } selected) RemoveUnit(selected.UnitId);
         };
-        card.Remove.Bind(Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty,
-            new DynamicResourceExtension("SukiDangerColor"));
+        card.Remove.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
         AutomationProperties.SetName(card.Remove, $"移除第 {position} 位角色");
         ToolTip.SetTip(card.Remove, "移除该角色");
         var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -226,20 +329,11 @@ public sealed partial class PcrAxisView : UserControl
         starLabel.VerticalAlignment = VerticalAlignment.Center;
         details.Children.Add(starLabel);
         details.Children.Add(card.Stars);
-        details.Children.Add(card.Set);
         AutomationProperties.SetName(card.Stars, $"第 {position} 人战斗星级");
-        AutomationProperties.SetName(card.Set, $"第 {position} 人开场 SET");
-        ToolTip.SetTip(card.Set, "开场 SET：勾选=开，不勾=关");
         card.Stars.ValueChanged += (_, _) =>
         {
             if (displaying) return;
             if (card.Selected is { } unit) starsByUnit[unit.UnitId] = ReadStars(card);
-            Invalidate();
-        };
-        card.Set.IsCheckedChanged += (_, _) =>
-        {
-            if (displaying) return;
-            if (card.Selected is { } unit) openingSetByUnit[unit.UnitId] = card.Set.IsChecked == true;
             Invalidate();
         };
 
@@ -311,7 +405,7 @@ public sealed partial class PcrAxisView : UserControl
         var value = new PcrAxisDocument
         {
             BattleSpeed = ReadBattleSpeed(),
-            Auto = openingAuto.SelectedIndex != 1,
+            Auto = openingAutoOn,
             SetByUnit = new Dictionary<string, bool>(StringComparer.Ordinal)
         };
         for (var position = 1; position <= unitCards.Length; position++)
@@ -323,23 +417,35 @@ public sealed partial class PcrAxisView : UserControl
             value.SetByUnit[UnitKey(unit.UnitId)] = openingSetByUnit.GetValueOrDefault(unit.UnitId);
         }
         var teamIds = ChosenUnits().Select(choice => choice.Unit.UnitId).ToHashSet();
+        var byOrder = ChosenUnits().ToDictionary(choice => choice.Order, choice => choice.Unit);
+        // The editor shows absolute states; the saved step keeps only the change
+        // from the previous row (opening state first), which is the document format.
+        var running = new bool[6];
+        for (var order = 1; order <= 5; order++) running[order] = OpeningSetForOrder(order);
+        var runningAuto = openingAutoOn;
         value.Axis = new List<PcrAxisStep>();
         foreach (var row in stepRows)
         {
             var unitId = row.UnitId
-                ?? throw new InvalidDataException("轴步骤尚未选择角色。");
-            if (!teamIds.Contains(unitId)) throw new InvalidDataException("轴步骤的角色已不在五人队伍，请重新选择。");
+                ?? throw new InvalidDataException("轴步骤尚未选择角色或 BOSS。");
+            if (unitId != PcrAxisRunner.BossUnitId && !teamIds.Contains(unitId))
+                throw new InvalidDataException("轴步骤的角色已不在五人队伍，请重新选择。");
             var sets = new Dictionary<string, bool>(StringComparer.Ordinal);
-            foreach (var (key, state) in row.SetByUnit)
-                if (TryParseUnitId(key, out var setId) && teamIds.Contains(setId)) sets[key] = state;
+            for (var order = 1; order <= 5; order++)
+            {
+                if (!byOrder.TryGetValue(order, out var unit)) continue;
+                if (row.SetsByOrder[order] != running[order]) sets[UnitKey(unit.UnitId)] = row.SetsByOrder[order];
+            }
             value.Axis.Add(new PcrAxisStep
             {
                 RemainingSeconds = Math.Clamp(ReadSeconds(row), 0, 89),
                 UnitId = unitId,
                 Action = PcrAxisRunner.UbAction,
-                Auto = row.Auto.SelectedIndex switch { 1 => true, 2 => false, _ => null },
+                Auto = row.AutoOn != runningAuto ? row.AutoOn : (bool?)null,
                 SetByUnit = sets
             });
+            Array.Copy(row.SetsByOrder, running, 6);
+            runningAuto = row.AutoOn;
         }
         value.ConfirmedFor = null;
         return value;
@@ -358,7 +464,7 @@ public sealed partial class PcrAxisView : UserControl
             var openingSets = value.SetByUnit ?? new Dictionary<string, bool>(StringComparer.Ordinal);
             battleSpeed.SelectedItem = BattleChoices()
                 .FirstOrDefault(choice => choice.Value == value.BattleSpeed.ToString(CultureInfo.InvariantCulture));
-            openingAuto.SelectedIndex = value.Auto ? 0 : 1;
+            openingAutoOn = value.Auto;
             selection.Clear();
             starsByUnit.Clear();
             openingSetByUnit.Clear();
@@ -377,7 +483,6 @@ public sealed partial class PcrAxisView : UserControl
                 }
                 SetCardUnit(unitCards.Length - position, unit);
                 card.Stars.Value = star;
-                card.Set.IsChecked = unit != null && openingSetByUnit.GetValueOrDefault(unit.UnitId);
             }
             UpdateSelectionNote();
             ApplyCandidateFilter();
@@ -388,6 +493,7 @@ public sealed partial class PcrAxisView : UserControl
                 if (step == null || stepRows.Count >= PcrAxisRunner.MaxSteps) continue;
                 AddAxisRow(step);
             }
+            RebuildAxisTable();
         }
         finally { displaying = wasDisplaying; }
         RefreshSummary(document);
@@ -427,6 +533,7 @@ public sealed partial class PcrAxisView : UserControl
         if (stepRows.Count >= PcrAxisRunner.MaxSteps)
             throw new InvalidOperationException("轴步骤不能超过 " + PcrAxisRunner.MaxSteps + " 条。");
         AddAxisRow(step);
+        RebuildAxisTable();
         Invalidate();
     }
 
@@ -435,73 +542,464 @@ public sealed partial class PcrAxisView : UserControl
         if (stepRows.Count >= PcrAxisRunner.MaxSteps)
             throw new InvalidOperationException("轴步骤不能超过 " + PcrAxisRunner.MaxSteps + " 条。");
         var previous = stepRows.Count == 0 ? 90 : ReadSeconds(stepRows[^1]);
-        AddAxisRow(new PcrAxisStep { RemainingSeconds = Math.Max(0, previous - 1) });
+        AddAxisRow(new PcrAxisStep { RemainingSeconds = Math.Max(0, previous - 1) }, actorSelected: false);
+        RebuildAxisTable();
         Invalidate();
     }
 
-    private void AddAxisRow(PcrAxisStep step)
+    private void AddAxisRow(PcrAxisStep step, bool actorSelected = true)
     {
         var row = new StepRow();
         var wasDisplaying = displaying;
         displaying = true;
         try
         {
-            row.Seconds.Value = Math.Clamp(step.RemainingSeconds, 0, 89);
-            row.SetByUnit = step.SetByUnit is { Count: > 0 } map
-                ? new Dictionary<string, bool>(map, StringComparer.Ordinal)
-                : new Dictionary<string, bool>(StringComparer.Ordinal);
-            row.Auto.SelectedIndex = step.Auto is { } flag ? (flag ? 1 : 2) : 0;
-            row.Panel = Buttons(Note("剩余"), row.Seconds, Note("角色"), row.UnitChoices, Note("UB"), Note("AUTO"),
-                row.Auto, row.Set, row.Delete);
-            row.SetPanel = new Border
+            var seconds = Math.Clamp(step.RemainingSeconds, 0, 89);
+            row.Seconds.Text = seconds.ToString(CultureInfo.InvariantCulture);
+            row.LastValidSeconds = seconds;
+            // New rows start from the previous row's SET/AUTO so the user only edits
+            // what actually changes; the opening row is the seed for the first row.
+            SeedStepState(row);
+            if (step.SetByUnit is { Count: > 0 } map)
             {
-                IsVisible = false, Padding = new Thickness(10, 8), Margin = new Thickness(0, 0, 0, 6),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6)
-            };
-            row.SetPanel.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
-            row.SetPanel.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiPrimaryColor5"));
-            row.Root = new StackPanel { Spacing = 2 };
-            row.Root.Children.Add(row.Panel);
-            row.Root.Children.Add(row.SetPanel);
-            SetStepUnit(row, step.UnitId == 0 ? null : step.UnitId);
-            UpdateStepUnitChoices(row);
-            UpdateStepSetLabel(row);
-            AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
-            AutomationProperties.SetName(row.Auto, "轴 AUTO");
-            AutomationProperties.SetName(row.Set, "轴 SET 切换");
-            AutomationProperties.SetName(row.Delete, "删除轴步骤");
-            ToolTip.SetTip(row.Set, "在本秒切换角色 SET：开、关或不变");
-            row.Seconds.ValueChanged += (_, _) => { if (!displaying) Invalidate(); };
-            row.Auto.SelectionChanged += (_, _) => { if (!displaying) Invalidate(); };
-            row.Set.Click += (_, _) => ToggleSetEditor(row);
-            row.Delete.Click += (_, _) => RemoveStep(row);
+                var byUnit = ChosenUnits().ToDictionary(choice => choice.Unit.UnitId, choice => choice.Order);
+                foreach (var (key, state) in map)
+                    if (TryParseUnitId(key, out var unitId) && byUnit.TryGetValue(unitId, out var order))
+                        row.SetsByOrder[order] = state;
+            }
+            if (step.Auto is { } auto) row.AutoOn = auto;
+            // unit_id 0 is the saved BOSS marker; a brand-new empty row has no actor.
+            row.UnitId = !actorSelected ? null
+                : step.UnitId == PcrAxisRunner.BossUnitId ? PcrAxisRunner.BossUnitId
+                : step.UnitId > 0 ? step.UnitId : null;
+            BuildStepControls(row);
             stepRows.Add(row);
-            axisRows.Children.Add(row.Root);
         }
         finally { displaying = wasDisplaying; }
+    }
+
+    private void SeedStepState(StepRow row)
+    {
+        if (stepRows.Count > 0)
+        {
+            Array.Copy(stepRows[^1].SetsByOrder, row.SetsByOrder, 6);
+            row.AutoOn = stepRows[^1].AutoOn;
+            return;
+        }
+        for (var order = 1; order <= 5; order++) row.SetsByOrder[order] = OpeningSetForOrder(order);
+        row.AutoOn = openingAutoOn;
+    }
+
+    private bool OpeningSetForOrder(int order)
+    {
+        var unit = ChosenUnits().FirstOrDefault(choice => choice.Order == order).Unit;
+        return unit != null && openingSetByUnit.GetValueOrDefault(unit.UnitId);
+    }
+
+    private Control BuildPositionHeader(int order) => new TextBlock
+    {
+        Text = order.ToString(CultureInfo.InvariantCulture), FontWeight = FontWeight.Bold, FontSize = 12.5,
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        TextAlignment = TextAlignment.Center
+    };
+
+    private void RebuildAxisTable()
+    {
+        axisTable.Children.Clear();
+        axisTable.RowDefinitions.Clear();
+        for (var index = 0; index < 3 + stepRows.Count; index++)
+            axisTable.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        Place(TableCell(HeaderLabel("剩余")), 0, SecondsColumn, rowSpan: 2);
+        Place(TableCell(HeaderLabel("角色")), 0, FirstRoleColumn, columnSpan: 5);
+        Place(TableCell(HeaderLabel("BOSS")), 0, BossColumn, rowSpan: 2);
+        Place(TableCell(HeaderLabel("AUTO")), 0, AutoColumn, rowSpan: 2);
+        Place(TableCell(HeaderLabel("操作")), 0, OperationColumn, rowSpan: 2);
+        for (var order = 1; order <= 5; order++)
+            Place(TableCell(BuildPositionHeader(order), true, new Thickness(4, 3)), 1, ColumnOf(order));
+        BuildOpeningRow(2);
+        for (var index = 0; index < stepRows.Count; index++)
+        {
+            var row = stepRows[index];
+            RefreshStepCells(row);
+            var tableRow = 3 + index;
+            Place(row.SecondsCell, tableRow, SecondsColumn);
+            for (var order = 1; order <= 5; order++)
+                Place(row.Positions[order].Root, tableRow, ColumnOf(order));
+            Place(row.BossCell, tableRow, BossColumn);
+            Place(row.AutoCell, tableRow, AutoColumn);
+            Place(row.OperationCell, tableRow, OperationColumn);
+        }
+    }
+
+    private static int ColumnOf(int order) => 6 - order;
+
+    private void Place(Control control, int row, int column, int rowSpan = 1, int columnSpan = 1)
+    {
+        Grid.SetRow(control, row);
+        Grid.SetColumn(control, column);
+        Grid.SetRowSpan(control, rowSpan);
+        Grid.SetColumnSpan(control, columnSpan);
+        axisTable.Children.Add(control);
+    }
+
+    private void BuildOpeningRow(int tableRow)
+    {
+        var label = new TextBlock
+        {
+            Text = "开局", FontWeight = FontWeight.SemiBold, FontSize = 12.5,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        Place(TableCell(label), tableRow, 0);
+        var byOrder = ChosenUnits().ToDictionary(choice => choice.Order, choice => choice.Unit);
+        for (var order = 1; order <= 5; order++)
+        {
+            byOrder.TryGetValue(order, out var unit);
+            var state = unit != null && openingSetByUnit.GetValueOrDefault(unit.UnitId);
+            var identity = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center
+            };
+            var avatar = new Image
+            {
+                Width = 22, Height = 22, Stretch = Stretch.Uniform, IsVisible = unit != null,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (unit != null) avatar.Source = IconOf(unit.UnitId);
+            identity.Children.Add(avatar);
+            var name = new TextBlock
+            {
+                Text = unit?.DisplayName ?? "未选择", FontSize = 10.5, MaxWidth = 36,
+                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+            };
+            name.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension(unit == null ? "SukiLowText" : "SukiText"));
+            identity.Children.Add(name);
+            var labelText = new TextBlock
+            {
+                Text = unit == null ? "—" : state ? "开" : "关", FontSize = 11.5, FontWeight = FontWeight.SemiBold,
+                MinWidth = 34, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            Grid.SetColumn(identity, 0);
+            Grid.SetColumn(labelText, 1);
+            line.Children.Add(identity);
+            line.Children.Add(labelText);
+            // The whole opening cell is one button so the click target is the full
+            // cell, not just the small 开/关 label on the right.
+            var toggle = new Button
+            {
+                Content = line, Padding = new Thickness(2, 2), HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, Classes = { "BasicTight" }
+            };
+            AutomationProperties.SetName(toggle, $"开场 SET {order} 号位");
+            ToolTip.SetTip(toggle, "开场 SET：点整格切换开/关");
+            toggle.IsEnabled = unit != null;
+            if (unit == null)
+            {
+                labelText.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+            }
+            else
+            {
+                ApplyOpeningToggle(toggle, labelText, name, state);
+            }
+            var position = order;
+            toggle.Click += (_, _) =>
+            {
+                if (displaying) return;
+                ApplyOpeningToggle(toggle, labelText, name, ToggleOpeningSet(position));
+            };
+            Place(TableCell(toggle, false, new Thickness(2, 1)), tableRow, ColumnOf(order));
+        }
+        var autoText = new TextBlock
+        {
+            Text = openingAutoOn ? "开" : "关", FontSize = 12, FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var autoButton = new Button
+        {
+            Content = autoText, Padding = new Thickness(4, 2), HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
+        };
+        AutomationProperties.SetName(autoButton, "开场 AUTO");
+        ToolTip.SetTip(autoButton, "开场 AUTO：点按切换开/关");
+        ApplyOpeningToggle(autoButton, autoText, null, openingAutoOn);
+        autoButton.Click += (_, _) =>
+        {
+            if (displaying) return;
+            ApplyOpeningToggle(autoButton, autoText, null, ToggleOpeningAuto());
+        };
+        Place(TableCell(autoButton, false, new Thickness(6, 4)), tableRow, AutoColumn);
+        var noBossNote = new TextBlock
+        {
+            Text = "—", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        noBossNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+        AutomationProperties.SetName(noBossNote, "开局行没有 BOSS 触发");
+        Place(TableCell(noBossNote, false, new Thickness(4, 3)), tableRow, BossColumn);
+        var fixedNote = new TextBlock
+        {
+            Text = "固定项", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        fixedNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+        Place(TableCell(fixedNote, false, new Thickness(4, 3)), tableRow, OperationColumn);
+    }
+
+    private void BuildStepControls(StepRow row)
+    {
+        row.SecondsCell = TableCell(row.Seconds, false, new Thickness(4, 3));
+        row.AutoCell = TableCell(row.Auto, false, new Thickness(4, 4));
+        row.BossCell = TableCell(row.Boss, false, new Thickness(4, 4));
+        row.Boss.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+        row.Boss.Bind(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+        AutomationProperties.SetName(row.Boss, "轴步骤 BOSS UB");
+        ToolTip.SetTip(row.Boss, "本步由 BOSS 触发 UB（与号位角色互斥）；再点一次取消");
+        row.Boss.Click += (_, _) =>
+        {
+            if (displaying) return;
+            SelectStepBoss(row);
+        };
+        row.Auto.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+        AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
+        AutomationProperties.SetName(row.Auto, "轴 AUTO 切换");
+        ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
+        ToolTip.SetTip(row.Seconds, "本步剩余秒数（0～89，从大到小；同一秒可多行，按行顺序执行）");
+        for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
+        row.ActionLabel.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+        row.ActionName.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiWarningColor"));
+        var actionStack = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
+        actionStack.Children.Add(row.ActionLabel);
+        actionStack.Children.Add(row.ActionName);
+        var divider = new Border { Height = 1, Margin = new Thickness(2, 3) };
+        divider.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiBorderBrush"));
+        row.Delete.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
+        AutomationProperties.SetName(row.Delete, "删除轴步骤");
+        ToolTip.SetTip(row.Delete, "删除这一步");
+        var operation = new StackPanel { Spacing = 0 };
+        operation.Children.Add(actionStack);
+        operation.Children.Add(divider);
+        operation.Children.Add(row.Delete);
+        row.OperationCell = TableCell(operation, false, new Thickness(4, 3));
+        // The remaining seconds live in 0..89 (a 90 second battle). Clamp while typing
+        // and normalize again on commit so an out-of-range value can never stay.
+        // The clamp is posted because rewriting Text inside TextChanged would be
+        // dropped by the control's own text update.
+        row.Seconds.TextChanged += (_, _) =>
+        {
+            if (displaying) return;
+            if (int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var typed))
+            {
+                if (typed is < 0 or > 89) Dispatcher.UIThread.Post(() => { if (!displaying) ClampStepSeconds(row); });
+                else row.LastValidSeconds = typed;
+            }
+            Invalidate();
+        };
+        row.Seconds.LostFocus += (_, _) => NormalizeStepSeconds(row);
+        row.Seconds.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) NormalizeStepSeconds(row);
+        };
+        row.Auto.Click += (_, _) =>
+        {
+            if (displaying) return;
+            CycleStepAuto(row);
+        };
+        row.Delete.Click += (_, _) => RemoveStep(row);
+    }
+
+    private void BuildStepPositionCell(StepRow row, int order)
+    {
+        var cell = row.Positions[order];
+        var chip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        chip.Children.Add(cell.Avatar);
+        chip.Children.Add(cell.Name);
+        chip.Children.Add(cell.Badge);
+        cell.Badge.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+        cell.Name.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+        cell.Choose.Content = chip;
+        cell.Choose.Bind(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+        AutomationProperties.SetName(cell.Choose, $"轴步骤 {order} 号位 UB");
+        ToolTip.SetTip(cell.Choose, "点该号位角色：本步由该号位放 UB；再点一次取消");
+        cell.Choose.Click += (_, _) =>
+        {
+            if (displaying) return;
+            SelectStepPosition(row, order);
+        };
+        cell.Set.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+        AutomationProperties.SetName(cell.Set, $"轴步骤 {order} 号位 SET");
+        ToolTip.SetTip(cell.Set, "该号位这一秒执行后的 SET：开 / 关 切换");
+        cell.Set.Click += (_, _) =>
+        {
+            if (displaying) return;
+            CycleStepSet(row, order);
+        };
+        // One line per position cell: the character on the left, the SET plan on
+        // the right, matching the community axis sheets. The SET side has a fixed
+        // width and stretches over the row height so the click target is the whole
+        // right block, not just the text.
+        var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,64") };
+        Grid.SetColumn(cell.Choose, 0);
+        Grid.SetColumn(cell.Set, 1);
+        line.Children.Add(cell.Choose);
+        line.Children.Add(cell.Set);
+        cell.Root = TableCell(line, false, new Thickness(4, 2));
+    }
+
+    private void RefreshStepCells(StepRow row)
+    {
+        var byOrder = ChosenUnits().ToDictionary(choice => choice.Order, choice => choice.Unit);
+        if (row.UnitId is { } currentUnit && currentUnit != PcrAxisRunner.BossUnitId
+            && !byOrder.Values.Any(unit => unit.UnitId == currentUnit))
+            row.UnitId = null;
+        for (var order = 1; order <= 5; order++)
+        {
+            byOrder.TryGetValue(order, out var unit);
+            var cell = row.Positions[order];
+            cell.UnitId = unit?.UnitId;
+            cell.Avatar.Source = unit == null ? null : IconOf(unit.UnitId);
+            cell.Avatar.IsVisible = cell.Avatar.Source != null;
+            cell.Name.Text = unit?.DisplayName ?? "未选择";
+            ToolTip.SetTip(cell.Choose, unit == null
+                ? "该号位未选择角色"
+                : "点该号位角色：本步由 " + unit.DisplayName + " 放 UB；再点一次取消");
+            cell.Choose.IsEnabled = unit != null;
+            cell.Set.IsEnabled = unit != null;
+            var selected = unit != null && row.UnitId == unit.UnitId;
+            cell.Badge.IsVisible = selected;
+            cell.Choose.BorderThickness = selected ? new Thickness(1) : new Thickness(0);
+            UpdateSetButton(cell, row.SetsByOrder[order]);
+        }
+        var bossSelected = row.UnitId == PcrAxisRunner.BossUnitId;
+        row.Boss.BorderThickness = bossSelected ? new Thickness(1) : new Thickness(0);
+        if (bossSelected)
+        {
+            row.Boss.Bind(TemplatedControl.BackgroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+            row.Boss.Foreground = Brushes.White;
+        }
+        else
+        {
+            row.Boss.ClearValue(TemplatedControl.BackgroundProperty);
+            row.Boss.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+        }
+        var actor = row.UnitId switch
+        {
+            null => null,
+            PcrAxisRunner.BossUnitId => PcrAxisRunner.BossName,
+            { } id => ChosenUnits().FirstOrDefault(choice => choice.Unit.UnitId == id).Unit?.DisplayName
+        };
+        row.ActionName.Text = actor ?? "未选角色";
+        row.ActionName.Bind(TextBlock.ForegroundProperty,
+            new DynamicResourceExtension(actor == null ? "SukiWarningColor" : "SukiText"));
+        UpdateAutoButton(row);
+    }
+
+    private static void UpdateSetButton(PositionCell cell, bool state)
+    {
+        cell.Set.Content = state ? "SET 开" : "SET 关";
+        cell.Set.Bind(TemplatedControl.ForegroundProperty,
+            new DynamicResourceExtension(state ? "SukiPrimaryColor" : "SukiText"));
+        cell.Set.Bind(TemplatedControl.BackgroundProperty,
+            new DynamicResourceExtension(state ? "SukiPrimaryColor20" : "SukiPrimaryColor7"));
+    }
+
+    private static void UpdateAutoButton(StepRow row)
+    {
+        row.Auto.Content = row.AutoOn ? "开" : "关";
+        row.Auto.Bind(TemplatedControl.ForegroundProperty,
+            new DynamicResourceExtension(row.AutoOn ? "SukiPrimaryColor" : "SukiText"));
+    }
+
+    private static void ApplyOpeningToggle(Button button, TextBlock label, TextBlock? identityName, bool on)
+    {
+        label.Text = on ? "开" : "关";
+        if (on)
+        {
+            button.Bind(TemplatedControl.BackgroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+            label.Foreground = Brushes.White;
+            if (identityName != null) identityName.Foreground = Brushes.White;
+        }
+        else
+        {
+            button.ClearValue(TemplatedControl.BackgroundProperty);
+            label.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+            identityName?.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+        }
+    }
+
+    private void SelectStepBoss(StepRow row)
+    {
+        row.UnitId = row.UnitId == PcrAxisRunner.BossUnitId ? null : PcrAxisRunner.BossUnitId;
+        RefreshStepCells(row);
+        Invalidate();
+    }
+
+    private void SelectStepPosition(StepRow row, int order)
+    {
+        var cell = row.Positions[order];
+        if (cell.UnitId is not { } unitId)
+            throw new InvalidOperationException($"{Circled(order)}号位尚未选择角色。");
+        // Clicking the current UB position again clears it, so a mis-click or a row
+        // that should be SET-only can be cancelled without switching characters.
+        row.UnitId = row.UnitId == unitId ? null : unitId;
+        RefreshStepCells(row);
+        Invalidate();
+    }
+
+    private void CycleStepSet(StepRow row, int order)
+    {
+        var cell = row.Positions[order];
+        if (cell.UnitId is null)
+            throw new InvalidOperationException($"{Circled(order)}号位尚未选择角色。");
+        row.SetsByOrder[order] = !row.SetsByOrder[order];
+        UpdateSetButton(cell, row.SetsByOrder[order]);
+        Invalidate();
+    }
+
+    private void CycleStepAuto(StepRow row)
+    {
+        row.AutoOn = !row.AutoOn;
+        UpdateAutoButton(row);
+        Invalidate();
+    }
+
+    private bool ToggleOpeningSet(int order)
+    {
+        var unit = ChosenUnits().FirstOrDefault(choice => choice.Order == order).Unit
+            ?? throw new InvalidOperationException($"{Circled(order)}号位尚未选择角色。");
+        var next = !openingSetByUnit.GetValueOrDefault(unit.UnitId);
+        openingSetByUnit[unit.UnitId] = next;
+        Invalidate();
+        return next;
+    }
+
+    private bool ToggleOpeningAuto()
+    {
+        openingAutoOn = !openingAutoOn;
+        Invalidate();
+        return openingAutoOn;
     }
 
     private void RemoveStep(StepRow row)
     {
         if (!stepRows.Remove(row)) return;
-        axisRows.Children.Remove(row.Root);
-        RefreshStepsForTeam();
+        RebuildAxisTable();
         Invalidate();
     }
 
     private void SortSteps()
     {
+        // LINQ OrderByDescending is stable, so rows sharing the same second keep their
+        // current execution order instead of being shuffled.
         var ordered = stepRows.OrderByDescending(ReadSeconds).ToList();
         stepRows.Clear();
         stepRows.AddRange(ordered);
-        axisRows.Children.Clear();
-        foreach (var row in stepRows) axisRows.Children.Add(row.Root);
+        RebuildAxisTable();
         Invalidate();
     }
 
     private void ClearAxisRows()
     {
-        axisRows.Children.Clear();
         stepRows.Clear();
     }
 
@@ -524,96 +1022,21 @@ public sealed partial class PcrAxisView : UserControl
         ToolTip.SetTip(card.Header, unit == null ? "未选择角色" : "已选择角色（按普攻距离自动站位）");
     }
 
-    private void SetStepUnit(StepRow row, int? unitId)
-    {
-        row.UnitId = unitId.HasValue && ChosenUnits().Any(choice => choice.Unit.UnitId == unitId.Value)
-            ? unitId
-            : null;
-    }
-
-    private void UpdateStepUnitChoices(StepRow row)
-    {
-        row.UnitChoices.Children.Clear();
-        var chosen = ChosenUnits();
-        if (chosen.Count == 0)
-        {
-            row.UnitChoices.Children.Add(Note("先在上方选择角色"));
-            return;
-        }
-        foreach (var (order, unit) in chosen)
-        {
-            var content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center
-            };
-            var icon = IconOf(unit.UnitId);
-            if (icon != null)
-                content.Children.Add(new Image { Source = icon, Width = 22, Height = 22, Stretch = Stretch.Uniform });
-            var label = new TextBlock
-            {
-                Text = Circled(order) + " " + unit.DisplayName, FontSize = 12, MaxWidth = 108,
-                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
-            };
-            label.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiText"));
-            content.Children.Add(label);
-            var chip = new Button
-            {
-                Content = content, Padding = new Thickness(6, 2), Margin = new Thickness(0, 0, 4, 0),
-                HorizontalContentAlignment = HorizontalAlignment.Left, Classes = { "BasicTight" }
-            };
-            chip.Bind(Avalonia.Controls.Primitives.TemplatedControl.BorderBrushProperty,
-                new DynamicResourceExtension("SukiPrimaryColor"));
-            chip.BorderThickness = row.UnitId == unit.UnitId ? new Thickness(1) : new Thickness(0);
-            AutomationProperties.SetName(chip, "步骤角色：" + Circled(order) + " " + unit.DisplayName);
-            chip.Click += (_, _) =>
-            {
-                SetStepUnit(row, unit.UnitId);
-                UpdateStepUnitChoices(row);
-                UpdateStepSetLabel(row);
-                Invalidate();
-            };
-            row.UnitChoices.Children.Add(chip);
-        }
-    }
-
-    private void UpdateStepSetLabel(StepRow row)
-    {
-        var parts = new List<string>();
-        foreach (var (order, unit) in ChosenUnits())
-            if (row.SetByUnit.TryGetValue(UnitKey(unit.UnitId), out var state))
-                parts.Add(Circled(order) + (state ? "开" : "关"));
-        row.Set.Content = parts.Count == 0 ? "SET 不变" : "SET " + string.Join(" ", parts);
-        AutomationProperties.SetName(row.Set, "轴 SET 切换：" + (parts.Count == 0 ? "不变" : string.Join(" ", parts)));
-    }
-
-    // Replacing a team member invalidates steps and per-step SET entries that
-    // referenced the old unit; the saved document only ever names team units.
+    // Replacing a team member only invalidates a step's UB actor; per-row SET states
+    // belong to the station, so they stay on the same column.
     private void RefreshStepsForTeam()
     {
         var ids = ChosenUnits().Select(choice => choice.Unit.UnitId).ToHashSet();
         var lost = 0;
-        var wasDisplaying = displaying;
-        displaying = true;
-        try
+        foreach (var row in stepRows)
         {
-            foreach (var row in stepRows)
+            if (row.UnitId is { } actor && actor != PcrAxisRunner.BossUnitId && !ids.Contains(actor))
             {
-                row.SetByUnit = row.SetByUnit
-                    .Where(pair => TryParseUnitId(pair.Key, out var id) && ids.Contains(id))
-                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-                if (row.UnitId.HasValue && !ids.Contains(row.UnitId.Value))
-                {
-                    row.UnitId = null;
-                    lost++;
-                }
-                SetStepUnit(row, row.UnitId);
-                UpdateStepUnitChoices(row);
-                UpdateStepSetLabel(row);
-                row.SetPanel.IsVisible = false;
-                row.SetPanel.Child = null;
+                row.UnitId = null;
+                lost++;
             }
         }
-        finally { displaying = wasDisplaying; }
+        RebuildAxisTable();
         if (lost > 0) status.Text = "轴中有步骤的角色已不在五人队伍，请重新选择后再保存。";
     }
 
@@ -642,10 +1065,36 @@ public sealed partial class PcrAxisView : UserControl
         if (battleSpeed.SelectedItem is Choice choice
             && int.TryParse(choice.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var speed))
             return speed;
-        return 2;
+        return 1;
     }
 
-    private static int ReadSeconds(StepRow row) => (int)(row.Seconds.Value ?? 0m);
+    // Remaining seconds are 0..89 (a 90 second battle). Text is clamped immediately
+    // when it parses to an out-of-range number, and normalized again on commit so an
+    // empty or malformed entry falls back to the last valid value.
+    private static bool ClampStepSeconds(StepRow row)
+    {
+        if (!int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) return false;
+        var clamped = Math.Clamp(parsed, 0, 89);
+        if (clamped == parsed) return false;
+        row.Seconds.Text = clamped.ToString(CultureInfo.InvariantCulture);
+        row.LastValidSeconds = clamped;
+        return true;
+    }
+
+    private static void NormalizeStepSeconds(StepRow row)
+    {
+        var value = int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            ? Math.Clamp(parsed, 0, 89)
+            : Math.Clamp(row.LastValidSeconds, 0, 89);
+        row.LastValidSeconds = value;
+        var text = value.ToString(CultureInfo.InvariantCulture);
+        if (row.Seconds.Text != text) row.Seconds.Text = text;
+    }
+
+    private static int ReadSeconds(StepRow row)
+        => int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
+            ? Math.Clamp(seconds, 0, 89)
+            : Math.Clamp(row.LastValidSeconds, 0, 89);
     private static int ReadStars(UnitCard card) => (int)Math.Clamp(card.Stars.Value ?? 5m, 1m, 6m);
     private static string UnitKey(int unitId) => unitId.ToString(CultureInfo.InvariantCulture);
     private IEnumerable<Choice> BattleChoices() => battleSpeed.ItemsSource as IEnumerable<Choice> ?? Array.Empty<Choice>();
@@ -671,6 +1120,24 @@ public sealed partial class PcrAxisView : UserControl
     {
         Text = text, FontSize = 16, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0)
     };
+    private static TextBlock HeaderLabel(string text) => new()
+    {
+        Text = text, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center
+    };
+    private static Border TableCell(Control? content, bool header = false, Thickness? padding = null)
+    {
+        var cell = new Border
+        {
+            Child = content,
+            Padding = padding ?? new Thickness(6, 4),
+            BorderThickness = new Thickness(0, 0, 1, 1),
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        cell.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
+        if (header) cell.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiCardBackground"));
+        return cell;
+    }
     private static WrapPanel Buttons(params Control[] controls)
     {
         var panel = new WrapPanel();

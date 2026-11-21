@@ -118,8 +118,20 @@ internal static class AxisRunnerChecks
         Invalid(document => document.BattleSpeed = 3, "speed_three");
         Invalid(document => document.SetByUnit.Remove(Key(document.Units[0])), "missing_set_key");
         Invalid(document => document.Axis = new List<PcrAxisStep> { Step(90, team[0]) }, "axis_seconds_ninety");
-        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(80, team[1]) },
-            "duplicate_axis_seconds");
+        // Real axes may run several ordered actions on the same second; equal seconds
+        // are allowed while the row order is preserved, but time must not go backwards.
+        var sameSecond = Valid();
+        sameSecond.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(80, team[1]), Step(70, team[2]) };
+        PcrAxisRunner.Validate(sameSecond, catalog);
+        Check(sameSecond.Axis.Select(step => step.RemainingSeconds).SequenceEqual(new[] { 80, 80, 70 }),
+            "same_second_axis_rows_keep_order");
+        // BOSS UB steps use the reserved unit_id 0; character steps still need a team id.
+        var bossStep = Valid();
+        bossStep.Axis = new List<PcrAxisStep> { Step(80, PcrAxisRunner.BossUnitId), Step(70, team[0]) };
+        PcrAxisRunner.Validate(bossStep, catalog);
+        Check(bossStep.Axis[0].UnitId == PcrAxisRunner.BossUnitId && PcrAxisRunner.BossUnitId == 0,
+            "boss_axis_step_allowed");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, -1) }, "negative_axis_unit");
         Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(85, team[1]) },
             "non_decreasing_axis_seconds");
         Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0], "set") }, "axis_action_set");
@@ -166,6 +178,13 @@ internal static class AxisRunnerChecks
         Check(read.Axis.Count == 1 && read.Axis[0].RemainingSeconds == 80 && read.Axis[0].UnitId == team[0]
             && read.Axis[0].Action == PcrAxisRunner.UbAction, "read_round_trips_axis");
         Check(read.ConfirmedFor == null, "read_absent_confirmation_is_null");
+        var bossJson = Json();
+        bossJson["axis"]![0]!["unit_id"] = PcrAxisRunner.BossUnitId;
+        var bossPath = Path.Combine(root, "boss.json");
+        File.WriteAllText(bossPath, bossJson.ToString(Formatting.Indented), new UTF8Encoding(false));
+        var bossRead = PcrAxisRunner.Read(bossPath, out _);
+        PcrAxisRunner.Validate(bossRead, catalog);
+        Check(bossRead.Axis[0].UnitId == PcrAxisRunner.BossUnitId, "read_round_trips_boss_unit");
 
         var document = Valid();
         var fingerprint = PcrAxisRunner.Fingerprint(document);
@@ -223,6 +242,16 @@ internal static class AxisRunnerChecks
         var axisRow = requestAxis![0]!;
         Check((int)axisRow["remaining_seconds"]! == 80 && (int)axisRow["unit_id"]! == team[0]
             && (string?)axisRow["action"] == PcrAxisRunner.UbAction, "request_axis_row_uses_ub");
+        Check((string?)axisRow["name"] == catalog.NameOf(team[0]), "request_axis_row_names_character");
+        var bossRequestDocument = Valid();
+        bossRequestDocument.Axis.Add(Step(70, PcrAxisRunner.BossUnitId));
+        var bossConfirmedPath = Path.Combine(root, "confirmed-boss.json");
+        PcrAxisRunner.Save(bossRequestDocument, bossConfirmedPath, null, true, catalog);
+        var bossRequest = PcrAxisRunner.CreateRequest(PcrAxisRunner.Read(bossConfirmedPath, out _), catalog);
+        var bossRequestRow = bossRequest["axis"]![1]!;
+        Check((int)bossRequestRow["unit_id"]! == PcrAxisRunner.BossUnitId
+            && (string?)bossRequestRow["name"] == PcrAxisRunner.BossName,
+            "request_axis_row_names_boss");
         Check((string?)request["confirmed_for"] == requestDocument.ConfirmedFor, "request_carries_confirmation");
         Check((string?)request["adapter"] == "axis_runner_v1", "request_adapter");
         Check(request["execution_available"]?.Type == JTokenType.Boolean && !(bool)request["execution_available"]!,
