@@ -256,9 +256,9 @@ public sealed partial class PcrAxisView : UserControl
     {
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(new TextBlock { Text = "打轴器", FontSize = 22, FontWeight = FontWeight.SemiBold });
-        root.Children.Add(Note("选择五人并编辑时间轴；“核对并保存轴”只保存配置；执行适配尚未开放（需要战斗内 UB 点按校准与实机验证），点开始会失败并停止且不会操作游戏。"));
+        root.Children.Add(Note("选择五人并编辑时间轴；“核对并保存轴”只保存配置。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会按保存的五人编队、开战并停在战斗菜单，套用开局 SET/倍速/AUTO 后继续战斗，本期不接管战斗内 UB 点按。"));
         root.Children.Add(Heading("五人队伍"));
-        root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，执行适配开放后会核对游戏内星级并在不一致时调整。"));
+        root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，本期开始时不核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
         var roster = new WrapPanel();
         for (var index = 0; index < unitCards.Length; index++) roster.Children.Add(BuildUnitCard(index));
@@ -397,7 +397,7 @@ public sealed partial class PcrAxisView : UserControl
     }
 
     private string LoadedStatus() => HasConfirmedPlan
-        ? "已载入已核对保存的轴。开始任务会先核对轴配置；执行适配尚未开放，不会操作游戏。"
+        ? "已载入已核对保存的轴。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会编队、开战并套用开局设置，本期不接管战斗内 UB 点按。"
         : "已载入草稿；请选择五人并编辑轴，核对后一次保存。";
 
     internal PcrAxisDocument Capture()
@@ -508,7 +508,7 @@ public sealed partial class PcrAxisView : UserControl
         document = value;
         RefreshSummary(document);
         status.Text = confirm
-            ? "已核对并保存。开始任务会先核对轴配置；执行适配尚未开放，不会操作游戏。"
+            ? "已核对并保存。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会编队、开战并套用开局设置，本期不接管战斗内 UB 点按。"
             : "草稿已保存，尚未确认执行。";
     }
 

@@ -13,7 +13,7 @@ using MFAAvalonia.Pcr;
 // The 打轴器 page is the only writer of the axis document. This check constructs the
 // real view through its internal test constructor, edits five units and the axis
 // table (开局 row, per-position UB pick, per-step SET/AUTO, team changes), saves once
-// and verifies the fail-closed Start boundary afterwards. It also renders the page
+// and verifies the Start request built afterwards. It also renders the page
 // to a PNG so the table layout can be reviewed without opening the whole GUI.
 internal static class AxisViewChecks
 {
@@ -24,13 +24,6 @@ internal static class AxisViewChecks
         {
             if (!value) throw new InvalidOperationException("axis_view_" + name);
             count++;
-        }
-        void RejectStart(Action action, string name)
-        {
-            try { action(); }
-            catch (InvalidOperationException ex) when (ex.Message.Contains(PcrAxisRunner.ExecutionUnavailable, StringComparison.Ordinal))
-            { count++; return; }
-            throw new InvalidOperationException("axis_view_expected_execution_unavailable_" + name);
         }
         void RejectConfig(Action action, string name)
         {
@@ -278,8 +271,26 @@ internal static class AxisViewChecks
         Check(saved.Axis[0].UnitId == units[2] && saved.Axis[0].Auto == null,
             "saved_file_round_trips_selected_position_and_auto");
         Check(saved.Axis[1].UnitId == PcrAxisRunner.BossUnitId, "saved_file_round_trips_boss_step");
-        RejectStart(() => PcrAxisRunner.RequireStartAllowed(statePath, repository),
-            "saved_view_config_still_stops_before_execution");
+        PcrAxisRunner.RequireStartAllowed(statePath, repository);
+        Check(true, "saved_view_config_allows_start");
+        // CreateStartRequest resolves the repository like the production Owner; point
+        // that one field at the checkout for this assertion and restore it afterwards.
+        var repositoryField = typeof(PcrAlphaOwner).GetField("repository",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Check(repositoryField != null, "owner_repository_field_available");
+        var previousRepository = (string?)repositoryField!.GetValue(null) ?? "";
+        try
+        {
+            repositoryField.SetValue(null, repository);
+            var startRequest = PcrAxisRunner.CreateStartRequest(configDirectory);
+            Check((string?)startRequest["kind"] == PcrAxisRunner.Kind
+                && (string?)startRequest["adapter"] == PcrAxisRunner.Adapter
+                && (bool?)startRequest["execution_available"] == true
+                && !startRequest.ContainsKey("blocked_reason")
+                && (string?)startRequest["confirmed_for"] == saved.ConfirmedFor,
+                "saved_view_builds_executable_request");
+        }
+        finally { repositoryField.SetValue(null, previousRepository); }
 
         // Replacing the character in a position a step uses clears that step's actor
         // (a stale unit id is never kept); picking it again restores the row.

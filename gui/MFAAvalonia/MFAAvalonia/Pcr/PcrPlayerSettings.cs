@@ -261,6 +261,9 @@ public partial class PcrPlayerSettings : ObservableObject
     public string ExportForStart(string repository) => ExportForStart(repository, null);
     public string ExportForStart(string repository, JObject? selection)
     {
+        // The axis profile has no daily modules: its exported config is the ordinary
+        // v3/v4 player-settings binding, with every daily target left as 0/empty.
+        var axis = (string?)selection?["kind"] == PcrAxisRunner.Kind;
         if (selection?["selected_modules"]?.Values<string>().Contains("guide_trial") == true)
             throw new InvalidOperationException("单关试打已从正式版本移除，请取消旧任务并重新选择模块。");
         if (vm.IsAgentProfile) PcrClanDailyExecution.RequireStartAllowed(ClanExecutionMode);
@@ -270,7 +273,7 @@ public partial class PcrPlayerSettings : ObservableObject
             !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(target.AdbPath, target.AdbSerial, out var path, out var serial))
             throw new InvalidOperationException("设备栏：请选择有效的 ADB 目标后开始；任务草稿已保留。");
         connection = new JObject { ["adb_path"] = path, ["serial"] = serial };
-        var modules = selection?["selected_modules"]?.Values<string>().ToArray();
+        var modules = axis ? Array.Empty<string>() : selection?["selected_modules"]?.Values<string>().ToArray();
         if (selection != null) PcrAlphaOwner.RequireProfileSelection(vm.Processor, selection);
         if (selection != null) _ = ConsentForStart(selection);
         var config = Config(modules);
@@ -302,6 +305,9 @@ public partial class PcrPlayerSettings : ObservableObject
     }
     public PcrStartConsent ConsentForStart(JObject selection)
     {
+        // The axis request never consumes a game day, count context or schedule item.
+        if ((string?)selection["kind"] == PcrAxisRunner.Kind)
+            return new PcrStartConsent("", "", Array.Empty<string>(), false);
         var modules = selection["selected_modules"]!.Values<string>().ToArray();
         bool schedule = modules.Contains("schedule_onekey");
         bool sweep = modules.Contains("event") || modules.Contains("abyss") ||

@@ -96,6 +96,11 @@ public static partial class PcrAlphaOwner
                 p[node.Name] = combined;
             }
         }
+        // The axis profile passes its confirmed request itself; rebuild it canonically
+        // instead of reading daily module nodes, which an axis request does not have.
+        if (p["PCRAlphaEntry"]?["custom_action_param"] is JObject axisRequest
+            && (string?)axisRequest["kind"] == PcrAxisRunner.Kind)
+            return PcrAxisRunner.RequireRequest(axisRequest);
         string[] nodes = {"Schedule", "Event", "Abyss", "Deep", "Rewards", "VeryHard", "Hard", "Normal", "GuideTrial", "ClanBattleSimulation", "ClanBattleDaily", "RewardsFinal"};
         string[] modules = {"schedule_onekey", "event", "abyss", "deep", "rewards", "very_hard", "hard", "normal", "guide_trial", "clan_battle_simulation", "clan_battle_daily"};
         var selected = new JArray(); bool final = false;
@@ -129,9 +134,15 @@ public static partial class PcrAlphaOwner
 
     internal static void RequireProfileSelection(MaaProcessor processor, JObject selection)
     {
-        var clan = selection["selected_modules"]!.Values<string>().Any(id => id is "clan_battle_simulation" or "clan_battle_daily");
         if (processor.InstanceId == PcrAxisRunner.ProfileId)
-            throw new InvalidOperationException("打轴器只运行五人轴配置，请在打轴器页核对并保存轴后开始。" + PcrAxisRunner.ConfigRequired);
+        {
+            if ((string?)selection["kind"] != PcrAxisRunner.Kind)
+                throw new InvalidOperationException("打轴器只运行五人轴配置，请在打轴器页核对并保存轴后开始。" + PcrAxisRunner.ConfigRequired);
+            return;
+        }
+        if ((string?)selection["kind"] == PcrAxisRunner.Kind)
+            throw new InvalidOperationException("所选任务与当前配置不一致，请在 PCR Agent 配置选择单次模拟或正式三刀预设。");
+        var clan = selection["selected_modules"]!.Values<string>().Any(id => id is "clan_battle_simulation" or "clan_battle_daily");
         if (processor.InstanceId == PcrClanGuide.ProfileId
             ? !clan || selection["selected_modules"]!.Count() != 1 || (bool?)selection["rewards_final"] != false
             : clan || processor.InstanceId == "pcr-labyrinth-v1")
@@ -163,8 +174,9 @@ public static partial class PcrAlphaOwner
         var handedToProcessor = false;
         try
         {
-            // Axis execution has no calibrated UB adapter yet: validate the saved
-            // axis first and stop before any device, controller or Agent allocation.
+            // The axis profile ships one confirmed five-unit plan. This pre-check only
+            // revalidates the saved document; the request itself is injected by the
+            // pipeline parameter and canonicalized again by Selection below.
             if (vm.Processor.InstanceId == PcrAxisRunner.ProfileId)
                 PcrAxisRunner.RequireStartAllowed(AppPaths.ConfigDirectory);
             PcrRuntimePaths.RequireUpdateComplete(AppContext.BaseDirectory, repository);
@@ -192,7 +204,8 @@ public static partial class PcrAlphaOwner
             // GUI one-key uses a fresh Owner-bound session and the current game button.
             // MuMu continuity remains checked where its Manager source exists;
             // generic ADB must not fabricate or inherit a historical instance identity.
-            if (!PcrFormalPreflight.Enabled && playerSettings && selection["selected_modules"]!.Values<string>().Contains("schedule_onekey")
+            if (!PcrFormalPreflight.Enabled && playerSettings && selection["selected_modules"] is JArray scheduleModules
+                && scheduleModules.Values<string>().Contains("schedule_onekey")
                 && vm.PcrSettings.GamePackage == PcrMuMuDisplay.Package
                 && PcrMuMuIdentity.HasManagerSource(new JObject { ["adb_path"] = selectedTarget!.AdbPath, ["serial"] = selectedTarget.Serial }))
             {

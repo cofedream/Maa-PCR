@@ -11,8 +11,8 @@ using MFAAvalonia.Pcr;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-// Offline checks for the fourth fixed profile's saved data contract. The axis runner
-// must stay fail-closed: nothing here creates a device, session or Agent.
+// Offline checks for the fourth fixed profile's saved data and execution request.
+// The request is data only: nothing here creates a device, session or Agent.
 internal static class AxisRunnerChecks
 {
     internal static void Run(string sourceRoot, string directory)
@@ -253,13 +253,52 @@ internal static class AxisRunnerChecks
             && (string?)bossRequestRow["name"] == PcrAxisRunner.BossName,
             "request_axis_row_names_boss");
         Check((string?)request["confirmed_for"] == requestDocument.ConfirmedFor, "request_carries_confirmation");
-        Check((string?)request["adapter"] == "axis_runner_v1", "request_adapter");
-        Check(request["execution_available"]?.Type == JTokenType.Boolean && !(bool)request["execution_available"]!,
-            "request_execution_unavailable");
-        Check((string?)request["blocked_reason"] == PcrAxisRunner.ExecutionUnavailable
-            && PcrAxisRunner.ExecutionUnavailable == "[axis_runner_execution_unavailable]", "request_blocked_reason");
+        Check(PcrAxisRunner.Adapter == "axis_runner_v1"
+            && (string?)request["adapter"] == PcrAxisRunner.Adapter, "request_adapter");
+        Check(request["execution_available"]?.Type == JTokenType.Boolean && (bool)request["execution_available"]!,
+            "request_execution_available");
+        Check(PcrAxisRunner.Kind == "axis_runner" && !request.ContainsKey("blocked_reason"),
+            "request_has_no_blocked_reason");
         RejectStart(() => PcrAxisRunner.CreateRequest(Valid(), catalog), "unconfirmed_request_rejected",
             PcrAxisRunner.ConfigRequired);
+
+        // RequireRequest/CreateStartRequest resolve the repository like the production
+        // Owner. The test host has no repository binding file, so point that one field
+        // at the checkout for these assertions and restore it afterwards.
+        var repositoryField = typeof(PcrAlphaOwner).GetField("repository",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Check(repositoryField != null, "owner_repository_field_available");
+        var previousRepository = (string?)repositoryField!.GetValue(null) ?? "";
+        void WithCheckoutRepository(Action action)
+        {
+            try { repositoryField.SetValue(null, repository); action(); }
+            finally { repositoryField.SetValue(null, previousRepository); }
+        }
+
+        // The Agent receives this same canonical request through the pipeline parameter;
+        // only the request this contract would rebuild is accepted back.
+        WithCheckoutRepository(() =>
+        {
+            var roundTrip = PcrAxisRunner.RequireRequest((JObject)request.DeepClone());
+            Check(JToken.DeepEquals(roundTrip, request), "request_round_trips_directly");
+            var fromPipelineText = PcrAxisRunner.RequireRequest(JObject.Parse(request.ToString(Formatting.None)));
+            Check(JToken.DeepEquals(fromPipelineText, request), "request_round_trips_through_pipeline_text");
+            void RejectRequest(Action<JObject> change, string name)
+            {
+                var value = (JObject)request.DeepClone();
+                change(value);
+                Reject(() => PcrAxisRunner.RequireRequest(value), name);
+            }
+            RejectRequest(value => value.Remove("adapter"), "request_missing_key");
+            RejectRequest(value => value["extra"] = true, "request_extra_key");
+            RejectRequest(value => value["version"] = 2, "request_wrong_version");
+            RejectRequest(value => value["kind"] = "daily", "request_wrong_kind");
+            RejectRequest(value => value["adapter"] = "axis_runner_v2", "request_wrong_adapter");
+            RejectRequest(value => value["execution_available"] = false, "request_execution_flag_false");
+            RejectRequest(value => value["units"]![0]!["name"] = "tampered", "request_tampered_unit_name");
+            RejectRequest(value => value["axis"]![0]!["remaining_seconds"] = 79, "request_tampered_axis_row");
+            RejectRequest(value => value["confirmed_for"] = new string('0', 64), "request_tampered_confirmation");
+        });
 
         var missingPath = PcrAxisRunner.StatePath(Path.Combine(root, "state-missing"));
         Check(missingPath.EndsWith("axis-runner.json", StringComparison.Ordinal), "state_path_is_axis_runner_json");
@@ -282,8 +321,29 @@ internal static class AxisRunnerChecks
             "unconfirmed_state_requires_config", PcrAxisRunner.ConfigRequired);
         var confirmedStatePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-confirmed"));
         PcrAxisRunner.Save(Valid(), confirmedStatePath, null, true, catalog);
-        RejectStart(() => PcrAxisRunner.RequireStartAllowed(confirmedStatePath, repository),
-            "confirmed_state_stops_before_execution", PcrAxisRunner.ExecutionUnavailable);
+        PcrAxisRunner.RequireStartAllowed(confirmedStatePath, repository);
+        Check(true, "confirmed_state_allows_start");
+        WithCheckoutRepository(() =>
+        {
+            var confirmedDirectory = Path.Combine(root, "state-confirmed");
+            var startRequest = PcrAxisRunner.CreateStartRequest(confirmedDirectory);
+            var expectedRequest = PcrAxisRunner.CreateRequest(
+                PcrAxisRunner.Read(confirmedStatePath, out _), catalog);
+            Check(JToken.DeepEquals(startRequest, expectedRequest),
+                "start_request_matches_create_request");
+            Check(startRequest["execution_available"]?.Type == JTokenType.Boolean
+                && (bool)startRequest["execution_available"]!
+                && (string?)startRequest["adapter"] == PcrAxisRunner.Adapter
+                && !startRequest.ContainsKey("blocked_reason")
+                && (string?)startRequest["confirmed_for"] == (string?)expectedRequest["confirmed_for"],
+                "start_request_is_executable");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(startRequest), startRequest),
+                "start_request_round_trips");
+            RejectStart(() => PcrAxisRunner.CreateStartRequest(Path.Combine(root, "state-missing")),
+                "start_request_missing_config", PcrAxisRunner.ConfigRequired);
+            RejectStart(() => PcrAxisRunner.CreateStartRequest(Path.Combine(root, "state-draft")),
+                "start_request_draft_config", PcrAxisRunner.ConfigRequired);
+        });
         Check(PcrAlphaOwner.ControllerCreations == 0, "no_controller_created");
         Check(PcrAlphaOwner.AgentCreations == 0, "no_agent_created");
         Check(PcrAlphaOwner.Grants == 0, "no_grant_created");

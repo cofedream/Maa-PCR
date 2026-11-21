@@ -11,9 +11,9 @@ using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Pcr;
 
-// The axis runner is a fourth fixed profile. This file owns its saved data only;
-// starting it stays fail-closed until a battle UB adapter has real calibration.
-// IconPath, SearchAreaWidth, Attribute and Playable are presentation/ordering
+// The axis runner is a fourth fixed profile. This file owns its saved data and the
+// canonical execution request built from it; the request is data only and grants
+// nothing. IconPath, SearchAreaWidth, Attribute and Playable are presentation/ordering
 // facts: icons come from the packed roster, the normal-attack distance and the
 // playable-character list from the locally validated CN master database, and the
 // element from the packed guide snapshot. Validation and saving stay keyed on
@@ -266,25 +266,32 @@ public sealed class PcrAxisDocument
     [JsonProperty("confirmed_for")] public string? ConfirmedFor { get; set; }
 }
 
-// Saved axis data and validation only. Nothing here creates a device, session or
-// Agent; RequireStartAllowed always fails closed for execution.
+// Saved axis data plus the canonical request. Nothing here creates a device,
+// session or Agent; RequireStartAllowed only revalidates the saved document and
+// RequireRequest rebuilds the exact request this file would create.
 public static class PcrAxisRunner
 {
     public const string ProfileId = "pcr-axis-v1";
     public const string ProfileName = "打轴器";
+    public const string Kind = "axis_runner";
+    public const string Adapter = "axis_runner_v1";
     public const string UbAction = "ub";
     // 0 is not a player unit id, so the saved axis can name a BOSS UB step with
     // unit_id 0 while character steps keep their real unit id.
     public const int BossUnitId = 0;
     public const string BossName = "BOSS";
     public const string ConfigRequired = "[axis_runner_config_required]";
-    public const string ExecutionUnavailable = "[axis_runner_execution_unavailable]";
     public const string CatalogUnavailable = "[axis_runner_catalog_unavailable]";
     public const int MaxSteps = 90;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
+    private static readonly HashSet<string> RequestKeys = new(StringComparer.Ordinal)
+        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available" };
+    private static readonly HashSet<string> RequestUnitKeys = new(StringComparer.Ordinal) { "unit_id", "name" };
+    private static readonly HashSet<string> RequestStepKeys = new(StringComparer.Ordinal)
+        { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit" };
     private static readonly HashSet<int> Speeds = new() { 1, 2, 4 };
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -464,36 +471,142 @@ public static class PcrAxisRunner
         }));
         return new JObject
         {
-            ["version"] = 1, ["kind"] = "axis_runner", ["units"] = units, ["stars"] = new JArray(document.Stars),
+            ["version"] = 1, ["kind"] = Kind, ["units"] = units, ["stars"] = new JArray(document.Stars),
             ["battle_speed"] = document.BattleSpeed, ["auto"] = document.Auto,
             ["set_by_unit"] = JObject.FromObject(document.SetByUnit ?? new Dictionary<string, bool>()),
             ["axis"] = axis, ["confirmed_for"] = document.ConfirmedFor,
-            ["adapter"] = "axis_runner_v1", ["execution_available"] = false, ["blocked_reason"] = ExecutionUnavailable
+            ["adapter"] = Adapter, ["execution_available"] = true
         };
     }
 
-    public static void RequireStartAllowed(string configDirectory)
+    // Builds the request for an explicit Start from the confirmed saved document.
+    // Every failure stays fail-closed with the existing configuration/catalog codes.
+    public static JObject CreateStartRequest(string configDirectory)
     {
-        var repository = string.IsNullOrWhiteSpace(PcrAlphaOwner.Repository)
-            ? PcrRuntimePaths.ResolveDataRepository(AppContext.BaseDirectory) : PcrAlphaOwner.Repository;
-        RequireStartAllowed(StatePath(configDirectory), repository);
+        var (document, catalog) = ConfirmedDocument(StatePath(configDirectory), ResolveRepository());
+        return CreateRequest(document, catalog);
     }
 
-    public static void RequireStartAllowed(string statePath, string repository)
+    // Validates a request that came back through the pipeline parameter. Only the
+    // request this file would rebuild from the same data is accepted; anything else
+    // is rejected as invalid data before it can reach the Agent binding.
+    public static JObject RequireRequest(JObject value)
+    {
+        if (value is null) throw new InvalidDataException("打轴器执行请求为空。");
+        if (!value.Properties().Select(property => property.Name).ToHashSet(StringComparer.Ordinal).SetEquals(RequestKeys))
+            throw new InvalidDataException("打轴器执行请求字段无效。");
+        _ = Int(value["version"], "执行请求版本", 1, 1);
+        if (value["kind"]?.Type != JTokenType.String || (string)value["kind"]! != Kind)
+            throw new InvalidDataException("打轴器执行请求类型无效。");
+        if (value["adapter"]?.Type != JTokenType.String || (string)value["adapter"]! != Adapter)
+            throw new InvalidDataException("打轴器执行请求适配器无效。");
+        if (value["execution_available"]?.Type != JTokenType.Boolean || !(bool)value["execution_available"]!)
+            throw new InvalidDataException("打轴器执行请求尚未开放执行。");
+        if (value["units"] is not JArray units || units.Count != 5)
+            throw new InvalidDataException("打轴器执行请求五人数目无效。");
+        var document = new PcrAxisDocument();
+        foreach (var row in units)
+        {
+            if (row is not JObject unit
+                || !unit.Properties().Select(property => property.Name).ToHashSet(StringComparer.Ordinal).SetEquals(RequestUnitKeys))
+                throw new InvalidDataException("打轴器执行请求角色行无效。");
+            document.Units.Add(Int(unit["unit_id"], "执行请求角色编号", 1, 100_000_000));
+            _ = Text(unit["name"], "执行请求角色名称");
+        }
+        if (value["stars"] is not JArray stars || stars.Count != 5)
+            throw new InvalidDataException("打轴器执行请求星级无效。");
+        foreach (var star in stars) document.Stars.Add(Int(star, "执行请求战斗星级", 1, 6));
+        document.BattleSpeed = Int(value["battle_speed"], "执行请求战斗倍速", 1, 4);
+        if (value["auto"]?.Type != JTokenType.Boolean)
+            throw new InvalidDataException("打轴器执行请求开场 AUTO 无效。");
+        document.Auto = (bool)value["auto"]!;
+        document.SetByUnit = BoolMap(value["set_by_unit"], "开场 SET");
+        if (value["axis"] is not JArray axis || axis.Count > MaxSteps)
+            throw new InvalidDataException("打轴器执行请求轴步骤无效。");
+        foreach (var token in axis)
+        {
+            if (token is not JObject step
+                || !step.Properties().Select(property => property.Name).ToHashSet(StringComparer.Ordinal).SetEquals(RequestStepKeys))
+                throw new InvalidDataException("打轴器执行请求轴步骤格式无效。");
+            if (step["action"]?.Type != JTokenType.String || (string)step["action"]! != UbAction)
+                throw new InvalidDataException("打轴器执行请求轴动作只支持 UB。");
+            if (step["auto"]?.Type is not (JTokenType.Null or JTokenType.Boolean))
+                throw new InvalidDataException("打轴器执行请求轴 AUTO 只能为开启、关闭或不变。");
+            document.Axis.Add(new PcrAxisStep
+            {
+                RemainingSeconds = Int(step["remaining_seconds"], "执行请求剩余秒数", 0, 89),
+                UnitId = Int(step["unit_id"], "执行请求角色编号", 0, 100_000_000),
+                Action = UbAction,
+                Auto = step["auto"]!.Type == JTokenType.Null ? null : (bool)step["auto"]!,
+                SetByUnit = BoolMap(step["set_by_unit"], "轴 SET")
+            });
+            _ = Text(step["name"], "执行请求轴名称");
+        }
+        var confirmed = Text(value["confirmed_for"], "执行请求确认摘要");
+        if (confirmed.Length != 64 || confirmed.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw new InvalidDataException("打轴器执行请求确认摘要无效。");
+        document.ConfirmedFor = confirmed;
+        var catalog = LoadCatalog();
+        Validate(document, catalog);
+        if (document.ConfirmedFor != Fingerprint(document))
+            throw new InvalidDataException("打轴器执行请求确认摘要与内容不符。");
+        var rebuilt = CreateRequest(document, catalog);
+        if (!JToken.DeepEquals(rebuilt, value))
+            throw new InvalidDataException("打轴器执行请求与已保存的轴不一致。");
+        return rebuilt;
+    }
+
+    private static string ResolveRepository() => string.IsNullOrWhiteSpace(PcrAlphaOwner.Repository)
+        ? PcrRuntimePaths.ResolveDataRepository(AppContext.BaseDirectory) : PcrAlphaOwner.Repository;
+
+    private static PcrAxisCatalog LoadCatalog()
+    {
+        try { return PcrAxisCatalog.Load(ResolveRepository()); }
+        catch (Exception ex)
+        { throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex); }
+    }
+
+    private static (PcrAxisDocument Document, PcrAxisCatalog Catalog) ConfirmedDocument(string statePath,
+        string repository)
     {
         PcrAxisCatalog catalog;
         try { catalog = PcrAxisCatalog.Load(repository); }
         catch (Exception ex)
-        {
-            throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex);
-        }
+        { throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex); }
         var document = Read(statePath, out _);
         try { Validate(document, catalog); }
         catch (Exception ex) { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
         if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
             throw new InvalidOperationException("打轴器配置已修改或尚未核对保存。" + ConfigRequired);
-        throw new InvalidOperationException("打轴器执行适配尚未开放：需要战斗内 UB 点按校准与实机验证，本次不操作游戏。" + ExecutionUnavailable);
+        return (document, catalog);
     }
+
+    private static string Text(JToken? token, string label)
+    {
+        var text = token?.Type == JTokenType.String ? (string?)token : null;
+        if (text is not { Length: > 0 and <= 100 })
+            throw new InvalidDataException("打轴器" + label + "无效。");
+        return text;
+    }
+
+    private static Dictionary<string, bool> BoolMap(JToken? token, string label)
+    {
+        if (token is not JObject map) throw new InvalidDataException("打轴器" + label + "格式无效。");
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var property in map.Properties())
+        {
+            if (property.Value.Type != JTokenType.Boolean)
+                throw new InvalidDataException("打轴器" + label + "只能对应本队角色。");
+            result[property.Name] = (bool)property.Value;
+        }
+        return result;
+    }
+
+    public static void RequireStartAllowed(string configDirectory)
+        => RequireStartAllowed(StatePath(configDirectory), ResolveRepository());
+
+    public static void RequireStartAllowed(string statePath, string repository)
+        => _ = ConfirmedDocument(statePath, repository);
 
     public static string Describe(PcrAxisDocument document, PcrAxisCatalog catalog)
     {

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "calibration_id": "cn-bilibili-axis-training-20261121",
+      "server": "cn-bilibili",
+      "frame_size": [
+        1280,
+        720
+      ],
+      "profile_path": "assets/resource/axis-calibrations/cn-bilibili-20261121/profile.json",
+      "profile_sha256": "f2113a6e2b29d746907c8ff534ec5d2f05375d5005b890c61be7527c289ce58a"
+    }
+  ]
+}

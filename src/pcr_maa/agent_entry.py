@@ -21,6 +21,18 @@ ENTRY = 'PCRAlphaEntry'
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = ROOT / '.runtime/daily-config.json'
 LOG_ROOT = ROOT / '.runtime/alpha-agent'
+SELECTION_LIMIT = 4096
+# A self-contained axis request carries five units and up to 90 rows, so it is
+# larger than a module selection. It gets its own bound; the daily bound stands.
+AXIS_SELECTION_LIMIT = 64 * 1024
+
+
+def _axis_request(value):
+    """Detection only: the request stays data, never authority for this entry."""
+    if type(value) is not dict:
+        return False
+    from . import axis_contract
+    return value.get('kind') == axis_contract.KIND
 
 
 def parse_selection(raw, *, context=None):
@@ -36,9 +48,20 @@ def parse_selection(raw, *, context=None):
     def invalid(value):
         raise ValueError('non_finite_selection_value')
 
-    if type(raw) is not str or len(raw) > 4096:
+    if type(raw) is not str or len(raw) > AXIS_SELECTION_LIMIT:
         raise ValueError('invalid_selection_json')
-    value = json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+    oversized = len(raw) > SELECTION_LIMIT
+    try:
+        value = json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+    except ValueError:
+        if oversized:
+            raise ValueError('invalid_selection_json') from None
+        raise
+    if _axis_request(value):
+        from . import axis_contract
+        return axis_contract.validate_request(value)
+    if oversized:
+        raise ValueError('invalid_selection_json')
     if type(value) is dict and 'selection_mode' in value:
         if (value.get('selection_mode') != 'pi_nodes_v1' or context is None
                 or set(value) not in ({'selection_mode'}, {'selection_mode', 'selected_modules'})):
@@ -130,8 +153,10 @@ class AlphaEntry(CustomAction):
     def _authorize(self, context, task_id, selection):
         if self.execution_context is None:
             raise ValueError('trusted_owner_execution_context_required')
+        axis = _axis_request(selection)
         # A Python dependency installed by trusted owner code, never task JSON.
-        grant = self.execution_context(context, gui_contract.validate_combination(selection))
+        grant = self.execution_context(context, selection if axis
+                                       else gui_contract.validate_combination(selection))
         if type(grant) is not ExecutionContext:
             raise ValueError('invalid_owner_execution_context')
         if (type(grant.invocation_id) is not str
@@ -140,8 +165,13 @@ class AlphaEntry(CustomAction):
             raise ValueError('invalid_or_consumed_owner_invocation')
         self._invocations.add(grant.invocation_id)  # consume even on later failure
         if (type(grant.root_task_id) is not int or grant.root_task_id != task_id
-                or grant.execute is not True
-                or gui_contract.validate_combination(grant.combination) != selection):
+                or grant.execute is not True):
+            raise ValueError('owner_authority_does_not_match_invocation')
+        if axis:
+            # The owner echoes the canonical request; no daily combination check.
+            if grant.combination != selection:
+                raise ValueError('owner_authority_does_not_match_invocation')
+        elif gui_contract.validate_combination(grant.combination) != selection:
             raise ValueError('owner_authority_does_not_match_invocation')
         if (type(grant.deadline) not in (int, float) or not math.isfinite(grant.deadline)
                 or grant.deadline <= time.monotonic()):
@@ -153,11 +183,11 @@ class AlphaEntry(CustomAction):
                 or type(grant.schedule_attest_current_plan) is not bool
                 or type(grant.schedule_confirm_new_cycle) is not bool):
             raise ValueError('invalid_owner_binding_or_permissions')
-        if selection['selected_modules'] == ['clan_battle_daily']:
+        if not axis and selection['selected_modules'] == ['clan_battle_daily']:
             if (not callable(grant.clan_consumption_consent) or type(grant.owner_core_sha256) is not str
                     or re.fullmatch('[0-9a-f]{64}', grant.owner_core_sha256) is None):
                 raise ValueError('trusted_clan_consumption_consent_required')
-        elif grant.clan_consumption_consent is not None:
+        elif not axis and grant.clan_consumption_consent is not None:
             raise ValueError('unexpected_clan_consumption_consent')
         owner = context.tasker
         if not owner.inited or owner.stopping:
@@ -191,10 +221,11 @@ class AlphaEntry(CustomAction):
                                              screenshot_display=grant.screenshot_display))
         if (not binding_matches or config.get('connection', {}).get('serial', SERIAL) != grant.serial):
             raise ValueError('local_config_owner_binding_mismatch')
-        supported_daily.validate(config, execute=grant.execute, game_day=grant.game_day,
-            context=grant.count_context, schedule_authorizations=grant.schedule_authorizations,
-            schedule_attest_current_plan=grant.schedule_attest_current_plan,
-            selected_modules=selection['selected_modules'], rewards_final=selection['rewards_final'])
+        if not axis:
+            supported_daily.validate(config, execute=grant.execute, game_day=grant.game_day,
+                context=grant.count_context, schedule_authorizations=grant.schedule_authorizations,
+                schedule_attest_current_plan=grant.schedule_attest_current_plan,
+                selected_modules=selection['selected_modules'], rewards_final=selection['rewards_final'])
         return grant, config
 
     def _publish(self, result):
@@ -230,8 +261,9 @@ class AlphaEntry(CustomAction):
                 raise ValueError('invalid_or_repeated_root_no_retry')
             self._roots.add(task_id)
             selection = parse_selection(argv.custom_action_param, context=context)
+            axis = _axis_request(selection)
             result['combination'] = selection
-            if not gui_contract.build_plan(selection):
+            if not axis and not gui_contract.build_plan(selection):
                 raise ValueError('empty_selection')
             grant, config = self._authorize(context, task_id, selection)
             directory = supported_daily.CONTROL_ROOT / ('run-' + uuid4().hex)
@@ -242,7 +274,10 @@ class AlphaEntry(CustomAction):
                 with self.registry.scope(context, deadline=native.RUN_DEADLINE.get(),
                                          owner_source=grant.observation_source) as facade:
                     try:
-                        if selection['selected_modules'] == ['clan_battle_simulation']:
+                        if axis:
+                            from . import axis_runner
+                            report = axis_runner.run_owned(facade, selection, directory)
+                        elif selection['selected_modules'] == ['clan_battle_simulation']:
                             from .clan_battle import run_owned
                             report = run_owned(facade, config, directory)
                         elif selection['selected_modules'] == ['clan_battle_daily']:

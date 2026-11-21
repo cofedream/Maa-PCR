@@ -18,7 +18,7 @@ _private_page = re.compile(r'login|captcha|password|authenticat|profile|playe?r?
 
 def configure(root, run_id, function, emit=None):
     global _state
-    if not re.fullmatch(r'[0-9a-f]{32}', run_id) or function not in ('daily', 'clan', 'labyrinth'):
+    if not re.fullmatch(r'[0-9a-f]{32}', run_id) or function not in ('daily', 'clan', 'labyrinth', 'axis'):
         raise ValueError('invalid_player_log_identity')
     close()
     root = Path(root).resolve()

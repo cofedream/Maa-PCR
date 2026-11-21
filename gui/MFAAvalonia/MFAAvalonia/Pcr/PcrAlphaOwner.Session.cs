@@ -206,7 +206,9 @@ public static partial class PcrAlphaOwner
                     : new[] { "-B", script, request.Identifier };
                 if (owner.DiagnosticRunId is { } logId && Path.GetFileName(script) == "start-alpha-owned-agent.py")
                     arguments = arguments.Concat(new[] { "--player-log", logId,
-                        owner.Selection["selected_modules"] is JArray { Count: 1 } chosen && ((string?)chosen[0])?.StartsWith("clan_battle_",StringComparison.Ordinal) == true ? "clan" : "daily" }).ToArray();
+                        (string?)owner.Selection["kind"] == PcrAxisRunner.Kind ? "axis"
+                        : owner.Selection["selected_modules"] is JArray { Count: 1 } chosen
+                            && ((string?)chosen[0])?.StartsWith("clan_battle_", StringComparison.Ordinal) == true ? "clan" : "daily" }).ToArray();
                 process.Start(PcrRuntimePaths.ResolvePython(root), root, arguments);
                 _ = process.Send(owner.Config.Json).ContinueWith(RevokeChannel,
                     CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);

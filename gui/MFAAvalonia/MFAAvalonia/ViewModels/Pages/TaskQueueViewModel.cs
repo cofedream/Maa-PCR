@@ -1573,7 +1573,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.TargetMode == g.TargetModes[1] ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) { try { return PcrSettings.ClanExecutionMode == PcrClanDailyExecution.FormalDaily ? "本次：正式三目标预设 · 开始前核对校准与现场状态" : "本次：所选公会战作业 · 单次模拟"; } catch { return "会战执行模式无法读取，请重新打开核对"; } }
-            if (IsAxisProfile) return "本次：打轴器五人轴 · 执行适配尚未开放";
+            if (IsAxisProfile) return "本次：打轴器 · 从魔物详情页挑战→编队→开战→设置开局 SET/倍速/AUTO 并返回战斗（本期不接管战斗内点按）";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;

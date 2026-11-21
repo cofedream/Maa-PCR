@@ -375,7 +375,7 @@
                     <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Grid.Column="2" Content="多显示屏映射校验"
                               IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
                     <Button Grid.Column="3" Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" />
-                    <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="打轴器当前只保存五人时间轴配置；执行适配尚未开放，开始任务会停止且不会操作游戏。"
+                    <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="打轴器：先把游戏停在目标 BOSS 的魔物详情（挑战）页；点开始会按已保存五人编队、开战并停在战斗菜单，套用已保存开局 SET/倍速/AUTO，读回后继续战斗；本期不接管战斗内 UB 点按。"
                                FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
                 </Grid>
             </suki:GlassCard>

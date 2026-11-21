@@ -27,7 +27,7 @@ from .home_guard import HomeNoKnownLargePanel
 
 RECOGNITIONS = frozenset({
     'ClanBattleCharacters', 'ClanBattlePage', 'ClanBattleDailyPage', 'ClanBattleInheritance',
-    'GuideTrialCharacters',
+    'GuideTrialCharacters', 'AxisCharacters',
     'OneKeySnapshot', 'OneKeyPage', 'HousePage', 'SchedulePage', 'ScheduleDecision',
     'PresetPage', 'CountFitNumber', 'ConfirmationPage', 'ConfirmationCommitGuard',
     'CurrentResultEvidence', 'CurrentClanPrompt', 'EventPage', 'ClosedAdventurePage',

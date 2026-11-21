@@ -891,8 +891,68 @@ def execute_supported(tasker, config, *, game_day, context, directory, execute=F
     return report
 
 
+def _axis_page_label(page):
+    return {'AXPage_boss_detail': '魔物详情页', 'AXPage_formation': '编队页',
+        'AXPage_battle': '战斗页', 'AXPage_paused': '暂停菜单',
+        'AXPage_abandon': '放弃确认页', 'AXPage_training_list': '训练场列表'}.get(
+            page, str(page) if page else '未知页面')
+
+
+def _axis_reason(reason):
+    """Short player words for the startup-flow error codes; unknown stays raw."""
+    if reason.startswith('axis_calibration_'):
+        return '轴校准缺失或损坏，当前不可执行；请先完成校准。'
+    for prefix, message in (
+            ('axis_runner_start_page_invalid', '请先把游戏停在目标 BOSS 的魔物详情页，再重新开始。'),
+            ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
+            ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
+            ('axis_runner_formation_', '编队无法核对，已停止且未继续操作。'),
+            ('axis_runner_opening_window_missed', '错过了开局暂停窗口，已停止且不补点。'),
+            ('axis_runner_pause_unverified', '暂停菜单页面识别超时，已停止且不补点。'),
+            ('axis_runner_page_timeout', '页面识别超时，已停止且不补点。'),
+            ('axis_runner_switch_readback_unknown', '开局设置读回不一致，已停止且未继续操作。'),
+            ('axis_runner_opening_readback_mismatch', '开局设置读回不一致，已停止且未继续操作。'),
+            ('axis_runner_resume_unverified', '恢复战斗后读回不一致，已停止且未继续操作。'),
+            ('axis_runner_disconnected_6002', '游戏已断线（6002），已停止；请手动重连并核对战斗结果。')):
+        if reason == prefix or reason.startswith(prefix + ':') or (
+                prefix.endswith('_') and reason.startswith(prefix)):
+            return message
+    return None
+
+
 def summary(report, *, player=False):
     """Share module facts while keeping CLI diagnostics out of the player heading."""
+    if report.get('selected_modules') == ['axis_runner']:
+        result = report['steps'][0].get('result', {})
+        if (report.get('outcome') == 'complete' and result.get('outcome') == 'complete'
+                and result.get('error') is None):
+            return ('打轴器：五人编队已按保存的站位核对并按需重建，开战已发出并进入战斗。'
+                    '\n开局暂停菜单的 SET、倍速和 AUTO 已按保存的配置设置并读回核对，随后已恢复战斗。'
+                    '\n本阶段只处理开局设置，不点击战斗内 UB；战斗会由游戏自行继续，请自行观察战斗结果。')
+        reason = str(result.get('error') or result.get('character_error') or '')
+        message = _axis_reason(reason)
+        detail = []
+        if result.get('battle_start') == 'sent':
+            detail.append('本次已发出开战，战斗可能仍在运行；程序不会补点或重试。')
+        elif result.get('battle_start') == 'unknown':
+            detail.append('本次开战是否发出无法确认，请核对游戏当前画面。')
+        elif result.get('battle_start') == 'not_sent':
+            detail.append('本次未发出开战。')
+        cleanup = result.get('cleanup')
+        if isinstance(cleanup, dict):
+            page = cleanup.get('page')
+            if page == 'AXPage_training_list':
+                detail.append('已确认游戏返回训练场列表。')
+            elif type(page) is str and page:
+                detail.append('未能返回训练场列表，游戏仍停留在' + _axis_page_label(page)
+                              + '，请手动核对当前画面。')
+            else:
+                detail.append('未能确认游戏是否已返回训练场列表，请手动核对当前画面。')
+        if message is None:
+            message = '执行过程中停止，结果未确认；请保留日志交维护端核查，不要直接重跑。'
+            if reason:
+                message += '\n诊断信息：' + reason
+        return '\n'.join(['打轴器：已停止。', '原因：' + message, *detail])
     if report.get('selected_modules') == ['clan_battle_daily']:
         result = report['steps'][0].get('result', {})
         reason = str(result.get('error') or '')

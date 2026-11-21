@@ -1,0 +1,409 @@
+"""Owned Alpha entry: axis request parsing, authorization and dispatch without a device."""
+from contextlib import contextmanager
+from copy import deepcopy
+import json
+from pathlib import Path
+import time
+import pytest
+from types import SimpleNamespace as NS
+from uuid import uuid4
+
+from test_axis_contract import UNITS, request, request_for_axis, saved_step
+from pcr_maa import agent_entry as entry, axis_contract, gui_contract, player_log, supported_daily
+
+
+def axis_report(result, outcome='complete'):
+    complete = outcome == 'complete'
+    return dict(outcome=outcome, daily_complete=False, supported_chain_complete=complete,
+        selected_modules=['axis_runner'], rewards_final=False,
+        steps=[dict(name='axis_runner', status='complete' if complete else 'stopped',
+                    result=result)])
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    adb = tmp_path / 'synthetic' / 'adb.exe'
+    adb.parent.mkdir()
+    adb.write_bytes(b'SYNTHETIC; NEVER EXECUTE')
+    controller = dict(kind='adb', app_package='com.bilibili.priconne')
+    config = dict(version=4, start='home', count_context=None,
+        connection=dict(adb_path=str(adb), serial='emulator-5556'), controller=controller,
+        presets=[dict(kind=kind, slot=None, label='', target_per_stage=0)
+                 for kind in ('deep', 'very_hard', 'hard', 'normal')])
+    path = tmp_path / 'daily-config.json'
+    path.write_text(json.dumps(config), encoding='utf-8')
+    monkeypatch.setattr(entry, 'CONFIG_PATH', path)
+    monkeypatch.setattr(entry, 'LOG_ROOT', tmp_path / 'entries')
+    monkeypatch.setattr(supported_daily, 'CONTROL_ROOT', tmp_path / 'reports')
+    owner = NS(inited=True, stopping=False, controller=NS(uuid='synthetic-controller'))
+    context = NS(tasker=owner, get_task_job=lambda: NS(job_id=1))
+
+    def grant(selection, **changes):
+        value = dict(invocation_id=uuid4().hex, root_task_id=1,
+            controller_uuid='synthetic-controller', serial='emulator-5556',
+            combination=deepcopy(selection), execute=True, game_day='',
+            count_context='gui-current-state', deadline=time.monotonic() + 30,
+            controller=deepcopy(controller))
+        value.update(changes)
+        return entry.ExecutionContext(**value)
+
+    return NS(tmp_path=tmp_path, path=path, config=config, controller=controller,
+              owner=owner, context=context, grant=grant)
+
+
+# ---- parse_selection -------------------------------------------------------
+
+def test_parse_selection_returns_the_validated_axis_request():
+    value = request()
+    parsed = entry.parse_selection(json.dumps(value))
+    assert parsed == axis_contract.validate_request(value)
+    assert parsed['kind'] == axis_contract.KIND
+    assert parsed['confirmed_for'] == value['confirmed_for']
+
+
+def test_parse_selection_requires_no_pi_context_for_an_axis_request():
+    assert entry.parse_selection(json.dumps(request()), context=None)['kind'] == 'axis_runner'
+
+
+@pytest.mark.parametrize('change,error', [
+    ({'confirmed_for': '0' * 64}, 'axis_request_confirmation_mismatch'),
+    ({'blocked_reason': '[axis_runner_execution_unavailable]'}, 'axis_request_fields_invalid'),
+    ({'execution_available': False}, 'axis_request_execution_unavailable'),
+    ({'axis': 'not-a-list'}, 'axis_request_axis_invalid')])
+def test_parse_selection_rejects_malformed_axis_requests(change, error):
+    with pytest.raises(ValueError, match=error):
+        entry.parse_selection(json.dumps(request(**change)))
+
+
+def test_unknown_kind_never_reaches_axis_validation():
+    value = request()
+    value['kind'] = 'daily'
+    with pytest.raises(ValueError, match='invalid_combination'):
+        entry.parse_selection(json.dumps(value))
+
+
+def test_axis_request_may_exceed_the_daily_selection_bound():
+    value = request_for_axis([saved_step(remaining_seconds=89 - index,
+                                         unit_id=UNITS[index % 5]) for index in range(60)])
+    raw = json.dumps(value, ensure_ascii=False)
+    assert len(raw) > entry.SELECTION_LIMIT
+    assert entry.parse_selection(raw) == axis_contract.validate_request(value)
+    oversized_daily = json.dumps(dict(version=1, selected_modules=['hard'], rewards_final=False,
+                                      padding='x' * entry.SELECTION_LIMIT))
+    with pytest.raises(ValueError, match='invalid_selection_json'):
+        entry.parse_selection(oversized_daily)
+    with pytest.raises(ValueError, match='invalid_selection_json'):
+        entry.parse_selection('x' * (entry.AXIS_SELECTION_LIMIT + 1))
+
+
+# ---- _authorize ------------------------------------------------------------
+
+def action(env, provider):
+    return entry.AlphaEntry(NS(scope=lambda *args, **kwargs: pytest.fail('no business scope')),
+                            execution_context=provider)
+
+
+def test_authorize_axis_skips_daily_validation_but_keeps_owner_binding(env, monkeypatch):
+    selection = axis_contract.validate_request(request())
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('axis authorization must not run the daily plan validation')
+    monkeypatch.setattr(entry.supported_daily, 'validate', forbidden)
+    calls = []
+
+    def provider(context, selected):
+        calls.append((context, selected))
+        return env.grant(selected)
+    authorized, config = action(env, provider)._authorize(env.context, 1, selection)
+    assert config['version'] == 4 and authorized.controller == env.controller
+    assert calls == [(env.context, selection)]
+
+
+def test_authorize_daily_selection_still_requires_daily_validation(env, monkeypatch):
+    selection = gui_contract.make_combination(['hard'])
+    calls = []
+
+    def validate(config, *, execute, game_day, context, schedule_authorizations,
+                 schedule_attest_current_plan, selected_modules, rewards_final):
+        calls.append((execute, game_day, context, selected_modules, rewards_final))
+    monkeypatch.setattr(entry.supported_daily, 'validate', validate)
+    authorized, _ = action(env, lambda context, selected: env.grant(selection))._authorize(
+        env.context, 1, selection)
+    assert authorized.execute is True
+    assert calls == [(True, '', 'gui-current-state', ['hard'], False)]
+
+
+@pytest.mark.parametrize('changes,error', [
+    ({'root_task_id': 2}, 'owner_authority_does_not_match_invocation'),
+    ({'execute': False}, 'owner_authority_does_not_match_invocation'),
+    ({'invocation_id': 'not-a-hex-id'}, 'invalid_or_consumed_owner_invocation'),
+    ({'deadline': 0}, 'finite_future_monotonic_deadline_required'),
+    ({'controller_uuid': 'other-controller'}, 'owner_controller_binding_mismatch'),
+    ({'serial': 'emulator-9999'}, 'local_config_owner_binding_mismatch'),
+    ({'schedule_authorizations': []}, 'invalid_owner_binding_or_permissions'),
+    ({'schedule_attest_current_plan': 1}, 'invalid_owner_binding_or_permissions')])
+def test_authorize_axis_keeps_every_owner_binding(env, changes, error):
+    selection = axis_contract.validate_request(request())
+    with pytest.raises(ValueError, match=error):
+        action(env, lambda context, selected: env.grant(selected, **changes))._authorize(
+            env.context, 1, selection)
+
+
+@pytest.mark.parametrize('combination_kind', ['empty-axis', 'daily', 'changed-speed'])
+def test_authorize_axis_rejects_a_different_echoed_request(env, combination_kind):
+    selection = axis_contract.validate_request(request())
+    if combination_kind == 'empty-axis':
+        combination = dict(selection, axis=[])
+    elif combination_kind == 'daily':
+        combination = gui_contract.make_combination(['hard'])
+    else:
+        combination = dict(selection, battle_speed=1)
+    with pytest.raises(ValueError, match='owner_authority_does_not_match_invocation'):
+        action(env, lambda context, selected: env.grant(
+            selected, combination=combination))._authorize(env.context, 1, selection)
+
+
+def test_authorize_axis_consumes_the_one_shot_invocation(env):
+    selection = axis_contract.validate_request(request())
+    consumed = uuid4().hex
+    # One-shot invocations belong to this entry instance, not to the task JSON.
+    grants = iter([env.grant(selection, invocation_id=consumed, serial='emulator-9999'),
+                   env.grant(selection, invocation_id=consumed)])
+    act = entry.AlphaEntry(NS(scope=lambda *args, **kwargs: pytest.fail('no business scope')),
+                           execution_context=lambda context, selected: next(grants))
+    with pytest.raises(ValueError, match='local_config_owner_binding_mismatch'):
+        act._authorize(env.context, 1, selection)
+    with pytest.raises(ValueError, match='invalid_or_consumed_owner_invocation'):
+        act._authorize(env.context, 1, selection)
+
+
+def test_authorize_axis_rejects_a_non_grant_and_a_stopped_owner(env):
+    selection = axis_contract.validate_request(request())
+    with pytest.raises(ValueError, match='invalid_owner_execution_context'):
+        action(env, lambda context, selected: dict(selected))._authorize(env.context, 1, selection)
+    env.owner.stopping = True
+    with pytest.raises(RuntimeError, match='owner_stopped'):
+        action(env, lambda context, selected: env.grant(selected))._authorize(
+            env.context, 1, selection)
+
+
+# ---- run -------------------------------------------------------------------
+
+@pytest.fixture
+def dispatch(env, monkeypatch):
+    events = []
+    published = []
+    facade = NS()
+    monkeypatch.setattr(player_log, 'write_protocol',
+                        lambda output, line: published.append(line))
+    monkeypatch.setattr(player_log, 'flush', lambda *args, **kwargs: None)
+    monkeypatch.setattr(player_log, 'capture',
+                        lambda tasker, outcome: events.append(('capture', outcome)))
+
+    @contextmanager
+    def scope(context, *, deadline, owner_source):
+        assert context is env.context and deadline > time.monotonic() and owner_source is None
+        events.append('scope_enter')
+        try:
+            yield facade
+        finally:
+            events.append('scope_exit')
+
+    selection = axis_contract.validate_request(request())
+
+    def provider(context, selected):
+        events.append('authorize')
+        assert context is env.context and selected == selection
+        return env.grant(selected)
+
+    return NS(env=env, events=events, published=published, facade=facade, selection=selection,
+              action=entry.AlphaEntry(NS(scope=scope), execution_context=provider))
+
+
+def fake_axis_runner(dispatch, report):
+    calls = []
+
+    def run_owned(tasker, selected, directory):
+        calls.append((tasker, selected, Path(directory)))
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        (Path(directory) / 'report.json').write_text(
+            json.dumps(report, ensure_ascii=False), encoding='utf-8')
+        dispatch.events.append('business')
+        return report
+    return calls, run_owned
+
+
+def argv(selection):
+    return NS(custom_action_name=entry.ACTION, task_detail=NS(task_id=1),
+              custom_action_param=json.dumps(selection))
+
+
+def test_run_dispatches_axis_runner_and_publishes_an_ok_result(dispatch, monkeypatch):
+    from pcr_maa import axis_runner
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+                              battle_start='sent', cleanup=None))
+    calls, run_owned = fake_axis_runner(dispatch, report)
+    monkeypatch.setattr(axis_runner, 'run_owned', run_owned)
+    monkeypatch.setattr(entry.gui_contract, 'build_plan',
+                        lambda *args: pytest.fail('axis dispatch must not build a daily plan'))
+    assert dispatch.action.run(dispatch.env.context, argv(dispatch.selection)) is True
+    result = dispatch.action.last_result
+    assert result['outcome'] == 'complete' and result['action_success'] is True
+    assert result['supported_chain_complete'] is True and result['daily_complete'] is False
+    assert '打轴器：五人编队已按保存的站位核对并按需重建' in result['summary']
+    assert '不点击战斗内 UB' in result['summary']
+    assert len(calls) == 1 and calls[0][0] is dispatch.facade
+    assert calls[0][1] == dispatch.selection and calls[0][2].name.startswith('run-')
+    assert Path(result['report_path']).is_file()
+    assert dispatch.events == ['authorize', 'scope_enter', 'business',
+                               ('capture', 'complete'), 'scope_exit']
+    published = json.loads(dispatch.published[-1].split('info: PCR Alpha ', 1)[1])
+    assert published == result
+    assert json.loads(Path(result['entry_receipt']).read_text(encoding='utf-8')) == result
+
+
+def test_run_axis_stopped_report_is_never_success(dispatch, monkeypatch):
+    from pcr_maa import axis_runner
+    report = axis_report(dict(outcome='stopped', supported_chain_complete=False,
+        error='axis_runner_start_page_invalid:AXPage_home', battle_start='not_sent',
+        cleanup=None), outcome='stopped')
+    calls, run_owned = fake_axis_runner(dispatch, report)
+    monkeypatch.setattr(axis_runner, 'run_owned', run_owned)
+    assert dispatch.action.run(dispatch.env.context, argv(dispatch.selection)) is False
+    result = dispatch.action.last_result
+    assert result['outcome'] == 'stopped' and result['action_success'] is False
+    assert result['supported_chain_complete'] is False and result['daily_complete'] is False
+    assert '打轴器：已停止。' in result['summary'] and '魔物详情页' in result['summary']
+    assert dispatch.events == ['authorize', 'scope_enter', 'business',
+                               ('capture', 'stopped'), 'scope_exit']
+
+
+def test_run_rejects_a_malformed_axis_request_before_authority_or_scope(env, monkeypatch):
+    events = []
+    monkeypatch.setattr(player_log, 'write_protocol', lambda output, line: None)
+    monkeypatch.setattr(player_log, 'flush', lambda *args, **kwargs: None)
+    action = entry.AlphaEntry(NS(scope=lambda *args, **kwargs: events.append('scope')),
+                              execution_context=lambda *args: events.append('authorize'))
+    tampered = request(confirmed_for='0' * 64)
+    assert action.run(env.context, argv(tampered)) is False
+    result = action.last_result
+    assert events == [] and result['error'] == 'axis_request_confirmation_mismatch'
+    assert result['action_success'] is False and result['supported_chain_complete'] is False
+
+
+def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
+    from pcr_maa import axis_runner
+    selection = axis_contract.validate_request(request())
+    events = []
+    monkeypatch.setattr(player_log, 'write_protocol', lambda output, line: None)
+    monkeypatch.setattr(player_log, 'flush', lambda *args, **kwargs: None)
+    monkeypatch.setattr(player_log, 'capture', lambda tasker, outcome: None)
+    report = axis_report(dict(outcome='stopped', supported_chain_complete=False,
+        error='axis_runner_disconnected_6002', battle_start='sent',
+        cleanup=dict(attempted=True, page='AXPage_battle')), outcome='stopped')
+
+    @contextmanager
+    def scope(context, *, deadline, owner_source):
+        yield NS()
+        raise RuntimeError('scope exit failed')
+    monkeypatch.setattr(axis_runner, 'run_owned',
+                        lambda tasker, selected, directory: report)
+    action = entry.AlphaEntry(NS(scope=scope), execution_context=lambda context, selected: env.grant(selected))
+    assert action.run(env.context, argv(selection)) is False
+    result = action.last_result
+    assert result['outcome'] == 'unknown' and result['action_success'] is False
+    assert '打轴器：已停止。' in result['summary'] and '断线' in result['summary']
+    assert '执行边界异常' in result['summary']
+
+
+# ---- player-facing summary -------------------------------------------------
+
+@pytest.mark.parametrize('reason,fragment', [
+    ('axis_calibration_missing', '校准缺失或损坏'),
+    ('axis_calibration_file_changed', '校准缺失或损坏'),
+    ('axis_runner_start_page_invalid:AXPage_home', '魔物详情页'),
+    ('axis_runner_team_mismatch:formation', '编队无法核对'),
+    ('axis_runner_character_not_found:100101', '编队无法核对'),
+    ('axis_runner_formation_ambiguous', '编队无法核对'),
+    ('axis_runner_opening_window_missed:95', '错过了开局暂停窗口'),
+    ('axis_runner_pause_unverified', '页面识别超时'),
+    ('axis_runner_page_timeout:AXPage_battle', '页面识别超时'),
+    ('axis_runner_switch_readback_unknown', '开局设置读回不一致'),
+    ('axis_runner_opening_readback_mismatch', '开局设置读回不一致'),
+    ('axis_runner_resume_unverified', '恢复战斗后读回不一致'),
+    ('axis_runner_disconnected_6002', '断线')])
+def test_axis_failure_summary_maps_player_reason(reason, fragment):
+    report = axis_report(dict(outcome='stopped', error=reason, battle_start='sent',
+                              cleanup=None), outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert text.startswith('打轴器：已停止。') and fragment in text
+    assert '失败' not in text
+
+
+def test_axis_success_summary_states_scope_and_continuation():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+                              battle_start='sent', cleanup=None))
+    text = gui_contract.result_text(report)
+    assert '五人编队' in text and '开战已发出' in text
+    assert 'SET' in text and '倍速' in text and 'AUTO' in text and '恢复战斗' in text
+    assert '不点击战斗内 UB' in text and '自行继续' in text
+    assert '已停止' not in text
+
+
+@pytest.mark.parametrize('battle_start,fragment', [
+    ('sent', '战斗可能仍在运行'),
+    ('unknown', '开战是否发出无法确认'),
+    ('not_sent', '本次未发出开战')])
+def test_axis_failure_summary_reports_battle_start_state(battle_start, fragment):
+    report = axis_report(dict(outcome='stopped', error='axis_runner_resume_unverified',
+                              battle_start=battle_start, cleanup=None), outcome='stopped')
+    assert fragment in gui_contract.result_text(report)
+
+
+@pytest.mark.parametrize('cleanup,fragment,forbidden', [
+    (dict(attempted=True, page='AXPage_training_list'), '已确认游戏返回训练场列表。', '未能返回'),
+    (dict(attempted=True, page='AXPage_battle'), '未能返回训练场列表，游戏仍停留在战斗页', '已确认游戏返回'),
+    (dict(attempted=True, page=None), '未能确认游戏是否已返回训练场列表', '已确认游戏返回')])
+def test_axis_failure_summary_describes_cleanup_page(cleanup, fragment, forbidden):
+    report = axis_report(dict(outcome='stopped', error='axis_runner_resume_unverified',
+                              battle_start='sent', cleanup=cleanup), outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert fragment in text and forbidden not in text
+
+
+def test_axis_failure_summary_never_invents_cleanup_evidence():
+    report = axis_report(dict(outcome='stopped', error='axis_runner_page_timeout',
+                              battle_start='not_sent', cleanup=None), outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert '训练场列表' not in text and '已停止' in text
+
+
+def test_axis_unknown_failure_keeps_raw_diagnostic_and_no_success_claim():
+    report = axis_report(dict(outcome='stopped', error='axis_runner_new_unmapped_failure',
+                              battle_start='sent', cleanup=None), outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert '已停止' in text and 'axis_runner_new_unmapped_failure' in text
+    assert '不要直接重跑' in text and '完成' not in text
+
+
+def test_axis_character_error_is_used_when_no_business_error_is_set():
+    report = axis_report(dict(outcome='stopped', error=None,
+                              character_error='axis_runner_formation_ambiguous',
+                              battle_start='not_sent', cleanup=None), outcome='stopped')
+    assert '编队无法核对' in gui_contract.result_text(report)
+
+
+# ---- player log ------------------------------------------------------------
+
+def test_player_log_accepts_the_axis_function(tmp_path, monkeypatch):
+    rows = []
+    monkeypatch.setattr(player_log, '_state', None)
+    try:
+        player_log.configure(tmp_path, 'a' * 32, 'axis', rows.append)
+        player_log.text('打轴器开始')
+        player_log.flush()
+    finally:
+        player_log.close()
+    assert rows and rows[0]['function'] == 'axis'
+    with pytest.raises(ValueError, match='identity'):
+        player_log.configure(tmp_path, 'a' * 32, 'other')

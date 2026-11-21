@@ -1,0 +1,53 @@
+"""Owned axis runner: validate the request, run the training-ground startup flow, report.
+
+The request is rebuilt into the saved-document shape and its confirmation is
+recomputed before any device input. The runner never reads the player's
+document, never retries a failed input and never invents an axis step.
+"""
+import json
+from pathlib import Path
+
+from . import player_log
+from .axis_calibration import load_calibration
+from .axis_contract import BOSS_UNIT_ID, validate_request
+
+OPERATION = 'axis_runner'
+
+
+def request_summary(request):
+    units = [dict(unit_id=row['unit_id'], name=row['name']) for row in request['units']]
+    return dict(version=request['version'], kind=request['kind'], units=units, stars=list(request['stars']),
+        battle_speed=request['battle_speed'], auto=request['auto'],
+        set_by_unit=dict(request['set_by_unit']), axis_steps=len(request['axis']),
+        boss_steps=sum(1 for step in request['axis'] if step['unit_id'] == BOSS_UNIT_ID),
+        confirmed_for=request['confirmed_for'], adapter=request['adapter'])
+
+
+def run_owned(tasker, request, directory):
+    from .supported_daily import _atomic_json
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    request = validate_request(request)
+    summary = request_summary(request)
+    try:
+        calibration = load_calibration()
+    except (ValueError, RuntimeError, OSError) as exc:
+        result = dict(outcome='stopped', supported_chain_complete=False,
+            error=str(exc) or type(exc).__name__, battle_start='not_sent')
+    else:
+        from .axis_runner_native import NativeAxisRunner
+        player_log.text('打轴器：正在核对魔物详情页。')
+        runner = NativeAxisRunner(tasker, directory / 'native', request, calibration)
+        result = runner.run_startup()
+        if result.get('team') is not None:
+            player_log.text('打轴器：已在编队页按保存的站在重建五人队伍。')
+        if result.get('cleanup') is not None:
+            player_log.text('打轴器：本次已停止，已尝试退出训练场战斗。')
+    complete = (result.get('outcome') == 'complete' and result.get('supported_chain_complete') is True
+                and not result.get('error'))
+    report = dict(outcome='complete' if complete else 'stopped', daily_complete=False,
+        supported_chain_complete=complete, selected_modules=[OPERATION], rewards_final=False,
+        steps=[dict(name=OPERATION, status='complete' if complete else 'stopped', result=result)],
+        request=summary)
+    _atomic_json(directory / 'report.json', report)
+    return report
