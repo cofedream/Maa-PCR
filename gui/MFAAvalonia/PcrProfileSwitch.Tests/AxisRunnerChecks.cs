@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using MFAAvalonia.Pcr;
 using Newtonsoft.Json;
@@ -47,6 +49,28 @@ internal static class AxisRunnerChecks
         // The checkout roster is the only unit source; roster 1001 keeps the battle id 100101.
         var catalog = PcrAxisCatalog.Load(repository);
         Check(catalog.Units.Count >= 300, "catalog_has_roster");
+        Check(catalog.Units.Count(unit => unit.IconPath is { Length: > 0 } && File.Exists(unit.IconPath)) >= 300,
+            "catalog_has_packed_character_icons");
+        Check(catalog.Units.All(unit => unit.ToString() == unit.DisplayName), "unit_labels_hide_battle_ids");
+        // Normal-attack distances come from the locally downloaded CN master database;
+        // the checkout may not have it (data/ is downloaded at runtime).
+        var factsDirectory = Path.Combine(repository, "data", "labyrinth", "master-cn");
+        if (Directory.Exists(factsDirectory))
+        {
+            Check(catalog.HasUnitFacts, "catalog_loads_local_unit_facts");
+            Check(catalog.Find(100101)?.SearchAreaWidth == 200, "catalog_distance_100101");
+            Check(catalog.Find(100201)?.SearchAreaWidth == 800, "catalog_distance_100201");
+            Check(catalog.Find(100101)?.Playable == true, "catalog_marks_playable_unit");
+            Check(catalog.Find(191301)?.Playable == false, "catalog_excludes_npc_unit");
+            Check(catalog.Find(403101)?.Playable == false, "catalog_excludes_enemy_unit");
+        }
+        else
+        {
+            Check(!catalog.HasUnitFacts && catalog.Units.All(unit => unit.SearchAreaWidth == 0),
+                "catalog_without_master_database_has_no_distances");
+        }
+        Check(catalog.HasAttributes && catalog.Find(100101)?.Attribute == 1, "catalog_loads_unit_attributes");
+        Check(catalog.Find(100201)?.Attribute == 4, "catalog_attribute_values");
         var first = catalog.Find(100101);
         Check(first != null, "catalog_finds_100101");
         Check(first!.DisplayName.Contains("日和", StringComparison.Ordinal), "catalog_display_name_contains_日和");
@@ -238,6 +262,96 @@ internal static class AxisRunnerChecks
         Check(PcrAxisRunner.ProfileId == "pcr-axis-v1", "profile_id");
         Check(PcrAxisRunner.ProfileName == "打轴器", "profile_name");
 
+        // Synthetic master database: metadata, checksum and bounded row filtering.
+        var factsRoot = Path.Combine(root, "unit-facts");
+        Directory.CreateDirectory(factsRoot);
+        var scratchDatabase = Path.Combine(factsRoot, "candidate.db");
+        SqliteFixture.Execute(scratchDatabase,
+            "create table unit_data(unit_id integer primary key, search_area_width integer)");
+        SqliteFixture.Execute(scratchDatabase,
+            "insert into unit_data values(100101,200),(100201,0),(100301,250),(100199,180),(100401,9999)");
+        SqliteFixture.Execute(scratchDatabase, "create table chara_identity(unit_id integer primary key)");
+        SqliteFixture.Execute(scratchDatabase, "insert into chara_identity values(100101),(100301)");
+        var scratchSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(scratchDatabase))).ToLowerInvariant();
+        File.Move(scratchDatabase, Path.Combine(factsRoot, "master_cn." + scratchSha + ".db"));
+        File.WriteAllText(Path.Combine(factsRoot, "master_cn.metadata.json"),
+            new JObject { ["version"] = "202601010000", ["sha256"] = scratchSha }.ToString(Formatting.None),
+            new UTF8Encoding(false));
+        var factsType = typeof(PcrAxisRunner).Assembly.GetType("MFAAvalonia.Pcr.PcrAxisUnitFacts", true)!;
+        var loadFacts = factsType.GetMethod("Load", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var facts = loadFacts.Invoke(null, new object?[] { factsRoot })!;
+        var widths = (IReadOnlyDictionary<int, int>)factsType.GetProperty("SearchAreaWidths",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(facts)!;
+        Check(widths.Count == 2 && widths[100101] == 200 && widths[100301] == 250,
+            "unit_facts_reads_and_filters_distances");
+        var playableUnits = (IReadOnlySet<int>?)factsType.GetProperty("PlayableUnitIds",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(facts);
+        Check(playableUnits is { Count: 2 } && playableUnits.Contains(100101) && !playableUnits.Contains(100201),
+            "unit_facts_reads_playable_units");
+        File.WriteAllText(Path.Combine(factsRoot, "master_cn.metadata.json"),
+            new JObject { ["version"] = "202601010000", ["sha256"] = new string('0', 64) }.ToString(Formatting.None),
+            new UTF8Encoding(false));
+        try
+        {
+            loadFacts.Invoke(null, new object?[] { factsRoot });
+            throw new InvalidOperationException("axis_runner_expected_invalid_facts_metadata");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException)
+        {
+            count++;
+        }
+
         Console.WriteLine($"Axis runner checks passed: {count}; fixture={root}; controller/agent/grant/session starts=0");
+    }
+}
+
+// Creates a throwaway SQLite file with the system SQLite library for the facts test.
+internal static class SqliteFixture
+{
+    private const int Ok = 0;
+    private const int Row = 100;
+    private const int Done = 101;
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_open_v2(byte[] filename, out IntPtr database, int flags, IntPtr vfs);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_prepare_v2(IntPtr database, byte[] sql, int bytes, out IntPtr statement, IntPtr tail);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_step(IntPtr statement);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_finalize(IntPtr statement);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_close_v2(IntPtr database);
+
+    internal static void Execute(string path, string sql)
+    {
+        IntPtr database = IntPtr.Zero;
+        IntPtr statement = IntPtr.Zero;
+        try
+        {
+            var name = Encoding.UTF8.GetBytes(path + "\0");
+            if (sqlite3_open_v2(name, out database, 6, IntPtr.Zero) != Ok)
+                throw new InvalidOperationException("sqlite_fixture_open");
+            var query = Encoding.UTF8.GetBytes(sql + "\0");
+            if (sqlite3_prepare_v2(database, query, query.Length, out statement, IntPtr.Zero) != Ok)
+                throw new InvalidOperationException("sqlite_fixture_prepare");
+            while (true)
+            {
+                var step = sqlite3_step(statement);
+                if (step == Done) break;
+                if (step != Row) throw new InvalidOperationException("sqlite_fixture_step_" + step);
+            }
+            sqlite3_finalize(statement);
+            statement = IntPtr.Zero;
+        }
+        finally
+        {
+            if (statement != IntPtr.Zero) sqlite3_finalize(statement);
+            if (database != IntPtr.Zero) sqlite3_close_v2(database);
+        }
     }
 }

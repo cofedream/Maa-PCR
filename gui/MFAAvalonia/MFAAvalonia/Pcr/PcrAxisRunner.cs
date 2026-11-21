@@ -13,22 +13,37 @@ namespace MFAAvalonia.Pcr;
 
 // The axis runner is a fourth fixed profile. This file owns its saved data only;
 // starting it stays fail-closed until a battle UB adapter has real calibration.
-public sealed record PcrAxisUnit(int UnitId, string Name, string DisplayName, string SearchText)
+// IconPath, SearchAreaWidth, Attribute and Playable are presentation/ordering
+// facts: icons come from the packed roster, the normal-attack distance and the
+// playable-character list from the locally validated CN master database, and the
+// element from the packed guide snapshot. Validation and saving stay keyed on
+// UnitId and the roster hash.
+public sealed record PcrAxisUnit(int UnitId, string Name, string DisplayName, string SearchText, string? IconPath,
+    int SearchAreaWidth, int Attribute, bool Playable)
 {
-    public override string ToString() => $"{DisplayName} · {UnitId.ToString(CultureInfo.InvariantCulture)}";
+    public override string ToString() => DisplayName;
 }
 
 public sealed class PcrAxisCatalog
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly Dictionary<int, PcrAxisUnit> byId;
-    private PcrAxisCatalog(IReadOnlyList<PcrAxisUnit> units, string sourceSha256)
+    private PcrAxisCatalog(IReadOnlyList<PcrAxisUnit> units, string sourceSha256, string? unitFactsError,
+        IReadOnlyDictionary<int, string> attributeNames)
     {
-        Units = units; SourceSha256 = sourceSha256;
+        Units = units; SourceSha256 = sourceSha256; UnitFactsError = unitFactsError;
+        AttributeNames = attributeNames;
         byId = units.ToDictionary(unit => unit.UnitId);
     }
     public IReadOnlyList<PcrAxisUnit> Units { get; }
     public string SourceSha256 { get; }
+    // Normal-attack distances are only needed to sort the team; a missing or
+    // damaged local game database must never block the axis configuration.
+    public string? UnitFactsError { get; }
+    public bool HasUnitFacts => Units.Any(unit => unit.SearchAreaWidth > 0);
+    // 1=火 2=水 3=风 4=光 5=暗, from the packed guide account-progress snapshot.
+    public IReadOnlyDictionary<int, string> AttributeNames { get; }
+    public bool HasAttributes => AttributeNames.Count > 0;
     public PcrAxisUnit? Find(int unitId) => byId.TryGetValue(unitId, out var unit) ? unit : null;
     public string NameOf(int unitId) => byId.TryGetValue(unitId, out var unit)
         ? unit.DisplayName : unitId.ToString(CultureInfo.InvariantCulture);
@@ -54,6 +69,21 @@ public sealed class PcrAxisCatalog
         if (root["schemaVersion"]?.Type != JTokenType.Integer || (int)root["schemaVersion"]! != 1
             || root["characters"] is not JArray rows || rows.Count is < 1 or > 2000)
             throw new InvalidDataException("原角色目录版本或角色列表无效。");
+        var icons = ReadIconPaths(pack);
+        var widths = new Dictionary<int, int>();
+        IReadOnlySet<int>? playableUnits = null;
+        string? unitFactsError = null;
+        try
+        {
+            var facts = PcrAxisUnitFacts.Load(Path.Combine(repositoryRoot, "data", "labyrinth", "master-cn"));
+            widths = new Dictionary<int, int>(facts.SearchAreaWidths);
+            playableUnits = facts.PlayableUnitIds;
+        }
+        catch (Exception ex)
+        {
+            unitFactsError = ex.Message;
+        }
+        var attributes = ReadUnitAttributes(repositoryRoot, out var attributeNames);
         var units = new List<PcrAxisUnit>();
         foreach (var row in rows)
         {
@@ -79,12 +109,15 @@ public sealed class PcrAxisCatalog
                 : "";
             var display = official.Length > 0 ? official : name;
             var search = string.Join(" ", new[] { name, official, aliases }.Where(value => value.Length > 0));
-            units.Add(new PcrAxisUnit(unitId, name, display, search));
+            units.Add(new PcrAxisUnit(unitId, name, display, search, icons.GetValueOrDefault(rawId),
+                widths.GetValueOrDefault(unitId), attributes.GetValueOrDefault(unitId),
+                playableUnits is null || playableUnits.Contains(unitId)));
         }
         if (units.Count is < 1 or > 2000 || units.Select(unit => unit.UnitId).Distinct().Count() != units.Count)
             throw new InvalidDataException("原角色目录编号重复或数量异常。");
         units.Sort((left, right) => left.UnitId.CompareTo(right.UnitId));
-        return new PcrAxisCatalog(units, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+        return new PcrAxisCatalog(units, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+            unitFactsError, attributeNames);
     }
 
     private static byte[] ReadFile(string path, string label)
@@ -96,6 +129,103 @@ public sealed class PcrAxisCatalog
         file.ReadExactly(data);
         if (file.ReadByte() != -1) throw new IOException(label + "读取时发生变化，请重试。");
         return data;
+    }
+
+    // Icons only decorate the picker, so a missing or malformed icons.json must
+    // never block saving. Prefer PNG, then the 6/3/1 star variants.
+    private static Dictionary<string, string> ReadIconPaths(string pack)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            var indexPath = Path.Combine(pack, "icons.json");
+            if (!File.Exists(indexPath)) return result;
+            var index = JObject.Parse(File.ReadAllText(indexPath, Encoding.UTF8));
+            if (index["characterIcons"] is not JArray rows) return result;
+            var grouped = rows.OfType<JObject>()
+                .Select(row => new
+                {
+                    Owner = (string?)row["ownerId"],
+                    Variant = (string?)row["variant"] ?? "",
+                    File = ((string?)row["file"])?.Replace('\\', '/'),
+                    Png = (string?)row["format"] == "png"
+                })
+                .Where(row => !string.IsNullOrEmpty(row.Owner) && !string.IsNullOrEmpty(row.File))
+                .GroupBy(row => row.Owner!);
+            foreach (var group in grouped)
+            {
+                var file = group
+                    .OrderBy(row => row.Png ? 0 : 1)
+                    .ThenBy(row => row.Variant switch { "61" => 0, "31" => 1, "11" => 2, _ => 3 })
+                    .Select(row => row.File!)
+                    .First();
+                result[group.Key] = Path.Combine(pack, file.Replace('/', Path.DirectorySeparatorChar));
+            }
+        }
+        catch
+        {
+            result.Clear();
+        }
+        return result;
+    }
+
+    // Element attributes (火/水/风/光/暗) come from the packed guide snapshot,
+    // not from the master database. A missing snapshot only hides the filter tabs.
+    private static Dictionary<int, int> ReadUnitAttributes(string repositoryRoot,
+        out Dictionary<int, string> attributeNames)
+    {
+        var result = new Dictionary<int, int>();
+        attributeNames = new Dictionary<int, string>();
+        try
+        {
+            var guide = Path.Combine(repositoryRoot, "assets", "guide");
+            if (!Directory.Exists(guide)) return result;
+            var file = Directory.GetFiles(guide, "account-progress-*.json")
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .LastOrDefault();
+            if (file == null) return result;
+            var bytes = ReadFile(file, "角色属性资料");
+            JObject root;
+            using (var stream = new MemoryStream(bytes))
+            using (var text = new StreamReader(stream, StrictUtf8))
+            using (var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None, MaxDepth = 12 })
+            {
+                root = JObject.Load(reader, new JsonLoadSettings
+                    { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                if (reader.Read()) return result;
+            }
+            if (root["unit_attributes"] is not JObject rows) return result;
+            var names = new Dictionary<int, string>();
+            if (root["attribute_names"] is JObject nameRows)
+            {
+                foreach (var property in nameRows.Properties())
+                {
+                    if (!int.TryParse(property.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                        || id is < 1 or > 5 || property.Value.Type != JTokenType.String
+                        || (string?)property.Value is not { Length: > 0 and <= 8 } name) continue;
+                    names[id] = name;
+                }
+            }
+            foreach (var property in rows.Properties())
+            {
+                if (!int.TryParse(property.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var unitId)
+                    || unitId is < 1 or > 100_000_000 || property.Value.Type != JTokenType.Integer) continue;
+                var attribute = (int)property.Value!;
+                if (attribute is >= 1 and <= 5) result[unitId] = attribute;
+            }
+            if (result.Count == 0 || names.Count == 0)
+            {
+                result.Clear();
+                names.Clear();
+            }
+            attributeNames = names;
+        }
+        catch
+        {
+            result.Clear();
+            attributeNames.Clear();
+        }
+        return result;
     }
 
     public int Resolve(string text)

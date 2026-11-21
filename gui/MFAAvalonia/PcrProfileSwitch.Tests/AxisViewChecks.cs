@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using Avalonia.Controls;
 using MFAAvalonia.Pcr;
 
 // The 打轴器 page is the only writer of the axis document. This check constructs the
@@ -52,7 +54,24 @@ internal static class AxisViewChecks
         var capture = viewType.GetMethod("Capture", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var persist = viewType.GetMethod("Persist", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var units = catalog!.Units.Take(5).Select(unit => unit.UnitId).ToArray();
+        // SelectUnit takes the 0-based position: 0 = ①号位 (front, right-most card).
         for (var index = 0; index < 5; index++) select.Invoke(view, new object?[] { index, units[index] });
+        var cardsField = viewType.GetField("unitCards", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var cards = (Array)cardsField.GetValue(view)!;
+        Check(cards.Length == 5, "view_has_five_unit_cards");
+        for (var index = 0; index < 5; index++)
+        {
+            var card = cards.GetValue(index)!;
+            var cardType = card.GetType();
+            var expectedUnit = units[4 - index];
+            var selected = (PcrAxisUnit?)cardType.GetProperty("Selected")!.GetValue(card);
+            Check(selected?.UnitId == expectedUnit, "unit_card_" + index + "_has_selected_unit");
+            Check(((TextBlock)cardType.GetProperty("Name")!.GetValue(card)!).Text == selected!.DisplayName,
+                "unit_card_" + index + "_shows_display_name_without_id");
+            Check(selected.IconPath is { Length: > 0 }
+                && ((Image)cardType.GetProperty("Avatar")!.GetValue(card)!).Source != null,
+                "unit_card_" + index + "_shows_avatar");
+        }
         add.Invoke(view, new object?[] { new PcrAxisStep
         {
             RemainingSeconds = 80, UnitId = units[0], Action = PcrAxisRunner.UbAction
@@ -88,6 +107,28 @@ internal static class AxisViewChecks
         Check(PcrAxisRunner.Read(statePath, out _).ConfirmedFor == null, "draft_save_clears_confirmation");
         RejectConfig(() => PcrAxisRunner.RequireStartAllowed(statePath, repository),
             "draft_view_config_requires_confirmation");
+
+        // Picking sorts the team by normal-attack distance: the smallest distance
+        // is ①号位 (front, right-most card); clicking a picked character removes it.
+        var pickRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-pick", Guid.NewGuid().ToString("N"));
+        var pickConfig = Path.Combine(pickRoot, "config");
+        var pickView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(pickConfig), pickConfig });
+        var pickCatalog = (PcrAxisCatalog?)viewType.GetProperty("Catalog",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(pickView);
+        var toggle = viewType.GetMethod("ToggleCandidate", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        int[] ByPosition(IEnumerable<PcrAxisUnit> source) => (pickCatalog!.HasUnitFacts
+                ? source.OrderBy(unit => unit.SearchAreaWidth > 0 ? unit.SearchAreaWidth : int.MaxValue)
+                    .ThenBy(unit => unit.UnitId)
+                : source)
+            .Select(unit => unit.UnitId).ToArray();
+        var picks = pickCatalog!.Units.Skip(30).Take(3).ToArray();
+        foreach (var pick in picks) toggle.Invoke(pickView, new object?[] { pick });
+        var pickedDocument = (PcrAxisDocument)capture.Invoke(pickView, null)!;
+        Check(pickedDocument.Units.SequenceEqual(ByPosition(picks)), "picks_sort_by_normal_attack_distance");
+        toggle.Invoke(pickView, new object?[] { picks[1] });
+        var afterRemove = (PcrAxisDocument)capture.Invoke(pickView, null)!;
+        Check(afterRemove.Units.SequenceEqual(ByPosition(picks.Where(pick => pick != picks[1]))),
+            "removing_pick_keeps_distance_order");
 
         Check(PcrAlphaOwner.ControllerCreations == 0 && PcrAlphaOwner.AgentCreations == 0
             && PcrAlphaOwner.Grants == 0 && PcrAlphaOwner.SessionCreations == 0,
