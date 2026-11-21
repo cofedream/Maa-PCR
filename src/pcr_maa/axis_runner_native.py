@@ -64,7 +64,7 @@ def _custom(mode, *, click=False, next_nodes=(), timeout=15000, **params):
     node = dict(recognition='Custom', custom_recognition='AxisCharacters',
                 custom_recognition_param=dict(mode=mode, **params), action='Click' if click else 'DoNothing',
                 target=True, next=list(next_nodes), timeout=timeout, pre_delay=0, post_delay=300 if click else 0,
-                on_error=['LabyDisconnect6002Observed'])
+                on_error=[])
     if click:
         node['max_hit'] = 1
     return node
@@ -494,8 +494,11 @@ class NativeAxisRunner:
         native._check_receipt(self.tasker)
 
     def configure(self):
-        if self.tasker.resource.override_pipeline(build_pipeline(self.calibration)) is False:
-            raise RuntimeError('axis_runner_switch_pipeline_rejected')
+        nodes = build_pipeline(self.calibration)
+        if self.tasker.resource.override_pipeline(nodes) is False:
+            rejected = [name for name in nodes
+                        if self.tasker.resource.override_pipeline({name: nodes[name]}) is False]
+            raise RuntimeError('axis_runner_switch_pipeline_rejected:' + ','.join(rejected[:6]))
         self.characters = AxisCharacters(self.request, self.calibration)
         resource = getattr(self.tasker, '_resource_holder', None) or self.tasker.resource
         if not resource.register_custom_recognition('AxisCharacters', self.characters):
@@ -533,16 +536,12 @@ class NativeAxisRunner:
         return result
 
     def choose(self, names, *, timeout=10000):
-        names = ['LabyDisconnect6002Observed', *(name for name in names if name != 'LabyDisconnect6002Observed')]
         nodes = {'AXChoose': dict(recognition='DirectHit', action='DoNothing', next=names + ['AXUnknown'],
             timeout=timeout, pre_delay=0, post_delay=0),
             'AXUnknown': dict(recognition='DirectHit', action='DoNothing', next=[], pre_delay=0, post_delay=0)}
         self.tasker.resource.override_pipeline(nodes)
         result = self.run('AXChoose')
-        hit = result['nodes'][-1]['name']
-        if hit == 'LabyDisconnect6002Observed':
-            raise RuntimeError('axis_runner_disconnected_6002')
-        return hit
+        return result['nodes'][-1]['name']
 
     def wait(self, names, *, seconds=30):
         end = min(time.monotonic() + seconds, native.RUN_DEADLINE.get())
