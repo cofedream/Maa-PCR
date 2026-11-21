@@ -147,7 +147,7 @@ Start-Process (Join-Path $app 'MFAAvalonia.exe')
 
 导出窗口与“关于”页共用单包导出入口，一次只写入用户选定的 ZIP。界面日志沿用 Serilog 按天分文件，单份达到 64 MiB 时轮换，最多保留两份（含当前文件）。约 128 MiB 是正常界面日志的容量规模，不是整个程序的硬上限；单条超长记录、占用导致无法删除的旧文件及独立运行记录不受这个估算保证。
 
-取消一键清理及应用额外的按天清理。发行包由 `requirements-runtime.lock` 统一锁定 Python 和 GUI 使用的 MaaFramework 运行库。运行库自带日志轮换及初始化时的过期文件清理。日志规则须以最终包的原生 DLL 在隔离目录中验证。应用保留 `.runtime` 下的历史运行目录、业务账本和检查点。日志占用统计包含 `debug/on_error` 和 `debug/vision` 图片。长期排错材料需提前导出。
+取消一键清理及应用额外的按天清理。发行包由 `requirements-runtime.lock` 统一锁定 Python 和 GUI 使用的 MaaFramework 运行库；开发 GUI 的 `Maa.Framework.Runtimes`、各 `packages.lock.json` 都必须与该锁文件一致，否则 Agent 与客户端协议不匹配（`tests/test_gui_dependency_pins.py` 校验）。运行库自带日志轮换及初始化时的过期文件清理。日志规则须以最终包的原生 DLL 在隔离目录中验证。应用保留 `.runtime` 下的历史运行目录、业务账本和检查点。日志占用统计包含 `debug/on_error` 和 `debug/vision` 图片。长期排错材料需提前导出。
 
 已有实例配置读取失败或不是 JSON 对象时，加载直接报错，保留原文件；只有文件确实不存在时才允许创建空配置。全局配置损坏时，保存和删除报告错误并保留原字节；有效配置改用已有原子写入逻辑，避免中途写断。原配置修好或占用解除后可重新加载。
 
