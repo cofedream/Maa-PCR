@@ -201,8 +201,15 @@ def test_pipeline_keeps_every_input_guarded(calibration):
         assert nodes[name]['recognition'] == 'And' and nodes[name]['all_of']
     assert all(node['action'] == 'DoNothing' for name, node in nodes.items() if name.startswith('AXLabel_'))
     # Battle ticks and result reads never send input.
-    for name in ('AXBattleTick', 'AXResultRead'):
+    for name in ('AXBattleTick', 'AXResultRead', 'AXBattleWait'):
         assert nodes[name]['action'] == 'DoNothing'
+    # MaaFramework's default rate_limit (1000 ms) exceeds the tap node timeout,
+    # so an explicit short limit is required for in-second retries.
+    for name in ('AXUbFire', 'AXBattleAuto'):
+        assert nodes[name]['rate_limit'] == module.ACTION_RATE_LIMIT
+        assert nodes[name]['rate_limit'] < nodes[name]['timeout']
+    assert nodes['AXBattleWait']['rate_limit'] == module.WAIT_RATE_LIMIT
+    assert nodes['AXBattleWait']['rate_limit'] < nodes['AXBattleWait']['timeout']
 
 
 def test_parse_clock_accepts_only_hud_seconds():
@@ -378,6 +385,24 @@ def test_result_read_degrades_unconfirmed_fields(calibration, axis_request):
     assert detail['damage'] == 123456
     assert detail['title'] is None and detail['victory'] is None and detail['score'] is None
     assert set(detail['unconfirmed']) == {'title', 'score', 'ratio'}
+
+
+def test_wait_tick_node_only_hits_at_or_past_the_target(calibration, axis_request):
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = sample(calibration, 'battle', 'battle-ub-ready.png')
+    context = FrameContext(hits={'AXLabel_battle_0'}, words={'AXBattleClock': '1:02'})
+
+    def wait_hit(target, frame):
+        return characters.analyze(FrameContext(hits={'AXLabel_battle_0'},
+            words={'AXBattleClock': frame}), argv(dict(mode='wait_tick', target=target), image))
+
+    # battle-ub-ready shows 1:02 (62 s): hit for 62/63, retry for 61.
+    assert wait_hit(62, '1:02') is not None
+    assert wait_hit(63, '1:02') is not None
+    assert wait_hit(61, '1:02') is None
+    assert wait_hit(62, '1:03') is None
+    unreadable = FrameContext(hits={'AXLabel_battle_0'})
+    assert characters.analyze(unreadable, argv(dict(mode='wait_tick', target=62), image)) is None
 
 
 def test_ub_fire_node_requires_the_target_second_and_a_ready_slot(calibration, axis_request):
@@ -588,6 +613,7 @@ def resumed_for(request):
 def axis_runner(calibration, request, tmp_path):
     runner = runner_for(calibration, request, tmp_path)
     runner.configure = lambda: None
+    runner.tasker.resource.override_pipeline = lambda pipeline: True
     return runner
 
 
@@ -629,7 +655,7 @@ def test_axis_executes_same_second_rows_in_table_order(calibration, tmp_path):
     request = axis_request_for([row(55, UNITS[2]), row(55, UNITS[1]), row(55, 0),
         row(52, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     calls = []
     runner._fire_ub = lambda target, slot, unit_id: calls.append((unit_id, target))
     evidence = runner.run_axis(resumed_for(request))
@@ -645,7 +671,7 @@ def test_axis_applies_ub_then_auto_then_set_per_row(calibration, tmp_path):
         row(50, 0, auto=False, set_by_unit={str(UNITS[2]): True}),
     ])
     runner = axis_runner(calibration, request, tmp_path)
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     calls = []
     runner._fire_ub = lambda target, slot, unit_id: calls.append(('ub', unit_id, target))
     runner._toggle_auto = lambda target, previous, desired: calls.append(('auto', previous, desired))
@@ -659,39 +685,62 @@ def test_axis_applies_ub_then_auto_then_set_per_row(calibration, tmp_path):
     ]
 
 
-def test_require_tick_waits_for_the_exact_second(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    ticks = iter([ready_tick(72), ready_tick(71)])
-    runner._tick = lambda: next(ticks)
-    assert runner._require_tick(71)['remaining_seconds'] == 71
+def refused_receipt(node=None, **kwargs):
+    raise native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
 
 
-def test_require_tick_stops_when_the_target_second_has_passed(calibration, tmp_path):
+def test_wait_second_hits_the_battle_wait_node(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    ticks = iter([ready_tick(70)])
-    runner._tick = lambda: next(ticks)
+    calls = []
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: (
+        calls.append(node) or receipt_detail(ready_tick(71)))
+    runner._wait_second(71)
+    assert calls == ['AXBattleWait']
+
+
+def test_wait_second_stops_when_the_target_second_has_passed(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
+    runner.run = refused_receipt
+    runner._poll_tick = lambda: ready_tick(70)
     with pytest.raises(RuntimeError, match='axis_runner_miss:passed_second:71:70'):
-        runner._require_tick(71)
+        runner._wait_second(71)
 
 
-def test_require_tick_signals_the_end_of_the_battle(calibration, tmp_path):
+def test_wait_second_signals_the_end_of_the_battle(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    ticks = iter([dict(page='result', result=True)])
-    runner._tick = lambda: next(ticks)
+    runner.run = refused_receipt
+    runner._poll_tick = lambda: dict(page='result', result=True)
     with pytest.raises(module.AxisBattleFinished):
-        runner._require_tick(71)
+        runner._wait_second(71)
+
+
+def test_wait_second_reissues_while_the_clock_is_still_ahead(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
+    calls = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        calls.append(node)
+        if len(calls) < 3:
+            return receipt_detail(ready_tick(75))
+        return receipt_detail(ready_tick(71))
+
+    runner.run = run
+    runner._wait_second(71)
+    assert calls == ['AXBattleWait', 'AXBattleWait', 'AXBattleWait']
 
 
 def test_fire_ub_stops_when_the_slot_is_not_ready(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target, ub_ready=[False] * 5)
+    runner._wait_second = lambda target: None
+    runner.run = refused_receipt
+    runner._tick = lambda: ready_tick(55, ub_ready=[False] * 5)
     with pytest.raises(RuntimeError, match='axis_runner_miss:ub_unavailable'):
         runner._fire_ub(55, 0, UNITS[0])
 
 
 def test_fire_ub_accepts_the_reset_gauge_as_readback(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     runner._param = lambda node, params: None
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
     ticks = iter([ready_tick(55, ub_ready=[False] * 5)])
@@ -702,7 +751,7 @@ def test_fire_ub_accepts_the_reset_gauge_as_readback(calibration, tmp_path):
 def test_fire_ub_stops_when_the_gauge_stays_full(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'UB_READBACK_SECONDS', 0)
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     runner._param = lambda node, params: None
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
     runner._tick = lambda: ready_tick(55)
@@ -712,20 +761,17 @@ def test_fire_ub_stops_when_the_gauge_stays_full(calibration, tmp_path, monkeypa
 
 def test_fire_ub_stops_when_no_click_can_be_sent(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     runner._param = lambda node, params: None
-
-    def refuse(node, *, click=False, record=True, tolerate_failure=False):
-        raise native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
-
-    runner.run = refuse
+    runner.run = refused_receipt
+    runner._tick = lambda: ready_tick(55)
     with pytest.raises(RuntimeError, match='axis_runner_miss:ub_not_sent'):
         runner._fire_ub(55, 0, UNITS[0])
 
 
 def test_toggle_auto_reads_back_the_switch(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, 0, auto=True)]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target, auto=False)
+    runner._wait_second = lambda target: None
     runner._param = lambda node, params: None
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
     ticks = iter([ready_tick(55, auto=True)])
@@ -736,7 +782,7 @@ def test_toggle_auto_reads_back_the_switch(calibration, tmp_path):
 def test_toggle_auto_stops_on_readback_mismatch(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'AUTO_READBACK_SECONDS', 0)
     runner = axis_runner(calibration, axis_request_for([row(55, 0, auto=True)]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target, auto=False)
+    runner._wait_second = lambda target: None
     runner._param = lambda node, params: None
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
     runner._tick = lambda: ready_tick(55, auto=False)
@@ -746,7 +792,9 @@ def test_toggle_auto_stops_on_readback_mismatch(calibration, tmp_path, monkeypat
 
 def test_toggle_auto_stops_when_the_measured_state_is_unexpected(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, 0, auto=True)]), tmp_path)
-    runner._require_tick = lambda target: ready_tick(target, auto=True)
+    runner._wait_second = lambda target: None
+    runner.run = refused_receipt
+    runner._tick = lambda: ready_tick(55, auto=True)
     with pytest.raises(RuntimeError, match='axis_runner_auto_readback_unknown'):
         runner._toggle_auto(55, False, False)
 
@@ -755,7 +803,7 @@ def test_set_step_pauses_applies_and_resumes(calibration, tmp_path):
     request = axis_request_for([row(55, 0, set_by_unit={str(UNITS[0]): True})])
     runner = axis_runner(calibration, request, tmp_path)
     events = []
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: events.append(node) or dict(
         native_ok=True, nodes=[])
     runner.wait = lambda names, *, seconds=30: events.append(('wait', tuple(names))) or names[0]
@@ -771,7 +819,7 @@ def test_set_step_pauses_applies_and_resumes(calibration, tmp_path):
 def test_set_step_stops_on_a_speed_readback_mismatch(calibration, tmp_path):
     request = axis_request_for([row(55, 0, set_by_unit={str(UNITS[0]): True})])
     runner = axis_runner(calibration, request, tmp_path)
-    runner._require_tick = lambda target: ready_tick(target)
+    runner._wait_second = lambda target: None
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
     runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
     runner._read_opening = lambda: opening_state(request, sets=[False] * 5, auto=False, speed=2)

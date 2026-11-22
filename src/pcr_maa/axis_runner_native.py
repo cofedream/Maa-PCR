@@ -48,6 +48,13 @@ RESULT_FIELDS = {
 TICK_SLEEP = .04
 TICK_NODE_TIMEOUT = 600
 ACTION_NODE_TIMEOUT = 800
+# MaaFramework sleeps to keep at least rate_limit between recognition rounds
+# (default 1000 ms). The guarded tap nodes must retry inside one battle second,
+# and the clock wait keeps re-capturing inside one node instead of one Python
+# round trip per poll.
+ACTION_RATE_LIMIT = 30
+WAIT_RATE_LIMIT = 30
+WAIT_NODE_TIMEOUT = 3000
 # A cut-in can flash the clock HUD for a moment; a few unreadable reads are not
 # a page loss, but a sustained run of failures stops the run.
 MAX_READ_FAILURES = 6
@@ -55,6 +62,7 @@ MAX_READ_FAILURES = 6
 # target second the same tap may be repeated; past that second it is a miss.
 UB_READBACK_SECONDS = 4.0
 UB_MAX_TAPS = 3
+MAX_REFUSED_TAPS = 4
 AUTO_READBACK_SECONDS = 3.0
 AUTO_MAX_ATTEMPTS = 3
 PAUSE_SECONDS = 4
@@ -97,11 +105,13 @@ def _group(all_of, **values):
     return node
 
 
-def _custom(mode, *, click=False, next_nodes=(), timeout=15000, **params):
+def _custom(mode, *, click=False, next_nodes=(), timeout=15000, rate_limit=None, **params):
     node = dict(recognition='Custom', custom_recognition='AxisCharacters',
                 custom_recognition_param=dict(mode=mode, **params), action='Click' if click else 'DoNothing',
                 target=True, next=list(next_nodes), timeout=timeout, pre_delay=0, post_delay=300 if click else 0,
                 on_error=[])
+    if rate_limit is not None:
+        node['rate_limit'] = rate_limit
     if click:
         node['max_hit'] = 1
     return node
@@ -152,11 +162,20 @@ def build_pipeline(calibration):
     # calibrated point is only ever clicked from the calibrated result page.
     nodes['AXResultNext'] = _group(['AXPage_result'], action='Click',
         target=_roi(list(result['next_step'])), max_hit=1, timeout=5000, post_delay=600)
-    # These nodes re-capture while they recognize, so keep their retry window
-    # short: the executor owns the polling cadence and the state readback.
+    # These nodes re-capture while they recognize. MaaFramework's default
+    # rate_limit (1000 ms) is longer than the action timeout, which would turn
+    # every guarded click into a single attempt; a short limit makes the node
+    # retry a few times inside the same target second.
     nodes['AXBattleTick'] = _custom('tick', timeout=TICK_NODE_TIMEOUT)
-    nodes['AXUbFire'] = _custom('ub_fire', click=True, timeout=ACTION_NODE_TIMEOUT)
-    nodes['AXBattleAuto'] = _custom('battle_auto', click=True, timeout=ACTION_NODE_TIMEOUT)
+    # Wait node: keeps re-capturing inside one Maa task (short rate limit) until
+    # the countdown reaches or passes the target second, then returns that frame
+    # as a tick so the executor can tell "hit" from "missed by a slow read".
+    nodes['AXBattleWait'] = _custom('wait_tick', timeout=WAIT_NODE_TIMEOUT,
+        rate_limit=WAIT_RATE_LIMIT)
+    nodes['AXUbFire'] = _custom('ub_fire', click=True, timeout=ACTION_NODE_TIMEOUT,
+        rate_limit=ACTION_RATE_LIMIT)
+    nodes['AXBattleAuto'] = _custom('battle_auto', click=True, timeout=ACTION_NODE_TIMEOUT,
+        rate_limit=ACTION_RATE_LIMIT)
     actions = calibration['actions']
     for name in ('challenge', 'start', 'cancel', 'abandon', 'abandon_confirm', 'character_detail_confirm'):
         nodes['AXActionLabel_' + name] = _node(actions[name]['label'])
@@ -616,6 +635,20 @@ class AxisCharacters(CustomRecognition):
                         return None
                     target = _roi(list(self.battle_auto_target))
                 return None if context.tasker.stopping else self.AnalyzeResult(box=target, detail=state)
+            if mode == 'wait_tick':
+                target = params.get('target')
+                if type(target) is not int or not 0 <= target <= 90:
+                    return None
+                state = self.read_tick(context, image)
+                if state.get('result') is True:
+                    return None if context.tasker.stopping else self.AnalyzeResult(
+                        box=[0, 0, 1, 1], detail=state)
+                remaining = state.get('remaining_seconds')
+                if remaining is None or remaining > target:
+                    # Too early or unreadable: keep re-capturing inside this node.
+                    return None
+                return None if context.tasker.stopping else self.AnalyzeResult(
+                    box=[0, 0, 1, 1], detail=state)
             if mode == 'result_read':
                 detail = self.read_result(context, image)
                 return None if context.tasker.stopping else self.AnalyzeResult(box=[0, 0, 1, 1], detail=detail)
@@ -1054,16 +1087,24 @@ class NativeAxisRunner:
                 {node: dict(custom_recognition_param=params)}) is False:
             raise RuntimeError('axis_runner_switch_pipeline_rejected')
 
-    def _require_tick(self, target):
-        """Wait for the exact target second; a passed second is a miss, not a retry."""
+    def _wait_second(self, target):
+        """Wait for the exact target second; a passed second is a miss, not a retry.
+
+        The wait node re-captures inside one Maa task (short rate limit) and ends
+        as soon as a readable frame is at or past the target second, so a slow
+        read or a long cut-in can never silently skip the target.
+        """
         while True:
             self.checkpoint()
             if time.monotonic() > self.axis_deadline:
                 raise RuntimeError('axis_runner_axis_timeout')
-            tick = self._poll_tick()
-            if tick is None:
-                time.sleep(TICK_SLEEP)
-                continue
+            self._param('AXBattleWait', dict(mode='wait_tick', target=target))
+            try:
+                tick = _detail(self.run('AXBattleWait', record=False, tolerate_failure=True))
+            except native.NativeInputNotSent:
+                tick = self._poll_tick()
+                if tick is None:
+                    continue
             if tick.get('result') is True:
                 raise AxisBattleFinished(tick)
             remaining = tick['remaining_seconds']
@@ -1072,7 +1113,6 @@ class NativeAxisRunner:
             if remaining < target:
                 self.save_frame('missed-second', dict(target=target, tick=tick))
                 raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
-            time.sleep(TICK_SLEEP)
 
     def _steps(self):
         display = slots_of(self.request)
@@ -1166,27 +1206,34 @@ class NativeAxisRunner:
 
         A skill or union-burst cut-in freezes the clock and swallows taps, so a
         sent click can still be ignored. Re-tapping is only allowed while the
-        clock still shows the target second; a passed second stops the run.
+        clock still shows the target second; a passed second stops the run. The
+        tap node re-checks both the target second and the gauge on its own frame
+        and retries a few frames inside its timeout.
         """
         taps = 0
         refused = 0
-        while taps < UB_MAX_TAPS and refused < 3:
-            tick = self._require_tick(target)
-            while tick['ub_ready'][slot] is None:
-                # The gauge is still filling through the uncertain band.
-                time.sleep(TICK_SLEEP)
-                tick = self._require_tick(target)
-            if tick['ub_ready'][slot] is not True:
-                if taps:
-                    return tick  # an earlier tap fired after its animation
-                self.save_frame('ub-unavailable', dict(target=target, slot=slot, tick=tick))
-                raise RuntimeError('axis_runner_miss:ub_unavailable:' + str(unit_id))
+        while taps < UB_MAX_TAPS and refused < MAX_REFUSED_TAPS:
+            self._wait_second(target)
             self._param('AXUbFire', dict(mode='ub_fire', remaining_seconds=target, slot=slot))
             try:
                 _detail(self.run('AXUbFire', click=True, tolerate_failure=True))
             except native.NativeInputNotSent:
-                # Proven no input was sent; re-read the tick and stop on a passed second.
+                # Proven no input was sent; classify with one full battle tick.
                 refused += 1
+                tick = self._poll_tick()
+                if tick is None:
+                    continue
+                if tick.get('result') is True:
+                    raise AxisBattleFinished(tick)
+                remaining = tick['remaining_seconds']
+                if remaining < target:
+                    self.save_frame('missed-second', dict(target=target, tick=tick))
+                    raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
+                if tick['ub_ready'][slot] is False:
+                    if taps:
+                        return tick  # an earlier tap fired after its animation
+                    self.save_frame('ub-unavailable', dict(target=target, slot=slot, tick=tick))
+                    raise RuntimeError('axis_runner_miss:ub_unavailable:' + str(unit_id))
                 continue
             taps += 1
             deadline = time.monotonic() + UB_READBACK_SECONDS
@@ -1218,23 +1265,28 @@ class NativeAxisRunner:
     def _toggle_auto(self, target, previous, desired):
         attempts = 0
         refused = 0
-        while attempts < AUTO_MAX_ATTEMPTS and refused < 3:
-            tick = self._require_tick(target)
-            if tick['auto'] is None:
-                # Unconfirmed switch value: re-read inside the same second.
-                time.sleep(TICK_SLEEP)
-                continue
-            if tick['auto'] is desired:
-                return tick
-            if tick['auto'] is not previous:
-                self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
-                raise RuntimeError('axis_runner_auto_readback_unknown')
+        while attempts < AUTO_MAX_ATTEMPTS and refused < MAX_REFUSED_TAPS:
+            self._wait_second(target)
             self._param('AXBattleAuto', dict(mode='battle_auto', remaining_seconds=target,
                 previous=previous, desired=desired))
             try:
                 _detail(self.run('AXBattleAuto', click=True, tolerate_failure=True))
             except native.NativeInputNotSent:
                 refused += 1
+                tick = self._poll_tick()
+                if tick is None:
+                    continue
+                if tick.get('result') is True:
+                    raise AxisBattleFinished(tick)
+                remaining = tick['remaining_seconds']
+                if remaining < target:
+                    self.save_frame('missed-second', dict(target=target, tick=tick))
+                    raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
+                if tick['auto'] is desired:
+                    return tick
+                if tick['auto'] not in (previous, None):
+                    self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
+                    raise RuntimeError('axis_runner_auto_readback_unknown')
                 continue
             attempts += 1
             deadline = time.monotonic() + AUTO_READBACK_SECONDS
@@ -1268,8 +1320,18 @@ class NativeAxisRunner:
         """Pause, apply AUTO/SET targets, read the whole page back, resume."""
         opened = False
         for attempt in range(PAUSE_MAX_ATTEMPTS):
-            self._require_tick(target)
-            self.run('AXOpenMenu', click=True)
+            self._wait_second(target)
+            try:
+                self.run('AXOpenMenu', click=True, tolerate_failure=True)
+            except native.NativeInputNotSent:
+                tick = self._poll_tick()
+                if tick is None:
+                    continue
+                if tick.get('result') is True:
+                    raise AxisBattleFinished(tick)
+                if tick['remaining_seconds'] < target:
+                    raise RuntimeError('axis_runner_pause_unverified') from None
+                continue
             try:
                 self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
                 opened = True
