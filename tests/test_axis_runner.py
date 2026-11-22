@@ -478,6 +478,28 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path):
     assert result['returned_to_list'] is True and result['cleanup'] is None
 
 
+def test_startup_rejects_steps_above_the_executable_window(calibration, tmp_path):
+    request = axis_request_for([row(86, UNITS[0])])
+    runner = runner_for(calibration, request, tmp_path)
+    events = []
+    runner.configure = lambda: events.append('configure')
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: events.append(node)
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_step_seconds_unsupported:86'
+    assert events == [] and result['inputs'] == [] and result['cleanup'] is None
+
+
+def test_startup_allows_a_step_at_the_executable_window_edge(calibration, tmp_path):
+    request = axis_request_for([row(85, UNITS[0])])
+    runner = runner_for(calibration, request, tmp_path)
+    runner.configure = lambda: None
+    runner.wait = lambda names, *, seconds=30: 'AXPage_formation'
+    result = runner.run_startup()
+    # The 85-second step passed the reachability check; the run then stopped on the page.
+    assert result['error'] == 'axis_runner_start_page_invalid:AXPage_formation'
+
+
 def test_startup_rejects_four_times_speed_before_any_input(calibration, axis_request, tmp_path):
     document_value = axis_contract.document_from_request(axis_request)
     document_value['battle_speed'] = 4

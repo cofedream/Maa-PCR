@@ -387,6 +387,36 @@ internal static class AxisRunnerChecks
             Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(JObject.Parse(speedFourRequest.ToString(Formatting.None))),
                 speedFourRequest), "speed_four_pipeline_request_still_accepted");
         });
+        // The opening pause leaves about 85 seconds; a confirmed step above it is
+        // refused at start, while the saved format and request still accept 0..89.
+        var lateDocument = Valid();
+        lateDocument.Axis = new List<PcrAxisStep> { Step(86, team[0]), Step(80, team[1]) };
+        var latePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-step-seconds"));
+        PcrAxisRunner.Save(lateDocument, latePath, null, true, catalog);
+        RejectStart(() => PcrAxisRunner.RequireStartAllowed(latePath, repository),
+            "step_seconds_start_rejected", PcrAxisRunner.StepSecondsUnsupported);
+        Check(PcrAxisRunner.StepSecondsUnsupported == "[axis_runner_step_seconds_unsupported]",
+            "step_seconds_code");
+        string? stepSecondsMessage = null;
+        try { PcrAxisRunner.RequireStartAllowed(latePath, repository); }
+        catch (InvalidOperationException ex) { stepSecondsMessage = ex.Message; }
+        Check(stepSecondsMessage != null
+            && stepSecondsMessage.Contains("85", StringComparison.Ordinal)
+            && stepSecondsMessage.Contains("重新核对保存", StringComparison.Ordinal)
+            && stepSecondsMessage.EndsWith(PcrAxisRunner.StepSecondsUnsupported, StringComparison.Ordinal),
+            "step_seconds_message_tells_how_to_fix");
+        var edgeDocument = Valid();
+        edgeDocument.Axis = new List<PcrAxisStep> { Step(85, team[0]) };
+        var edgePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-step-edge"));
+        PcrAxisRunner.Save(edgeDocument, edgePath, null, true, catalog);
+        PcrAxisRunner.RequireStartAllowed(edgePath, repository);
+        Check(true, "step_at_85_allows_start");
+        var savedLate = PcrAxisRunner.Read(latePath, out _);
+        PcrAxisRunner.Validate(savedLate, catalog);
+        count++;
+        Check(((JArray)PcrAxisRunner.CreateRequest(savedLate, catalog)["axis"]!).Count == 2,
+            "late_axis_request_still_built");
+
         Check(PcrAlphaOwner.ControllerCreations == 0, "no_controller_created");
         Check(PcrAlphaOwner.AgentCreations == 0, "no_agent_created");
         Check(PcrAlphaOwner.Grants == 0, "no_grant_created");

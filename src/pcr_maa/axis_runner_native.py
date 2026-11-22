@@ -26,6 +26,9 @@ BADGE_SIZES = range(34, 49)
 # Pausing later than this leaves the training-ground opening state unproven.
 OPENING_MIN_SECONDS = 84
 OPENING_MAX_SECONDS = 90
+# The opening pause happens at 84 < remaining <= 90 and the menu/resume reads
+# consume about a second, so a saved step above 85 can never be reached.
+MAX_EXECUTABLE_SECONDS = 85
 SPEED_CYCLE = {1: 2, 2: 4, 4: 1}
 # Battle-time polling cannot keep up with 4x (about 250 ms per game second).
 EXECUTION_SPEEDS = (1, 2)
@@ -1467,6 +1470,10 @@ class NativeAxisRunner:
             speed = self.request['battle_speed']
             if speed not in EXECUTION_SPEEDS:
                 raise RuntimeError('axis_runner_speed_unsupported:' + str(speed))
+            for step in self.request['axis']:
+                if step['remaining_seconds'] > MAX_EXECUTABLE_SECONDS:
+                    raise RuntimeError('axis_runner_step_seconds_unsupported:'
+                        + str(step['remaining_seconds']))
             self.configure()
             page = self.wait(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                 'AXPage_abandon', 'AXPage_training_list'], seconds=5)

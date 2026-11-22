@@ -326,6 +326,7 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_calibration_missing', '校准缺失或损坏'),
     ('axis_calibration_file_changed', '校准缺失或损坏'),
     ('axis_runner_speed_unsupported:4', '1 倍速或 2 倍速'),
+    ('axis_runner_step_seconds_unsupported:86', '85'),
     ('axis_runner_start_page_invalid:AXPage_home', '魔物详情页'),
     ('axis_runner_team_mismatch:formation', '编队无法核对'),
     ('axis_runner_character_not_found:100101', '编队无法核对'),

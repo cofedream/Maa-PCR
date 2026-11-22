@@ -283,7 +283,11 @@ public static class PcrAxisRunner
     public const string ConfigRequired = "[axis_runner_config_required]";
     public const string CatalogUnavailable = "[axis_runner_catalog_unavailable]";
     public const string SpeedUnsupported = "[axis_runner_speed_unsupported]";
+    public const string StepSecondsUnsupported = "[axis_runner_step_seconds_unsupported]";
     public const int MaxSteps = 90;
+    // The opening pause/resume leaves about 85 seconds before the battle ends, so
+    // a confirmed step above this can never be reached. The saved range stays 0..89.
+    public const int MaxExecutableSeconds = 85;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
@@ -616,6 +620,10 @@ public static class PcrAxisRunner
             throw new InvalidOperationException(
                 "战斗内打轴只支持 1 倍速或 2 倍速，4 倍速下无法保证逐秒读数，请在打轴器页把战斗倍速改为 1 或 2 并重新核对保存。"
                 + SpeedUnsupported);
+        if (document.Axis?.Any(step => step is { RemainingSeconds: > MaxExecutableSeconds }) == true)
+            throw new InvalidOperationException(
+                "轴步骤的剩余秒数最多只能到 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。"
+                + StepSecondsUnsupported);
     }
 
     public static string Describe(PcrAxisDocument document, PcrAxisCatalog catalog)

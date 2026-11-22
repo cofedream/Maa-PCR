@@ -256,7 +256,7 @@ public sealed partial class PcrAxisView : UserControl
     {
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(new TextBlock { Text = "打轴器", FontSize = 22, FontWeight = FontWeight.SemiBold });
-        root.Children.Add(Note("选择五人并编辑时间轴；“核对并保存轴”只保存配置。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会按保存的五人编队、开战、套用开局 SET/倍速/AUTO 并读回，然后按轴表逐秒执行战斗内操作（UB、AUTO、SET、BOSS 标记），战斗结束后读取 RESULT 页并点“下一步”回到训练场列表。战斗内执行只支持 1 倍速或 2 倍速。"));
+        root.Children.Add(Note("选择五人并编辑时间轴；“核对并保存轴”只保存配置。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会按保存的五人编队、开战、套用开局 SET/倍速/AUTO 并读回，然后按轴表逐秒执行战斗内操作（UB、AUTO、SET、BOSS 标记），战斗结束后读取 RESULT 页并点“下一步”回到训练场列表。战斗内执行只支持 1 倍速或 2 倍速；轴步骤的剩余秒数最多 85（开局暂停后剩余时间不够，超过 85 的步会在开始前被拒绝）。"));
         root.Children.Add(Heading("五人队伍"));
         root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
@@ -764,7 +764,7 @@ public sealed partial class PcrAxisView : UserControl
         AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
         AutomationProperties.SetName(row.Auto, "轴 AUTO 切换");
         ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
-        ToolTip.SetTip(row.Seconds, "本步剩余秒数（0～89，从大到小；同一秒可多行，按行顺序执行）");
+        ToolTip.SetTip(row.Seconds, "本步剩余秒数（0～89，从大到小；同一秒可多行，按行顺序执行；开局后实际可执行的最大秒数为 85）");
         for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
         row.ActionLabel.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
         row.ActionName.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiWarningColor"));

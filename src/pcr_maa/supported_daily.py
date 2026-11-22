@@ -933,6 +933,7 @@ def _axis_reason(reason):
         return '轴校准缺失或损坏，当前不可执行；请先完成校准。'
     for prefix, message in (
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
+            ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
             ('axis_runner_start_page_invalid', '请先把游戏停在目标 BOSS 的魔物详情页，再重新开始。'),
             ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
             ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
