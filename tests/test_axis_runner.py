@@ -178,7 +178,7 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     inputs = {name: node for name, node in nodes.items() if node['action'] != 'DoNothing'}
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
-        'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXUbFire', 'AXBattleAuto', 'AXResultNext'}
+        'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXResultNext'}
     assert set(inputs) == expected
     for name, node in inputs.items():
         if node['action'] in ('Click',):
@@ -200,16 +200,11 @@ def test_pipeline_keeps_every_input_guarded(calibration):
                  'AXPage_abandon', 'AXPage_training_list', 'AXPage_character_detail', 'AXPage_result'):
         assert nodes[name]['recognition'] == 'And' and nodes[name]['all_of']
     assert all(node['action'] == 'DoNothing' for name, node in nodes.items() if name.startswith('AXLabel_'))
-    # Battle ticks and result reads never send input.
-    for name in ('AXBattleTick', 'AXResultRead', 'AXBattleWait'):
+    # Battle reads never send input, and there is no UB tap node at all: the game
+    # releases UBs from AUTO/SET, the executor only watches the gauge.
+    for name in ('AXBattleTick', 'AXResultRead'):
         assert nodes[name]['action'] == 'DoNothing'
-    # MaaFramework's default rate_limit (1000 ms) exceeds the tap node timeout,
-    # so an explicit short limit is required for in-second retries.
-    for name in ('AXUbFire', 'AXBattleAuto'):
-        assert nodes[name]['rate_limit'] == module.ACTION_RATE_LIMIT
-        assert nodes[name]['rate_limit'] < nodes[name]['timeout']
-    assert nodes['AXBattleWait']['rate_limit'] == module.WAIT_RATE_LIMIT
-    assert nodes['AXBattleWait']['rate_limit'] < nodes['AXBattleWait']['timeout']
+    assert not {'AXUbFire', 'AXBattleAuto', 'AXBattleWait'} & set(nodes)
 
 
 def test_parse_clock_accepts_only_hud_seconds():
@@ -353,6 +348,24 @@ def test_tick_reads_the_calibrated_battle_samples(maa_axis, calibration):
         assert {key: detail[key] for key in want} == want, name
 
 
+def test_tick_reports_ub_gauge_lengths_for_release_monitoring(maa_axis, calibration):
+    ready = module._detail(node_on(maa_axis, sample(calibration, 'battle', 'battle-ub-ready.png'),
+        'AXBattleTick'))
+    # A ready slot means the gauge is at/above the calibrated full fraction.
+    ready_fraction = calibration['pages']['battle']['ub']['ready_fraction']
+    # battle-ub-ready has four slots ready and one still filling.
+    assert len([value for value in ready['ub_fractions']
+        if value is not None and value >= ready_fraction]) == 4
+    cutin = module._detail(node_on(maa_axis, sample(calibration, 'battle', 'battle-cutin.png'),
+        'AXBattleTick'))
+    fired = module._detail(node_on(maa_axis, sample(calibration, 'battle', 'battle-ub-fired.png'),
+        'AXBattleTick'))
+    # The released slot drops far below the full gauge, which is what the executor
+    # compares against the previous reading (GAUGE_RELEASE_DROP).
+    assert min(value for value in fired['ub_fractions'] if value is not None) <= .3
+    assert max(value for value in cutin['ub_fractions'] if value is not None) >= ready_fraction
+
+
 def test_tick_reports_the_result_page(maa_axis, calibration):
     detail = module._detail(node_on(maa_axis, sample(calibration, 'result', 'result.png'), 'AXBattleTick'))
     assert detail['page'] == 'result' and detail['result'] is True
@@ -387,45 +400,16 @@ def test_result_read_degrades_unconfirmed_fields(calibration, axis_request):
     assert set(detail['unconfirmed']) == {'title', 'score', 'ratio'}
 
 
-def test_wait_tick_node_only_hits_at_or_past_the_target(calibration, axis_request):
+def test_tick_node_only_reads_the_hud(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     image = sample(calibration, 'battle', 'battle-ub-ready.png')
     context = FrameContext(hits={'AXLabel_battle_0'}, words={'AXBattleClock': '1:02'})
-
-    def wait_hit(target, frame):
-        return characters.analyze(FrameContext(hits={'AXLabel_battle_0'},
-            words={'AXBattleClock': frame}), argv(dict(mode='wait_tick', target=target), image))
-
-    # battle-ub-ready shows 1:02 (62 s): hit for 62/63, retry for 61.
-    assert wait_hit(62, '1:02') is not None
-    assert wait_hit(63, '1:02') is not None
-    assert wait_hit(61, '1:02') is None
-    assert wait_hit(62, '1:03') is None
-    unreadable = FrameContext(hits={'AXLabel_battle_0'})
-    assert characters.analyze(unreadable, argv(dict(mode='wait_tick', target=62), image)) is None
-
-
-def test_ub_fire_node_requires_the_target_second_and_a_ready_slot(calibration, axis_request):
-    characters = module.AxisCharacters(axis_request, calibration)
-    image = sample(calibration, 'battle', 'battle-ub-ready.png')
-    context = FrameContext(hits={'AXLabel_battle_0'}, words={'AXBattleClock': '1:02'})
-    hit = characters.analyze(context, argv(dict(mode='ub_fire', remaining_seconds=62, slot=3), image))
-    assert hit is not None and hit.box == characters.ub_targets[3]
-    assert characters.analyze(context, argv(dict(mode='ub_fire', remaining_seconds=62, slot=4), image)) is None
-    assert characters.analyze(context, argv(dict(mode='ub_fire', remaining_seconds=61, slot=3), image)) is None
-
-
-def test_battle_auto_node_requires_the_measured_previous_state(calibration, axis_request):
-    characters = module.AxisCharacters(axis_request, calibration)
-    image = sample(calibration, 'battle', 'battle-ub-ready.png')
-    context = FrameContext(hits={'AXLabel_battle_0'}, words={'AXBattleClock': '1:02'})
-    hit = characters.analyze(context, argv(dict(mode='battle_auto', remaining_seconds=62,
-        previous=False, desired=True), image))
-    assert hit is not None and hit.box[:2] == characters.battle_auto_target[:2]
-    assert characters.analyze(context, argv(dict(mode='battle_auto', remaining_seconds=62,
-        previous=True, desired=False), image)) is None
-    assert characters.analyze(context, argv(dict(mode='battle_auto', remaining_seconds=61,
-        previous=False, desired=True), image)) is None
+    hit = characters.analyze(context, argv(dict(mode='tick'), image))
+    assert hit is not None and hit.box == [0, 0, 1, 1]
+    assert hit.detail['remaining_seconds'] == 62
+    # A mode that used to tap a card is gone; the executor never requests it.
+    assert characters.analyze(context, argv(dict(mode='ub_fire'), image)) is None
+    assert characters.analyze(context, argv(dict(mode='battle_auto'), image)) is None
 
 
 # --------------------------------------------------------------------------
@@ -476,6 +460,7 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path):
     assert events[-2:] == ['axis', 'return']
     assert result['axis'] == executed and result['result_page'] == page
     assert result['returned_to_list'] is True and result['cleanup'] is None
+    assert result['paused_for_user'] is False and result['pause'] is None
 
 
 def test_startup_rejects_steps_above_the_executable_window(calibration, tmp_path):
@@ -540,12 +525,12 @@ def test_startup_stops_on_missed_opening_window(calibration, axis_request, tmp_p
     pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle'])
     runner.wait = lambda names, *, seconds=30: next(pages)
     runner.read_clock = lambda: 80
-    runner.cleanup = lambda: calls.append('cleanup') or dict(attempted=True, page='AXPage_training_list')
+    runner.pause_for_user = lambda: dict(attempted=True, paused=True, page='AXPage_battle')
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'] == 'axis_runner_opening_window_missed:80'
-    assert 'cleanup' in calls
-    assert result['cleanup'] == dict(attempted=True, page='AXPage_training_list')
+    assert 'cleanup' not in calls
+    assert result['cleanup'] is None and result['paused_for_user'] is True
 
 
 def opening_state(axis_request, *, sets, auto, speed):
@@ -666,187 +651,244 @@ def test_axis_resolves_saved_deltas_to_absolute_state(calibration, tmp_path):
     assert steps[2]['auto'] is True and steps[2]['sets'][UNITS[1]] is False
 
 
-def test_groups_keep_same_second_rows_together_and_ordered():
-    rows = [dict(remaining_seconds=seconds) for seconds in (55, 55, 52, 52, 52, 50)]
-    groups = module.NativeAxisRunner._groups(rows)
-    assert [len(group) for group in groups] == [2, 3, 1]
-    assert [group[0]['remaining_seconds'] for group in groups] == [55, 52, 50]
-
-
-def test_axis_executes_same_second_rows_in_table_order(calibration, tmp_path):
-    request = axis_request_for([row(55, UNITS[2]), row(55, UNITS[1]), row(55, 0),
-        row(52, UNITS[0])])
+def test_axis_confirms_each_ub_release_then_applies_its_state(calibration, tmp_path):
+    request = axis_request_for([
+        row(55, UNITS[2]),
+        row(55, UNITS[1], set_by_unit={str(UNITS[0]): True}),
+        row(55, 0),
+        row(52, UNITS[0]),
+    ])
     runner = axis_runner(calibration, request, tmp_path)
-    runner._wait_second = lambda target: None
-    calls = []
-    runner._fire_ub = lambda target, slot, unit_id: calls.append((unit_id, target))
+    events = []
+    runner._monitor_row = lambda row, display: events.append(
+        ('monitor', row['unit_id'], row['remaining_seconds']))
+    def apply_state(row):
+        events.append(('state', row['auto'],
+            sorted(unit for unit, value in row['sets'].items() if value)))
+        runner.current_auto = row['auto']
+        runner.current_sets = dict(row['sets'])
+
+    runner._apply_step_state = apply_state
     evidence = runner.run_axis(resumed_for(request))
-    assert calls == [(UNITS[2], 55), (UNITS[1], 55), (UNITS[0], 52)]
+    # Same-second rows keep table order; each row's state follows its release.
+    assert events == [
+        ('monitor', UNITS[2], 55),
+        ('monitor', UNITS[1], 55),
+        ('state', False, [UNITS[0]]),
+        ('monitor', 0, 55),
+        ('monitor', UNITS[0], 52),
+    ]
     assert [executed['index'] for executed in evidence['executed']] == [0, 1, 2, 3]
     assert evidence['total'] == 4 and evidence['early_end'] is False
 
 
-def test_axis_applies_ub_then_auto_then_set_per_row(calibration, tmp_path):
-    request = axis_request_for([
-        row(55, UNITS[0], auto=True),
-        row(55, 0, set_by_unit={str(UNITS[1]): True}),
-        row(50, 0, auto=False, set_by_unit={str(UNITS[2]): True}),
-    ])
+def test_axis_skips_the_pause_when_the_row_state_is_unchanged(calibration, tmp_path):
+    request = axis_request_for([row(55, UNITS[2]), row(52, UNITS[1])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner._wait_second = lambda target: None
-    calls = []
-    runner._fire_ub = lambda target, slot, unit_id: calls.append(('ub', unit_id, target))
-    runner._toggle_auto = lambda target, previous, desired: calls.append(('auto', previous, desired))
-    runner._apply_set_step = lambda target, target_auto, target_sets: calls.append(
-        ('set', target_auto, sorted(unit for unit, value in target_sets.items() if value)))
-    runner.run_axis(resumed_for(request))
-    assert calls == [
-        ('ub', UNITS[0], 55), ('auto', False, True),
-        ('set', True, [UNITS[1]]),
-        ('set', False, [UNITS[1], UNITS[2]]),
-    ]
+    runner._monitor_row = lambda row, display: None
+
+    def fail(row):
+        raise AssertionError('a row without a state change must not pause')
+
+    runner._apply_step_state = fail
+    evidence = runner.run_axis(resumed_for(request))
+    assert len(evidence['executed']) == 2
 
 
-def refused_receipt(node=None, **kwargs):
-    raise native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
-
-
-def test_wait_second_hits_the_battle_wait_node(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    calls = []
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: (
-        calls.append(node) or receipt_detail(ready_tick(71)))
-    runner._wait_second(71)
-    assert calls == ['AXBattleWait']
-
-
-def test_wait_second_stops_when_the_target_second_has_passed(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    runner.run = refused_receipt
-    runner._poll_tick = lambda: ready_tick(70)
-    with pytest.raises(RuntimeError, match='axis_runner_miss:passed_second:71:70'):
-        runner._wait_second(71)
-
-
-def test_wait_second_signals_the_end_of_the_battle(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    runner.run = refused_receipt
-    runner._poll_tick = lambda: dict(page='result', result=True)
-    with pytest.raises(module.AxisBattleFinished):
-        runner._wait_second(71)
-
-
-def test_wait_second_reissues_while_the_clock_is_still_ahead(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(71, UNITS[0])]), tmp_path)
-    calls = []
-
-    def run(node, *, click=False, record=True, tolerate_failure=False):
-        calls.append(node)
-        if len(calls) < 3:
-            return receipt_detail(ready_tick(75))
-        return receipt_detail(ready_tick(71))
-
-    runner.run = run
-    runner._wait_second(71)
-    assert calls == ['AXBattleWait', 'AXBattleWait', 'AXBattleWait']
-
-
-def test_fire_ub_stops_when_the_slot_is_not_ready(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner.run = refused_receipt
-    runner._tick = lambda: ready_tick(55, ub_ready=[False] * 5)
-    with pytest.raises(RuntimeError, match='axis_runner_miss:ub_unavailable'):
-        runner._fire_ub(55, 0, UNITS[0])
-
-
-def test_fire_ub_accepts_the_reset_gauge_as_readback(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner._param = lambda node, params: None
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
-    ticks = iter([ready_tick(55, ub_ready=[False] * 5)])
-    runner._tick = lambda: next(ticks)
-    assert runner._fire_ub(55, 0, UNITS[0])['ub_ready'][0] is False
-
-
-def test_fire_ub_stops_when_the_gauge_stays_full(calibration, tmp_path, monkeypatch):
-    monkeypatch.setattr(module, 'UB_READBACK_SECONDS', 0)
-    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner._param = lambda node, params: None
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
-    runner._tick = lambda: ready_tick(55)
-    with pytest.raises(RuntimeError, match='axis_runner_miss:ub_readback'):
-        runner._fire_ub(55, 0, UNITS[0])
-
-
-def test_fire_ub_stops_when_no_click_can_be_sent(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner._param = lambda node, params: None
-    runner.run = refused_receipt
-    runner._tick = lambda: ready_tick(55)
-    with pytest.raises(RuntimeError, match='axis_runner_miss:ub_not_sent'):
-        runner._fire_ub(55, 0, UNITS[0])
-
-
-def test_toggle_auto_reads_back_the_switch(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(55, 0, auto=True)]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner._param = lambda node, params: None
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
-    ticks = iter([ready_tick(55, auto=True)])
-    runner._tick = lambda: next(ticks)
-    assert runner._toggle_auto(55, False, True)['auto'] is True
-
-
-def test_toggle_auto_stops_on_readback_mismatch(calibration, tmp_path, monkeypatch):
-    monkeypatch.setattr(module, 'AUTO_READBACK_SECONDS', 0)
-    runner = axis_runner(calibration, axis_request_for([row(55, 0, auto=True)]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner._param = lambda node, params: None
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(ready_tick(55))
-    runner._tick = lambda: ready_tick(55, auto=False)
-    with pytest.raises(RuntimeError, match='axis_runner_miss:auto_readback'):
-        runner._toggle_auto(55, False, True)
-
-
-def test_toggle_auto_stops_when_the_measured_state_is_unexpected(calibration, tmp_path):
-    runner = axis_runner(calibration, axis_request_for([row(55, 0, auto=True)]), tmp_path)
-    runner._wait_second = lambda target: None
-    runner.run = refused_receipt
-    runner._tick = lambda: ready_tick(55, auto=True)
-    with pytest.raises(RuntimeError, match='axis_runner_auto_readback_unknown'):
-        runner._toggle_auto(55, False, False)
-
-
-def test_set_step_pauses_applies_and_resumes(calibration, tmp_path):
-    request = axis_request_for([row(55, 0, set_by_unit={str(UNITS[0]): True})])
+def test_monitor_confirms_the_ub_release_at_the_recorded_second(calibration, tmp_path):
+    request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    events = []
-    runner._wait_second = lambda target: None
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: events.append(node) or dict(
+    runner.axis_deadline = module.time.monotonic() + 30
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(72, ub_fractions=full), ready_tick(71, ub_fractions=empty),
+        ready_tick(71, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 71
+    assert runner.last_gauge[display.index(UNITS[0])] < .1
+
+
+def test_monitor_ignores_a_transient_flash_in_the_recorded_second(calibration, tmp_path):
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.axis_deadline = module.time.monotonic() + 30
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    dark = [.5] * 5
+    dark[slot] = .3
+    empty = [.5] * 5
+    empty[slot] = .02
+    # The first drop inside the second is a HUD flash that recovers; the real
+    # release follows and stays low.
+    ticks = iter([ready_tick(71, ub_fractions=full), ready_tick(71, ub_fractions=dark),
+        ready_tick(71, ub_fractions=full), ready_tick(71, ub_fractions=empty),
+        ready_tick(71, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 71
+
+
+def test_monitor_ignores_a_release_before_the_recorded_second(calibration, tmp_path):
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.axis_deadline = module.time.monotonic() + 30
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    mid = [.5] * 5
+    mid[slot] = .4
+    # A release at 74 is an unrelated earlier UB (characters release repeatedly);
+    # the row's own release must be the drop spanning the recorded second.
+    ticks = iter([ready_tick(75, ub_fractions=full), ready_tick(74, ub_fractions=empty),
+        ready_tick(72, ub_fractions=mid), ready_tick(71, ub_fractions=full),
+        ready_tick(71, ub_fractions=empty), ready_tick(71, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 71
+
+
+def test_monitor_stops_when_the_release_cannot_bracket_the_recorded_second(calibration, tmp_path):
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.axis_deadline = module.time.monotonic() + 30
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(70, ub_fractions=full), ready_tick(70, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    with pytest.raises(RuntimeError,
+            match='axis_runner_miss:ub_release:71:' + str(UNITS[0])):
+        runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
+
+
+def test_monitor_stops_when_the_ub_never_releases_in_time(calibration, tmp_path):
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.axis_deadline = module.time.monotonic() + 30
+    ticks = iter([ready_tick(71, ub_fractions=[.97] * 5),
+        ready_tick(70, ub_fractions=[.97] * 5)])
+    runner._poll_tick = lambda: next(ticks)
+    with pytest.raises(RuntimeError,
+            match='axis_runner_miss:ub_release:71:' + str(UNITS[0])):
+        runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]),
+            axis_contract.slots_of(request))
+
+
+def test_monitor_waits_for_a_boss_time_point_then_delays(calibration, tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'BOSS_ROW_DELAY', 0)
+    request = axis_request_for([row(71, 0)])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.axis_deadline = module.time.monotonic() + 30
+    ticks = iter([ready_tick(72), ready_tick(71)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=0),
+        axis_contract.slots_of(request))
+    assert tick['remaining_seconds'] == 71
+
+
+def test_state_step_applies_the_absolute_state_and_updates_tracking(calibration, tmp_path):
+    request = axis_request_for([row(55, 0, auto=True, set_by_unit={str(UNITS[0]): True})])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(
         native_ok=True, nodes=[])
-    runner.wait = lambda names, *, seconds=30: events.append(('wait', tuple(names))) or names[0]
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
     paused = opening_state(request, sets=[False] * 5, auto=False, speed=1)
     runner._read_opening = lambda: paused
-    runner._apply_state = lambda state, **params: (dict(state, sets=[True] * 5), [dict(control='set')])
-    runner._resume_from_pause = lambda state: ready_tick(54)
-    runner._apply_set_step(55, False, {unit: unit == UNITS[0] for unit in UNITS})
-    assert events == ['AXOpenMenu', ('wait', ('AXPage_paused',))]
-    assert runner.set_actions == [dict(control='set')]
+    display = axis_contract.slots_of(request)
+    final = dict(paused, sets=[uid == UNITS[0] for uid in display], auto=True)
+    runner._apply_state = lambda state, **params: (
+        final, [dict(control='set'), dict(control='auto')])
+    runner._resume_from_pause = lambda state: ready_tick(54, auto=True)
+    runner._apply_step_state(dict(auto=True,
+        sets={unit: unit == UNITS[0] for unit in UNITS}))
+    display = axis_contract.slots_of(request)
+    assert runner.set_actions == [dict(control='set'), dict(control='auto')]
+    assert runner.current_auto is True
+    assert runner.current_sets == {uid: uid == UNITS[0] for uid in display}
 
 
-def test_set_step_stops_on_a_speed_readback_mismatch(calibration, tmp_path):
-    request = axis_request_for([row(55, 0, set_by_unit={str(UNITS[0]): True})])
+def test_open_pause_retries_a_swallowed_menu_click(calibration, tmp_path):
+    request = axis_request_for([row(55, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner._wait_second = lambda target: None
-    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
+    attempts = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        attempts.append(node)
+        if len(attempts) == 1:
+            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return dict(native_ok=True, nodes=[])
+
+    runner.run = run
+    runner._poll_tick = lambda: ready_tick(55)
+    waits = iter(['AXPage_paused'])
+    runner.wait = lambda names, *, seconds=30: next(waits)
+    paused = opening_state(request, sets=[False] * 5, auto=False, speed=1)
+    runner._read_opening = lambda: paused
+    assert runner._open_pause() == paused
+    assert attempts == ['AXOpenMenu', 'AXOpenMenu']
+
+
+def test_pause_for_user_leaves_an_already_paused_battle(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    calls = []
+    runner.choose = lambda names, timeout=4000: 'AXPage_paused'
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: calls.append(node)
+    evidence = runner.pause_for_user()
+    assert evidence['paused'] is True and evidence['page'] == 'AXPage_paused'
+    assert calls == []
+
+
+def test_pause_for_user_opens_the_menu_from_a_live_battle(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    calls = []
+    runner.choose = lambda names, timeout=4000: 'AXPage_battle'
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: calls.append(node)
     runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
-    runner._read_opening = lambda: opening_state(request, sets=[False] * 5, auto=False, speed=2)
-    with pytest.raises(RuntimeError, match='axis_runner_speed_readback_unknown'):
-        runner._apply_set_step(55, False, {unit: unit == UNITS[0] for unit in UNITS})
+    evidence = runner.pause_for_user()
+    assert calls == ['AXOpenMenu'] and evidence['paused'] is True
+
+
+def test_stop_pauses_the_battle_and_emits_a_notice(calibration, axis_request, tmp_path,
+        monkeypatch):
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.configure = lambda: None
+    runner.wait = lambda names, *, seconds=30: 'AXPage_boss_detail'
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        if node == 'AXStartBattle':
+            runner.battle_start = 'sent'
+        return dict(native_ok=True, nodes=[])
+
+    runner.run = run
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
+    runner.read_clock = lambda: 89
+    runner._read_opening = lambda: opening_state(axis_request, sets=[False] * 5, auto=False, speed=1)
+    runner._apply_opening = lambda state: (state, [])
+    runner.resume_battle = lambda final: dict(final)
+    runner.run_axis = lambda resumed: (_ for _ in ()).throw(
+        RuntimeError('axis_runner_miss:ub_release:55:' + str(UNITS[0])))
+    runner.pause_for_user = lambda: dict(attempted=True, paused=True, page='AXPage_battle')
+    notices = []
+    monkeypatch.setattr(module.player_log, 'notice',
+        lambda message, level='warn': notices.append((message, level)))
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped' and result['cleanup'] is None
+    assert result['paused_for_user'] is True
+    assert result['pause'] == dict(attempted=True, paused=True, page='AXPage_battle')
+    assert notices and '已暂停战斗' in notices[0][0] and notices[0][1] == 'warn'
 
 
 def test_poll_tick_treats_unreadable_frames_as_transient_then_stops(calibration, tmp_path,
@@ -866,10 +908,10 @@ def test_run_classifies_a_tolerated_node_miss_as_not_sent(calibration, axis_requ
     monkeypatch.setattr(module.native, 'run',
         lambda tasker, node, **kwargs: dict(native_ok=False, nodes=[]))
     with pytest.raises(module.native.NativeInputNotSent):
-        runner.run('AXUbFire', click=True, tolerate_failure=True)
+        runner.run('AXOpenMenu', click=True, tolerate_failure=True)
     # Without the tolerance the strict path cannot prove the outcome.
     with pytest.raises(RuntimeError, match='outcome unknown'):
-        runner.run('AXUbFire', click=True)
+        runner.run('AXOpenMenu', click=True)
 
 
 def test_wait_result_polls_until_the_result_page(calibration, tmp_path):

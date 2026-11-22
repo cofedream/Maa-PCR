@@ -50,24 +50,22 @@ RESULT_FIELDS = {
 # readable; poll it instead of a template that disappears several times a battle.
 TICK_SLEEP = .04
 TICK_NODE_TIMEOUT = 600
-ACTION_NODE_TIMEOUT = 800
-# MaaFramework sleeps to keep at least rate_limit between recognition rounds
-# (default 1000 ms). The guarded tap nodes must retry inside one battle second,
-# and the clock wait keeps re-capturing inside one node instead of one Python
-# round trip per poll.
-ACTION_RATE_LIMIT = 30
-WAIT_RATE_LIMIT = 30
-WAIT_NODE_TIMEOUT = 3000
 # A cut-in can flash the clock HUD for a moment; a few unreadable reads are not
 # a page loss, but a sustained run of failures stops the run.
 MAX_READ_FAILURES = 6
-# A cut-in freezes the clock and ignores taps. While the clock still shows the
-# target second the same tap may be repeated; past that second it is a miss.
-UB_READBACK_SECONDS = 4.0
-UB_MAX_TAPS = 3
-MAX_REFUSED_TAPS = 4
-AUTO_READBACK_SECONDS = 3.0
-AUTO_MAX_ATTEMPTS = 3
+# The battle HUD is polled continuously. A union-burst release is the character's
+# UB gauge dropping sharply; the release must land on the recorded second.
+MONITOR_SLEEP = .05
+# A UB is only released from a full gauge, so a real release shows a full reading
+# (or close to it, if it filled between polls) followed by a sharp drop. Requiring
+# the full reading first filters transient HUD flashes that lower one reading.
+GAUGE_RELEASE_DROP = .25
+# A shorter reading can also be a transient HUD flash; a real release keeps the
+# gauge low on the confirming read while a flash returns to the previous level.
+GAUGE_RELEASE_CONFIRM = .15
+# There is no BOSS UB gauge to read, so a BOSS time point waits a short moment
+# after the second before acting, like the reference clan-battle generator.
+BOSS_ROW_DELAY = .1
 PAUSE_SECONDS = 4
 PAUSE_MAX_ATTEMPTS = 3
 BATTLE_END_SECONDS = 20
@@ -165,20 +163,10 @@ def build_pipeline(calibration):
     # calibrated point is only ever clicked from the calibrated result page.
     nodes['AXResultNext'] = _group(['AXPage_result'], action='Click',
         target=_roi(list(result['next_step'])), max_hit=1, timeout=5000, post_delay=600)
-    # These nodes re-capture while they recognize. MaaFramework's default
-    # rate_limit (1000 ms) is longer than the action timeout, which would turn
-    # every guarded click into a single attempt; a short limit makes the node
-    # retry a few times inside the same target second.
+    # The executor polls the battle HUD continuously; this recognition node
+    # never sends input. Union bursts are released by the game's AUTO/SET state,
+    # never by tapping a card.
     nodes['AXBattleTick'] = _custom('tick', timeout=TICK_NODE_TIMEOUT)
-    # Wait node: keeps re-capturing inside one Maa task (short rate limit) until
-    # the countdown reaches or passes the target second, then returns that frame
-    # as a tick so the executor can tell "hit" from "missed by a slow read".
-    nodes['AXBattleWait'] = _custom('wait_tick', timeout=WAIT_NODE_TIMEOUT,
-        rate_limit=WAIT_RATE_LIMIT)
-    nodes['AXUbFire'] = _custom('ub_fire', click=True, timeout=ACTION_NODE_TIMEOUT,
-        rate_limit=ACTION_RATE_LIMIT)
-    nodes['AXBattleAuto'] = _custom('battle_auto', click=True, timeout=ACTION_NODE_TIMEOUT,
-        rate_limit=ACTION_RATE_LIMIT)
     actions = calibration['actions']
     for name in ('challenge', 'start', 'cancel', 'abandon', 'abandon_confirm', 'character_detail_confirm'):
         nodes['AXActionLabel_' + name] = _node(actions[name]['label'])
@@ -618,38 +606,8 @@ class AxisCharacters(CustomRecognition):
                 if any(state[key] != value for key, value in expected.items()):
                     return None
                 return None if context.tasker.stopping else self.AnalyzeResult(box=[0, 0, 1, 1], detail=state)
-            if mode in ('tick', 'ub_fire', 'battle_auto'):
+            if mode == 'tick':
                 state = self.read_tick(context, image)
-                target = [0, 0, 1, 1]
-                if mode == 'ub_fire':
-                    slot, remaining = params.get('slot'), params.get('remaining_seconds')
-                    if (type(slot) is not int or not 0 <= slot < 5 or type(remaining) is not int
-                            or state.get('result') is True or state['remaining_seconds'] != remaining
-                            or state['ub_ready'][slot] is not True):
-                        return None
-                    target = _roi(list(self.ub_targets[slot]))
-                elif mode == 'battle_auto':
-                    previous, desired = params.get('previous'), params.get('desired')
-                    remaining = params.get('remaining_seconds')
-                    if (type(previous) is not bool or type(desired) is not bool
-                            or previous is desired or type(remaining) is not int
-                            or state.get('result') is True or state['remaining_seconds'] != remaining
-                            or state['auto'] is not previous):
-                        return None
-                    target = _roi(list(self.battle_auto_target))
-                return None if context.tasker.stopping else self.AnalyzeResult(box=target, detail=state)
-            if mode == 'wait_tick':
-                target = params.get('target')
-                if type(target) is not int or not 0 <= target <= 90:
-                    return None
-                state = self.read_tick(context, image)
-                if state.get('result') is True:
-                    return None if context.tasker.stopping else self.AnalyzeResult(
-                        box=[0, 0, 1, 1], detail=state)
-                remaining = state.get('remaining_seconds')
-                if remaining is None or remaining > target:
-                    # Too early or unreadable: keep re-capturing inside this node.
-                    return None
                 return None if context.tasker.stopping else self.AnalyzeResult(
                     box=[0, 0, 1, 1], detail=state)
             if mode == 'result_read':
@@ -678,6 +636,21 @@ class AxisCharacters(CustomRecognition):
             box = hits[0][0]['box']
             return [box[0] + box[2] // 2, box[1] + box[3] // 2, 1, 1]
         return None
+
+
+def _stop_notice(reason):
+    """Short player-facing notice for a battle that was left paused."""
+    if reason.startswith('axis_runner_miss:ub_release:'):
+        parts = reason.split(':')
+        return ('第 ' + (parts[2] if len(parts) > 2 else '?')
+            + ' 秒的 UB 没有按轴释放（请检查 AUTO／SET 与 TP 状态）后手动处理。')
+    if reason.startswith('axis_runner_miss:passed_second'):
+        return '错过了目标秒，请核对轴后手动处理。'
+    if reason.startswith('axis_runner_pause_unverified'):
+        return '战斗仍在运行，但无法打开暂停菜单，请手动暂停并核对画面。'
+    if reason.startswith('axis_runner_tick_'):
+        return '战斗画面读取不明，请手动暂停并核对画面。'
+    return '执行过程中停止，请手动核对并处理。'
 
 
 class AxisBattleFinished(RuntimeError):
@@ -713,6 +686,10 @@ class NativeAxisRunner:
         self.tick_clocks = []
         self.read_failures = 0
         self.axis_deadline = float('inf')
+        # Last UB-gauge reading per display slot; a sharp drop is a UB release.
+        self.last_gauge = [None] * 5
+        self.monitor_trace = []
+        self.last_clock = None
 
     def checkpoint(self):
         native._check_receipt(self.tasker)
@@ -1090,32 +1067,86 @@ class NativeAxisRunner:
                 {node: dict(custom_recognition_param=params)}) is False:
             raise RuntimeError('axis_runner_switch_pipeline_rejected')
 
-    def _wait_second(self, target):
-        """Wait for the exact target second; a passed second is a miss, not a retry.
+    def _monitor_row(self, row, display):
+        """Wait for the row event: a BOSS time point or the recorded UB release.
 
-        The wait node re-captures inside one Maa task (short rate limit) and ends
-        as soon as a readable frame is at or past the target second, so a slow
-        read or a long cut-in can never silently skip the target.
+        The HUD is polled continuously. Characters release UBs repeatedly; the
+        axis only records the releases its state changes hang on, so a release
+        seen before the recorded second is an unrelated event and is ignored.
+        The row's own release is the gauge drop whose two surrounding readings
+        bracket the recorded second (the drop happened during that second).
         """
+        target = row['remaining_seconds']
+        unit_id = row['unit_id']
+        if unit_id == BOSS_UNIT_ID:
+            while True:
+                self.checkpoint()
+                if time.monotonic() > self.axis_deadline:
+                    raise RuntimeError('axis_runner_axis_timeout')
+                tick = self._poll_tick()
+                if tick is None:
+                    time.sleep(MONITOR_SLEEP)
+                    continue
+                remaining = tick['remaining_seconds']
+                self.last_clock = remaining
+                if remaining > target:
+                    time.sleep(MONITOR_SLEEP)
+                    continue
+                if remaining < target:
+                    self.save_frame('missed-second', dict(target=target, tick=tick))
+                    raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
+                # No BOSS UB gauge exists; mirror the reference generator, which
+                # waits a short moment after the time point before acting.
+                time.sleep(BOSS_ROW_DELAY)
+                return tick
+        slot = display.index(unit_id)
         while True:
             self.checkpoint()
             if time.monotonic() > self.axis_deadline:
                 raise RuntimeError('axis_runner_axis_timeout')
-            self._param('AXBattleWait', dict(mode='wait_tick', target=target))
-            try:
-                tick = _detail(self.run('AXBattleWait', record=False, tolerate_failure=True))
-            except native.NativeInputNotSent:
-                tick = self._poll_tick()
-                if tick is None:
-                    continue
-            if tick.get('result') is True:
-                raise AxisBattleFinished(tick)
+            tick = self._poll_tick()
+            if tick is None:
+                time.sleep(MONITOR_SLEEP)
+                continue
             remaining = tick['remaining_seconds']
-            if remaining == target:
-                return tick
+            around = self.last_clock
+            self.last_clock = remaining
+            gauge = tick['ub_fractions'][slot]
+            previous = self.last_gauge[slot]
+            self._trace(remaining, slot, gauge, previous, around)
+            if gauge is not None:
+                self.last_gauge[slot] = gauge
+            dropped = (gauge is not None and previous is not None
+                and gauge <= previous - GAUGE_RELEASE_DROP)
+            if dropped:
+                first = remaining if around is None else min(remaining, around)
+                last = remaining if around is None else max(remaining, around)
+                if first <= target <= last:
+                    # A splash flash can shorten one reading; accept only when the
+                    # confirming read stays low (a real release resets the gauge).
+                    try:
+                        confirmed = self._poll_tick()
+                    except AxisBattleFinished:
+                        raise
+                    if confirmed is not None:
+                        after = confirmed['ub_fractions'][slot]
+                        if after is not None and after >= previous - GAUGE_RELEASE_CONFIRM:
+                            self._trace(confirmed['remaining_seconds'], slot, after,
+                                previous, remaining)
+                            self.last_gauge[slot] = after
+                            continue
+                    return tick
+                if last < target:
+                    # Both readings are already past the recorded second.
+                    self.save_frame('ub-release-missing',
+                        dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
+                    raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
+                # An unrelated release before the recorded second; keep waiting.
             if remaining < target:
-                self.save_frame('missed-second', dict(target=target, tick=tick))
-                raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
+                self.save_frame('ub-release-missing',
+                    dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
+                raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
+            time.sleep(MONITOR_SLEEP)
 
     def _steps(self):
         display = slots_of(self.request)
@@ -1134,16 +1165,6 @@ class NativeAxisRunner:
                 auto=auto, sets={uid: sets[uid] for uid in order}))
         return rows
 
-    @staticmethod
-    def _groups(rows):
-        groups = []
-        for row in rows:
-            if groups and groups[-1][0]['remaining_seconds'] == row['remaining_seconds']:
-                groups[-1].append(row)
-            else:
-                groups.append([row])
-        return groups
-
     def _axis_evidence(self, executed, total, *, early=False):
         times = self.tick_times
         slowest = sorted(range(len(times)), key=lambda index: times[index], reverse=True)[:5]
@@ -1152,27 +1173,74 @@ class NativeAxisRunner:
             mean_tick_ms=round(sum(times) / len(times), 1) if times else None,
             slowest_ticks=[dict(tick_ms=round(times[index], 1),
                 remaining_seconds=self.tick_clocks[index]) for index in slowest],
-            remaining_seconds=self.current_remaining, set_actions=list(self.set_actions))
+            remaining_seconds=self.current_remaining, set_actions=list(self.set_actions),
+            monitor_trace=list(self.monitor_trace))
+
+    def _trace(self, remaining, slot, gauge, previous, around=None):
+        """Small per-row HUD trace for the run evidence; never affects decisions."""
+        if len(self.monitor_trace) >= 6 * 90:
+            return
+        self.monitor_trace.append(dict(row=self.current_pending.get('index') if self.current_pending else None,
+            remaining_seconds=remaining, previous_second=around, slot=slot,
+            gauge=None if gauge is None else round(gauge, 3),
+            previous=None if previous is None else round(previous, 3)))
+
+    def _state_changed(self, row):
+        return (row['auto'] is not self.current_auto
+            or any(self.current_sets.get(uid) is not value
+                for uid, value in row['sets'].items()))
+
+    def _open_pause(self):
+        """Pause the battle; a swallowed menu click is retried a few times."""
+        for attempt in range(PAUSE_MAX_ATTEMPTS):
+            try:
+                self.run('AXOpenMenu', click=True, tolerate_failure=True)
+            except native.NativeInputNotSent:
+                if self._poll_tick() is None:
+                    continue
+                continue
+            try:
+                self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
+                return self._read_opening()
+            except RuntimeError:
+                if self._poll_tick() is None:
+                    continue
+                continue
+        raise RuntimeError('axis_runner_pause_unverified')
+
+    def _apply_step_state(self, row):
+        """Apply the row's absolute AUTO/SET state with one paused readback."""
+        paused = self._open_pause()
+        state, actions = self._apply_state(paused, target_auto=row['auto'],
+            target_sets=dict(row['sets']), target_speed=None)
+        self.set_actions.extend(actions)
+        display = slots_of(self.request)
+        self.current_auto = state['auto']
+        self.current_sets = {uid: flag for uid, flag in zip(display, state['sets'])}
+        return self._resume_from_pause(state)
 
     def run_axis(self, resumed):
-        """Execute the saved axis second by second; same-second rows keep row order."""
+        """Confirm every recorded UB release, then apply that row's state."""
         display = slots_of(self.request)
         self.current_auto = resumed['auto']
         self.current_sets = {uid: flag for uid, flag in zip(display, resumed['sets'])}
+        self.last_gauge = [None] * len(display)
         rows = self._steps()
         self.axis_deadline = time.monotonic() + BATTLE_BUDGET_SECONDS
         executed = []
         try:
-            for group in self._groups(rows):
-                target = group[0]['remaining_seconds']
-                for row in group:
-                    self.current_pending = dict(index=row['index'], target=target)
-                    self._execute_row(row, target)
-                    executed.append(dict(index=row['index'], remaining_seconds=target,
-                        unit_id=row['unit_id'], auto=row['auto'],
-                        set_by_unit={str(uid): value for uid, value in row['sets'].items()}))
-                    self.axis_rows = executed
-                    self.current_pending = None
+            for row in rows:
+                self.current_pending = dict(index=row['index'],
+                    target=row['remaining_seconds'])
+                self._monitor_row(row, display)
+                if self._state_changed(row):
+                    self._apply_step_state(row)
+                executed.append(dict(index=row['index'],
+                    remaining_seconds=row['remaining_seconds'], unit_id=row['unit_id'],
+                    auto=self.current_auto,
+                    set_by_unit={str(uid): value for uid, value in self.current_sets.items()}))
+                self.axis_rows = executed
+                self.current_pending = None
         except AxisBattleFinished as exc:
             if exc.step is None:
                 exc.step = dict(getattr(self, 'current_pending', None) or {})
@@ -1184,180 +1252,6 @@ class NativeAxisRunner:
             raise
         self.axis_evidence = self._axis_evidence(executed, len(rows))
         return self.axis_evidence
-
-    def _execute_row(self, row, target):
-        unit_id = row['unit_id']
-        wants_ub = unit_id != BOSS_UNIT_ID
-        auto_change = row['auto'] is not self.current_auto
-        set_changes = {uid: value for uid, value in row['sets'].items()
-                       if self.current_sets.get(uid) is not value}
-        if not wants_ub and not auto_change and not set_changes:
-            return  # a BOSS marker only advances the axis and sends no input
-        if wants_ub:
-            self._fire_ub(target, row['slot'], unit_id)
-        if set_changes:
-            # One pause applies the row's AUTO and SET targets, freezing the clock
-            # while the menu is open.
-            self._apply_set_step(target, row['auto'], row['sets'])
-        elif auto_change:
-            self._toggle_auto(target, self.current_auto, row['auto'])
-        self.current_auto = row['auto']
-        self.current_sets = dict(row['sets'])
-
-    def _fire_ub(self, target, slot, unit_id):
-        """Tap the slot card and prove the gauge reset, retapping within the same second.
-
-        A skill or union-burst cut-in freezes the clock and swallows taps, so a
-        sent click can still be ignored. Re-tapping is only allowed while the
-        clock still shows the target second; a passed second stops the run. The
-        tap node re-checks both the target second and the gauge on its own frame
-        and retries a few frames inside its timeout.
-        """
-        taps = 0
-        refused = 0
-        while taps < UB_MAX_TAPS and refused < MAX_REFUSED_TAPS:
-            self._wait_second(target)
-            self._param('AXUbFire', dict(mode='ub_fire', remaining_seconds=target, slot=slot))
-            try:
-                _detail(self.run('AXUbFire', click=True, tolerate_failure=True))
-            except native.NativeInputNotSent:
-                # Proven no input was sent; classify with one full battle tick.
-                refused += 1
-                tick = self._poll_tick()
-                if tick is None:
-                    continue
-                if tick.get('result') is True:
-                    raise AxisBattleFinished(tick)
-                remaining = tick['remaining_seconds']
-                if remaining < target:
-                    self.save_frame('missed-second', dict(target=target, tick=tick))
-                    raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
-                if tick['ub_ready'][slot] is False:
-                    if taps:
-                        return tick  # an earlier tap fired after its animation
-                    self.save_frame('ub-unavailable', dict(target=target, slot=slot, tick=tick))
-                    raise RuntimeError('axis_runner_miss:ub_unavailable:' + str(unit_id))
-                continue
-            taps += 1
-            deadline = time.monotonic() + UB_READBACK_SECONDS
-            while True:
-                tick = self._poll_tick()
-                if tick is None:
-                    time.sleep(TICK_SLEEP)
-                    continue
-                if tick.get('result') is True:
-                    raise AxisBattleFinished(tick)
-                if tick['ub_ready'][slot] is not True:
-                    return tick
-                remaining = tick['remaining_seconds']
-                if remaining < target:
-                    self.save_frame('ub-readback-unknown',
-                        dict(target=target, slot=slot, tapped=taps, tick=tick))
-                    raise RuntimeError('axis_runner_miss:ub_readback:' + str(unit_id))
-                if time.monotonic() >= deadline:
-                    # The clock is frozen at the target second: repeat the same tap.
-                    self.save_frame('ub-retap', dict(target=target, slot=slot, tapped=taps,
-                        tick=tick))
-                    break
-                time.sleep(TICK_SLEEP)
-        self.save_frame('ub-readback-unknown', dict(target=target, slot=slot, tapped=taps))
-        if not taps:
-            raise RuntimeError('axis_runner_miss:ub_not_sent:' + str(unit_id))
-        raise RuntimeError('axis_runner_miss:ub_readback:' + str(unit_id))
-
-    def _toggle_auto(self, target, previous, desired):
-        attempts = 0
-        refused = 0
-        while attempts < AUTO_MAX_ATTEMPTS and refused < MAX_REFUSED_TAPS:
-            self._wait_second(target)
-            self._param('AXBattleAuto', dict(mode='battle_auto', remaining_seconds=target,
-                previous=previous, desired=desired))
-            try:
-                _detail(self.run('AXBattleAuto', click=True, tolerate_failure=True))
-            except native.NativeInputNotSent:
-                refused += 1
-                tick = self._poll_tick()
-                if tick is None:
-                    continue
-                if tick.get('result') is True:
-                    raise AxisBattleFinished(tick)
-                remaining = tick['remaining_seconds']
-                if remaining < target:
-                    self.save_frame('missed-second', dict(target=target, tick=tick))
-                    raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
-                if tick['auto'] is desired:
-                    return tick
-                if tick['auto'] not in (previous, None):
-                    self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
-                    raise RuntimeError('axis_runner_auto_readback_unknown')
-                continue
-            attempts += 1
-            deadline = time.monotonic() + AUTO_READBACK_SECONDS
-            while True:
-                tick = self._poll_tick()
-                if tick is None:
-                    time.sleep(TICK_SLEEP)
-                    continue
-                if tick.get('result') is True:
-                    raise AxisBattleFinished(tick)
-                if tick['auto'] is desired:
-                    return tick
-                if tick['auto'] not in (previous, None):
-                    self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
-                    raise RuntimeError('axis_runner_auto_readback_unknown')
-                if time.monotonic() >= deadline:
-                    if tick['remaining_seconds'] != target:
-                        self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
-                        raise RuntimeError('axis_runner_miss:auto_readback')
-                    # Frozen clock (cut-in) swallowed the click: press again.
-                    self.save_frame('auto-retap', dict(target=target, tick=tick))
-                    break
-                time.sleep(TICK_SLEEP)
-        self.save_frame('auto-readback-unknown', dict(target=target, previous=previous,
-            desired=desired))
-        if not attempts:
-            raise RuntimeError('axis_runner_miss:auto_not_sent')
-        raise RuntimeError('axis_runner_miss:auto_readback')
-
-    def _apply_set_step(self, target, target_auto, target_sets):
-        """Pause, apply AUTO/SET targets, read the whole page back, resume."""
-        opened = False
-        for attempt in range(PAUSE_MAX_ATTEMPTS):
-            self._wait_second(target)
-            try:
-                self.run('AXOpenMenu', click=True, tolerate_failure=True)
-            except native.NativeInputNotSent:
-                tick = self._poll_tick()
-                if tick is None:
-                    continue
-                if tick.get('result') is True:
-                    raise AxisBattleFinished(tick)
-                if tick['remaining_seconds'] < target:
-                    raise RuntimeError('axis_runner_pause_unverified') from None
-                continue
-            try:
-                self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
-                opened = True
-                break
-            except RuntimeError:
-                # A cut-in can swallow the menu click; retry only while the
-                # step's second is still on screen.
-                tick = self._poll_tick()
-                if tick is None:
-                    continue
-                if tick.get('result') is True:
-                    raise AxisBattleFinished(tick)
-                if tick['remaining_seconds'] != target:
-                    raise RuntimeError('axis_runner_pause_unverified') from None
-        if not opened:
-            raise RuntimeError('axis_runner_pause_unverified')
-        paused = self._read_opening()
-        if paused['battle_speed'] != self.request['battle_speed']:
-            raise RuntimeError('axis_runner_speed_readback_unknown')
-        state, actions = self._apply_state(paused, target_auto=target_auto,
-            target_sets=target_sets, target_speed=None)
-        self.set_actions.extend(actions)
-        return self._resume_from_pause(state)
 
     def _resume_from_pause(self, state, *, timeout=15):
         expected = {key: (list(state[key]) if key == 'sets' else state[key])
@@ -1460,12 +1354,40 @@ class NativeAxisRunner:
             evidence['error'] = str(exc) or type(exc).__name__
         return evidence
 
+    def pause_for_user(self):
+        """Leave a live battle paused for the user; never abandons the battle."""
+        evidence = dict(attempted=True, paused=False, page=None)
+        try:
+            for _ in range(3):
+                hit = self.choose(['AXPage_battle', 'AXPage_paused', 'AXPage_result',
+                    'AXPage_training_list', 'AXPage_boss_detail'], timeout=3000)
+                evidence['page'] = hit
+                if hit == 'AXPage_paused':
+                    evidence['paused'] = True
+                    return evidence
+                if hit == 'AXPage_battle':
+                    try:
+                        self.run('AXOpenMenu', click=True, tolerate_failure=True)
+                    except native.NativeInputNotSent:
+                        continue
+                    try:
+                        evidence['paused'] = (self.wait(['AXPage_paused'],
+                            seconds=PAUSE_SECONDS) == 'AXPage_paused')
+                    except RuntimeError:
+                        evidence['paused'] = False
+                    return evidence
+                return evidence
+        except BaseException as exc:
+            evidence['error'] = str(exc) or type(exc).__name__
+        return evidence
+
     def run_startup(self):
         """Run the opening flow and then the saved axis; never raises after cleanup."""
         result = dict(outcome='stopped', supported_chain_complete=False, battle_start='not_sent',
             inputs=[], axis_steps=len(self.request['axis']), team=None, opening=None, actions=[],
             resumed=None, pause_seconds=None, cleanup=None, stars_verified=False,
-            axis=None, result_page=None, returned_to_list=False)
+            axis=None, result_page=None, returned_to_list=False, pause=None,
+            paused_for_user=False)
         try:
             speed = self.request['battle_speed']
             if speed not in EXECUTION_SPEEDS:
@@ -1529,7 +1451,12 @@ class NativeAxisRunner:
             self.save_frame('stopped', dict(error=result['error'], ticks=self.tick_count,
                 character_error=getattr(self.characters, 'last_error', None)))
             if self.battle_start == 'sent' or self.inputs:
-                result['cleanup'] = self.cleanup()
+                # Leave a live battle paused for the user instead of abandoning it,
+                # and raise a visible notice for the GUI popup.
+                result['pause'] = self.pause_for_user()
+                result['paused_for_user'] = bool(result['pause'].get('paused'))
+                if result['paused_for_user']:
+                    player_log.notice('打轴器已暂停战斗：' + _stop_notice(result['error']))
         result['inputs'] = list(self.inputs)
         result['battle_start'] = self.battle_start
         if self.characters is not None and result['outcome'] != 'complete':

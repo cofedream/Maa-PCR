@@ -91,6 +91,17 @@ def text(message):
         pass
 
 
+def notice(message, level='warn'):
+    """One-shot player-facing notification; the GUI shows it as a popup/toast."""
+    if level not in ('info', 'warn', 'error'):
+        level = 'warn'
+    try:
+        with _lock:
+            _emit('notice', text=str(message)[:1200], level=level)
+    except Exception:
+        pass
+
+
 def observe(receipt, entry, recognition_frames=()):
     try:
         with _lock:

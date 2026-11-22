@@ -939,15 +939,11 @@ def _axis_reason(reason):
             ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
             ('axis_runner_formation_', '编队无法核对，已停止且未继续操作。'),
             ('axis_runner_opening_window_missed', '错过了开局暂停窗口，已停止且不补点。'),
-            ('axis_runner_miss:ub_unavailable', '目标号位的 UB 不可用（可能已被 AUTO／SET 自动释放），已停止且不补点。'),
-            ('axis_runner_miss:passed_second', '错过了目标秒，已停止且不补点。'),
-            ('axis_runner_miss:ub_readback', 'UB 点按后未读到状态变化，已停止且不补点。'),
-            ('axis_runner_miss:ub_not_sent', 'UB 点按未能发出，已停止且不补点。'),
-            ('axis_runner_miss:auto_', 'AUTO 切换未完成或读回不一致，已停止且不补点。'),
+            ('axis_runner_miss:ub_release', '目标角色到记录秒数时仍未释放 UB（AUTO／SET 或 TP 状态不符）；已暂停战斗，等待手动处理。'),
+            ('axis_runner_miss:passed_second', '错过了目标秒，已暂停战斗，等待手动处理。'),
             ('axis_runner_miss:', '执行过程中错过或未确认某一步，已停止且不补点。'),
             ('axis_runner_battle_finished_early', '战斗在轴走完前结束，已停止且不补点。'),
             ('axis_runner_axis_timeout', '战斗内执行超时，已停止且不补点。'),
-            ('axis_runner_ub_unknown', '无法确认号位 UB 是否可用，已停止且不补点。'),
             ('axis_runner_battle_auto_unknown', '无法确认战斗内 AUTO 状态，已停止且不补点。'),
             ('axis_runner_auto_readback_unknown', 'AUTO 读回不一致，已停止且不补点。'),
             ('axis_runner_tick_', '战斗 HUD 读取不明，已停止且不补点。'),
@@ -977,7 +973,7 @@ def summary(report, *, player=False):
             executed = axis.get('executed') or []
             return '\n'.join([
                 '打轴器：五人编队已按保存的站位核对并按需重建，开战并完成开局设置。',
-                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 点按、AUTO／SET 切换与 BOSS 标记）。",
+                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与 BOSS 标记）。",
                 '结果页：' + _axis_result_text(result.get('result_page')) + '。',
                 '已点击“下一步”并确认返回训练场列表。' if result.get('returned_to_list')
                 else '未能确认收到“下一步”的返回列表画面，请核对当前画面。'])
@@ -987,7 +983,9 @@ def summary(report, *, player=False):
         axis = result.get('axis')
         if isinstance(axis, dict) and axis.get('total'):
             detail.append(f"战斗内已按轴执行 {len(axis.get('executed') or [])}/{axis['total']} 步后停止。")
-        if result.get('battle_start') == 'sent':
+        if result.get('paused_for_user'):
+            detail.append('已暂停战斗并发送弹窗通知，等待手动处理；程序不会补点或重试。')
+        elif result.get('battle_start') == 'sent':
             detail.append('本次已发出开战，战斗可能仍在运行；程序不会补点或重试。')
         elif result.get('battle_start') == 'unknown':
             detail.append('本次开战是否发出无法确认，请核对游戏当前画面。')
