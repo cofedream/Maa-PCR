@@ -71,20 +71,20 @@
         {
           "recognition": "OCR",
           "roi": [
-            1080,
-            21,
-            43,
-            26
+            1068,
+            14,
+            70,
+            40
           ],
-          "expected": "^(?:1[:：](?:0[1-9]|[1-5][0-9])|0[:：][0-5][0-9])$"
+          "expected": "^(?:1[:：][0-5][0-9]|0[:：][0-5][0-9])$"
         }
       ],
       "fields": {
         "remaining_seconds": [
-          1080,
-          21,
-          43,
-          26
+          1068,
+          14,
+          70,
+          40
         ]
       },
       "auto_on": {
@@ -215,7 +215,83 @@
           10,
           75
         ]
-      ]
+      ],
+      "ub": {
+        "tp_bars": [
+          [
+            263,
+            692,
+            119,
+            8
+          ],
+          [
+            423,
+            692,
+            119,
+            8
+          ],
+          [
+            583,
+            692,
+            119,
+            8
+          ],
+          [
+            743,
+            692,
+            119,
+            8
+          ],
+          [
+            903,
+            692,
+            119,
+            8
+          ]
+        ],
+        "targets": [
+          [
+            322,
+            589,
+            1,
+            1
+          ],
+          [
+            482,
+            589,
+            1,
+            1
+          ],
+          [
+            642,
+            589,
+            1,
+            1
+          ],
+          [
+            802,
+            589,
+            1,
+            1
+          ],
+          [
+            962,
+            589,
+            1,
+            1
+          ]
+        ],
+        "ready_fraction": 0.96,
+        "idle_fraction": 0.92
+      },
+      "controls": {
+        "auto": [
+          1220,
+          556,
+          6,
+          6
+        ]
+      }
     },
     "paused": {
       "labels": [
@@ -370,6 +446,68 @@
           6
         ]
       }
+    },
+    "result": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            168,
+            630,
+            122,
+            40
+          ],
+          "expected": "^获得分数$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            1080,
+            22,
+            150,
+            42
+          ],
+          "expected": "^伤害报告$"
+        }
+      ],
+      "fields": {
+        "title_result": [
+          430,
+          15,
+          420,
+          100
+        ],
+        "title_win": [
+          430,
+          95,
+          440,
+          210
+        ],
+        "damage": [
+          45,
+          38,
+          210,
+          46
+        ],
+        "score": [
+          320,
+          632,
+          170,
+          38
+        ],
+        "ratio": [
+          580,
+          630,
+          140,
+          42
+        ]
+      },
+      "next_step": [
+        1077,
+        653,
+        1,
+        1
+      ]
     },
     "abandon": {
       "labels": [
@@ -693,6 +831,46 @@
       "page": "paused",
       "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/paused-after.png",
       "sha256": "a8000f9cd66f1c23b54ac9a56c5bc353f159bcfd465b94a9a42114d14d47808b"
+    },
+    {
+      "page": "battle",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/battle-start.png",
+      "sha256": "373bc91db2496e99bd9e2a8c6fb931f5fdc6e18fd6968be7ebebfa073023555d"
+    },
+    {
+      "page": "battle",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/battle-ub-ready.png",
+      "sha256": "0b0a68c5ecc148872762ff15e7c5e4802aefb9c4fb17f7c2c59b99c855fce6ec"
+    },
+    {
+      "page": "battle",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/battle-cutin.png",
+      "sha256": "0d8763b93464e82c82b527f14f8e2e3d0571c3143508572eb644a26c270c3a1e"
+    },
+    {
+      "page": "battle",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/battle-ub-fired.png",
+      "sha256": "12dbe69ae96884d7d30acd4a337cff3ccb7595c5511b33f7a6182e0e2925acae"
+    },
+    {
+      "page": "battle",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/battle-auto-on.png",
+      "sha256": "04dde92a0037945ba9cac27dad4a08f50f5ea5970385077c4304ee19785795c3"
+    },
+    {
+      "page": "result",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/result.png",
+      "sha256": "feeba95fb5d387f62a059bbfd8b530de8f3e838b2f65db7b2812ac548b23ca0c"
+    },
+    {
+      "page": "result",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/result-win.png",
+      "sha256": "411b1b4b2e1958d2b17d54f1e62a0d6d7837b6a48f8ec439bbb24d0e333a30f7"
+    },
+    {
+      "page": "training_list",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/training-list-return.png",
+      "sha256": "d0c139a12f6967d1e6abc4ee8651196ae3391baee06afd8d895e2d2eefb7353a"
     }
   ]
 }

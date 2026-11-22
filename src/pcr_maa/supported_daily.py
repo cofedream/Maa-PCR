@@ -894,25 +894,71 @@ def execute_supported(tasker, config, *, game_day, context, directory, execute=F
 def _axis_page_label(page):
     return {'AXPage_boss_detail': '魔物详情页', 'AXPage_formation': '编队页',
         'AXPage_battle': '战斗页', 'AXPage_paused': '暂停菜单',
-        'AXPage_abandon': '放弃确认页', 'AXPage_training_list': '训练场列表'}.get(
-            page, str(page) if page else '未知页面')
+        'AXPage_abandon': '放弃确认页', 'AXPage_training_list': '训练场列表',
+        'AXPage_result': '战斗结果页'}.get(page, str(page) if page else '未知页面')
+
+
+def _axis_unconfirmed_label(key):
+    return {'title': '胜负', 'damage': '伤害合计', 'score': '获得分数',
+        'ratio': '伤害比例'}.get(key, str(key))
+
+
+def _axis_result_text(page):
+    """Player words for the calibrated result page; unknown fields stay unconfirmed."""
+    if not isinstance(page, dict):
+        return '未读取战斗结果页'
+    if page.get('victory') is True:
+        parts = ['胜利']
+    elif page.get('victory') is False:
+        parts = ['失败']
+    elif page.get('title'):
+        parts = ['战斗结束（未显示胜利）']
+    else:
+        parts = ['战斗结束（胜负未确认）']
+    if page.get('damage') is not None:
+        parts.append(f"伤害合计 {page['damage']}")
+    if page.get('score') is not None:
+        parts.append(f"获得分数 {page['score']}")
+    if page.get('ratio'):
+        parts.append(f"伤害比例 {page['ratio']}")
+    unconfirmed = page.get('unconfirmed') or []
+    if unconfirmed:
+        parts.append('未确认：' + '、'.join(_axis_unconfirmed_label(key) for key in unconfirmed))
+    return '，'.join(parts)
 
 
 def _axis_reason(reason):
-    """Short player words for the startup-flow error codes; unknown stays raw."""
+    """Short player words for the axis-runner error codes; unknown stays raw."""
     if reason.startswith('axis_calibration_'):
         return '轴校准缺失或损坏，当前不可执行；请先完成校准。'
     for prefix, message in (
+            ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_start_page_invalid', '请先把游戏停在目标 BOSS 的魔物详情页，再重新开始。'),
             ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
             ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
             ('axis_runner_formation_', '编队无法核对，已停止且未继续操作。'),
             ('axis_runner_opening_window_missed', '错过了开局暂停窗口，已停止且不补点。'),
+            ('axis_runner_miss:ub_unavailable', '目标号位的 UB 不可用（可能已被 AUTO／SET 自动释放），已停止且不补点。'),
+            ('axis_runner_miss:passed_second', '错过了目标秒，已停止且不补点。'),
+            ('axis_runner_miss:ub_readback', 'UB 点按后未读到状态变化，已停止且不补点。'),
+            ('axis_runner_miss:ub_not_sent', 'UB 点按未能发出，已停止且不补点。'),
+            ('axis_runner_miss:auto_', 'AUTO 切换未完成或读回不一致，已停止且不补点。'),
+            ('axis_runner_miss:', '执行过程中错过或未确认某一步，已停止且不补点。'),
+            ('axis_runner_battle_finished_early', '战斗在轴走完前结束，已停止且不补点。'),
+            ('axis_runner_axis_timeout', '战斗内执行超时，已停止且不补点。'),
+            ('axis_runner_ub_unknown', '无法确认号位 UB 是否可用，已停止且不补点。'),
+            ('axis_runner_battle_auto_unknown', '无法确认战斗内 AUTO 状态，已停止且不补点。'),
+            ('axis_runner_auto_readback_unknown', 'AUTO 读回不一致，已停止且不补点。'),
+            ('axis_runner_tick_', '战斗 HUD 读取不明，已停止且不补点。'),
             ('axis_runner_pause_unverified', '暂停菜单页面识别超时，已停止且不补点。'),
             ('axis_runner_page_timeout', '页面识别超时，已停止且不补点。'),
             ('axis_runner_switch_readback_unknown', '开局设置读回不一致，已停止且未继续操作。'),
             ('axis_runner_opening_readback_mismatch', '开局设置读回不一致，已停止且未继续操作。'),
+            ('axis_runner_speed_readback_unknown', '战斗倍速读回与保存不一致，已停止且不补点。'),
             ('axis_runner_resume_unverified', '恢复战斗后读回不一致，已停止且未继续操作。'),
+            ('axis_runner_result_unverified', '未能确认战斗结果页，已停止；请手动核对当前画面。'),
+            ('axis_runner_result_', '战斗结果页读取失败，已停止；请手动核对当前画面。'),
+            ('axis_runner_return_unverified', '未能确认返回训练场列表，已停止；请手动核对当前画面。'),
             ('axis_runner_disconnected_6002', '游戏已断线（6002），已停止；请手动重连并核对战斗结果。')):
         if reason == prefix or reason.startswith(prefix + ':') or (
                 prefix.endswith('_') and reason.startswith(prefix)):
@@ -926,18 +972,28 @@ def summary(report, *, player=False):
         result = report['steps'][0].get('result', {})
         if (report.get('outcome') == 'complete' and result.get('outcome') == 'complete'
                 and result.get('error') is None):
-            return ('打轴器：五人编队已按保存的站位核对并按需重建，开战已发出并进入战斗。'
-                    '\n开局暂停菜单的 SET、倍速和 AUTO 已按保存的配置设置并读回核对，随后已恢复战斗。'
-                    '\n本阶段只处理开局设置，不点击战斗内 UB；战斗会由游戏自行继续，请自行观察战斗结果。')
+            axis = result.get('axis') or {}
+            executed = axis.get('executed') or []
+            return '\n'.join([
+                '打轴器：五人编队已按保存的站位核对并按需重建，开战并完成开局设置。',
+                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 点按、AUTO／SET 切换与 BOSS 标记）。",
+                '结果页：' + _axis_result_text(result.get('result_page')) + '。',
+                '已点击“下一步”并确认返回训练场列表。' if result.get('returned_to_list')
+                else '未能确认收到“下一步”的返回列表画面，请核对当前画面。'])
         reason = str(result.get('error') or result.get('character_error') or '')
         message = _axis_reason(reason)
         detail = []
+        axis = result.get('axis')
+        if isinstance(axis, dict) and axis.get('total'):
+            detail.append(f"战斗内已按轴执行 {len(axis.get('executed') or [])}/{axis['total']} 步后停止。")
         if result.get('battle_start') == 'sent':
             detail.append('本次已发出开战，战斗可能仍在运行；程序不会补点或重试。')
         elif result.get('battle_start') == 'unknown':
             detail.append('本次开战是否发出无法确认，请核对游戏当前画面。')
         elif result.get('battle_start') == 'not_sent':
             detail.append('本次未发出开战。')
+        if isinstance(result.get('result_page'), dict):
+            detail.append('已读取战斗结果页：' + _axis_result_text(result['result_page']) + '。')
         cleanup = result.get('cleanup')
         if isinstance(cleanup, dict):
             page = cleanup.get('page')

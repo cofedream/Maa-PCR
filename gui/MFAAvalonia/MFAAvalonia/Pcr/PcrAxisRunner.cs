@@ -282,6 +282,7 @@ public static class PcrAxisRunner
     public const string BossName = "BOSS";
     public const string ConfigRequired = "[axis_runner_config_required]";
     public const string CatalogUnavailable = "[axis_runner_catalog_unavailable]";
+    public const string SpeedUnsupported = "[axis_runner_speed_unsupported]";
     public const int MaxSteps = 90;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
@@ -606,7 +607,16 @@ public static class PcrAxisRunner
         => RequireStartAllowed(StatePath(configDirectory), ResolveRepository());
 
     public static void RequireStartAllowed(string statePath, string repository)
-        => _ = ConfirmedDocument(statePath, repository);
+    {
+        var (document, _) = ConfirmedDocument(statePath, repository);
+        // Saving and validation still accept 4x, but in-battle execution polls the HUD
+        // per game second and 4x is only ~250 ms per game second: refuse before any
+        // device input instead of starting an axis that cannot be read every second.
+        if (document.BattleSpeed == 4)
+            throw new InvalidOperationException(
+                "战斗内打轴只支持 1 倍速或 2 倍速，4 倍速下无法保证逐秒读数，请在打轴器页把战斗倍速改为 1 或 2 并重新核对保存。"
+                + SpeedUnsupported);
+    }
 
     public static string Describe(PcrAxisDocument document, PcrAxisCatalog catalog)
     {

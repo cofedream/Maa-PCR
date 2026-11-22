@@ -344,6 +344,49 @@ internal static class AxisRunnerChecks
             RejectStart(() => PcrAxisRunner.CreateStartRequest(Path.Combine(root, "state-draft")),
                 "start_request_draft_config", PcrAxisRunner.ConfigRequired);
         });
+
+        // In-battle execution polls the HUD once per game second, so only 1x/2x may
+        // start; a confirmed 4x document is refused at the start entry before any
+        // input. Saving and validation still accept 4x: only the start contract
+        // tightens. The 2x positive already exists above (confirmed_state_allows_start
+        // saves Valid(), whose BattleSpeed is 2).
+        var speedOnePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-speed-one"));
+        var speedOneDocument = Valid();
+        speedOneDocument.BattleSpeed = 1;
+        PcrAxisRunner.Save(speedOneDocument, speedOnePath, null, true, catalog);
+        PcrAxisRunner.RequireStartAllowed(speedOnePath, repository);
+        Check(true, "speed_one_allows_start");
+        var speedFourPath = PcrAxisRunner.StatePath(Path.Combine(root, "state-speed-four"));
+        var speedFourDocument = Valid();
+        speedFourDocument.BattleSpeed = 4;
+        PcrAxisRunner.Save(speedFourDocument, speedFourPath, null, true, catalog);
+        var savedSpeedFour = PcrAxisRunner.Read(speedFourPath, out _);
+        Check(savedSpeedFour.BattleSpeed == 4
+            && savedSpeedFour.ConfirmedFor == PcrAxisRunner.Fingerprint(savedSpeedFour), "speed_four_saved_confirmed");
+        RejectStart(() => PcrAxisRunner.RequireStartAllowed(speedFourPath, repository),
+            "speed_four_start_rejected", PcrAxisRunner.SpeedUnsupported);
+        Check(PcrAxisRunner.SpeedUnsupported == "[axis_runner_speed_unsupported]", "speed_unsupported_code");
+        string? speedFourMessage = null;
+        try { PcrAxisRunner.RequireStartAllowed(speedFourPath, repository); }
+        catch (InvalidOperationException ex) { speedFourMessage = ex.Message; }
+        Check(speedFourMessage != null
+            && speedFourMessage.Contains("1 倍速或 2 倍速", StringComparison.Ordinal)
+            && speedFourMessage.Contains("4 倍速", StringComparison.Ordinal)
+            && speedFourMessage.Contains("重新核对保存", StringComparison.Ordinal)
+            && speedFourMessage.EndsWith(PcrAxisRunner.SpeedUnsupported, StringComparison.Ordinal),
+            "speed_four_message_tells_how_to_fix");
+        // Contract unchanged: 4x still validates and still builds the canonical request.
+        PcrAxisRunner.Validate(savedSpeedFour, catalog);
+        count++;
+        var speedFourRequest = PcrAxisRunner.CreateRequest(savedSpeedFour, catalog);
+        Check((int)speedFourRequest["battle_speed"]! == 4, "speed_four_request_keeps_battle_speed");
+        WithCheckoutRepository(() =>
+        {
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)speedFourRequest.DeepClone()), speedFourRequest),
+                "speed_four_request_still_accepted");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(JObject.Parse(speedFourRequest.ToString(Formatting.None))),
+                speedFourRequest), "speed_four_pipeline_request_still_accepted");
+        });
         Check(PcrAlphaOwner.ControllerCreations == 0, "no_controller_created");
         Check(PcrAlphaOwner.AgentCreations == 0, "no_agent_created");
         Check(PcrAlphaOwner.Grants == 0, "no_grant_created");

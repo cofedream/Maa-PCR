@@ -282,14 +282,15 @@ def require_native_input(receipt, action_nodes):
     raise error
 
 
-def run(tasker, entry, *, reset_hits=()):
+def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
     control = RUN_CONTROL.get()
     if control is not None:
         control.before_dispatch(tasker, entry)
     if isinstance(tasker, ContextTasker):
         try:
             remaining = max(0, RUN_DEADLINE.get() - active_now())
-            detail = tasker.run_task(entry, deadline=time.monotonic() + remaining, reset_hits=reset_hits)
+            detail = tasker.run_task(entry, deadline=time.monotonic() + remaining,
+                reset_hits=reset_hits, tolerate_failure=tolerate_failure)
             receipt = _receipt(detail, native_ok=bool(detail and detail.status.succeeded),
                                tasker_inited=tasker.inited,
                                task_id=detail.task_id if detail else None,

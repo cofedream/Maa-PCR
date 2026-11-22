@@ -1,4 +1,4 @@
-"""Axis runner native port for the training-ground startup flow.
+"""Axis runner native port for the training-ground startup and axis execution.
 
 Only the reviewed bundled calibration may produce input. Every click is a
 single guarded node that re-reads the full state afterwards, and any unknown
@@ -15,18 +15,55 @@ import cv2
 import numpy as np
 from maa.custom_recognition import CustomRecognition
 
-from . import native
-from .axis_contract import slots_of, units_of
+from . import native, player_log
+from .axis_contract import BOSS_UNIT_ID, slots_of, units_of
 from .frame_recognition import same_frame_context
 from .labyrinth.character_recognition import load_character_pack, scrollbar
 
 HUD = (720, 1280, 3)
-CLOCK = re.compile(r'^(?:1[:：](?:0[1-9]|[1-5][0-9])|0[:：][0-5][0-9])$')
+CLOCK = re.compile(r'^(?:1[:：][0-5][0-9]|0[:：][0-5][0-9])$')
 BADGE_SIZES = range(34, 49)
 # Pausing later than this leaves the training-ground opening state unproven.
 OPENING_MIN_SECONDS = 84
 OPENING_MAX_SECONDS = 90
 SPEED_CYCLE = {1: 2, 2: 4, 4: 1}
+# Battle-time polling cannot keep up with 4x (about 250 ms per game second).
+EXECUTION_SPEEDS = (1, 2)
+# Result/summary field OCR markers: the profile only carries their ROIs.
+# The WIN! title art is stylised and scores lower than the plain page labels.
+RESULT_FIELDS = {
+    'title_result': dict(node='AXResultTitleResult', source='title', expected=r'^RESULT$',
+        threshold=.9, floor=.9),
+    'title_win': dict(node='AXResultTitleWin', source='title',
+        expected=r'^(?:[Ww][Ii][Nn][!！]?|[Ll][Oo][Ss][Ee][!！]?)$', threshold=.8, floor=.8),
+    'damage': dict(node='AXResultDamage', source='damage', expected=r'^\d{1,12}$',
+        threshold=.9, floor=.9),
+    'score': dict(node='AXResultScore', source='score', expected=r'^\d{1,12}$',
+        threshold=.9, floor=.9),
+    'ratio': dict(node='AXResultRatio', source='ratio', expected=r'^\d{1,3}(?:\.\d{1,2})?%$',
+        threshold=.9, floor=.9),
+}
+# The gold "就绪" badge hides while a skill cut-in plays, the TP gauge stays
+# readable; poll it instead of a template that disappears several times a battle.
+TICK_SLEEP = .04
+TICK_NODE_TIMEOUT = 600
+ACTION_NODE_TIMEOUT = 800
+# A cut-in can flash the clock HUD for a moment; a few unreadable reads are not
+# a page loss, but a sustained run of failures stops the run.
+MAX_READ_FAILURES = 6
+# A cut-in freezes the clock and ignores taps. While the clock still shows the
+# target second the same tap may be repeated; past that second it is a miss.
+UB_READBACK_SECONDS = 4.0
+UB_MAX_TAPS = 3
+AUTO_READBACK_SECONDS = 3.0
+AUTO_MAX_ATTEMPTS = 3
+PAUSE_SECONDS = 4
+PAUSE_MAX_ATTEMPTS = 3
+BATTLE_END_SECONDS = 20
+RESULT_SECONDS = 210
+RETURN_SECONDS = 30
+# 90 game seconds of battle plus real-time cut-in pauses that freeze the clock.
+BATTLE_BUDGET_SECONDS = 300
 
 
 def _roi(value):
@@ -101,6 +138,25 @@ def build_pipeline(calibration):
     nodes['AXPage_paused'] = _group(f'AXLabel_paused_{index}' for index in range(len(paused['labels'])))
     for speed, marker in paused['speed'].items():
         nodes['AXPausedSpeed' + speed] = _node(marker)
+    result = pages['result']
+    for index, label in enumerate(result['labels']):
+        nodes[f'AXLabel_result_{index}'] = _node(label)
+    nodes['AXPage_result'] = _group(
+        f'AXLabel_result_{index}' for index in range(len(result['labels'])))
+    for key, marker in RESULT_FIELDS.items():
+        nodes[marker['node']] = dict(recognition='OCR', roi=_roi(list(result['fields'][key])),
+            expected=marker['expected'], threshold=marker['threshold'], action='DoNothing', next=[],
+            timeout=1000, pre_delay=0, post_delay=0)
+    nodes['AXResultRead'] = _custom('result_read')
+    # Anchored by the two OCR labels; the button itself does not OCR, so the
+    # calibrated point is only ever clicked from the calibrated result page.
+    nodes['AXResultNext'] = _group(['AXPage_result'], action='Click',
+        target=_roi(list(result['next_step'])), max_hit=1, timeout=5000, post_delay=600)
+    # These nodes re-capture while they recognize, so keep their retry window
+    # short: the executor owns the polling cadence and the state readback.
+    nodes['AXBattleTick'] = _custom('tick', timeout=TICK_NODE_TIMEOUT)
+    nodes['AXUbFire'] = _custom('ub_fire', click=True, timeout=ACTION_NODE_TIMEOUT)
+    nodes['AXBattleAuto'] = _custom('battle_auto', click=True, timeout=ACTION_NODE_TIMEOUT)
     actions = calibration['actions']
     for name in ('challenge', 'start', 'cancel', 'abandon', 'abandon_confirm', 'character_detail_confirm'):
         nodes['AXActionLabel_' + name] = _node(actions[name]['label'])
@@ -206,7 +262,13 @@ class AxisCharacters(CustomRecognition):
             raise RuntimeError('axis_runner_character_resources_missing')
         self.battle = calibration['pages']['battle']
         self.paused = calibration['pages']['paused']
+        self.result = calibration['pages']['result']
         self.formation = calibration['formation']
+        self.tp_bars = self.battle['ub']['tp_bars']
+        self.ub_targets = self.battle['ub']['targets']
+        self.tp_ready = self.battle['ub']['ready_fraction']
+        self.tp_idle = self.battle['ub']['idle_fraction']
+        self.battle_auto_target = self.battle['controls']['auto']
         self.empty_template = self._template(self.formation['empty'])
         self.paused_badge = self._template(self.paused['set_badge'])
         self.paused_auto = {True: self._template(self.paused['auto_on']),
@@ -234,14 +296,14 @@ class AxisCharacters(CustomRecognition):
             raise RuntimeError('axis_runner_page_unknown:' + name)
         return [int(value) for value in seen.box]
 
-    def _word(self, context, image, name):
+    def _word(self, context, image, name, *, floor=.9):
         seen = context.run_recognition(name, image)
         raw = getattr(seen, 'raw_detail', None) if seen is not None and getattr(seen, 'hit', False) is True else None
         words = raw.get('filtered') if type(raw) is dict else None
         if (type(words) is not list or len(words) != 1 or type(words[0]) is not dict
                 or type(words[0].get('text')) is not str or raw.get('best') != words[0]
                 or type(words[0].get('score')) not in (int, float)
-                or not math.isfinite(words[0]['score']) or not .9 <= words[0]['score'] <= 1):
+                or not math.isfinite(words[0]['score']) or not floor <= words[0]['score'] <= 1):
             raise RuntimeError('axis_runner_word_unknown:' + name)
         return words[0]['text']
 
@@ -379,6 +441,87 @@ class AxisCharacters(CustomRecognition):
             paused=False, same_frame=True, source='maa',
             frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
 
+    # ---- battle tick ---------------------------------------------------
+    def _tp_fraction(self, image, slot):
+        x, y, width, height = self.tp_bars[slot]
+        crop = image[y:y + height, x:x + width]
+        if crop.shape[0] != height or crop.shape[1] != width:
+            raise RuntimeError('axis_runner_tick_frame_invalid')
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        filled = ((hsv[:, :, 0] >= 85) & (hsv[:, :, 0] <= 100)
+                  & (hsv[:, :, 1] >= 150) & (hsv[:, :, 2] >= 200))
+        return float((filled.mean(axis=0) > .5).mean())
+
+    def read_tick(self, context, image):
+        """One battle read: clock, per-slot tappable UB, AUTO, or battle end.
+
+        A momentarily unreadable clock, gauge or AUTO switch is returned as an
+        unconfirmed field instead of failing the node: in the owner-bound path a
+        failed nested node blocks the borrowed context for the whole run.
+        """
+        if self._hit(context, image, 'AXLabel_battle_0'):
+            try:
+                remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
+            except RuntimeError:
+                remaining = None
+            ready, evidence = [], []
+            for slot in range(5):
+                fraction = self._tp_fraction(image, slot)
+                if fraction >= self.tp_ready:
+                    ready.append(True)
+                elif fraction <= self.tp_idle:
+                    ready.append(False)
+                else:
+                    ready.append(None)
+                evidence.append(round(fraction, 3))
+            auto = [value for value, template in self.battle_auto.items()
+                    if (score := self._score(image, template, self.battle['auto_on']['roi']))
+                    is not None and score >= .9]
+            return dict(page='battle', paused=False, result=False, remaining_seconds=remaining,
+                ub_ready=ready, ub_fractions=evidence, auto=auto[0] if len(auto) == 1 else None,
+                same_frame=True, source='maa',
+                frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+        if self._hit(context, image, 'AXPage_result'):
+            return dict(page='result', paused=False, result=True, same_frame=True, source='maa',
+                frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+        return dict(page='unknown', paused=False, result=False, same_frame=True, source='maa',
+            frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+
+    def read_result(self, context, image):
+        """Read the result page. Unreadable fields degrade to unconfirmed."""
+        self._require_page(context, image, 'result')
+        detail = dict(page='result', title=None, victory=None, damage=None, score=None,
+            ratio=None, unconfirmed=[], same_frame=True, source='maa',
+            frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+        words = {}
+        for key, marker in RESULT_FIELDS.items():
+            try:
+                words[key] = self._word(context, image, marker['node'], floor=marker['floor'])
+            except RuntimeError:
+                words[key] = None
+        win = words['title_win']
+        if win is not None:
+            text = win.replace('！', '!')
+            detail['title'] = text
+            upper = text.upper()
+            detail['victory'] = (True if upper.startswith('WIN')
+                                 else False if upper.startswith('LOSE') else None)
+        elif words['title_result'] is not None:
+            # "RESULT" is the ending without a victory banner; it is not a defeat call.
+            detail['title'] = words['title_result']
+        else:
+            detail['unconfirmed'].append('title')
+        for key, cast in (('damage', int), ('score', int)):
+            if words[key] is None:
+                detail['unconfirmed'].append(key)
+            else:
+                detail[key] = cast(words[key])
+        if words['ratio'] is None:
+            detail['unconfirmed'].append('ratio')
+        else:
+            detail['ratio'] = words['ratio']
+        return detail
+
     # ---- recognition dispatch -----------------------------------------
     def analyze(self, context, argv):
         try:
@@ -453,6 +596,29 @@ class AxisCharacters(CustomRecognition):
                 if any(state[key] != value for key, value in expected.items()):
                     return None
                 return None if context.tasker.stopping else self.AnalyzeResult(box=[0, 0, 1, 1], detail=state)
+            if mode in ('tick', 'ub_fire', 'battle_auto'):
+                state = self.read_tick(context, image)
+                target = [0, 0, 1, 1]
+                if mode == 'ub_fire':
+                    slot, remaining = params.get('slot'), params.get('remaining_seconds')
+                    if (type(slot) is not int or not 0 <= slot < 5 or type(remaining) is not int
+                            or state.get('result') is True or state['remaining_seconds'] != remaining
+                            or state['ub_ready'][slot] is not True):
+                        return None
+                    target = _roi(list(self.ub_targets[slot]))
+                elif mode == 'battle_auto':
+                    previous, desired = params.get('previous'), params.get('desired')
+                    remaining = params.get('remaining_seconds')
+                    if (type(previous) is not bool or type(desired) is not bool
+                            or previous is desired or type(remaining) is not int
+                            or state.get('result') is True or state['remaining_seconds'] != remaining
+                            or state['auto'] is not previous):
+                        return None
+                    target = _roi(list(self.battle_auto_target))
+                return None if context.tasker.stopping else self.AnalyzeResult(box=target, detail=state)
+            if mode == 'result_read':
+                detail = self.read_result(context, image)
+                return None if context.tasker.stopping else self.AnalyzeResult(box=[0, 0, 1, 1], detail=detail)
             return None
         except Exception as exc:
             self.last_error = str(exc) or type(exc).__name__
@@ -478,6 +644,15 @@ class AxisCharacters(CustomRecognition):
         return None
 
 
+class AxisBattleFinished(RuntimeError):
+    """The battle reached its result page before the axis was finished."""
+
+    def __init__(self, tick, *, step=None):
+        super().__init__('axis_runner_battle_finished_early')
+        self.tick = tick
+        self.step = step
+
+
 class NativeAxisRunner:
     def __init__(self, tasker, directory, request, calibration):
         self.tasker = tasker
@@ -489,6 +664,19 @@ class NativeAxisRunner:
         self.sequence = 0
         self.inputs = []
         self.battle_start = 'not_sent'
+        # Stage 2: executing the saved axis inside the battle.
+        self.current_auto = None
+        self.current_sets = {}
+        self.current_remaining = None
+        self.current_pending = None
+        self.axis_rows = []
+        self.axis_evidence = None
+        self.set_actions = []
+        self.tick_count = 0
+        self.tick_times = []
+        self.tick_clocks = []
+        self.read_failures = 0
+        self.axis_deadline = float('inf')
 
     def checkpoint(self):
         native._check_receipt(self.tasker)
@@ -504,23 +692,25 @@ class NativeAxisRunner:
         if not resource.register_custom_recognition('AxisCharacters', self.characters):
             raise RuntimeError('axis_runner_character_callback_registration_failed')
 
-    def run(self, node, *, click=False):
+    def run(self, node, *, click=False, record=True, tolerate_failure=False):
         self.checkpoint()
         starting = click and node == 'AXStartBattle'
         if starting:
             self.battle_start = 'unknown'
         try:
-            result = native.run(self.tasker, node, reset_hits=((node,) if click else ()))
+            result = native.run(self.tasker, node, reset_hits=((node,) if click else ()),
+                tolerate_failure=tolerate_failure)
         except native.NativeInputNotSent:
             if starting:
                 self.battle_start = 'not_sent'
             raise
-        self.sequence += 1
-        stem = self.directory / f'{self.sequence:03d}-{node}'
-        stem.with_suffix('.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
-        frame = self.tasker.controller.cached_image
-        if frame is not None:
-            native.write_png(stem.with_suffix('.png'), frame)
+        if record or click:
+            self.save_receipt(node, result)
+        if result['native_ok'] is not True and tolerate_failure:
+            # A single guarded Click node with no next/on_error can only fail
+            # before its action: the recognition did not hit, so no input was
+            # sent and the executor may retry inside the same target second.
+            raise native.NativeInputNotSent(result, 'axis_runner_node_not_sent')
         if click:
             try:
                 native.require_native_input(result, (node,))
@@ -534,6 +724,28 @@ class NativeAxisRunner:
         if result['native_ok'] is not True:
             raise RuntimeError('axis_runner_page_unknown:' + node)
         return result
+
+    def save_receipt(self, node, result):
+        self.sequence += 1
+        stem = self.directory / f'{self.sequence:03d}-{node}'
+        stem.with_suffix('.json').write_text(json.dumps(result, ensure_ascii=False, indent=2),
+            encoding='utf-8')
+        frame = self.tasker.controller.cached_image
+        if frame is not None:
+            native.write_png(stem.with_suffix('.png'), frame)
+        return stem
+
+    def save_frame(self, label, detail=None):
+        """One frame plus optional detail without a native task receipt."""
+        self.sequence += 1
+        stem = self.directory / f'{self.sequence:03d}-{label}'
+        if detail is not None:
+            stem.with_suffix('.json').write_text(
+                json.dumps(detail, ensure_ascii=False, indent=2), encoding='utf-8')
+        frame = self.tasker.controller.cached_image
+        if frame is not None:
+            native.write_png(stem.with_suffix('.png'), frame)
+        return stem
 
     def choose(self, names, *, timeout=10000):
         nodes = {'AXChoose': dict(recognition='DirectHit', action='DoNothing', next=names + ['AXUnknown'],
@@ -713,10 +925,14 @@ class NativeAxisRunner:
             raise RuntimeError('axis_runner_switch_readback_unknown')
         return reading
 
-    def _apply_opening(self, state):
-        target_auto = self.request['auto']
-        target_sets = {int(unit): value for unit, value in self.request['set_by_unit'].items()}
-        actions = []
+    def _apply_state(self, state, *, target_auto, target_sets, target_speed, actions=None):
+        """Set the paused controls to an absolute state; every change is read back.
+
+        AUTO is disabled before SET changes and re-enabled afterwards, matching
+        the verified stage-1 opening order. `target_speed` is only passed at the
+        opening; battle-time SET steps never change the running speed.
+        """
+        actions = actions if actions is not None else []
 
         def controls(source):
             return {key: (list(source[key]) if key == 'sets' else source[key])
@@ -763,12 +979,13 @@ class NativeAxisRunner:
             state = sets(slot, target_sets[state['unit_ids'][slot]])
         if target_auto:
             state = auto(True)
-        for _ in range(3):
-            if state['battle_speed'] == self.request['battle_speed']:
-                break
-            state = speed()
-        if state['battle_speed'] != self.request['battle_speed']:
-            raise RuntimeError('axis_runner_speed_readback_unknown')
+        if target_speed is not None:
+            for _ in range(3):
+                if state['battle_speed'] == target_speed:
+                    break
+                state = speed()
+            if state['battle_speed'] != target_speed:
+                raise RuntimeError('axis_runner_speed_readback_unknown')
         final = self._read_opening()
         display = slots_of(self.request)
         expected = dict(unit_ids=display, sets=[target_sets[uid] for uid in display],
@@ -776,6 +993,12 @@ class NativeAxisRunner:
         if any(final[key] != value for key, value in expected.items()):
             raise RuntimeError('axis_runner_opening_readback_mismatch')
         return final, actions
+
+    def _apply_opening(self, state):
+        target_auto = self.request['auto']
+        target_sets = {int(unit): value for unit, value in self.request['set_by_unit'].items()}
+        return self._apply_state(state, target_auto=target_auto, target_sets=target_sets,
+            target_speed=self.request['battle_speed'])
 
     def resume_battle(self, opening, *, timeout=15):
         expected = {key: (list(opening[key]) if key == 'sets' else opening[key])
@@ -795,18 +1018,360 @@ class NativeAxisRunner:
                 time.sleep(.25)
         raise RuntimeError('axis_runner_resume_unverified')
 
+    # ---- battle-time axis execution ------------------------------------
+    def _tick(self):
+        started = time.monotonic()
+        self.tick_count += 1
+        try:
+            detail = _detail(self.run('AXBattleTick', record=False))
+        except BaseException:
+            self.tick_times.append((time.monotonic() - started) * 1000)
+            self.tick_clocks.append(None)
+            raise
+        self.tick_times.append((time.monotonic() - started) * 1000)
+        self.current_remaining = detail.get('remaining_seconds')
+        self.tick_clocks.append(self.current_remaining)
+        return detail
+
+    def _poll_tick(self):
+        """One usable battle read; unreadable frames stay transient for a while."""
+        tick = self._tick()
+        if (tick.get('page') == 'battle' and tick.get('result') is not True
+                and tick.get('remaining_seconds') is not None
+                and tick.get('auto') is not None):
+            self.read_failures = 0
+            return tick
+        if tick.get('result') is True:
+            raise AxisBattleFinished(tick)
+        self.read_failures += 1
+        if self.read_failures <= MAX_READ_FAILURES:
+            return None
+        self.save_frame('tick-unreadable', dict(tick=tick, failures=self.read_failures))
+        raise RuntimeError('axis_runner_tick_page_unknown')
+
+    def _param(self, node, params):
+        if self.tasker.resource.override_pipeline(
+                {node: dict(custom_recognition_param=params)}) is False:
+            raise RuntimeError('axis_runner_switch_pipeline_rejected')
+
+    def _require_tick(self, target):
+        """Wait for the exact target second; a passed second is a miss, not a retry."""
+        while True:
+            self.checkpoint()
+            if time.monotonic() > self.axis_deadline:
+                raise RuntimeError('axis_runner_axis_timeout')
+            tick = self._poll_tick()
+            if tick is None:
+                time.sleep(TICK_SLEEP)
+                continue
+            if tick.get('result') is True:
+                raise AxisBattleFinished(tick)
+            remaining = tick['remaining_seconds']
+            if remaining == target:
+                return tick
+            if remaining < target:
+                self.save_frame('missed-second', dict(target=target, tick=tick))
+                raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
+            time.sleep(TICK_SLEEP)
+
+    def _steps(self):
+        display = slots_of(self.request)
+        order = units_of(self.request)
+        auto = self.request['auto']
+        sets = {int(unit): bool(value) for unit, value in self.request['set_by_unit'].items()}
+        rows = []
+        for index, row in enumerate(self.request['axis']):
+            auto = auto if row['auto'] is None else row['auto']
+            for unit, value in row['set_by_unit'].items():
+                sets[int(unit)] = bool(value)
+            unit_id = row['unit_id']
+            rows.append(dict(index=index, remaining_seconds=row['remaining_seconds'],
+                unit_id=unit_id,
+                slot=None if unit_id == BOSS_UNIT_ID else display.index(unit_id),
+                auto=auto, sets={uid: sets[uid] for uid in order}))
+        return rows
+
+    @staticmethod
+    def _groups(rows):
+        groups = []
+        for row in rows:
+            if groups and groups[-1][0]['remaining_seconds'] == row['remaining_seconds']:
+                groups[-1].append(row)
+            else:
+                groups.append([row])
+        return groups
+
+    def _axis_evidence(self, executed, total, *, early=False):
+        times = self.tick_times
+        slowest = sorted(range(len(times)), key=lambda index: times[index], reverse=True)[:5]
+        return dict(executed=list(executed), total=total, early_end=early, ticks=len(times),
+            max_tick_ms=round(max(times), 1) if times else None,
+            mean_tick_ms=round(sum(times) / len(times), 1) if times else None,
+            slowest_ticks=[dict(tick_ms=round(times[index], 1),
+                remaining_seconds=self.tick_clocks[index]) for index in slowest],
+            remaining_seconds=self.current_remaining, set_actions=list(self.set_actions))
+
+    def run_axis(self, resumed):
+        """Execute the saved axis second by second; same-second rows keep row order."""
+        display = slots_of(self.request)
+        self.current_auto = resumed['auto']
+        self.current_sets = {uid: flag for uid, flag in zip(display, resumed['sets'])}
+        rows = self._steps()
+        self.axis_deadline = time.monotonic() + BATTLE_BUDGET_SECONDS
+        executed = []
+        try:
+            for group in self._groups(rows):
+                target = group[0]['remaining_seconds']
+                for row in group:
+                    self.current_pending = dict(index=row['index'], target=target)
+                    self._execute_row(row, target)
+                    executed.append(dict(index=row['index'], remaining_seconds=target,
+                        unit_id=row['unit_id'], auto=row['auto'],
+                        set_by_unit={str(uid): value for uid, value in row['sets'].items()}))
+                    self.axis_rows = executed
+                    self.current_pending = None
+        except AxisBattleFinished as exc:
+            if exc.step is None:
+                exc.step = dict(getattr(self, 'current_pending', None) or {})
+            self.axis_evidence = self._axis_evidence(executed, len(rows), early=True)
+            raise
+        except BaseException:
+            # Keep partial tick/step evidence for the stop report.
+            self.axis_evidence = self._axis_evidence(executed, len(rows))
+            raise
+        self.axis_evidence = self._axis_evidence(executed, len(rows))
+        return self.axis_evidence
+
+    def _execute_row(self, row, target):
+        unit_id = row['unit_id']
+        wants_ub = unit_id != BOSS_UNIT_ID
+        auto_change = row['auto'] is not self.current_auto
+        set_changes = {uid: value for uid, value in row['sets'].items()
+                       if self.current_sets.get(uid) is not value}
+        if not wants_ub and not auto_change and not set_changes:
+            return  # a BOSS marker only advances the axis and sends no input
+        if wants_ub:
+            self._fire_ub(target, row['slot'], unit_id)
+        if set_changes:
+            # One pause applies the row's AUTO and SET targets, freezing the clock
+            # while the menu is open.
+            self._apply_set_step(target, row['auto'], row['sets'])
+        elif auto_change:
+            self._toggle_auto(target, self.current_auto, row['auto'])
+        self.current_auto = row['auto']
+        self.current_sets = dict(row['sets'])
+
+    def _fire_ub(self, target, slot, unit_id):
+        """Tap the slot card and prove the gauge reset, retapping within the same second.
+
+        A skill or union-burst cut-in freezes the clock and swallows taps, so a
+        sent click can still be ignored. Re-tapping is only allowed while the
+        clock still shows the target second; a passed second stops the run.
+        """
+        taps = 0
+        refused = 0
+        while taps < UB_MAX_TAPS and refused < 3:
+            tick = self._require_tick(target)
+            while tick['ub_ready'][slot] is None:
+                # The gauge is still filling through the uncertain band.
+                time.sleep(TICK_SLEEP)
+                tick = self._require_tick(target)
+            if tick['ub_ready'][slot] is not True:
+                if taps:
+                    return tick  # an earlier tap fired after its animation
+                self.save_frame('ub-unavailable', dict(target=target, slot=slot, tick=tick))
+                raise RuntimeError('axis_runner_miss:ub_unavailable:' + str(unit_id))
+            self._param('AXUbFire', dict(mode='ub_fire', remaining_seconds=target, slot=slot))
+            try:
+                _detail(self.run('AXUbFire', click=True, tolerate_failure=True))
+            except native.NativeInputNotSent:
+                # Proven no input was sent; re-read the tick and stop on a passed second.
+                refused += 1
+                continue
+            taps += 1
+            deadline = time.monotonic() + UB_READBACK_SECONDS
+            while True:
+                tick = self._poll_tick()
+                if tick is None:
+                    time.sleep(TICK_SLEEP)
+                    continue
+                if tick.get('result') is True:
+                    raise AxisBattleFinished(tick)
+                if tick['ub_ready'][slot] is not True:
+                    return tick
+                remaining = tick['remaining_seconds']
+                if remaining < target:
+                    self.save_frame('ub-readback-unknown',
+                        dict(target=target, slot=slot, tapped=taps, tick=tick))
+                    raise RuntimeError('axis_runner_miss:ub_readback:' + str(unit_id))
+                if time.monotonic() >= deadline:
+                    # The clock is frozen at the target second: repeat the same tap.
+                    self.save_frame('ub-retap', dict(target=target, slot=slot, tapped=taps,
+                        tick=tick))
+                    break
+                time.sleep(TICK_SLEEP)
+        self.save_frame('ub-readback-unknown', dict(target=target, slot=slot, tapped=taps))
+        if not taps:
+            raise RuntimeError('axis_runner_miss:ub_not_sent:' + str(unit_id))
+        raise RuntimeError('axis_runner_miss:ub_readback:' + str(unit_id))
+
+    def _toggle_auto(self, target, previous, desired):
+        attempts = 0
+        refused = 0
+        while attempts < AUTO_MAX_ATTEMPTS and refused < 3:
+            tick = self._require_tick(target)
+            if tick['auto'] is None:
+                # Unconfirmed switch value: re-read inside the same second.
+                time.sleep(TICK_SLEEP)
+                continue
+            if tick['auto'] is desired:
+                return tick
+            if tick['auto'] is not previous:
+                self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
+                raise RuntimeError('axis_runner_auto_readback_unknown')
+            self._param('AXBattleAuto', dict(mode='battle_auto', remaining_seconds=target,
+                previous=previous, desired=desired))
+            try:
+                _detail(self.run('AXBattleAuto', click=True, tolerate_failure=True))
+            except native.NativeInputNotSent:
+                refused += 1
+                continue
+            attempts += 1
+            deadline = time.monotonic() + AUTO_READBACK_SECONDS
+            while True:
+                tick = self._poll_tick()
+                if tick is None:
+                    time.sleep(TICK_SLEEP)
+                    continue
+                if tick.get('result') is True:
+                    raise AxisBattleFinished(tick)
+                if tick['auto'] is desired:
+                    return tick
+                if tick['auto'] not in (previous, None):
+                    self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
+                    raise RuntimeError('axis_runner_auto_readback_unknown')
+                if time.monotonic() >= deadline:
+                    if tick['remaining_seconds'] != target:
+                        self.save_frame('auto-readback-unknown', dict(target=target, tick=tick))
+                        raise RuntimeError('axis_runner_miss:auto_readback')
+                    # Frozen clock (cut-in) swallowed the click: press again.
+                    self.save_frame('auto-retap', dict(target=target, tick=tick))
+                    break
+                time.sleep(TICK_SLEEP)
+        self.save_frame('auto-readback-unknown', dict(target=target, previous=previous,
+            desired=desired))
+        if not attempts:
+            raise RuntimeError('axis_runner_miss:auto_not_sent')
+        raise RuntimeError('axis_runner_miss:auto_readback')
+
+    def _apply_set_step(self, target, target_auto, target_sets):
+        """Pause, apply AUTO/SET targets, read the whole page back, resume."""
+        opened = False
+        for attempt in range(PAUSE_MAX_ATTEMPTS):
+            self._require_tick(target)
+            self.run('AXOpenMenu', click=True)
+            try:
+                self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
+                opened = True
+                break
+            except RuntimeError:
+                # A cut-in can swallow the menu click; retry only while the
+                # step's second is still on screen.
+                tick = self._poll_tick()
+                if tick is None:
+                    continue
+                if tick.get('result') is True:
+                    raise AxisBattleFinished(tick)
+                if tick['remaining_seconds'] != target:
+                    raise RuntimeError('axis_runner_pause_unverified') from None
+        if not opened:
+            raise RuntimeError('axis_runner_pause_unverified')
+        paused = self._read_opening()
+        if paused['battle_speed'] != self.request['battle_speed']:
+            raise RuntimeError('axis_runner_speed_readback_unknown')
+        state, actions = self._apply_state(paused, target_auto=target_auto,
+            target_sets=target_sets, target_speed=None)
+        self.set_actions.extend(actions)
+        return self._resume_from_pause(state)
+
+    def _resume_from_pause(self, state, *, timeout=15):
+        expected = {key: (list(state[key]) if key == 'sets' else state[key])
+                    for key in ('unit_ids', 'sets', 'auto', 'battle_speed')}
+        self._param('AXOpeningResume', dict(mode='opening_resume', **expected))
+        self.run('AXOpeningResume', click=True)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.checkpoint()
+            try:
+                tick = self._poll_tick()
+            except RuntimeError:
+                time.sleep(.2)
+                continue
+            if tick is None:
+                time.sleep(.05)
+                continue
+            if tick.get('result') is True:
+                raise AxisBattleFinished(tick)
+            if tick['auto'] is state['auto']:
+                return tick
+            time.sleep(.1)
+        self.save_frame('resume-unverified')
+        raise RuntimeError('axis_runner_resume_unverified')
+
+    def wait_result(self, *, seconds=RESULT_SECONDS):
+        """Poll the battle tick until the calibrated result page is up."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.checkpoint()
+            try:
+                tick = self._tick()
+            except RuntimeError:
+                tick = None
+            if tick is not None and tick.get('result') is True:
+                return _detail(self.run('AXResultRead'))
+            time.sleep(.2)
+        self.save_frame('result-unverified', dict(ticks=self.tick_count))
+        raise RuntimeError('axis_runner_result_unverified')
+
+    def return_to_list(self, *, seconds=RETURN_SECONDS):
+        """Press 下一步 on the result page and confirm the training-ground list."""
+        try:
+            self.run('AXResultNext', click=True)
+        except native.NativeInputNotSent:
+            raise RuntimeError('axis_runner_return_unverified') from None
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.checkpoint()
+            hit = self.choose(['AXPage_training_list', 'AXPage_boss_detail', 'AXPage_result'],
+                timeout=4000)
+            if hit == 'AXPage_training_list':
+                return True
+            if hit == 'AXPage_boss_detail':
+                return False
+            time.sleep(.2)
+        raise RuntimeError('axis_runner_return_unverified')
+
     def cleanup(self):
         """Best-effort return to the training-ground list; never retries a failed input."""
         evidence = dict(attempted=True, page=None)
         try:
-            for _ in range(3):
+            for _ in range(4):
                 hit = self.choose(['AXPage_boss_detail', 'AXPage_training_list', 'AXPage_formation',
-                    'AXPage_battle', 'AXPage_paused', 'AXPage_abandon', 'AXPage_character_detail'], timeout=4000)
+                    'AXPage_battle', 'AXPage_paused', 'AXPage_abandon', 'AXPage_character_detail',
+                    'AXPage_result'], timeout=4000)
                 evidence['page'] = hit
                 if hit in ('AXPage_boss_detail', 'AXPage_training_list'):
                     return evidence
                 if hit == 'AXPage_character_detail':
                     self.run('AXDetailConfirm', click=True)
+                    continue
+                if hit == 'AXPage_result':
+                    # The battle already ended; 下一步 leaves the result page.
+                    try:
+                        self.run('AXResultNext', click=True)
+                    except native.NativeInputNotSent:
+                        break
+                    self.wait(['AXPage_training_list', 'AXPage_boss_detail'], seconds=RETURN_SECONDS)
                     continue
                 if hit == 'AXPage_formation':
                     self.run('AXCancel', click=True)
@@ -821,8 +1386,9 @@ class NativeAxisRunner:
                     self.wait(['AXPage_abandon'], seconds=8)
                     continue
                 if hit == 'AXPage_abandon':
+                    # Abandoning can route through the result page before the list.
                     self.run('AXAbandonConfirm', click=True)
-                    self.wait(['AXPage_training_list'], seconds=15)
+                    self.wait(['AXPage_training_list', 'AXPage_result'], seconds=RETURN_SECONDS)
                     continue
                 break
         except Exception as exc:
@@ -830,11 +1396,15 @@ class NativeAxisRunner:
         return evidence
 
     def run_startup(self):
-        """Return a data-only result; never raises after cleanup."""
+        """Run the opening flow and then the saved axis; never raises after cleanup."""
         result = dict(outcome='stopped', supported_chain_complete=False, battle_start='not_sent',
             inputs=[], axis_steps=len(self.request['axis']), team=None, opening=None, actions=[],
-            resumed=None, pause_seconds=None, cleanup=None, stars_verified=False)
+            resumed=None, pause_seconds=None, cleanup=None, stars_verified=False,
+            axis=None, result_page=None, returned_to_list=False)
         try:
+            speed = self.request['battle_speed']
+            if speed not in EXECUTION_SPEEDS:
+                raise RuntimeError('axis_runner_speed_unsupported:' + str(speed))
             self.configure()
             page = self.wait(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                 'AXPage_abandon', 'AXPage_training_list'], seconds=5)
@@ -858,10 +1428,37 @@ class NativeAxisRunner:
             final, actions = self._apply_opening(opening)
             result.update(opening=final, actions=actions)
             result['resumed'] = self.resume_battle(final)
+            player_log.text('打轴器：开局设置已生效，开始按轴执行。')
+            result['axis'] = self.run_axis(result['resumed'])
+            player_log.text('打轴器：轴已执行完，等待战斗结束。')
+            result['result_page'] = self.wait_result()
+            player_log.text('打轴器：已读取战斗结果页，正在返回训练场列表。')
+            result['returned_to_list'] = self.return_to_list()
             result['outcome'] = 'complete'
             result['supported_chain_complete'] = True
+        except AxisBattleFinished as exc:
+            pending = exc.step or {}
+            result['axis'] = self.axis_evidence
+            result['error'] = ('axis_runner_battle_finished_early:step=' + str(pending.get('index'))
+                + ':remaining=' + str(self.current_remaining))
+            try:
+                result['result_page'] = self.wait_result(seconds=BATTLE_END_SECONDS)
+                result['returned_to_list'] = self.return_to_list()
+            except Exception as inner:
+                result['exit_error'] = str(inner) or type(inner).__name__
+                if self.battle_start == 'sent' or self.inputs:
+                    result['cleanup'] = self.cleanup()
+                if result['cleanup'] is None:
+                    result['result_page'] = None
+            else:
+                result['cleanup'] = dict(attempted=True,
+                    page='AXPage_training_list' if result['returned_to_list'] else None,
+                    battle_ended=True)
         except Exception as exc:
             result['error'] = str(exc) or type(exc).__name__
+            result['axis'] = self.axis_evidence
+            self.save_frame('stopped', dict(error=result['error'], ticks=self.tick_count,
+                character_error=getattr(self.characters, 'last_error', None)))
             if self.battle_start == 'sent' or self.inputs:
                 result['cleanup'] = self.cleanup()
         result['inputs'] = list(self.inputs)

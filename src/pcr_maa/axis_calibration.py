@@ -10,17 +10,23 @@ from pathlib import Path, PurePosixPath
 import re
 
 INDEX_PATH = 'assets/resource/axis-calibrations/index.json'
-INDEX_SHA256 = '4eb255833bd16372bca0cd0747bc6f49900dec5030f06f4ac7c16253a8cee7e2'
+INDEX_SHA256 = 'b41fcad97137498b01d81e1378ad8bc1fe25651d90ce29bb7ef8f31d03c9f30d'
 IMAGE_ROOT = 'assets/resource/image'
 HEX = re.compile(r'[0-9a-f]{64}')
 FRAME = (1280, 720)
 PROFILE_KEYS = {'version', 'calibration_id', 'frame_size', 'evidence_kind', 'pages', 'actions',
     'formation', 'samples'}
-PAGE_KEYS = {'boss_detail', 'formation', 'battle', 'paused', 'abandon', 'training_list', 'character_detail'}
+PAGE_KEYS = {'boss_detail', 'formation', 'battle', 'paused', 'abandon', 'training_list',
+    'character_detail', 'result'}
+BATTLE_KEYS = {'labels', 'fields', 'auto_on', 'auto_off', 'set_badge', 'team_slots', 'badge_rois',
+    'set_borders', 'ub', 'controls'}
+UB_KEYS = {'tp_bars', 'targets', 'ready_fraction', 'idle_fraction'}
+RESULT_KEYS = {'labels', 'fields', 'next_step'}
+RESULT_FIELD_KEYS = {'title_result', 'title_win', 'damage', 'score', 'ratio'}
 ACTION_KEYS = {'challenge', 'start', 'cancel', 'abandon', 'abandon_confirm', 'character_detail_confirm',
     'characters_top', 'characters_next'}
 MARKER_ALGORITHMS = ('OCR', 'TemplateMatch')
-CLOCK = re.compile(r'^(?:1[:：](?:0[1-9]|[1-5][0-9])|0[:：][0-5][0-9])$')
+CLOCK = re.compile(r'^(?:1[:：][0-5][0-9]|0[:：][0-5][0-9])$')
 
 
 def _safe(root, relative):
@@ -161,8 +167,7 @@ def _paused(spec):
 
 
 def _battle(spec):
-    if (type(spec) is not dict or set(spec) != {'labels', 'fields', 'auto_on', 'auto_off', 'set_badge',
-            'team_slots', 'badge_rois', 'set_borders'}):
+    if type(spec) is not dict or set(spec) != BATTLE_KEYS:
         raise ValueError('axis_calibration_battle_invalid')
     _labels(spec['labels'], least=2)
     if type(spec['fields']) is not dict or set(spec['fields']) != {'remaining_seconds'}:
@@ -176,6 +181,34 @@ def _battle(spec):
             raise ValueError('axis_calibration_battle_invalid')
         for roi in spec[key]:
             _roi(roi)
+    ub = spec['ub']
+    if type(ub) is not dict or set(ub) != UB_KEYS:
+        raise ValueError('axis_calibration_battle_invalid')
+    for key in ('tp_bars', 'targets'):
+        if type(ub[key]) is not list or len(ub[key]) != 5:
+            raise ValueError('axis_calibration_battle_invalid')
+        for roi in ub[key]:
+            _roi(roi)
+    # The tappable-UB gauge has two thresholds: at or above ready is ready, at
+    # or below idle is idle, and the narrow band between them stays unknown.
+    ready, idle = ub['ready_fraction'], ub['idle_fraction']
+    if (type(ready) not in (int, float) or type(idle) not in (int, float)
+            or not 0 < idle < ready <= 1):
+        raise ValueError('axis_calibration_battle_invalid')
+    if type(spec['controls']) is not dict or set(spec['controls']) != {'auto'}:
+        raise ValueError('axis_calibration_battle_invalid')
+    _roi(spec['controls']['auto'])
+
+
+def _result(spec):
+    if type(spec) is not dict or set(spec) != RESULT_KEYS:
+        raise ValueError('axis_calibration_result_invalid')
+    _labels(spec['labels'], least=2)
+    if type(spec['fields']) is not dict or set(spec['fields']) != RESULT_FIELD_KEYS:
+        raise ValueError('axis_calibration_result_invalid')
+    for roi in spec['fields'].values():
+        _roi(roi)
+    _roi(spec['next_step'])
 
 
 def _validate(profile, root):
@@ -194,6 +227,7 @@ def _validate(profile, root):
     _labels(pages['formation']['labels'])
     _battle(pages['battle'])
     _paused(pages['paused'])
+    _result(pages['result'])
     for page in ('abandon', 'training_list', 'character_detail'):
         if set(pages[page]) != {'labels'}:
             raise ValueError('axis_calibration_page_invalid')

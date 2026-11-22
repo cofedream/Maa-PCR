@@ -241,7 +241,11 @@ def argv(selection):
 def test_run_dispatches_axis_runner_and_publishes_an_ok_result(dispatch, monkeypatch):
     from pcr_maa import axis_runner
     report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
-                              battle_start='sent', cleanup=None))
+                              battle_start='sent', cleanup=None,
+                              axis=dict(total=2, executed=[dict(index=0), dict(index=1)]),
+                              result_page=dict(page='result', title='RESULT', victory=None,
+                                  damage=100, score=200, ratio='1.00%', unconfirmed=[]),
+                              returned_to_list=True))
     calls, run_owned = fake_axis_runner(dispatch, report)
     monkeypatch.setattr(axis_runner, 'run_owned', run_owned)
     monkeypatch.setattr(entry.gui_contract, 'build_plan',
@@ -251,7 +255,7 @@ def test_run_dispatches_axis_runner_and_publishes_an_ok_result(dispatch, monkeyp
     assert result['outcome'] == 'complete' and result['action_success'] is True
     assert result['supported_chain_complete'] is True and result['daily_complete'] is False
     assert '打轴器：五人编队已按保存的站位核对并按需重建' in result['summary']
-    assert '不点击战斗内 UB' in result['summary']
+    assert '战斗内已按轴执行 2/2 步' in result['summary']
     assert len(calls) == 1 and calls[0][0] is dispatch.facade
     assert calls[0][1] == dispatch.selection and calls[0][2].name.startswith('run-')
     assert Path(result['report_path']).is_file()
@@ -321,6 +325,7 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
 @pytest.mark.parametrize('reason,fragment', [
     ('axis_calibration_missing', '校准缺失或损坏'),
     ('axis_calibration_file_changed', '校准缺失或损坏'),
+    ('axis_runner_speed_unsupported:4', '1 倍速或 2 倍速'),
     ('axis_runner_start_page_invalid:AXPage_home', '魔物详情页'),
     ('axis_runner_team_mismatch:formation', '编队无法核对'),
     ('axis_runner_character_not_found:100101', '编队无法核对'),
@@ -331,6 +336,17 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_runner_switch_readback_unknown', '开局设置读回不一致'),
     ('axis_runner_opening_readback_mismatch', '开局设置读回不一致'),
     ('axis_runner_resume_unverified', '恢复战斗后读回不一致'),
+    ('axis_runner_miss:ub_unavailable:106701', 'UB 不可用'),
+    ('axis_runner_miss:passed_second:44:43', '错过了目标秒'),
+    ('axis_runner_miss:ub_readback:106701', 'UB 点按后未读到状态变化'),
+    ('axis_runner_miss:ub_not_sent:106701', 'UB 点按未能发出'),
+    ('axis_runner_miss:auto_readback', 'AUTO 切换未完成'),
+    ('axis_runner_battle_finished_early:step=2:remaining=40', '战斗在轴走完前结束'),
+    ('axis_runner_axis_timeout', '战斗内执行超时'),
+    ('axis_runner_ub_unknown', '无法确认号位 UB'),
+    ('axis_runner_tick_page_unknown', '战斗 HUD 读取不明'),
+    ('axis_runner_result_unverified', '未能确认战斗结果页'),
+    ('axis_runner_return_unverified', '未能确认返回训练场列表'),
     ('axis_runner_disconnected_6002', '断线')])
 def test_axis_failure_summary_maps_player_reason(reason, fragment):
     report = axis_report(dict(outcome='stopped', error=reason, battle_start='sent',
@@ -342,12 +358,31 @@ def test_axis_failure_summary_maps_player_reason(reason, fragment):
 
 def test_axis_success_summary_states_scope_and_continuation():
     report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
-                              battle_start='sent', cleanup=None))
+                              battle_start='sent', cleanup=None,
+                              axis=dict(total=3, executed=[dict(index=0), dict(index=1)],
+                                  ticks=12),
+                              result_page=dict(page='result', title='RESULT', victory=None,
+                                  damage=100, score=200, ratio='1.00%', unconfirmed=[]),
+                              returned_to_list=True))
     text = gui_contract.result_text(report)
-    assert '五人编队' in text and '开战已发出' in text
-    assert 'SET' in text and '倍速' in text and 'AUTO' in text and '恢复战斗' in text
-    assert '不点击战斗内 UB' in text and '自行继续' in text
+    assert '五人编队' in text and '开局设置' in text
+    assert '战斗内已按轴执行 2/3 步' in text and 'UB' in text
+    assert 'RESULT' not in text and '战斗结束' in text
+    assert '已点击“下一步”并确认返回训练场列表。' in text
     assert '已停止' not in text
+
+
+def test_axis_success_summary_degrades_unconfirmed_result_fields():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+                              battle_start='sent', cleanup=None,
+                              axis=dict(total=1, executed=[]),
+                              result_page=dict(page='result', title=None, victory=None,
+                                  damage=None, score=None, ratio=None,
+                                  unconfirmed=['title', 'damage', 'score', 'ratio']),
+                              returned_to_list=False))
+    text = gui_contract.result_text(report)
+    assert '胜负未确认' in text and '未确认：' in text
+    assert '未能确认收到“下一步”的返回列表画面' in text
 
 
 @pytest.mark.parametrize('battle_start,fragment', [

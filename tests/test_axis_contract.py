@@ -168,6 +168,16 @@ def test_battle_speed_rejected(speed):
         contract.validate_request(request(battle_speed=speed))
 
 
+def test_four_times_speed_still_validates_for_the_saved_configuration():
+    # The request contract is unchanged: 4x stays a valid saved/request speed.
+    # Battle-time execution refuses it before any input instead of rewriting it.
+    value = document()
+    value['battle_speed'] = 4
+    canonical = contract.validate_request(request(value))
+    assert canonical['battle_speed'] == 4
+    assert contract.document_from_request(canonical)['battle_speed'] == 4
+
+
 @pytest.mark.parametrize('auto', [0, 1, None, 'true', [], {}])
 def test_auto_rejected(auto):
     with pytest.raises(ValueError, match='axis_request_auto_invalid'):
