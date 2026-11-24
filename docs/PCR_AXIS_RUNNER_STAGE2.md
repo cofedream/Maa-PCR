@@ -210,7 +210,7 @@
 
 ## 未决问题（本期待结论）
 
-- **热读链路提速的实机复验**：2026-11-23 的作业完成轮询 50ms→5ms、`MONITOR_SLEEP` 50ms→5ms 与战斗页标签本地匹配只完成离线回放/校准回归，尚未实机复跑；需在 dev 1x／2x 与 GUI Owner 2x 各跑完整轴（含 BOSS 行、同秒链、失败现场）后才能更新实机验收结论，见「热读链路提速」。
+- **热读链路提速的实机复验**：2026-11-24 已完成 GUI Owner 2x 的实机验证（见「热读链路提速后的实机记录」）；dev 1x／2x 与 2026-11-24 时钟门控后的实机复验仍待做，完成后才能更新实机验收结论。
 - ~~新模型实机验收~~：已完成（1x、2x、GUI Owner 各一次完整轴 + 一次失败暂停/弹窗验证）。
 - ~~UB 槽突降的判定参数~~：已实机标定 —— `GAUGE_RELEASE_DROP`=0.25、`GAUGE_RELEASE_CONFIRM`=0.15（突降后确认读数）、`MONITOR_SLEEP`=50ms；12 步 × 3 次实跑零误判（`MONITOR_SLEEP` 于 2026-11-23 改为 5ms，待实机复验，见「热读链路提速」）。
 - ~~BOSS 行延迟~~：`BOSS_ROW_DELAY`=100ms，32 秒 BOSS 行实跑通过。
@@ -259,13 +259,18 @@
 
 旧实现（点按卡片）记录（`1x` 2026-11-22 14:23、`2x` 14:40、GUI 15:32）保留在上文，仅作历史证据。
 
-## 热读链路提速（2026-11-23，离线验证；待实机复验）
+### 热读链路提速后的实机记录（2026-11-24）
 
-在不改变判定语义与失败纪律的前提下，战斗监测的热读链做了三处调整，目的都是缩短两次读数之间的间隔（提高有效采样频率），而不是放松任何判定条件：
+- **GUI Owner 2x（P0：5ms 轮询／5ms sleep／页面标签本地化）**：2026-11-24 19:12–19:17 在同一设备与保存轴（12 行、2 倍速）上运行：12/12 步 complete，用时 4m41s；**322 ticks，平均 376.3ms，最大 520.3ms**；RESULT 伤害 409,628,989／分数 1,843,330,450／比例 31.03%，返回训练场列表。原生日志解析：AXBattleTick p50 355ms／p95 413ms（352 次），**读数间隔 p50 386ms（此前 510ms）**，截图 p50 180ms，tick 内时钟 OCR 104ms（DebugMode 仍为 ON，GUI 的 `PcrOcrDiagnostics` 强制开启）。**dev 1x／2x 与 2026-11-24 时钟门控后的实机复验仍待做。**
+
+## 热读链路提速（2026-11-23 轮询/页面标签；2026-11-24 时钟门控）
+
+在不改变判定语义与失败纪律的前提下，战斗监测的热读链做了四处调整，目的都是缩短两次读数之间的间隔（提高有效采样频率），而不是放松任何判定条件：
 
 1. **原生作业完成轮询 50ms → 5ms**（`src/pcr_maa/native.py` 的 `JOB_POLL_SECONDS`）：`native.run` 的 `post_task` 完成检测改为 5ms 轮询，仍保留 90 秒预算、检查截止时间与 stop 检查；不使用无超时的 `job.wait()`。
 2. **`MONITOR_SLEEP` 50ms → 5ms**（`src/pcr_maa/axis_runner_native.py`）：有效读数周期由“tick + 50ms”变为“tick + 5ms”。
 3. **战斗 tick 页面标签本地匹配**（`AxisCharacters._battle_page`）：用与 pipeline 节点 `AXLabel_battle_0` 相同的校准模板、ROI、阈值 .9 与 `TM_CCOEFF_NORMED` 在帧上本地匹配，不再每个 tick 嵌套一次原生识别；结果页检查（低频）仍走原生 OCR。校准回归：20 张校准样本的本地战斗页判定与校准页标签 **20/20 一致**（`tests/test_axis_runner.py::test_local_battle_label_matches_the_calibrated_pages`）。
+4. **战斗时钟按 ROI 像素门控（2026-11-24，`AxisCharacters._clock_seconds`）**：缓存上次成功 OCR 的时钟读数及其 ROI 像素哈希；下一 tick 若时钟 ROI 像素完全相同则直接复用该读数（同一显示内容即同一读数），像素变化才重新 OCR；ROI 变化后的读取失败仍返回未确认（None），失败不写入缓存。离线 SavedImages：缓存命中读取 0.01ms；`AXBattleClock` 节点 18.1ms（DebugMode off）／44.1ms（on）；同一帧重复 tick 由 47.5/75.7ms 降到 11.8/37.4ms（冷/热）。真实 2026-11-24 GUI 2x 日志 339 次时钟 OCR 中 254 次与前一次读数文本相同（≈75% 可跳过），按当时 104ms/次估计 tick 平均省 **~78ms**（GUI）。校准回归：同帧复用、时钟像素变化重读、OCR 失败不缓存三例见 `tests/test_axis_runner.py`。
 
 离线 SavedImages 回放（真实资源与 pipeline、不含 ADB 截图，n=25、预热 5；本机同日并发负载下）：
 
@@ -277,6 +282,6 @@
 | 本地页面标签匹配 | 原生节点 5.2ms（DebugMode on 32.1ms） | **0.07ms** |
 | 时钟 ROI sha256（可供后续秒变化门控） | — | 0.01ms |
 
-真实设备 tick 待复测：截图按本机 3 份 GUI Owner 日志的真实值约 184–208ms（历史 dev 探针的 202.4ms 含 50ms 轮询量化），因此 dev tick 预计约 **215–225ms**（原约 250ms）；GUI Owner 路径因页面标签不再触发一次 DebugMode 放大识别，预计收益更大。**在实机复跑 1x/2x 完整轴（含 BOSS 行、同秒链、失败现场）之前，以上离线数字不是实机验收值，`MONITOR_SLEEP` 旧 50ms 的实机标定只作历史记录。**
+真实设备复测：**GUI Owner 2x 已于 2026-11-24 实机通过**（见「热读链路提速后的实机记录」：12/12 步，322 ticks，平均 376.3ms、最大 520.3ms；原生日志 AXBattleTick p50 355ms、读数间隔 p50 386ms，此前为 510ms）。截图按本机 3 份 GUI Owner 日志的真实值约 184–208ms（历史 dev 探针的 202.4ms 含 50ms 轮询量化），dev tick 预计约 **215–225ms**（原约 250ms）；dev 1x／2x 与时钟门控后的实机复验仍待做。**在完成这些复验之前，本节的离线数字与预计值不是实机验收值。**
 
 本轮未改：`GAUGE_RELEASE_DROP`／`GAUGE_RELEASE_CONFIRM`、`BOSS_ROW_DELAY`、UB 判定与失败即停语义、证据字段、4x 拒绝与 85 秒上限。继续提高频率需要截图后端（EmulatorExtras 等）与 GUI Owner DebugMode 的实机 AB，不属于本轮范围。

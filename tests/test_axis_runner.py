@@ -389,6 +389,45 @@ def test_local_battle_label_matches_the_calibrated_pages(calibration):
         assert characters._battle_page(image) is (entry['page'] == 'battle'), entry['path']
 
 
+def test_tick_reuses_an_identical_clock_crop(calibration, axis_request):
+    class CountingContext(FrameContext):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.recognitions = []
+
+        def run_recognition(self, name, image):
+            self.recognitions.append(name)
+            return super().run_recognition(name, image)
+
+    characters = module.AxisCharacters(axis_request, calibration)
+    frame = sample(calibration, 'battle', 'battle-start.png')
+    context = CountingContext(words={'AXBattleClock': '1:23'})
+    first = characters.analyze(context, argv(dict(mode='tick'), frame))
+    assert first is not None and first.detail['remaining_seconds'] == 83
+    assert context.recognitions.count('AXBattleClock') == 1
+    # Same clock pixels = same rendered countdown, so the OCR is not repeated.
+    second = characters.analyze(context, argv(dict(mode='tick'), frame))
+    assert second is not None and second.detail['remaining_seconds'] == 83
+    assert context.recognitions.count('AXBattleClock') == 1
+    # A changed clock crop must be read again.
+    changed = frame.copy()
+    x, y, width, height = characters.clock_roi
+    changed[y:y + height, x:x + width] = 255
+    third = characters.analyze(context, argv(dict(mode='tick'), changed))
+    assert third is not None and third.detail['remaining_seconds'] == 83
+    assert context.recognitions.count('AXBattleClock') == 2
+
+
+def test_tick_does_not_cache_an_unreadable_clock(calibration, axis_request):
+    characters = module.AxisCharacters(axis_request, calibration)
+    frame = sample(calibration, 'battle', 'battle-start.png')
+    unreadable = characters.analyze(FrameContext(), argv(dict(mode='tick'), frame))
+    assert unreadable is not None and unreadable.detail['remaining_seconds'] is None
+    readable = FrameContext(words={'AXBattleClock': '1:23'})
+    recovered = characters.analyze(readable, argv(dict(mode='tick'), frame))
+    assert recovered is not None and recovered.detail['remaining_seconds'] == 83
+
+
 def test_result_read_decodes_both_calibrated_result_pages(maa_axis, calibration):
     lost = module._detail(node_on(maa_axis, sample(calibration, 'result', 'result.png'), 'AXResultRead'))
     assert lost['title'] == 'RESULT' and lost['victory'] is None

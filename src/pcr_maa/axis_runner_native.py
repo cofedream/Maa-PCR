@@ -296,6 +296,12 @@ class AxisCharacters(CustomRecognition):
         battle_label = self.battle['labels'][0]
         self.battle_labels = self._templates(battle_label)
         self.battle_label_roi = tuple(battle_label['roi'])
+        # The countdown renders once per game second and freezes during cut-ins,
+        # so most ticks show the exact same clock pixels. Cache the last accepted
+        # reading together with that crop to skip the OCR round trip for it; a
+        # changed crop is read again, and a failed read never enters the cache.
+        self.clock_roi = tuple(self.battle['fields']['remaining_seconds'])
+        self.clock_read = None
 
     def _templates(self, marker):
         names, digests = _names(marker), _digests(marker)
@@ -494,6 +500,29 @@ class AxisCharacters(CustomRecognition):
                   & (hsv[:, :, 1] >= 150) & (hsv[:, :, 2] >= 200))
         return float((filled.mean(axis=0) > .5).mean())
 
+    def _clock_seconds(self, context, image):
+        """Countdown seconds for the current frame; reuses an identical crop.
+
+        The battle clock text is the rendered countdown: if the clock ROI of
+        this frame is pixel-identical to the frame that produced the cached
+        reading, that reading is the current reading too. Only a changed crop
+        triggers the native OCR, and an unreadable crop still yields None.
+        """
+        x, y, width, height = self.clock_roi
+        if (width <= 0 or height <= 0 or image.shape[0] < y + height
+                or image.shape[1] < x + width):
+            return None
+        digest = hashlib.sha256(image[y:y + height, x:x + width].tobytes()).digest()
+        cached = self.clock_read
+        if cached is not None and cached[0] == digest:
+            return cached[1]
+        try:
+            remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
+        except RuntimeError:
+            return None
+        self.clock_read = (digest, remaining)
+        return remaining
+
     def read_tick(self, context, image):
         """One battle read: clock, per-slot tappable UB, AUTO, or battle end.
 
@@ -504,10 +533,7 @@ class AxisCharacters(CustomRecognition):
         result-page check still uses a nested recognition.
         """
         if self._battle_page(image):
-            try:
-                remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
-            except RuntimeError:
-                remaining = None
+            remaining = self._clock_seconds(context, image)
             ready, evidence = [], []
             for slot in range(5):
                 fraction = self._tp_fraction(image, slot)
