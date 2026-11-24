@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+import cv2
 
 from pcr_maa import axis_calibration, axis_contract, axis_runner_native as module, native
 from pcr_maa.replay import SavedImages
@@ -389,7 +390,7 @@ def test_local_battle_label_matches_the_calibrated_pages(calibration):
         assert characters._battle_page(image) is (entry['page'] == 'battle'), entry['path']
 
 
-def test_tick_reuses_a_matching_clock_glyph_mask(calibration, axis_request):
+def test_tick_reuses_a_matching_clock_reading(calibration, axis_request):
     class CountingContext(FrameContext):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -408,14 +409,31 @@ def test_tick_reuses_a_matching_clock_glyph_mask(calibration, axis_request):
     first = characters.analyze(context, argv(dict(mode='tick'), same_text))
     assert first is not None and first.detail['remaining_seconds'] == 83
     assert context.recognitions.count('AXBattleClock') == 1
-    # Matching glyph pixels = same rendered countdown, so the OCR is not repeated.
+    assert characters.clock_misses == 1 and characters.clock_hits == 0
+    # A correlated inner band means the same rendered countdown: no OCR repeat.
     second = characters.analyze(context, argv(dict(mode='tick'), same_text_other_scene))
     assert second is not None and second.detail['remaining_seconds'] == 83
     assert context.recognitions.count('AXBattleClock') == 1
-    # A different countdown changes the glyph mask and must be read again.
+    assert characters.clock_hits == 1
+    # A different countdown correlates far below the threshold and is re-read.
     third = characters.analyze(context, argv(dict(mode='tick'), other_text))
     assert third is not None and third.detail['remaining_seconds'] == 83
     assert context.recognitions.count('AXBattleClock') == 2
+    assert characters.clock_misses == 2
+
+
+def test_clock_correlation_separates_countdowns(calibration, axis_request):
+    characters = module.AxisCharacters(axis_request, calibration)
+    x, y, width, height = characters.clock_read_roi
+
+    def crop(name):
+        frame = sample(calibration, 'battle', name)
+        return cv2.cvtColor(frame[y:y + height, x:x + width], cv2.COLOR_BGR2GRAY)
+
+    same = module._clock_correlation(crop('battle-start.png'), crop('battle-five.png'))
+    other = module._clock_correlation(crop('battle-start.png'), crop('battle-ub-ready.png'))
+    assert same >= module.CLOCK_MATCH_NCC
+    assert other < module.CLOCK_MATCH_NCC
 
 
 def test_tick_does_not_cache_an_unreadable_clock(calibration, axis_request):

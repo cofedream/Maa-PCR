@@ -68,14 +68,14 @@ GAUGE_RELEASE_CONFIRM = .15
 # There is no BOSS UB gauge to read, so a BOSS time point waits a short moment
 # after the second before acting, like the reference clan-battle generator.
 BOSS_ROW_DELAY = .1
-# The battle countdown draws dark glyphs on a light pill, and the calibrated
-# clock ROI also contains the animated scene margin around that pill. Two frames
-# show the same countdown exactly when their dark glyph pixels in the inner band
-# match, so the tick signature masks those pixels instead of hashing the ROI
-# (a whole-ROI hash changes on every background animation frame).
-CLOCK_GLYPH_MARGIN_X = 10
-CLOCK_GLYPH_MARGIN_Y = 8
-CLOCK_GLYPH_MAX = 100
+# The battle countdown draws digits on a light pill, and the calibrated clock
+# ROI also contains the animated scene margin around that pill. Two frames show
+# the same countdown when the inner band's grayscale patterns correlate: NCC is
+# insensitive to the brightness changes the animated background introduces,
+# while different countdowns stay far below this threshold.
+CLOCK_MATCH_MARGIN_X = 10
+CLOCK_MATCH_MARGIN_Y = 8
+CLOCK_MATCH_NCC = .9
 PAUSE_SECONDS = 4
 PAUSE_MAX_ATTEMPTS = 3
 BATTLE_END_SECONDS = 20
@@ -234,6 +234,16 @@ def parse_clock(text):
     return value
 
 
+def _clock_correlation(first, second):
+    """Normalized cross-correlation of two same-shape grayscale crops."""
+    a = first.astype(np.float32)
+    b = second.astype(np.float32)
+    a -= a.mean()
+    b -= b.mean()
+    denominator = float(np.sqrt(float((a * a).sum()) * float((b * b).sum())))
+    return float((a * b).sum()) / denominator if denominator else 1.0
+
+
 def _detail(receipt):
     try:
         detail = receipt['nodes'][-1]['recognition']['best']['detail']
@@ -305,16 +315,18 @@ class AxisCharacters(CustomRecognition):
         self.battle_labels = self._templates(battle_label)
         self.battle_label_roi = tuple(battle_label['roi'])
         # The countdown renders once per game second and freezes during cut-ins,
-        # so most ticks show the same glyphs. Cache the last accepted reading
-        # together with the glyph mask it was read from; a changed mask is read
-        # again, and a failed read never enters the cache.
+        # so most ticks show the same reading. Cache the last accepted reading
+        # with its grayscale crop: a crop that correlates with it is the same
+        # countdown; an unreadable crop still yields None and is never cached.
         self.clock_roi = tuple(self.battle['fields']['remaining_seconds'])
         clock_x, clock_y, clock_width, clock_height = self.clock_roi
-        self.clock_mask_roi = (clock_x + CLOCK_GLYPH_MARGIN_X,
-            clock_y + CLOCK_GLYPH_MARGIN_Y,
-            clock_width - 2 * CLOCK_GLYPH_MARGIN_X,
-            clock_height - 2 * CLOCK_GLYPH_MARGIN_Y)
+        self.clock_read_roi = (clock_x + CLOCK_MATCH_MARGIN_X,
+            clock_y + CLOCK_MATCH_MARGIN_Y,
+            clock_width - 2 * CLOCK_MATCH_MARGIN_X,
+            clock_height - 2 * CLOCK_MATCH_MARGIN_Y)
         self.clock_read = None
+        self.clock_hits = 0
+        self.clock_misses = 0
 
     def _templates(self, marker):
         names, digests = _names(marker), _digests(marker)
@@ -514,29 +526,30 @@ class AxisCharacters(CustomRecognition):
         return float((filled.mean(axis=0) > .5).mean())
 
     def _clock_seconds(self, context, image):
-        """Countdown seconds for the current frame; reuses matching glyphs.
+        """Countdown seconds for the current frame; reuses a matching reading.
 
-        The countdown is a fixed set of dark glyphs on a light pill, while the
-        ROI margin shows the animated battle scene. Masking the glyph pixels in
-        the inner band is therefore stable across scene motion for the same
-        rendered countdown; a changed mask triggers the native OCR, and an
-        unreadable clock still yields None.
+        The countdown is rendered inside a light pill while the ROI margin shows
+        the animated battle scene, so the reading is compared on the inner band
+        with normalized cross-correlation: brightness changes from the scene do
+        not matter, while a different countdown never correlates. A single OCR
+        is still used whenever the correlation is below the threshold, and an
+        unreadable clock still yields None (nothing is cached on failure).
         """
-        x, y, width, height = self.clock_mask_roi
+        x, y, width, height = self.clock_read_roi
         if (width <= 0 or height <= 0 or image.shape[0] < y + height
                 or image.shape[1] < x + width):
             return None
         gray = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2GRAY)
-        glyphs = np.ascontiguousarray(gray < CLOCK_GLYPH_MAX)
-        digest = hashlib.sha256(glyphs.tobytes()).digest()
         cached = self.clock_read
-        if cached is not None and cached[0] == digest:
+        if cached is not None and _clock_correlation(cached[0], gray) >= CLOCK_MATCH_NCC:
+            self.clock_hits += 1
             return cached[1]
+        self.clock_misses += 1
         try:
             remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
         except RuntimeError:
             return None
-        self.clock_read = (digest, remaining)
+        self.clock_read = (gray, remaining)
         return remaining
 
     def read_tick(self, context, image):
@@ -1250,6 +1263,8 @@ class NativeAxisRunner:
             slowest_ticks=[dict(tick_ms=round(times[index], 1),
                 remaining_seconds=self.tick_clocks[index]) for index in slowest],
             remaining_seconds=self.current_remaining, set_actions=list(self.set_actions),
+            clock_reads=dict(hits=getattr(self.characters, 'clock_hits', 0),
+                misses=getattr(self.characters, 'clock_misses', 0)),
             monitor_trace=list(self.monitor_trace))
 
     def _trace(self, remaining, slot, gauge, previous, around=None):
