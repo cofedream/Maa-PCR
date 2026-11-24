@@ -55,7 +55,9 @@ TICK_NODE_TIMEOUT = 600
 MAX_READ_FAILURES = 6
 # The battle HUD is polled continuously. A union-burst release is the character's
 # UB gauge dropping sharply; the release must land on the recorded second.
-MONITOR_SLEEP = .05
+# The loop's next read is dominated by the read itself, so the idle gap stays
+# short: every millisecond here widens the countdown interval between samples.
+MONITOR_SLEEP = .005
 # A UB is only released from a full gauge, so a real release shows a full reading
 # (or close to it, if it filled between polls) followed by a sharp drop. Requiring
 # the full reading first filters transient HUD flashes that lower one reading.
@@ -287,14 +289,44 @@ class AxisCharacters(CustomRecognition):
         self.battle_auto = {True: self._template(self.battle['auto_on']),
                             False: self._template(self.battle['auto_off'])}
         self.badges = [cv2.resize(self.battle_badge, (width, width + 1)) for width in BADGE_SIZES]
+        # The battle tick runs many times per second, so its page label is matched
+        # locally with the calibrated template, ROI and threshold instead of one
+        # nested native recognition per read. The pipeline keeps the same node for
+        # the navigation/opening flows.
+        battle_label = self.battle['labels'][0]
+        self.battle_labels = self._templates(battle_label)
+        self.battle_label_roi = tuple(battle_label['roi'])
 
-    def _template(self, marker):
+    def _templates(self, marker):
         names, digests = _names(marker), _digests(marker)
+        templates = []
         for name, digest in zip(names, digests):
             path = native.RESOURCE / 'image' / name
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise RuntimeError('axis_runner_template_changed:' + name)
-        return _load_image(native.RESOURCE / 'image' / names[0])
+            templates.append(_load_image(native.RESOURCE / 'image' / name))
+        return templates
+
+    def _template(self, marker):
+        return self._templates(marker)[0]
+
+    def _battle_page(self, frame):
+        """Local AXLabel_battle_0: same template, ROI, threshold and method.
+
+        The tick must fail closed, so an unreadable crop is simply a miss; the
+        executor then treats the page as unknown and stops after the usual
+        transient retries.
+        """
+        x, y, width, height = self.battle_label_roi
+        if frame.shape[0] < y + height or frame.shape[1] < x + width:
+            return False
+        crop = frame[y:y + height, x:x + width]
+        for template in self.battle_labels:
+            if crop.shape[0] < template.shape[0] or crop.shape[1] < template.shape[1]:
+                continue
+            if float(cv2.minMaxLoc(cv2.matchTemplate(crop, template, cv2.TM_CCOEFF_NORMED))[1]) >= .9:
+                return True
+        return False
 
     def _hit(self, context, image, name):
         seen = context.run_recognition(name, image)
@@ -467,9 +499,11 @@ class AxisCharacters(CustomRecognition):
 
         A momentarily unreadable clock, gauge or AUTO switch is returned as an
         unconfirmed field instead of failing the node: in the owner-bound path a
-        failed nested node blocks the borrowed context for the whole run.
+        failed nested node blocks the borrowed context for the whole run. The
+        battle page label is matched locally (see ``_battle_page``); only the
+        result-page check still uses a nested recognition.
         """
-        if self._hit(context, image, 'AXLabel_battle_0'):
+        if self._battle_page(image):
             try:
                 remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
             except RuntimeError:

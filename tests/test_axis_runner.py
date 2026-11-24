@@ -380,6 +380,15 @@ def test_tick_reports_an_unknown_page_without_failing_the_node(maa_axis, calibra
     assert module._detail(receipt)['page'] == 'unknown'
 
 
+def test_local_battle_label_matches_the_calibrated_pages(calibration):
+    # The hot tick loop matches the battle HUD label locally instead of one
+    # nested native recognition; every calibrated page must agree with it.
+    characters = module.AxisCharacters(request_from_document(document()), calibration)
+    for entry in calibration['samples']:
+        image = native.read_image(ROOT / entry['path'])
+        assert characters._battle_page(image) is (entry['page'] == 'battle'), entry['path']
+
+
 def test_result_read_decodes_both_calibrated_result_pages(maa_axis, calibration):
     lost = module._detail(node_on(maa_axis, sample(calibration, 'result', 'result.png'), 'AXResultRead'))
     assert lost['title'] == 'RESULT' and lost['victory'] is None

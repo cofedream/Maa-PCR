@@ -17,6 +17,10 @@ RESOURCE = ROOT / "assets/resource"
 RUNTIME = ROOT / ".runtime"
 RUN_DEADLINE = ContextVar('inspection_deadline', default=float('inf'))
 RUN_CONTROL = ContextVar('owner_run_control', default=None)
+# Native job completion is polled: a short interval keeps the dispatch latency
+# low while still checking the inspection deadline and stop flag between polls
+# (job.wait() blocks without a timeout and cannot enforce either one).
+JOB_POLL_SECONDS = .005
 
 
 def active_now():
@@ -325,7 +329,7 @@ def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
         while not job.done:
             if active_now() >= deadline:
                 raise RuntimeError('Native task exceeded 90 seconds or inspection deadline')
-            time.sleep(0.05)
+            time.sleep(JOB_POLL_SECONDS)
         detail = job.get()
         receipt = _receipt(detail, native_ok=job.succeeded, tasker_inited=tasker.inited,
                            task_id=job.job_id, tasker=tasker,
