@@ -289,3 +289,21 @@
 真实设备复测：**GUI Owner 2x 已于 2026-11-24 实机通过**（见「热读链路提速后的实机记录」：19:12 一次 12/12 步、322 ticks、平均 376.3ms、读数间隔 p50 386ms，此前 510ms；20:47 一次 12/12 步、377 ticks、平均 313.9ms、读数间隔 p50 303ms，时钟 OCR 复用率 72%）。截图按本机 3 份 GUI Owner 日志的真实值约 184–208ms（历史 dev 探针的 202.4ms 含 50ms 轮询量化），dev tick 预计约 **215–225ms**（原约 250ms）；dev 1x／2x 复验仍待做。**在完成 dev 复验之前，本节的离线数字与预计值不是完整实机验收值。**
 
 本轮未改：`GAUGE_RELEASE_DROP`／`GAUGE_RELEASE_CONFIRM`、`BOSS_ROW_DELAY`、UB 判定与失败即停语义、证据字段、4x 拒绝与 85 秒上限。继续提高频率需要截图后端（EmulatorExtras 等）与 GUI Owner DebugMode 的实机 AB，不属于本轮范围。
+
+## 后续可优化项（2026-11-24 记录）
+
+当前基线（2026-11-24 20:47 GUI Owner 2x 实机，12/12 步）：日志 AXBattleTick p50 **266ms**／p95 423ms，读数间隔 p50 **303ms**；tick 内截图约 196ms（约 74%）、时钟 OCR 平均约 31ms（复用率 72%）、其余引擎/RPC/DebugMode 等约 40–60ms。以下记录尚未实施的项，按"预期收益 / 前置条件 / 风险"排序：
+
+| # | 项目 | 预期收益 | 前置条件/决策 | 风险/备注 |
+|---|---|---|---|---|
+| 1 | **GUI 监测期关闭 DebugMode**（轴 profile 不启用 `PcrOcrDiagnostics`，或仅在非战斗段启用） | **约 −40ms/tick**（时钟 OCR 调试放大 ~15ms + 外层 Custom 回调 ~27ms）→ tick ~225ms、间隔 ~263ms | owner 政策：R53"生产保留 DebugMode/取证"需给 axis 豁免；C# 小改 | 失败"原始识别帧"由 `save_frame` 的 controller 缓存帧替代；需同机开/关 AB |
+| 2 | **取消每 tick 嵌套任务，改单回调直连 `post_screencap` + 本地读**（P1-2） | **约 −50~70ms/tick**（任务/RPC/事件开销），tick 可到 ~200–215ms | 纯 Python；需 `bounded_screencap(deadline)`、每轮 checkpoint、owner_source 节流 | 离线原型有 1 次未复现 access violation；stop 响应/借用上下文 blocked 语义需 soak + 实机只读原型 |
+| 3 | **换截图后端**（EmulatorExtras 优先；MinicapStream/RawByNetcat 备选） | 截图 196ms → 10–40ms [推测]；**4x 的唯一现实杠杆** | owner 资格门/证据口径；只读 AB（`PcrMuMuReadOnlyDiagnostic`/dev-only 探针） | EmulatorExtras 厂商 DLL/显示身份/维护；MinicapStream 静屏 2s 返回旧帧；scrcpy 不推荐（帧只在画面变化时产生） |
+| 4 | **4x 解锁配套**（仅在换后端后） | 4x 从"不可行"变"可设计" | owner 决策：BOSS/时间点行"首次 remaining≤S 即时间点（记录迟到量）"；resume 只读 AUTO ROI；轴行距约束 | 4x 单秒 250ms 需 tick p95 ≤200ms，当前 p95 423ms 远不够；同秒链窗口需实机专项 |
+| 5 | **同秒链稳健性：全槽位 gauge 跟踪** | 无速度收益；消除慢机/高负载下同秒链误 miss（2026-11-24 20:13 失败模式） | 纯 Python；`last_gauge` 每 tick 更新 5 槽（当前只更新被监控槽）；补回归与语义说明 | 让下一行能利用"暂停前高槽 → 恢复后低槽"作为突降证据；不改变判定阈值 |
+| 6 | **动作链耗时**（真实秒，非游戏秒） | 每次 12 步轴约省 15–40s 真实时间；4x 下改善恢复段 | owner 决策读回范围/纪律：暂停页跳过 3 次倍速 OCR、resume 只读 AUTO、同秒/多次 SET 合并读回 | 不影响 tick 频率；暂停期间游戏时钟冻结，收益主要是用时/观感 |
+| 7 | **小项/测量** | 分项统计；去掉死常量 `TICK_SLEEP`；`frame_pixel_sha256` 2.4ms（证据字段，不建议动）；`wait_job` 的 50ms 轮询仅影响截图/连接类测量 | 低 | 回执/日志/sink/HSV/AUTO 已证明不是瓶颈（<1ms），不再投入 |
+
+**不建议做**：`job.wait()` 无超时替代轮询；单调时钟外推参与判定；跳确认读/放宽 UB 区间；为"无损监测"引入 scrcpy/Minimap 双读链（收益/风险不匹配）；单独优化回执/事件 sink。
+
+**测量入口**：`axis_evidence.clock_reads.hits/misses`、`maafw.log` 的 AXBattleTick / AXBattleClock / `startup_and_read_pipe` 行、`.runtime/supported-daily-work/run-*/report.json`。
