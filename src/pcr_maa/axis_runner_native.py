@@ -68,6 +68,14 @@ GAUGE_RELEASE_CONFIRM = .15
 # There is no BOSS UB gauge to read, so a BOSS time point waits a short moment
 # after the second before acting, like the reference clan-battle generator.
 BOSS_ROW_DELAY = .1
+# The battle countdown draws dark glyphs on a light pill, and the calibrated
+# clock ROI also contains the animated scene margin around that pill. Two frames
+# show the same countdown exactly when their dark glyph pixels in the inner band
+# match, so the tick signature masks those pixels instead of hashing the ROI
+# (a whole-ROI hash changes on every background animation frame).
+CLOCK_GLYPH_MARGIN_X = 10
+CLOCK_GLYPH_MARGIN_Y = 8
+CLOCK_GLYPH_MAX = 100
 PAUSE_SECONDS = 4
 PAUSE_MAX_ATTEMPTS = 3
 BATTLE_END_SECONDS = 20
@@ -297,10 +305,15 @@ class AxisCharacters(CustomRecognition):
         self.battle_labels = self._templates(battle_label)
         self.battle_label_roi = tuple(battle_label['roi'])
         # The countdown renders once per game second and freezes during cut-ins,
-        # so most ticks show the exact same clock pixels. Cache the last accepted
-        # reading together with that crop to skip the OCR round trip for it; a
-        # changed crop is read again, and a failed read never enters the cache.
+        # so most ticks show the same glyphs. Cache the last accepted reading
+        # together with the glyph mask it was read from; a changed mask is read
+        # again, and a failed read never enters the cache.
         self.clock_roi = tuple(self.battle['fields']['remaining_seconds'])
+        clock_x, clock_y, clock_width, clock_height = self.clock_roi
+        self.clock_mask_roi = (clock_x + CLOCK_GLYPH_MARGIN_X,
+            clock_y + CLOCK_GLYPH_MARGIN_Y,
+            clock_width - 2 * CLOCK_GLYPH_MARGIN_X,
+            clock_height - 2 * CLOCK_GLYPH_MARGIN_Y)
         self.clock_read = None
 
     def _templates(self, marker):
@@ -501,18 +514,21 @@ class AxisCharacters(CustomRecognition):
         return float((filled.mean(axis=0) > .5).mean())
 
     def _clock_seconds(self, context, image):
-        """Countdown seconds for the current frame; reuses an identical crop.
+        """Countdown seconds for the current frame; reuses matching glyphs.
 
-        The battle clock text is the rendered countdown: if the clock ROI of
-        this frame is pixel-identical to the frame that produced the cached
-        reading, that reading is the current reading too. Only a changed crop
-        triggers the native OCR, and an unreadable crop still yields None.
+        The countdown is a fixed set of dark glyphs on a light pill, while the
+        ROI margin shows the animated battle scene. Masking the glyph pixels in
+        the inner band is therefore stable across scene motion for the same
+        rendered countdown; a changed mask triggers the native OCR, and an
+        unreadable clock still yields None.
         """
-        x, y, width, height = self.clock_roi
+        x, y, width, height = self.clock_mask_roi
         if (width <= 0 or height <= 0 or image.shape[0] < y + height
                 or image.shape[1] < x + width):
             return None
-        digest = hashlib.sha256(image[y:y + height, x:x + width].tobytes()).digest()
+        gray = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2GRAY)
+        glyphs = np.ascontiguousarray(gray < CLOCK_GLYPH_MAX)
+        digest = hashlib.sha256(glyphs.tobytes()).digest()
         cached = self.clock_read
         if cached is not None and cached[0] == digest:
             return cached[1]

@@ -389,7 +389,7 @@ def test_local_battle_label_matches_the_calibrated_pages(calibration):
         assert characters._battle_page(image) is (entry['page'] == 'battle'), entry['path']
 
 
-def test_tick_reuses_an_identical_clock_crop(calibration, axis_request):
+def test_tick_reuses_a_matching_clock_glyph_mask(calibration, axis_request):
     class CountingContext(FrameContext):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -400,20 +400,20 @@ def test_tick_reuses_an_identical_clock_crop(calibration, axis_request):
             return super().run_recognition(name, image)
 
     characters = module.AxisCharacters(axis_request, calibration)
-    frame = sample(calibration, 'battle', 'battle-start.png')
+    same_text = sample(calibration, 'battle', 'battle-start.png')
+    # Same rendered countdown (1:23) over a different animated scene.
+    same_text_other_scene = sample(calibration, 'battle', 'battle-five.png')
+    other_text = sample(calibration, 'battle', 'battle-ub-ready.png')
     context = CountingContext(words={'AXBattleClock': '1:23'})
-    first = characters.analyze(context, argv(dict(mode='tick'), frame))
+    first = characters.analyze(context, argv(dict(mode='tick'), same_text))
     assert first is not None and first.detail['remaining_seconds'] == 83
     assert context.recognitions.count('AXBattleClock') == 1
-    # Same clock pixels = same rendered countdown, so the OCR is not repeated.
-    second = characters.analyze(context, argv(dict(mode='tick'), frame))
+    # Matching glyph pixels = same rendered countdown, so the OCR is not repeated.
+    second = characters.analyze(context, argv(dict(mode='tick'), same_text_other_scene))
     assert second is not None and second.detail['remaining_seconds'] == 83
     assert context.recognitions.count('AXBattleClock') == 1
-    # A changed clock crop must be read again.
-    changed = frame.copy()
-    x, y, width, height = characters.clock_roi
-    changed[y:y + height, x:x + width] = 255
-    third = characters.analyze(context, argv(dict(mode='tick'), changed))
+    # A different countdown changes the glyph mask and must be read again.
+    third = characters.analyze(context, argv(dict(mode='tick'), other_text))
     assert third is not None and third.detail['remaining_seconds'] == 83
     assert context.recognitions.count('AXBattleClock') == 2
 

@@ -261,7 +261,9 @@
 
 ### 热读链路提速后的实机记录（2026-11-24）
 
-- **GUI Owner 2x（P0：5ms 轮询／5ms sleep／页面标签本地化）**：2026-11-24 19:12–19:17 在同一设备与保存轴（12 行、2 倍速）上运行：12/12 步 complete，用时 4m41s；**322 ticks，平均 376.3ms，最大 520.3ms**；RESULT 伤害 409,628,989／分数 1,843,330,450／比例 31.03%，返回训练场列表。原生日志解析：AXBattleTick p50 355ms／p95 413ms（352 次），**读数间隔 p50 386ms（此前 510ms）**，截图 p50 180ms，tick 内时钟 OCR 104ms（DebugMode 仍为 ON，GUI 的 `PcrOcrDiagnostics` 强制开启）。**dev 1x／2x 与 2026-11-24 时钟门控后的实机复验仍待做。**
+- **GUI Owner 2x（P0：5ms 轮询／5ms sleep／页面标签本地化）**：2026-11-24 19:12–19:17 在同一设备与保存轴（12 行、2 倍速）上运行：12/12 步 complete，用时 4m41s；**322 ticks，平均 376.3ms，最大 520.3ms**；RESULT 伤害 409,628,989／分数 1,843,330,450／比例 31.03%，返回训练场列表。原生日志解析：AXBattleTick p50 355ms／p95 413ms（352 次），**读数间隔 p50 386ms（此前 510ms）**，截图 p50 180ms，tick 内时钟 OCR 104ms（DebugMode 仍为 ON，GUI 的 `PcrOcrDiagnostics` 强制开启）。
+- **GUI Owner 2x（19:52–19:58，初版整 ROI 时钟门控）**：12/12 步 complete，用时 4m46s；**290 ticks，平均 412.8ms，最大 548.3ms**。该次与本地 32 分钟公开回归并发，截图均值 201ms、整体耗时偏高，不能与 19:12 那次直接比较；但日志显示 318 个 tick 仍执行 305 次时钟 OCR（只跳过 ~4%），说明"整块时钟 ROI 像素哈希"被动画背景破坏，因此当日改进为字形掩码门控（见「热读链路提速」第 4 条）。
+- **dev 1x／2x 与字形掩码门控后的实机复验仍待做。**
 
 ## 热读链路提速（2026-11-23 轮询/页面标签；2026-11-24 时钟门控）
 
@@ -270,7 +272,7 @@
 1. **原生作业完成轮询 50ms → 5ms**（`src/pcr_maa/native.py` 的 `JOB_POLL_SECONDS`）：`native.run` 的 `post_task` 完成检测改为 5ms 轮询，仍保留 90 秒预算、检查截止时间与 stop 检查；不使用无超时的 `job.wait()`。
 2. **`MONITOR_SLEEP` 50ms → 5ms**（`src/pcr_maa/axis_runner_native.py`）：有效读数周期由“tick + 50ms”变为“tick + 5ms”。
 3. **战斗 tick 页面标签本地匹配**（`AxisCharacters._battle_page`）：用与 pipeline 节点 `AXLabel_battle_0` 相同的校准模板、ROI、阈值 .9 与 `TM_CCOEFF_NORMED` 在帧上本地匹配，不再每个 tick 嵌套一次原生识别；结果页检查（低频）仍走原生 OCR。校准回归：20 张校准样本的本地战斗页判定与校准页标签 **20/20 一致**（`tests/test_axis_runner.py::test_local_battle_label_matches_the_calibrated_pages`）。
-4. **战斗时钟按 ROI 像素门控（2026-11-24，`AxisCharacters._clock_seconds`）**：缓存上次成功 OCR 的时钟读数及其 ROI 像素哈希；下一 tick 若时钟 ROI 像素完全相同则直接复用该读数（同一显示内容即同一读数），像素变化才重新 OCR；ROI 变化后的读取失败仍返回未确认（None），失败不写入缓存。离线 SavedImages：缓存命中读取 0.01ms；`AXBattleClock` 节点 18.1ms（DebugMode off）／44.1ms（on）；同一帧重复 tick 由 47.5/75.7ms 降到 11.8/37.4ms（冷/热）。真实 2026-11-24 GUI 2x 日志 339 次时钟 OCR 中 254 次与前一次读数文本相同（≈75% 可跳过），按当时 104ms/次估计 tick 平均省 **~78ms**（GUI）。校准回归：同帧复用、时钟像素变化重读、OCR 失败不缓存三例见 `tests/test_axis_runner.py`。
+4. **战斗时钟按字形掩码门控（2026-11-24，`AxisCharacters._clock_seconds`）**：缓存上次成功 OCR 的读数及其**暗字形掩码**（校准时钟 ROI 内缩后的区域、灰度 <100）；下一 tick 掩码相同则复用读数，掩码变化才重新 OCR；读取失败仍返回未确认（None），且不写入缓存。初版直接哈希整块时钟 ROI，但 2026-11-24 19:52 的实跑日志显示 318 个 tick 里仍执行了 305 次时钟 OCR（只跳过 ~4%）——ROI 边缘包含随战斗动画变化的背景，整块像素几乎每帧都不同；改为字形掩码后离线验证：同为 `1:23` 但背景不同的两帧掩码完全一致，不同读数则不一致。离线 SavedImages：缓存命中读取 0.01ms；`AXBattleClock` 节点 18.1ms（DebugMode off）／44.1ms（on）；同一帧重复 tick 由 47.5/75.7ms 降到 11.8/37.4ms（冷/热）。真实日志里约 75% 的时钟读数与前一次重复，掩码门控生效后预计 tick 平均省 **~78ms**（GUI）；**待实机复验**。校准回归：同文本不同背景复用、不同文本重读、OCR 失败不缓存，见 `tests/test_axis_runner.py`。
 
 离线 SavedImages 回放（真实资源与 pipeline、不含 ADB 截图，n=25、预热 5；本机同日并发负载下）：
 
