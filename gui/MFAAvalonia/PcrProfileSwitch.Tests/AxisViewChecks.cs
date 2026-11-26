@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.LogicalTree;
@@ -47,6 +48,28 @@ internal static class AxisViewChecks
             BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view);
         Check(catalog is { Units.Count: >= 300 }, "view_loads_character_catalog");
         Check(!File.Exists(statePath), "opening_view_writes_no_state");
+        var library = (PcrAxisLibrarySession?)viewType.GetProperty("Library",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view);
+        Check(library is { Configs.Count: 0, ActiveId: null } && !library.IsLegacy,
+            "view_starts_with_empty_config_library");
+        var saveButtonField = (Button)viewType
+            .GetField("saveButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var draftButtonField = (Button)viewType
+            .GetField("draftButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        Check(!saveButtonField.IsEnabled && !draftButtonField.IsEnabled,
+            "view_disables_saving_until_a_config_exists");
+        var configSelector = (ComboBox)viewType
+            .GetField("configSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        Check(configSelector.PlaceholderText == "还没有配置，请先新建"
+            && configSelector.ItemsSource is IEnumerable<object> configItems && !configItems.Any(),
+            "config_selector_starts_empty");
+        // The multi-config bar sits at the top, before the five-person section.
+        var configBar = configSelector.GetLogicalParent()?.GetLogicalParent() as StackPanel;
+        var pageRoot = configBar?.GetLogicalParent() as StackPanel;
+        var fivePersonHeading = pageRoot?.Children.OfType<TextBlock>().FirstOrDefault(text => text.Text == "五人队伍");
+        Check(configBar != null && pageRoot != null && fivePersonHeading != null
+            && pageRoot.Children.IndexOf(configBar) < pageRoot.Children.IndexOf(fivePersonHeading),
+            "config_bar_sits_above_five_person_section");
         // The picker keeps its filters/search in a narrow left column and limits the
         // candidate grid width so the page can be scrolled beside it.
         var searchBox = (TextBox)viewType
@@ -261,8 +284,19 @@ internal static class AxisViewChecks
             "captures_step_set_from_row");
         PcrAxisRunner.Validate(captured, catalog);
 
+        // The first save needs a config; 新建配置 adopts the edited blank editor.
+        var createConfig = viewType.GetMethod("CreateConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        createConfig.Invoke(view, null);
+        library = (PcrAxisLibrarySession?)viewType.GetProperty("Library",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view);
+        Check(library is { Configs.Count: 1, ActiveId: not null },
+            "new_config_becomes_active");
+        Check(saveButtonField.IsEnabled && draftButtonField.IsEnabled, "new_config_enables_saving");
+        var activeId = library!.ActiveId!;
+        var activePath = PcrAxisLibrarySession.ConfigPath(configDirectory, activeId);
+
         persist.Invoke(view, new object?[] { true });
-        var saved = PcrAxisRunner.Read(statePath, out _);
+        var saved = PcrAxisRunner.Read(activePath, out _);
         Check(saved.ConfirmedFor != null && saved.ConfirmedFor == PcrAxisRunner.Fingerprint(saved),
             "view_saves_confirmed_axis");
         Check(saved.Units.SequenceEqual(units) && saved.Stars.Count == 5, "saved_file_round_trips_team");
@@ -271,7 +305,7 @@ internal static class AxisViewChecks
         Check(saved.Axis[0].UnitId == units[2] && saved.Axis[0].Auto == null,
             "saved_file_round_trips_selected_position_and_auto");
         Check(saved.Axis[1].UnitId == PcrAxisRunner.BossUnitId, "saved_file_round_trips_boss_step");
-        PcrAxisRunner.RequireStartAllowed(statePath, repository);
+        PcrAxisRunner.RequireStartAllowed(activePath, repository);
         Check(true, "saved_view_config_allows_start");
         // CreateStartRequest resolves the repository like the production Owner; point
         // that one field at the checkout for this assertion and restore it afterwards.
@@ -301,8 +335,8 @@ internal static class AxisViewChecks
         select.Invoke(view, new object?[] { 2, units[2] });
         selectStepPosition.Invoke(view, new object?[] { firstRow, 3 });
         persist.Invoke(view, new object?[] { false });
-        Check(PcrAxisRunner.Read(statePath, out _).ConfirmedFor == null, "draft_save_clears_confirmation");
-        RejectConfig(() => PcrAxisRunner.RequireStartAllowed(statePath, repository),
+        Check(PcrAxisRunner.Read(activePath, out _).ConfirmedFor == null, "draft_save_clears_confirmation");
+        RejectConfig(() => PcrAxisRunner.RequireStartAllowed(activePath, repository),
             "draft_view_config_requires_confirmation");
 
         // Picking sorts the team by normal-attack distance: the smallest distance
@@ -346,10 +380,11 @@ internal static class AxisViewChecks
         Check(sorted.Axis.Count == 3 && sorted.Axis[0].RemainingSeconds == 80
             && sorted.Axis[1].UnitId == PcrAxisRunner.BossUnitId && sorted.Axis[2].UnitId == units[3],
             "sort_is_stable_for_same_second_rows");
-        persist.Invoke(view, new object?[] { false });
+        persist.Invoke(view, new object?[] { true });
 
-        // Render the page from the saved draft (two rows share the 70s second) for a
-        // manual layout review; opening a fresh view also proves the round-trip.
+        // Render the page from the saved confirmed axis for a manual layout review;
+        // opening a fresh view also proves that loading keeps the confirmation (a
+        // queued text-change notification from Display must not mark it modified).
         var theme = Application.Current!.Styles.OfType<SukiUI.SukiTheme>().FirstOrDefault();
         if (theme != null) theme.ThemeColor = SukiUI.Enums.SukiColor.Blue;
         var page = (UserControl)constructor.Invoke(new object?[] { repository, statePath, configDirectory });
@@ -373,6 +408,103 @@ internal static class AxisViewChecks
         }
         finally { host.Close(); }
         Check(File.Exists(Path.Combine(root, "axis-view.png")), "table_page_renders_to_image");
+        Check(((string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
+                .GetValue(page)!).StartsWith("已载入", StringComparison.Ordinal),
+            "fresh_page_load_does_not_mark_modified");
+        Check((bool)viewType.GetProperty("HasConfirmedPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(page)!,
+            "fresh_page_load_keeps_confirmed_axis");
+
+        // Multi-config bar: create/rename/select/delete. Switching away from edited
+        // content auto-saves a draft (never a confirmation), and deleting the last
+        // config returns the page to the empty state.
+        var multiRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-multi", Guid.NewGuid().ToString("N"));
+        var multiConfig = Path.Combine(multiRoot, "config");
+        var multiView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(multiConfig), multiConfig });
+        PcrAxisLibrarySession? LibraryOf(object target) => (PcrAxisLibrarySession?)viewType
+            .GetProperty("Library", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target);
+        ComboBox SelectorOf(object target) => (ComboBox)viewType
+            .GetField("configSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+        var renameConfig = viewType.GetMethod("RenameConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var switchConfig = viewType.GetMethod("SwitchConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var deleteConfig = viewType.GetMethod("DeleteConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var multiSave = (Button)viewType
+            .GetField("saveButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(multiView)!;
+        Check(LibraryOf(multiView) is { Configs.Count: 0, ActiveId: null } && !multiSave.IsEnabled,
+            "multi_view_starts_without_config");
+        createConfig.Invoke(multiView, null);
+        var multiLibrary = LibraryOf(multiView)!;
+        Check(multiLibrary.Configs.Count == 1 && multiLibrary.ActiveId != null
+            && SelectorOf(multiView).SelectedIndex == 0 && multiSave.IsEnabled,
+            "multi_create_config_selects_new_entry");
+        for (var index = 0; index < 5; index++) select.Invoke(multiView, new object?[] { index, units[index] });
+        add.Invoke(multiView, new object?[] { new PcrAxisStep
+            { RemainingSeconds = 80, UnitId = units[0], Action = PcrAxisRunner.UbAction } });
+        persist.Invoke(multiView, new object?[] { true });
+        var multiFirstId = LibraryOf(multiView)!.ActiveId!;
+        var multiFirstPath = PcrAxisLibrarySession.ConfigPath(multiConfig, multiFirstId);
+        Check(PcrAxisRunner.Read(multiFirstPath, out _).ConfirmedFor != null,
+            "multi_first_config_saves_confirmed");
+        renameConfig.Invoke(multiView, new object?[] { "我的轴" });
+        Check(LibraryOf(multiView)!.ActiveName == "我的轴", "multi_rename_updates_active_name");
+        Check(((IEnumerable<object>)SelectorOf(multiView).ItemsSource!).Select(item => item.ToString())
+            .Contains("我的轴"), "multi_rename_updates_selector");
+        createConfig.Invoke(multiView, null);
+        var multiSecondId = LibraryOf(multiView)!.ActiveId!;
+        Check(multiSecondId != multiFirstId && LibraryOf(multiView)!.Configs.Count == 2,
+            "multi_new_config_adds_entry");
+        Check(((PcrAxisDocument)capture.Invoke(multiView, null)!).Units.Count == 0,
+            "multi_new_config_starts_empty");
+        switchConfig.Invoke(multiView, new object?[] { multiFirstId });
+        Check(LibraryOf(multiView)!.ActiveId == multiFirstId,
+            "multi_switch_restores_active_config");
+        Check(((PcrAxisDocument)capture.Invoke(multiView, null)!).Axis.Count == 1,
+            "multi_switch_loads_saved_axis");
+        // Editing and then switching auto-saves the edit as a draft, so the old
+        // confirmation is dropped and the draft is what loads on the next switch.
+        toggleOpeningAuto.Invoke(multiView, null);
+        Check(!((PcrAxisDocument)capture.Invoke(multiView, null)!).Auto, "multi_dirty_edit_captured");
+        switchConfig.Invoke(multiView, new object?[] { multiSecondId });
+        Check(LibraryOf(multiView)!.ActiveId == multiSecondId, "multi_switch_after_dirty_edit");
+        Check(PcrAxisRunner.Read(multiFirstPath, out _).ConfirmedFor == null,
+            "multi_switch_auto_saves_draft");
+        switchConfig.Invoke(multiView, new object?[] { multiFirstId });
+        Check(!((PcrAxisDocument)capture.Invoke(multiView, null)!).Auto,
+            "multi_switch_loads_auto_saved_draft");
+        deleteConfig.Invoke(multiView, null);
+        Check(LibraryOf(multiView)!.Configs.Count == 1 && LibraryOf(multiView)!.ActiveId == multiSecondId,
+            "multi_delete_selects_remaining_config");
+        deleteConfig.Invoke(multiView, null);
+        Check(LibraryOf(multiView) is { Configs.Count: 0, ActiveId: null } && !multiSave.IsEnabled,
+            "multi_delete_last_returns_to_empty_state");
+
+        // A damaged active document must not hide the still-valid config list: the
+        // page keeps the selector usable and switching to another config recovers.
+        var brokenRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-broken", Guid.NewGuid().ToString("N"));
+        var brokenConfig = Path.Combine(brokenRoot, "config");
+        var brokenView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(brokenConfig), brokenConfig });
+        createConfig.Invoke(brokenView, null);
+        var brokenFirstId = LibraryOf(brokenView)!.ActiveId!;
+        createConfig.Invoke(brokenView, null);
+        var brokenSecondId = LibraryOf(brokenView)!.ActiveId!;
+        File.WriteAllText(PcrAxisLibrarySession.ConfigPath(brokenConfig, brokenSecondId), "{broken", new UTF8Encoding(false));
+        var brokenFresh = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(brokenConfig), brokenConfig });
+        var brokenLibrary = LibraryOf(brokenFresh)!;
+        Check(brokenLibrary.Configs.Count == 2 && brokenLibrary.ActiveId == brokenSecondId,
+            "broken_active_document_keeps_config_list");
+        Check(SelectorOf(brokenFresh).ItemsSource is IEnumerable<object> brokenItems && brokenItems.Count() == 2,
+            "broken_active_document_keeps_selector_items");
+        Check(!((Button)viewType.GetField("saveButton", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(brokenFresh)!).IsEnabled,
+            "broken_active_document_disables_saving");
+        Check(((string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
+                .GetValue(brokenFresh)!).Contains("当前配置载入失败", StringComparison.Ordinal),
+            "broken_active_document_reports_failure");
+        switchConfig.Invoke(brokenFresh, new object?[] { brokenFirstId });
+        Check(LibraryOf(brokenFresh)!.ActiveId == brokenFirstId
+            && ((Button)viewType.GetField("saveButton", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(brokenFresh)!).IsEnabled,
+            "broken_active_document_recovers_by_switching");
 
         // 剩余秒数：固定两字符框、无加减箭头；输入超出 0～89 立即压回边界，非法文本回退。
         var secondsBox = (TextBox)firstRowType.GetProperty("Seconds")!.GetValue(firstRow)!;

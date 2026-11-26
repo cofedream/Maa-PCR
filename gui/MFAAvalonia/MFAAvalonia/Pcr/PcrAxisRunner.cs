@@ -266,6 +266,384 @@ public sealed class PcrAxisDocument
     [JsonProperty("confirmed_for")] public string? ConfirmedFor { get; set; }
 }
 
+public sealed record PcrAxisConfig(string Id, string Name);
+
+// Read state of the local axis configuration library: the index names the active
+// config, and each config is one document file. Legacy is true only while an old
+// config/axis-runner.json is being read before the library is first written.
+public sealed record PcrAxisLibraryState(
+    IReadOnlyList<PcrAxisConfig> Configs,
+    string? ActiveId,
+    string? IndexStamp,
+    string? LegacyDocumentPath,
+    string? LegacyDocumentStamp)
+{
+    public bool IsLegacy => LegacyDocumentPath != null;
+    public PcrAxisConfig? Find(string id) => Configs.FirstOrDefault(config => config.Id == id);
+    public PcrAxisConfig? Active => ActiveId == null ? null : Find(ActiveId);
+}
+
+// Multi-config library for the axis runner. The previous build stored exactly one
+// config/axis-runner.json; this library keeps that file as an import source and
+// moves to:
+//   config/axis-runner/library.json          (index: active id + id/name list)
+//   config/axis-runner/<16 hex id>.json      (the existing document format)
+// Loading alone never writes. The first mutation imports a legacy document as
+// "默认配置" and leaves the old file untouched as a rollback copy. All transitions
+// reuse the document save path (expected file hash, atomic write, read-back) and
+// reject a stale index stamp, so a changed library is never silently overwritten.
+public sealed class PcrAxisLibrarySession
+{
+    public const int MaxConfigs = 50;
+    public const int MaxNameLength = 40;
+    public const string LegacyConfigId = "0000000000000000";
+    public const string LegacyConfigName = "默认配置";
+    private const int MaxIndexBytes = 1024 * 1024;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly HashSet<string> IndexKeys = new(StringComparer.Ordinal)
+        { "version", "active", "configs" };
+    private static readonly HashSet<string> ConfigKeys = new(StringComparer.Ordinal) { "id", "name" };
+
+    private readonly string configDirectory;
+    private readonly string legacyPath;
+    private PcrAxisLibraryState state;
+
+    private PcrAxisLibrarySession(string configDirectory, string legacyPath, PcrAxisLibraryState state)
+    {
+        this.configDirectory = configDirectory;
+        this.legacyPath = legacyPath;
+        this.state = state;
+    }
+
+    public IReadOnlyList<PcrAxisConfig> Configs => state.Configs;
+    public string? ActiveId => state.ActiveId;
+    public string? ActiveName => state.Active?.Name;
+    public string? IndexStamp => state.IndexStamp;
+    public bool IsLegacy => state.IsLegacy;
+
+    public static PcrAxisLibrarySession Load(string configDirectory)
+        => Load(configDirectory, PcrAxisRunner.StatePath(configDirectory));
+
+    public static PcrAxisLibrarySession Load(string configDirectory, string legacyPath)
+    {
+        if (string.IsNullOrWhiteSpace(configDirectory) || !Path.IsPathFullyQualified(configDirectory))
+            throw new InvalidDataException("打轴器配置目录需要绝对路径。");
+        var directory = Path.GetFullPath(configDirectory);
+        var legacy = Path.GetFullPath(string.IsNullOrWhiteSpace(legacyPath)
+            ? PcrAxisRunner.StatePath(directory) : legacyPath);
+        return new PcrAxisLibrarySession(directory, legacy, ReadState(directory, legacy));
+    }
+
+    public static string DirectoryPath(string configDirectory)
+        => Path.Combine(Path.GetFullPath(configDirectory), "axis-runner");
+
+    public static string IndexPath(string configDirectory)
+        => Path.Combine(DirectoryPath(configDirectory), "library.json");
+
+    public static string ConfigPath(string configDirectory, string id)
+    {
+        if (!IsConfigId(id)) throw new InvalidDataException("打轴器配置编号无效。");
+        return Path.Combine(DirectoryPath(configDirectory), id + ".json");
+    }
+
+    private static PcrAxisLibraryState ReadState(string configDirectory, string legacyPath)
+    {
+        var indexPath = IndexPath(configDirectory);
+        if (File.Exists(indexPath))
+        {
+            var bytes = ReadFile(indexPath, "打轴器配置列表");
+            if (bytes.Length > MaxIndexBytes) throw new InvalidDataException("打轴器配置列表超过 1 MiB。");
+            var (configs, active) = ParseIndex(bytes);
+            return new PcrAxisLibraryState(configs, active, PcrClanGuide.Hash(bytes), null, null);
+        }
+        if (File.Exists(legacyPath))
+        {
+            _ = PcrAxisRunner.Read(legacyPath, out var stamp);
+            return new PcrAxisLibraryState(
+                new[] { new PcrAxisConfig(LegacyConfigId, LegacyConfigName) },
+                LegacyConfigId, null, legacyPath, stamp);
+        }
+        return new PcrAxisLibraryState(Array.Empty<PcrAxisConfig>(), null, null, null, null);
+    }
+
+    private static (List<PcrAxisConfig> Configs, string? ActiveId) ParseIndex(byte[] bytes)
+    {
+        JObject root;
+        try
+        {
+            using var stream = new MemoryStream(bytes);
+            using var text = new StreamReader(stream, StrictUtf8);
+            using var reader = new JsonTextReader(text)
+                { DateParseHandling = DateParseHandling.None, MaxDepth = 8 };
+            root = JObject.Load(reader, new JsonLoadSettings
+                { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            if (reader.Read()) throw new InvalidDataException("打轴器配置列表后有多余内容。");
+        }
+        catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
+        { throw new InvalidDataException("打轴器配置列表格式无效或字段重复，请保留原文件。", ex); }
+        if (root.Properties().Any(property => !IndexKeys.Contains(property.Name)))
+            throw new InvalidDataException("打轴器配置列表包含未知字段，请保留原文件。");
+        if (root["version"]?.Type != JTokenType.Integer || (int)root["version"]! != 1)
+            throw new InvalidDataException("不支持此打轴器配置列表版本。");
+        if (root["configs"] is not JArray rows || rows.Count > MaxConfigs)
+            throw new InvalidDataException("打轴器配置列表无效。");
+        var configs = new List<PcrAxisConfig>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var token in rows)
+        {
+            if (token is not JObject row || row.Properties().Any(property => !ConfigKeys.Contains(property.Name))
+                || row["id"]?.Type != JTokenType.String || row["name"]?.Type != JTokenType.String)
+                throw new InvalidDataException("打轴器配置列表条目无效，请保留原文件。");
+            var id = (string)row["id"]!;
+            var name = (string)row["name"]!;
+            if (!IsConfigId(id) || !IsConfigName(name))
+                throw new InvalidDataException("打轴器配置列表条目无效，请保留原文件。");
+            if (!ids.Add(id)) throw new InvalidDataException("打轴器配置列表编号重复，请保留原文件。");
+            if (!names.Add(name)) throw new InvalidDataException("打轴器配置列表名称重复，请保留原文件。");
+            configs.Add(new PcrAxisConfig(id, name));
+        }
+        string? active;
+        var activeToken = root["active"];
+        if (activeToken == null || activeToken.Type is JTokenType.Null) active = null;
+        else if (activeToken.Type == JTokenType.String) active = (string)activeToken!;
+        else throw new InvalidDataException("打轴器当前配置无效，请保留原文件。");
+        if (configs.Count == 0)
+        {
+            if (active != null) throw new InvalidDataException("打轴器当前配置无效，请保留原文件。");
+        }
+        else if (active == null || !ids.Contains(active))
+            throw new InvalidDataException("打轴器当前配置缺失，请保留原文件。");
+        return (configs, active);
+    }
+
+    private static bool IsConfigId(string value)
+        => value.Length == 16 && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool IsConfigName(string value)
+        => value.Length is >= 1 and <= MaxNameLength && value.Trim() == value
+            && !value.Any(char.IsControl);
+
+    private static string NormalizeName(string? value)
+    {
+        var name = (value ?? "").Trim();
+        if (name.Length is 0 or > MaxNameLength)
+            throw new InvalidDataException("打轴器配置名称需为 1～" + MaxNameLength + " 个字符。");
+        if (name.Any(char.IsControl))
+            throw new InvalidDataException("打轴器配置名称含有不可用字符。");
+        return name;
+    }
+
+    private static byte[] ReadFile(string path, string label)
+    {
+        if (!File.Exists(path)) throw new InvalidDataException(label + "缺失，请检查是否完整。");
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length is <= 0 or > 16 * 1024 * 1024)
+            throw new InvalidDataException(label + "为空或超过 16 MiB。");
+        var data = new byte[(int)file.Length];
+        file.ReadExactly(data);
+        if (file.ReadByte() != -1) throw new IOException(label + "读取时发生变化，请重试。");
+        return data;
+    }
+
+    private FileStream AcquireLock()
+    {
+        var directory = DirectoryPath(configDirectory);
+        Directory.CreateDirectory(directory);
+        return new FileStream(Path.Combine(directory, ".library.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    // Reads the index again while holding the lock; a changed index or legacy
+    // document means another window/copy already wrote, so this transition aborts.
+    private PcrAxisLibraryState ReloadUnderLock()
+    {
+        var latest = ReadState(configDirectory, legacyPath);
+        if (latest.IndexStamp != state.IndexStamp
+            || latest.LegacyDocumentStamp != state.LegacyDocumentStamp
+            || latest.IsLegacy != state.IsLegacy)
+            throw new IOException("打轴器配置已被其他窗口修改，请重新载入；原文件未覆盖。");
+        return latest;
+    }
+
+    // Imports the old single document into the library exactly once. The legacy
+    // file itself is left in place; the index makes the library authoritative.
+    private PcrAxisLibraryState Materialize(PcrAxisLibraryState latest)
+    {
+        if (!latest.IsLegacy) return latest;
+        var path = latest.LegacyDocumentPath!;
+        var bytes = ReadFile(path, "打轴器旧配置");
+        var legacyHash = PcrClanGuide.Hash(bytes);
+        if (legacyHash != latest.LegacyDocumentStamp)
+            throw new IOException("打轴器配置已被其他窗口修改，请重新载入；原文件未覆盖。");
+        var configPath = ConfigPath(configDirectory, LegacyConfigId);
+        JsonHelper.SaveJsonTextAtomicallyOrThrow(configPath, StrictUtf8.GetString(bytes));
+        if (PcrClanGuide.Stamp(configPath) != legacyHash)
+            throw new IOException("打轴器配置迁移写后核对失败，请重试。");
+        var configs = new List<PcrAxisConfig> { new(LegacyConfigId, LegacyConfigName) };
+        var indexStamp = WriteIndex(configs, LegacyConfigId);
+        return new PcrAxisLibraryState(configs, LegacyConfigId, indexStamp, null, null);
+    }
+
+    private string WriteIndex(IReadOnlyList<PcrAxisConfig> configs, string? activeId)
+    {
+        var root = new JObject
+        {
+            ["version"] = 1,
+            ["active"] = activeId == null ? JValue.CreateNull() : new JValue(activeId),
+            ["configs"] = new JArray(configs.Select(config => new JObject
+                { ["id"] = config.Id, ["name"] = config.Name }))
+        };
+        var json = JsonConvert.SerializeObject(root, Formatting.Indented);
+        var path = IndexPath(configDirectory);
+        JsonHelper.SaveJsonTextAtomicallyOrThrow(path, json);
+        var expected = PcrClanGuide.Hash(Encoding.UTF8.GetBytes(json));
+        if (PcrClanGuide.Stamp(path) != expected)
+            throw new IOException("打轴器配置列表写后核对失败，请重新载入。");
+        return expected;
+    }
+
+    private static string NewId(PcrAxisLibraryState latest)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            var id = Guid.NewGuid().ToString("N")[..16];
+            if (id != LegacyConfigId && latest.Configs.All(config => config.Id != id)) return id;
+        }
+        throw new InvalidOperationException("无法生成打轴器配置编号，请重试。");
+    }
+
+    public (PcrAxisDocument Document, string Stamp) Read(string id)
+    {
+        var config = state.Find(id)
+            ?? throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+        var path = state.IsLegacy && id == LegacyConfigId
+            ? state.LegacyDocumentPath!
+            : ConfigPath(configDirectory, id);
+        if (!File.Exists(path))
+            throw new InvalidDataException("打轴器配置“" + config.Name + "”的文件缺失，请重新载入或新建。");
+        var document = PcrAxisRunner.Read(path, out var stamp);
+        return (document, stamp!);
+    }
+
+    public (PcrAxisDocument Document, string Stamp) ReadActive()
+    {
+        if (state.ActiveId is not { } id)
+            throw new InvalidOperationException("打轴器还没有保存的配置，请先在打轴器页新建配置并核对保存。"
+                + PcrAxisRunner.ConfigRequired);
+        return Read(id);
+    }
+
+    public string SaveActive(PcrAxisDocument document, string? expectedDocumentStamp,
+        bool confirm, PcrAxisCatalog? catalog)
+    {
+        if (state.ActiveId is not { } id)
+            throw new InvalidOperationException("打轴器还没有保存的配置，请先在打轴器页新建配置并核对保存。"
+                + PcrAxisRunner.ConfigRequired);
+        using var gate = AcquireLock();
+        var latest = Materialize(ReloadUnderLock());
+        state = latest;
+        if (latest.Find(id) == null)
+            throw new IOException("打轴器配置已被其他窗口修改，请重新载入；原文件未覆盖。");
+        var path = ConfigPath(configDirectory, id);
+        return PcrAxisRunner.Save(document, path, expectedDocumentStamp, confirm, catalog);
+    }
+
+    public (PcrAxisConfig Config, string Stamp) Create(string name, PcrAxisDocument draft,
+        PcrAxisCatalog? catalog)
+    {
+        var normalized = NormalizeName(name);
+        using var gate = AcquireLock();
+        var latest = Materialize(ReloadUnderLock());
+        state = latest;
+        if (latest.Configs.Count >= MaxConfigs)
+            throw new InvalidDataException("打轴器最多只能保存 " + MaxConfigs + " 个配置。");
+        if (latest.Configs.Any(config => string.Equals(config.Name, normalized, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("已有同名打轴器配置，请换一个名称。");
+        var id = NewId(latest);
+        var stamp = PcrAxisRunner.Save(draft, ConfigPath(configDirectory, id), null, false, catalog);
+        var configs = latest.Configs.ToList();
+        configs.Add(new PcrAxisConfig(id, normalized));
+        var indexStamp = WriteIndex(configs, id);
+        state = new PcrAxisLibraryState(configs, id, indexStamp, null, null);
+        return (new PcrAxisConfig(id, normalized), stamp);
+    }
+
+    public string Rename(string id, string? name)
+    {
+        var normalized = NormalizeName(name);
+        using var gate = AcquireLock();
+        var latest = Materialize(ReloadUnderLock());
+        state = latest;
+        var config = latest.Find(id)
+            ?? throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+        if (latest.Configs.Any(other => other.Id != id
+            && string.Equals(other.Name, normalized, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("已有同名打轴器配置，请换一个名称。");
+        if (config.Name == normalized) return normalized;
+        var configs = latest.Configs
+            .Select(other => other.Id == id ? new PcrAxisConfig(other.Id, normalized) : other)
+            .ToList();
+        var indexStamp = WriteIndex(configs, latest.ActiveId);
+        state = latest with { Configs = configs, IndexStamp = indexStamp };
+        return normalized;
+    }
+
+    public void Delete(string id)
+    {
+        using var gate = AcquireLock();
+        var latest = Materialize(ReloadUnderLock());
+        state = latest;
+        var index = latest.Configs.ToList().FindIndex(config => config.Id == id);
+        if (index < 0) throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+        var configs = latest.Configs.ToList();
+        configs.RemoveAt(index);
+        var active = latest.ActiveId;
+        if (active == id) active = configs.Count == 0 ? null : configs[Math.Min(index, configs.Count - 1)].Id;
+        var indexStamp = WriteIndex(configs, active);
+        // The index is already durable; a leftover file (or its lock) is ignored by
+        // future loads, so a failed cleanup must not report the delete as failed.
+        try
+        {
+            var path = ConfigPath(configDirectory, id);
+            if (File.Exists(path)) File.Delete(path);
+            if (File.Exists(path + ".lock")) File.Delete(path + ".lock");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        state = new PcrAxisLibraryState(configs, active, indexStamp, null, null);
+    }
+
+    public void Select(string id)
+    {
+        using var gate = AcquireLock();
+        var latest = ReloadUnderLock();
+        state = latest;
+        if (latest.IsLegacy)
+        {
+            if (id != LegacyConfigId)
+                throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+            return;
+        }
+        if (latest.Find(id) == null)
+            throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+        if (latest.ActiveId == id) return;
+        var indexStamp = WriteIndex(latest.Configs, id);
+        state = latest with { ActiveId = id, IndexStamp = indexStamp };
+    }
+
+    public string DefaultNewName()
+    {
+        for (var number = 1; number <= MaxConfigs; number++)
+        {
+            var name = "配置 " + number.ToString(CultureInfo.InvariantCulture);
+            if (state.Configs.All(config => !string.Equals(config.Name, name, StringComparison.OrdinalIgnoreCase)))
+                return name;
+        }
+        throw new InvalidOperationException("打轴器配置数量已满，请先删除不需要的配置。");
+    }
+}
+
 // Saved axis data plus the canonical request. Nothing here creates a device,
 // session or Agent; RequireStartAllowed only revalidates the saved document and
 // RequireRequest rebuilds the exact request this file would create.
@@ -440,12 +818,15 @@ public static class PcrAxisRunner
         }
     }
 
-    public static string Save(PcrAxisDocument document, string path, string? expectedHash, bool confirm, PcrAxisCatalog catalog)
+    public static string Save(PcrAxisDocument document, string path, string? expectedHash, bool confirm, PcrAxisCatalog? catalog)
         => Save(document, path, expectedHash, confirm, catalog, PcrClanGuide.Stamp);
     internal static string Save(PcrAxisDocument document, string path, string? expectedHash, bool confirm,
-        PcrAxisCatalog catalog, Func<string, string?> readSavedStamp)
+        PcrAxisCatalog? catalog, Func<string, string?> readSavedStamp)
     {
-        if (confirm) Validate(document, catalog);
+        // A draft save does not need the character catalog; only a confirmation
+        // validates the five units and the axis against it.
+        if (confirm) Validate(document, catalog
+            ?? throw new InvalidOperationException("角色目录不可用，不能核对保存。"));
         document.ConfirmedFor = confirm ? Fingerprint(document) : null;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         using var gate = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -484,11 +865,12 @@ public static class PcrAxisRunner
         };
     }
 
-    // Builds the request for an explicit Start from the confirmed saved document.
-    // Every failure stays fail-closed with the existing configuration/catalog codes.
+    // Builds the request for an explicit Start from the confirmed document of the
+    // active library config (or the legacy single file while the library does not
+    // exist yet). Every failure stays fail-closed with the existing codes.
     public static JObject CreateStartRequest(string configDirectory)
     {
-        var (document, catalog) = ConfirmedDocument(StatePath(configDirectory), ResolveRepository());
+        var (document, catalog) = ConfirmedLibraryDocument(configDirectory, ResolveRepository());
         return CreateRequest(document, catalog);
     }
 
@@ -571,6 +953,34 @@ public static class PcrAxisRunner
         { throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex); }
     }
 
+    // Reads the active library config (falling back to the legacy single file only
+    // while no library index exists) and requires it to be confirmed.
+    private static (PcrAxisDocument Document, PcrAxisCatalog Catalog) ConfirmedLibraryDocument(string configDirectory,
+        string repository)
+    {
+        PcrAxisCatalog catalog;
+        try { catalog = PcrAxisCatalog.Load(repository); }
+        catch (Exception ex)
+        { throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex); }
+        PcrAxisDocument document;
+        try { (document, _) = PcrAxisLibrarySession.Load(configDirectory).ReadActive(); }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException)
+        { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
+        RequireConfirmed(document, catalog);
+        return (document, catalog);
+    }
+
+    private static void RequireConfirmed(PcrAxisDocument document, PcrAxisCatalog catalog)
+    {
+        try { Validate(document, catalog); }
+        catch (Exception ex)
+        { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
+        if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
+            throw new InvalidOperationException("打轴器配置已修改或尚未核对保存。" + ConfigRequired);
+    }
+
+    // Direct document path: used by tests and by any caller that holds an exact
+    // file rather than a config directory. Production Start uses the library.
     private static (PcrAxisDocument Document, PcrAxisCatalog Catalog) ConfirmedDocument(string statePath,
         string repository)
     {
@@ -579,10 +989,7 @@ public static class PcrAxisRunner
         catch (Exception ex)
         { throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex); }
         var document = Read(statePath, out _);
-        try { Validate(document, catalog); }
-        catch (Exception ex) { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
-        if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
-            throw new InvalidOperationException("打轴器配置已修改或尚未核对保存。" + ConfigRequired);
+        RequireConfirmed(document, catalog);
         return (document, catalog);
     }
 
@@ -608,11 +1015,13 @@ public static class PcrAxisRunner
     }
 
     public static void RequireStartAllowed(string configDirectory)
-        => RequireStartAllowed(StatePath(configDirectory), ResolveRepository());
+        => RequireExecutable(ConfirmedLibraryDocument(configDirectory, ResolveRepository()).Document);
 
     public static void RequireStartAllowed(string statePath, string repository)
+        => RequireExecutable(ConfirmedDocument(statePath, repository).Document);
+
+    private static void RequireExecutable(PcrAxisDocument document)
     {
-        var (document, _) = ConfirmedDocument(statePath, repository);
         // Saving and validation still accept 4x, but in-battle execution polls the HUD
         // per game second and 4x is only ~250 ms per game second: refuse before any
         // device input instead of starting an axis that cannot be read every second.

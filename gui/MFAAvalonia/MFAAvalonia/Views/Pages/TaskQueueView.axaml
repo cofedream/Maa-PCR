@@ -375,7 +375,7 @@
                     <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Grid.Column="2" Content="多显示屏映射校验"
                               IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
                     <Button Grid.Column="3" Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" />
-                    <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="打轴器：先把游戏停在目标 BOSS 的魔物详情（挑战）页；点开始会按已保存五人编队、开战并停在战斗菜单，套用已保存开局 SET/倍速/AUTO，读回后继续战斗；本期不接管战斗内 UB 点按。"
+                    <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="打轴器：先把游戏停在目标 BOSS 的魔物详情（挑战）页——训练场或公会战模拟战均可，正式战/实战不会开战；点开始会按页面顶部当前选中配置的五人编队、开战并套用开局 SET/倍速/AUTO，读回后按轴表在战斗内逐秒执行，结束后读取 RESULT 页并返回开始页（训练场列表或会战页面）。战斗内执行只支持 1 倍速或 2 倍速，轴步骤剩余秒数最多 85。"
                                FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
                 </Grid>
             </suki:GlassCard>
@@ -530,7 +530,10 @@
         <suki:GlassCard x:Name="PcrRunBar" Grid.Row="2" Padding="14,10" IsAnimated="False">
             <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="6">
                 <StackPanel VerticalAlignment="Center" Spacing="3">
-                    <TextBlock x:Name="PcrRunStatusText" Text="{Binding PcrRunStatus}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <!-- The status also carries start errors, whose message may embed a full Python stderr.
+                         Keep the run bar bounded; the complete text stays in the live log and the tooltip. -->
+                    <TextBlock x:Name="PcrRunStatusText" Text="{Binding PcrRunStatus}" FontWeight="SemiBold" TextWrapping="Wrap"
+                               MaxLines="3" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PcrRunStatus}" />
                     <TextBlock Text="{Binding PcrSelectionSummary}" ToolTip.Tip="{Binding PcrSelectionSummary}" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{DynamicResource SukiLowText}" TextWrapping="Wrap" />
                     <Button x:Name="PcrLocateSettingsButton" Content="定位设置" Click="PcrLocateSettings_OnClick"
                             IsVisible="{Binding PcrHasStartError}" IsEnabled="{Binding CanEditPcrTarget}"

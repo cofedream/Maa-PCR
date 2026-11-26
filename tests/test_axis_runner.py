@@ -17,6 +17,9 @@ from pcr_maa.replay import SavedImages
 
 ROOT = Path(__file__).resolve().parents[1]
 TEAM = [133101, 106701, 180601, 132001, 118101]
+# Reviewed guild-battle simulation frames: the axis runner accepts their boss
+# detail page as a start page and confirms the page 下一步 returned to.
+CLAN_SAMPLES = ROOT / 'assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/samples'
 
 
 def document():
@@ -208,6 +211,26 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     assert not {'AXUbFire', 'AXBattleAuto', 'AXBattleWait'} & set(nodes)
 
 
+def test_pipeline_accepts_both_boss_detail_variants(calibration):
+    import re
+    nodes = module.build_pipeline(calibration)
+    # Title + 挑战 button identifies the boss detail page on both variants.
+    assert nodes['AXPage_boss_detail']['all_of'] == ['AXLabel_boss_detail_0',
+        'AXActionLabel_challenge']
+    start = nodes['AXActionLabel_start']['expected']
+    assert re.fullmatch(start, '战斗开始') and re.fullmatch(start, '模拟战开始')
+    assert re.fullmatch(start, '开始模拟战')
+    # Only the simulation texts pass the clan-formation safety gate.
+    simulation = nodes['AXSimulationStart']['expected']
+    assert re.fullmatch(simulation, '模拟战开始') and re.fullmatch(simulation, '开始模拟战')
+    assert re.fullmatch(simulation, '战斗开始') is None
+    # The formation warning is drawn with a leading red mark; both reads pass.
+    marker = nodes['AXSimulationMarker']
+    assert re.fullmatch(marker['expected'], '！设定为模拟战。')
+    assert re.fullmatch(marker['expected'], '设定为模拟战。')
+    assert marker['roi'][0] <= 788 and marker['roi'][2] >= 155
+
+
 def test_parse_clock_accepts_only_hud_seconds():
     assert module.parse_clock('1:30') == 90
     assert module.parse_clock('0:05') == 5
@@ -330,6 +353,33 @@ def node_on(resource, image, node):
         return native.run(tasker, node)
     finally:
         tasker.post_stop().wait()
+
+
+def test_real_clan_simulation_detail_is_an_accepted_start_page(maa_axis, calibration):
+    image = native.read_image(CLAN_SAMPLES / 'nav-20261026-boss1-simulation-detail.png')
+    assert node_on(maa_axis, image, 'AXPage_boss_detail')['native_ok'] is True
+    assert node_on(maa_axis, image, 'AXClanMode')['native_ok'] is True
+    # The training-ground detail page is not the guild-battle variant.
+    training = sample(calibration, 'boss_detail', 'boss-detail.png')
+    assert node_on(maa_axis, training, 'AXPage_boss_detail')['native_ok'] is True
+    assert node_on(maa_axis, training, 'AXClanMode')['native_ok'] is False
+
+
+def test_real_clan_simulation_formation_shows_the_markers(maa_axis):
+    image = native.read_image(CLAN_SAMPLES / 'formation.png')
+    assert node_on(maa_axis, image, 'AXPage_formation')['native_ok'] is True
+    assert node_on(maa_axis, image, 'AXSimulationMarker')['native_ok'] is True
+    assert node_on(maa_axis, image, 'AXSimulationStart')['native_ok'] is True
+    # The start label accepts the guild-battle 模拟战开始 text in the same ROI.
+    assert node_on(maa_axis, image, 'AXActionLabel_start')['native_ok'] is True
+
+
+def test_real_clan_simulation_result_page_matches_the_result_reader(maa_axis):
+    image = native.read_image(CLAN_SAMPLES / 'result.png')
+    assert node_on(maa_axis, image, 'AXPage_result')['native_ok'] is True
+    detail = module._detail(node_on(maa_axis, image, 'AXResultRead'))
+    assert detail['victory'] is True
+    assert detail['score'] == 140000000 and detail['ratio'] == '100.00%'
 
 
 def test_tick_reads_the_calibrated_battle_samples(maa_axis, calibration):
@@ -518,15 +568,80 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path):
     page = dict(page='result', title='RESULT', victory=None, damage=1, score=2, ratio='3.00%',
         unconfirmed=[])
     runner.wait_result = lambda **kwargs: page
-    runner.return_to_list = lambda **kwargs: events.append('return') or True
+    runner.return_to_list = lambda **kwargs: events.append('return') or 'AXPage_training_list'
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
     assert result['pause_seconds'] == 89 and result['battle_start'] == 'sent'
+    assert result['start_variant'] == 'training' and result['return_page'] == 'AXPage_training_list'
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
     assert events[-2:] == ['axis', 'return']
     assert result['axis'] == executed and result['result_page'] == page
     assert result['returned_to_list'] is True and result['cleanup'] is None
     assert result['paused_for_user'] is False and result['pause'] is None
+
+
+def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, tmp_path):
+    runner = runner_for(calibration, axis_request, tmp_path)
+    events = []
+
+    def choose(names, *, timeout=10000):
+        if names == ['AXClanMode']:
+            return 'AXClanMode'
+        if 'AXSimulationMarker' in names:
+            return 'AXSimulationMarker'
+        return 'AXUnknown'
+
+    runner.choose = choose
+    runner.configure = lambda: events.append('configure')
+
+    def run(node, *, click=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            runner.battle_start = 'sent'
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+
+    runner.run = run
+    pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
+    runner.wait = lambda names, *, seconds=30: next(pages)
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
+    runner.read_clock = lambda: 89
+    opening = dict(unit_ids=axis_contract.slots_of(axis_request), sets=[True] * 5, auto=True,
+        battle_speed=2)
+    runner._read_opening = lambda: dict(opening, sets=[False] * 5, auto=False, battle_speed=1)
+    runner._apply_opening = lambda state: (opening, [])
+    runner.resume_battle = lambda final: dict(opening)
+    runner.run_axis = lambda resumed: dict(executed=[], total=0, ticks=0)
+    runner.wait_result = lambda **kwargs: dict(page='result', title='WIN!', victory=True,
+        damage=50000000, score=140000000, ratio='100.00%', unconfirmed=[])
+    returns = []
+    runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
+    assert result['start_variant'] == 'clan_simulation'
+    assert result['return_page'] == 'AXPage_clan_lobby' and result['returned_to_list'] is False
+    assert returns == [dict(clan=True)]
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
+
+
+def test_startup_refuses_a_formal_clan_battle_formation(calibration, axis_request, tmp_path):
+    runner = runner_for(calibration, axis_request, tmp_path)
+    events = []
+
+    def choose(names, *, timeout=10000):
+        return 'AXClanMode' if names == ['AXClanMode'] else 'AXUnknown'
+
+    runner.choose = choose
+    runner.configure = lambda: None
+    runner.run = lambda node, *, click=False: events.append(node) or dict(
+        native_ok=True, nodes=[dict(name=node, completed=True)])
+    pages = iter(['AXPage_boss_detail', 'AXPage_formation'])
+    runner.wait = lambda names, *, seconds=30: next(pages)
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_clan_battle_not_simulation'
+    assert result['start_variant'] == 'clan_simulation'
+    assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
+    assert events == ['AXChallenge']
 
 
 def test_startup_rejects_steps_above_the_executable_window(calibration, tmp_path):
@@ -573,6 +688,38 @@ def test_startup_rejects_wrong_start_page(calibration, axis_request, tmp_path):
     assert result['outcome'] == 'stopped'
     assert result['error'] == 'axis_runner_start_page_invalid:AXPage_formation'
     assert result['cleanup'] is None and result['inputs'] == []
+
+
+def test_startup_reports_unknown_start_page_instead_of_a_context_deadline(calibration, axis_request, tmp_path):
+    # The guild-battle simulation detail has no calibrated label, so the read-only
+    # 5 s start scan can end after its deadline. The player must still see the
+    # actionable start-page refusal, never the raw unknown-outcome diagnostic.
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.configure = lambda: None
+
+    def wait(names, *, seconds=30):
+        raise RuntimeError('Context deadline exceeded after synchronous return; outcome unknown')
+
+    runner.wait = wait
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_page_invalid:AXUnknown'
+    assert result['battle_start'] == 'not_sent' and result['inputs'] == []
+    assert result['cleanup'] is None
+
+
+def test_startup_keeps_unrelated_probe_errors(calibration, axis_request, tmp_path):
+    # Only the late-read deadline is reclassified; infrastructure failures stay raw.
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.configure = lambda: None
+
+    def wait(names, *, seconds=30):
+        raise RuntimeError('Callback scope stopped or blocked; outcome unknown')
+
+    runner.wait = wait
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'Callback scope stopped or blocked; outcome unknown'
 
 
 def test_startup_stops_on_missed_opening_window(calibration, axis_request, tmp_path):
@@ -998,23 +1145,46 @@ def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, mo
         runner.wait_result(seconds=0)
 
 
-def test_return_to_list_requires_the_training_list(calibration, tmp_path):
+def test_return_to_list_confirms_the_training_list(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     events = []
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: events.append(node) or dict(
         native_ok=True, nodes=[])
     hits = iter(['AXPage_result', 'AXPage_training_list'])
     runner.choose = lambda names, timeout=4000: next(hits)
-    assert runner.return_to_list() is True
+    assert runner.return_to_list() == 'AXPage_training_list'
     assert events == ['AXResultNext']
 
 
-def test_return_to_list_reports_an_unconfirmed_list(calibration, tmp_path, monkeypatch):
+def test_return_to_list_reports_a_boss_detail_page(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
     hits = iter(['AXPage_boss_detail'])
     runner.choose = lambda names, timeout=4000: next(hits)
-    assert runner.return_to_list(seconds=5) is False
+    assert runner.return_to_list(seconds=5) == 'AXPage_boss_detail'
+
+
+def test_return_to_list_accepts_the_clan_lobby_only_for_the_clan_variant(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
+    seen = []
+
+    def choose(names, timeout=4000):
+        seen.append(tuple(names))
+        return 'AXPage_clan_lobby'
+
+    runner.choose = choose
+    assert runner.return_to_list(seconds=5) == 'AXPage_clan_lobby'
+    assert 'AXPage_clan_lobby' not in seen[0]
+    assert runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
+    assert 'AXPage_clan_lobby' in seen[-1]
+
+
+def test_return_to_list_fails_closed_when_no_page_is_confirmed(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(seconds=0)
 
 
 def test_cleanup_abandons_a_paused_battle(calibration, axis_request, tmp_path):
@@ -1069,7 +1239,7 @@ def test_startup_reports_a_battle_that_ended_before_the_axis(calibration, axis_r
     runner.run_axis = early
     runner.wait_result = lambda **kwargs: dict(page='result', title='RESULT', victory=None,
         damage=100, score=200, ratio='1.00%', unconfirmed=[])
-    runner.return_to_list = lambda **kwargs: True
+    runner.return_to_list = lambda **kwargs: 'AXPage_training_list'
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'].startswith('axis_runner_battle_finished_early')

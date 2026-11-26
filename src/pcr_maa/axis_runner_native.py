@@ -83,6 +83,29 @@ RESULT_SECONDS = 210
 RETURN_SECONDS = 30
 # 90 game seconds of battle plus real-time cut-in pauses that freeze the clock.
 BATTLE_BUDGET_SECONDS = 300
+# The start page is any boss detail page with the 挑战 button: the training
+# ground and the guild-battle simulation page share that title and button. The
+# markers below mirror the reviewed clan-battle calibration
+# (assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/profile.json:
+# pages.boss_detail / pages.formation / pages.lobby). They are read-only: every
+# click still uses the axis calibration, they only classify the start page and
+# the page 下一步 returned to.
+CLAN_MODE_LABEL = dict(recognition='OCR', roi=[128, 112, 135, 33], expected=r'^行会模式$')
+# The formation-page warning is drawn with a leading red mark: OCR reads
+# "！设定为模拟战。", so the leading exclamation must be allowed and the ROI
+# must include it (the mark sits left of x=810 on the current content version).
+CLAN_SIMULATION_LABEL = dict(recognition='OCR', roi=[780, 640, 175, 40],
+    expected=r'^[!！]?设定为模拟战[。.]?$')
+# The guild-battle simulation formation start button. Reading it is also the
+# safety gate: a formal formation reads 实战/消耗挑战次数 instead.
+SIMULATION_START_LABEL = r'^(?:模拟战开始|开始模拟战)$'
+CLAN_LOBBY_LABELS = (
+    dict(recognition='OCR', roi=[80, 15, 125, 55], expected=r'^团队战$'),
+    dict(recognition='OCR', roi=[398, 525, 135, 35], expected=r'^剩余挑战次数$'))
+# The guild-battle simulation formation button reads 模拟战开始/开始模拟战, the
+# training ground keeps 战斗开始. Only the calibrated label text differs; the
+# clicked point still comes from the calibrated action ROI.
+START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
 
 
 def _roi(value):
@@ -197,6 +220,23 @@ def build_pipeline(calibration):
     nodes['AXOpeningSpeed'] = _custom('opening_speed', click=True, next_nodes=['AXOpeningConfirmed'])
     nodes['AXOpeningResume'] = _custom('opening_resume', click=True)
     nodes['AXResumeConfirmed'] = _custom('battle_read', timeout=5000)
+    # The start page is any boss detail page with the 挑战 button: the training
+    # ground and the guild-battle simulation page share both markers, while the
+    # phase badge only exists on the training ground page.
+    nodes['AXPage_boss_detail'] = _group(['AXLabel_boss_detail_0', 'AXActionLabel_challenge'])
+    nodes['AXActionLabel_start']['expected'] = START_LABEL
+    # Read-only markers for the guild-battle simulation variant: 行会模式 tells
+    # the two boss-detail variants apart; 设定为模拟战 must be present before any
+    # formation input so a formal battle is never started; the lobby labels
+    # confirm the page 下一步 returned to.
+    nodes['AXClanMode'] = _node(CLAN_MODE_LABEL)
+    nodes['AXSimulationMarker'] = _node(CLAN_SIMULATION_LABEL)
+    nodes['AXSimulationStart'] = _node(dict(actions['start']['label'],
+        expected=SIMULATION_START_LABEL))
+    for index, label in enumerate(CLAN_LOBBY_LABELS):
+        nodes['AXClanLobbyLabel_' + str(index)] = _node(label)
+    nodes['AXPage_clan_lobby'] = _group(
+        'AXClanLobbyLabel_' + str(index) for index in range(len(CLAN_LOBBY_LABELS)))
     formation = calibration['formation']
     nodes['AXList_formation_top'] = _node(formation['top'])
     nodes['AXList_formation_bottom'] = _node(formation['bottom'])
@@ -872,6 +912,32 @@ class NativeAxisRunner:
         finally:
             native.RUN_DEADLINE.reset(token)
 
+    def clan_start(self):
+        """True when the start page is the guild-battle boss detail page.
+
+        The guild-battle page shows 行会模式; the training-ground page does not.
+        A read failure stays on the training-ground path: the formation button
+        text still guards the start, so a formal battle is never started.
+        """
+        try:
+            return self.choose(['AXClanMode']) == 'AXClanMode'
+        except Exception:
+            return False
+
+    def require_clan_simulation(self):
+        """Refuse any formation input unless this is a simulation formation.
+
+        The simulation formation shows "！设定为模拟战。" and a 模拟战开始／开始
+        模拟战 button; a formal formation shows neither and its start button
+        reads 实战／消耗挑战次数. Either simulation marker is accepted, and one
+        retry absorbs a transient OCR miss on the warning line.
+        """
+        for _ in range(2):
+            hit = self.choose(['AXSimulationMarker', 'AXSimulationStart'])
+            if hit in ('AXSimulationMarker', 'AXSimulationStart'):
+                return
+        raise RuntimeError('axis_runner_clan_battle_not_simulation')
+
     def _read_team(self):
         return _detail(self.run('AXReadTeam'))
 
@@ -1383,21 +1449,26 @@ class NativeAxisRunner:
         self.save_frame('result-unverified', dict(ticks=self.tick_count))
         raise RuntimeError('axis_runner_result_unverified')
 
-    def return_to_list(self, *, seconds=RETURN_SECONDS):
-        """Press 下一步 on the result page and confirm the training-ground list."""
+    def return_to_list(self, *, seconds=RETURN_SECONDS, clan=False):
+        """Press 下一步 on the result page and confirm the page it returned to.
+
+        The training-ground run returns to the training-ground list; the
+        guild-battle simulation run returns to the guild-battle lobby or boss
+        page. Any of those identified pages is a confirmed return.
+        """
         try:
             self.run('AXResultNext', click=True)
         except native.NativeInputNotSent:
             raise RuntimeError('axis_runner_return_unverified') from None
+        pages = ['AXPage_training_list', 'AXPage_boss_detail', 'AXPage_result']
+        if clan:
+            pages.insert(1, 'AXPage_clan_lobby')
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.checkpoint()
-            hit = self.choose(['AXPage_training_list', 'AXPage_boss_detail', 'AXPage_result'],
-                timeout=4000)
-            if hit == 'AXPage_training_list':
-                return True
-            if hit == 'AXPage_boss_detail':
-                return False
+            hit = self.choose(pages, timeout=4000)
+            if hit in ('AXPage_training_list', 'AXPage_boss_detail', 'AXPage_clan_lobby'):
+                return hit
             time.sleep(.2)
         raise RuntimeError('axis_runner_return_unverified')
 
@@ -1478,7 +1549,8 @@ class NativeAxisRunner:
             inputs=[], axis_steps=len(self.request['axis']), team=None, opening=None, actions=[],
             resumed=None, pause_seconds=None, cleanup=None, stars_verified=False,
             axis=None, result_page=None, returned_to_list=False, pause=None,
-            paused_for_user=False)
+            paused_for_user=False, start_page=None, start_variant=None, return_page=None)
+        clan = False
         try:
             speed = self.request['battle_speed']
             if speed not in EXECUTION_SPEEDS:
@@ -1488,13 +1560,31 @@ class NativeAxisRunner:
                     raise RuntimeError('axis_runner_step_seconds_unsupported:'
                         + str(step['remaining_seconds']))
             self.configure()
-            page = self.wait(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
-                'AXPage_abandon', 'AXPage_training_list'], seconds=5)
+            try:
+                page = self.wait(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
+                    'AXPage_abandon', 'AXPage_training_list'], seconds=5)
+            except RuntimeError as exc:
+                # A page this runner has no calibrated label for (for example the
+                # guild-battle simulation detail) makes the read-only start scan
+                # outlast the 5 s probe, so the borrowed Context reports a deadline
+                # instead of the page classification. Nothing here can send input,
+                # so surface the actionable start-page refusal instead.
+                if str(exc) == 'Context deadline exceeded after synchronous return; outcome unknown':
+                    raise RuntimeError('axis_runner_start_page_invalid:AXUnknown') from exc
+                raise
             result['start_page'] = page
             if page != 'AXPage_boss_detail':
                 raise RuntimeError('axis_runner_start_page_invalid:' + page)
+            # The guild-battle simulation detail page and the training-ground
+            # detail page share title and 挑战 button; only the guild one shows
+            # 行会模式. Formal clan-battle pages reach the same formation page,
+            # so the simulation marker is required before any formation input.
+            clan = self.clan_start()
+            result['start_variant'] = 'clan_simulation' if clan else 'training'
             self.run('AXChallenge', click=True)
             self.wait(['AXPage_formation'], seconds=40)
+            if clan:
+                self.require_clan_simulation()
             result['team'] = self.form_team()
             self.run('AXStartBattle', click=True)
             self.wait(['AXPage_battle'], seconds=45)
@@ -1514,8 +1604,9 @@ class NativeAxisRunner:
             result['axis'] = self.run_axis(result['resumed'])
             player_log.text('打轴器：轴已执行完，等待战斗结束。')
             result['result_page'] = self.wait_result()
-            player_log.text('打轴器：已读取战斗结果页，正在返回训练场列表。')
-            result['returned_to_list'] = self.return_to_list()
+            player_log.text('打轴器：已读取战斗结果页，正在确认返回页面。')
+            result['return_page'] = self.return_to_list(clan=clan)
+            result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
             result['outcome'] = 'complete'
             result['supported_chain_complete'] = True
         except AxisBattleFinished as exc:
@@ -1525,7 +1616,8 @@ class NativeAxisRunner:
                 + ':remaining=' + str(self.current_remaining))
             try:
                 result['result_page'] = self.wait_result(seconds=BATTLE_END_SECONDS)
-                result['returned_to_list'] = self.return_to_list()
+                result['return_page'] = self.return_to_list(clan=clan)
+                result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
             except Exception as inner:
                 result['exit_error'] = str(inner) or type(inner).__name__
                 if self.battle_start == 'sent' or self.inputs:
@@ -1534,8 +1626,7 @@ class NativeAxisRunner:
                     result['result_page'] = None
             else:
                 result['cleanup'] = dict(attempted=True,
-                    page='AXPage_training_list' if result['returned_to_list'] else None,
-                    battle_ended=True)
+                    page=result['return_page'], battle_ended=True)
         except Exception as exc:
             result['error'] = str(exc) or type(exc).__name__
             result['axis'] = self.axis_evidence

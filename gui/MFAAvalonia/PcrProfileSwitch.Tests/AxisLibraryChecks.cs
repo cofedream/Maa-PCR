@@ -1,0 +1,312 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using MFAAvalonia.Pcr;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+// Offline checks for the multi-config axis library. Loading never writes; the first
+// mutation imports a legacy axis-runner.json as "默认配置" and leaves the old file
+// untouched. Every transition keeps the existing atomic-save/read-back contract and
+// rejects a stale index, and Start reads only the confirmed active config.
+internal static class AxisLibraryChecks
+{
+    internal static void Run(string sourceRoot, string directory)
+    {
+        var count = 0;
+        void Check(bool value, string name)
+        {
+            if (!value) throw new InvalidOperationException("axis_library_" + name);
+            count++;
+        }
+        void RejectData(Action action, string name)
+        {
+            try { action(); }
+            catch (InvalidDataException) { count++; return; }
+            throw new InvalidOperationException("axis_library_expected_invalid_data_" + name);
+        }
+        void RejectIo(Action action, string name)
+        {
+            try { action(); }
+            catch (Exception ex) when (ex.GetBaseException() is IOException) { count++; return; }
+            throw new InvalidOperationException("axis_library_expected_io_" + name);
+        }
+        void RejectStart(Action action, string name, string code)
+        {
+            try { action(); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains(code, StringComparison.Ordinal))
+            { count++; return; }
+            throw new InvalidOperationException("axis_library_expected_start_rejection_" + name);
+        }
+
+        var root = Path.Combine(Path.GetFullPath(directory), "axis-library", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var repository = Path.GetFullPath(sourceRoot);
+        var catalog = PcrAxisCatalog.Load(repository);
+        var team = catalog.Units.Take(5).Select(unit => unit.UnitId).ToArray();
+        static string Key(int unitId) => unitId.ToString(CultureInfo.InvariantCulture);
+        PcrAxisDocument Valid()
+        {
+            return new PcrAxisDocument
+            {
+                Units = team.ToList(),
+                Stars = Enumerable.Repeat(5, 5).ToList(),
+                BattleSpeed = 1,
+                Auto = true,
+                SetByUnit = team.ToDictionary(id => Key(id), _ => false, StringComparer.Ordinal),
+                Axis = new List<PcrAxisStep>
+                {
+                    new() { RemainingSeconds = 80, UnitId = team[0], Action = PcrAxisRunner.UbAction }
+                }
+            };
+        }
+        string DirectoryOf(string name)
+        {
+            var path = Path.Combine(root, name);
+            Directory.CreateDirectory(path);
+            return path;
+        }
+
+        // 1. A fresh directory has no configs and loading writes nothing.
+        var emptyDirectory = DirectoryOf("empty");
+        var empty = PcrAxisLibrarySession.Load(emptyDirectory);
+        Check(empty.Configs.Count == 0 && empty.ActiveId == null && empty.IndexStamp == null
+            && !empty.IsLegacy, "empty_library_state");
+        Check(!Directory.Exists(PcrAxisLibrarySession.DirectoryPath(emptyDirectory)),
+            "loading_never_creates_library_directory");
+        RejectStart(() => empty.ReadActive(), "empty_read_active", PcrAxisRunner.ConfigRequired);
+
+        // Creating the first config writes one document and one index; the name is
+        // generated and the document starts as an unconfirmed draft.
+        var first = empty.Create("配置 1", new PcrAxisDocument(), catalog);
+        Check(first.Config.Id.Length == 16 && first.Config.Name == "配置 1", "first_config_identity");
+        Check(empty.Configs.Count == 1 && empty.ActiveId == first.Config.Id
+            && empty.ActiveName == "配置 1", "first_config_is_active");
+        Check(File.Exists(PcrAxisLibrarySession.IndexPath(emptyDirectory))
+            && File.Exists(PcrAxisLibrarySession.ConfigPath(emptyDirectory, first.Config.Id)),
+            "first_config_writes_index_and_document");
+        var firstLoaded = PcrAxisLibrarySession.Load(emptyDirectory);
+        var (firstDraft, firstStamp) = firstLoaded.ReadActive();
+        Check(firstDraft.ConfirmedFor == null && firstStamp == first.Stamp, "first_config_round_trips_draft");
+        Check(PcrAxisRunner.Read(PcrAxisLibrarySession.ConfigPath(emptyDirectory, first.Config.Id), out var fileStamp)
+            .ConfirmedFor == null && fileStamp == first.Stamp, "first_config_file_is_draft");
+
+        // 2. Create/save/select/rename/delete keep the index and active selection exact.
+        var second = empty.Create("配置 2", Valid(), catalog);
+        Check(empty.Configs.Count == 2 && empty.ActiveId == second.Config.Id, "second_config_is_active");
+        empty.Select(first.Config.Id);
+        Check(empty.ActiveId == first.Config.Id
+            && PcrAxisLibrarySession.Load(emptyDirectory).ActiveId == first.Config.Id,
+            "select_persists_active_config");
+        Check(empty.Rename(first.Config.Id, "  我的轴  ") == "我的轴", "rename_trims_name");
+        Check(PcrAxisLibrarySession.Load(emptyDirectory).ActiveName == "我的轴", "rename_persists");
+        RejectData(() => empty.Rename(first.Config.Id, "配置 2"), "rename_duplicate_name");
+        RejectData(() => empty.Rename(first.Config.Id, "   "), "rename_empty_name");
+        RejectData(() => empty.Rename(first.Config.Id, new string('长', PcrAxisLibrarySession.MaxNameLength + 1)),
+            "rename_too_long");
+        RejectData(() => empty.Rename(first.Config.Id, "a\u0001"), "rename_control_character");
+        RejectData(() => empty.Rename(new string('a', 16), "x"), "rename_unknown_config");
+
+        var confirmed = Valid();
+        var confirmedStamp = empty.SaveActive(confirmed, firstStamp, true, catalog);
+        Check(confirmed.ConfirmedFor != null
+            && PcrAxisRunner.Read(PcrAxisLibrarySession.ConfigPath(emptyDirectory, first.Config.Id), out var confirmedFileStamp)
+                .ConfirmedFor == confirmed.ConfirmedFor
+            && confirmedFileStamp == confirmedStamp, "confirmed_save_active_config");
+        RejectData(() => empty.SaveActive(new PcrAxisDocument(), confirmedStamp, true, catalog),
+            "confirmed_save_requires_five_units");
+
+        // Selecting and deleting a config rewrites only the index.
+        empty.Select(second.Config.Id);
+        empty.Delete(second.Config.Id);
+        Check(empty.Configs.Count == 1 && empty.ActiveId == first.Config.Id, "delete_falls_back_to_remaining_config");
+        Check(!File.Exists(PcrAxisLibrarySession.ConfigPath(emptyDirectory, second.Config.Id)),
+            "delete_removes_document");
+        empty.Delete(first.Config.Id);
+        Check(empty.Configs.Count == 0 && empty.ActiveId == null, "delete_last_leaves_empty_library");
+        Check(File.Exists(PcrAxisLibrarySession.IndexPath(emptyDirectory)), "delete_last_keeps_empty_index");
+        RejectStart(() => empty.ReadActive(), "deleted_last_read_active", PcrAxisRunner.ConfigRequired);
+
+        // 3. Legacy migration: loading is read-only; the first mutation imports the
+        // old document, keeps the old file bytes and preserves its confirmation.
+        var legacyDirectory = DirectoryOf("legacy");
+        var legacyPath = PcrAxisRunner.StatePath(legacyDirectory);
+        var legacyDocument = Valid();
+        PcrAxisRunner.Save(legacyDocument, legacyPath, null, true, catalog);
+        var legacyBytes = File.ReadAllBytes(legacyPath);
+        var legacy = PcrAxisLibrarySession.Load(legacyDirectory);
+        Check(legacy.IsLegacy && legacy.Configs.Count == 1
+            && legacy.Configs[0].Id == PcrAxisLibrarySession.LegacyConfigId
+            && legacy.Configs[0].Name == "默认配置" && legacy.ActiveId == PcrAxisLibrarySession.LegacyConfigId,
+            "legacy_single_config_visible");
+        Check(!Directory.Exists(PcrAxisLibrarySession.DirectoryPath(legacyDirectory)),
+            "legacy_load_does_not_write");
+        Check(legacy.ReadActive().Document.ConfirmedFor == PcrAxisRunner.Fingerprint(legacyDocument),
+            "legacy_read_active_keeps_confirmation");
+        var migratedName = legacy.Rename(PcrAxisLibrarySession.LegacyConfigId, "旧配置");
+        Check(legacy.IsLegacy == false && migratedName == "旧配置", "legacy_rename_migrates_library");
+        Check(File.ReadAllBytes(legacyPath).SequenceEqual(legacyBytes), "legacy_file_is_untouched");
+        Check(PcrAxisLibrarySession.Load(legacyDirectory).IsLegacy == false
+            && PcrAxisLibrarySession.Load(legacyDirectory).ActiveId == PcrAxisLibrarySession.LegacyConfigId,
+            "library_becomes_authoritative_after_migration");
+        var imported = PcrAxisLibrarySession.Load(legacyDirectory).ReadActive();
+        Check(imported.Document.ConfirmedFor == PcrAxisRunner.Fingerprint(legacyDocument),
+            "legacy_import_preserves_confirmation");
+
+        // A legacy document with an unconfirmed draft also imports as a draft.
+        var legacyDraftDirectory = DirectoryOf("legacy-draft");
+        var legacyDraftPath = PcrAxisRunner.StatePath(legacyDraftDirectory);
+        var legacyDraft = Valid();
+        PcrAxisRunner.Save(legacyDraft, legacyDraftPath, null, false, catalog);
+        var legacyDraftSession = PcrAxisLibrarySession.Load(legacyDraftDirectory);
+        var (legacyDraftRead, legacyDraftStamp) = legacyDraftSession.ReadActive();
+        Check(legacyDraftRead.ConfirmedFor == null, "legacy_draft_reads_unconfirmed");
+        legacyDraftSession.SaveActive(legacyDraft, legacyDraftStamp, false, catalog);
+        Check(PcrAxisLibrarySession.Load(legacyDraftDirectory).IsLegacy == false,
+            "legacy_draft_save_migrates_library");
+
+        // 4. A stale session/index must never overwrite another window's change.
+        var staleDirectory = DirectoryOf("stale");
+        var staleA = PcrAxisLibrarySession.Load(staleDirectory);
+        var staleB = PcrAxisLibrarySession.Load(staleDirectory);
+        var staleCreated = staleA.Create("配置 1", new PcrAxisDocument(), catalog);
+        RejectIo(() => staleB.Create("配置 2", new PcrAxisDocument(), catalog), "stale_create_rejected");
+        RejectIo(() => staleB.Select(staleCreated.Config.Id), "stale_select_rejected");
+        RejectIo(() => staleB.Rename(staleCreated.Config.Id, "改名"), "stale_rename_rejected");
+        RejectIo(() => staleB.Delete(staleCreated.Config.Id), "stale_delete_rejected");
+        Check(PcrAxisLibrarySession.Load(staleDirectory).Configs.Count == 1, "stale_rejections_keep_one_config");
+        var staleSaveA = PcrAxisLibrarySession.Load(staleDirectory);
+        var staleSaveB = PcrAxisLibrarySession.Load(staleDirectory);
+        var (staleDocument, staleStamp) = staleSaveA.ReadActive();
+        staleDocument.BattleSpeed = 2;
+        staleSaveA.SaveActive(staleDocument, staleStamp, false, catalog);
+        RejectIo(() => staleSaveB.SaveActive(Valid(), staleStamp, false, catalog), "stale_save_rejected");
+
+        // 5. Malformed index shapes are rejected before anything is trusted.
+        var shapeDirectory = DirectoryOf("shape");
+        Directory.CreateDirectory(PcrAxisLibrarySession.DirectoryPath(shapeDirectory));
+        var indexPath = PcrAxisLibrarySession.IndexPath(shapeDirectory);
+        void RejectIndex(string name, string json)
+        {
+            File.WriteAllText(indexPath, json, new UTF8Encoding(false));
+            RejectData(() => PcrAxisLibrarySession.Load(shapeDirectory), "index_" + name);
+        }
+        const string validId = "0123456789abcdef";
+        RejectIndex("unknown_field", "{\"version\":1,\"active\":null,\"configs\":[],\"extra\":true}");
+        RejectIndex("version", "{\"version\":2,\"active\":null,\"configs\":[]}");
+        RejectIndex("active_without_configs", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[]}");
+        RejectIndex("missing_active", "{\"version\":1,\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"配置\"}]}");
+        RejectIndex("unknown_active", "{\"version\":1,\"active\":\"ffffffffffffffff\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"配置\"}]}");
+        RejectIndex("bad_id", "{\"version\":1,\"active\":\"../x\",\"configs\":[{\"id\":\"../x\",\"name\":\"配置\"}]}");
+        RejectIndex("duplicate_id", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"甲\"},{\"id\":\"" + validId + "\",\"name\":\"乙\"}]}");
+        RejectIndex("duplicate_name", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"同名\"},{\"id\":\"fedcba9876543210\",\"name\":\"同名\"}]}");
+        RejectIndex("empty_name", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"\"}]}");
+        RejectIndex("padded_name", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\" 配置\"}]}");
+        RejectIndex("unknown_entry_field", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"配置\",\"extra\":1}]}");
+        File.WriteAllText(indexPath, "{\"version\":1,\"version\":1}", new UTF8Encoding(false));
+        RejectData(() => PcrAxisLibrarySession.Load(shapeDirectory), "index_duplicate_property");
+
+        // A syntactically valid index still fails closed if its active document is
+        // missing, and the config limit is enforced before a new file is written.
+        File.WriteAllText(indexPath, "{\"version\":1,\"active\":\"" + validId
+            + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"配置\"}]}", new UTF8Encoding(false));
+        var missingDocument = PcrAxisLibrarySession.Load(shapeDirectory);
+        Check(missingDocument.Configs.Count == 1 && missingDocument.ActiveId == validId,
+            "valid_index_loads_without_reading_document");
+        RejectData(() => missingDocument.ReadActive(), "missing_active_document");
+        var maxEntries = Enumerable.Range(0, PcrAxisLibrarySession.MaxConfigs)
+            .Select(index => new JObject
+            {
+                ["id"] = index.ToString("x16", CultureInfo.InvariantCulture),
+                ["name"] = "配置 " + index.ToString(CultureInfo.InvariantCulture)
+            }).ToArray();
+        File.WriteAllText(indexPath, new JObject
+        {
+            ["version"] = 1,
+            ["active"] = maxEntries[0]["id"]!.DeepClone(),
+            ["configs"] = new JArray(maxEntries)
+        }.ToString(Formatting.Indented), new UTF8Encoding(false));
+        var full = PcrAxisLibrarySession.Load(shapeDirectory);
+        Check(full.Configs.Count == PcrAxisLibrarySession.MaxConfigs, "max_configs_loads");
+        RejectData(() => full.Create("溢出配置", new PcrAxisDocument(), catalog), "create_rejects_max_configs");
+
+        // 6. Start reads only the confirmed active config; switching selects the plan.
+        var startDirectory = DirectoryOf("start");
+        var startSession = PcrAxisLibrarySession.Load(startDirectory);
+        var configured = startSession.Create("主配置", new PcrAxisDocument(), catalog);
+        var configuredStamp = startSession.SaveActive(Valid(), configured.Stamp, true, catalog);
+        var other = startSession.Create("备用配置", new PcrAxisDocument(), catalog);
+        Check(startSession.ActiveId == other.Config.Id, "new_config_becomes_active");
+        // Create a second confirmed plan with a different step count.
+        var otherDocument = Valid();
+        otherDocument.Axis.Add(new PcrAxisStep
+            { RemainingSeconds = 70, UnitId = team[1], Action = PcrAxisRunner.UbAction });
+        startSession.SaveActive(otherDocument, other.Stamp, true, catalog);
+        var repositoryField = typeof(PcrAlphaOwner).GetField("repository",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Check(repositoryField != null, "owner_repository_field_available");
+        var previousRepository = (string?)repositoryField!.GetValue(null) ?? "";
+        try
+        {
+            repositoryField.SetValue(null, repository);
+            var activeRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            var activeDocument = PcrAxisLibrarySession.Load(startDirectory).ReadActive().Document;
+            Check(JToken.DeepEquals(activeRequest, PcrAxisRunner.CreateRequest(activeDocument, catalog)),
+                "start_request_uses_active_config");
+            Check(((JArray)activeRequest["axis"]!).Count == 2, "start_request_uses_active_axis");
+            PcrAxisRunner.RequireStartAllowed(startDirectory);
+            count++;
+            startSession.Select(configured.Config.Id);
+            var switchedRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check(((JArray)switchedRequest["axis"]!).Count == 1, "start_request_follows_switched_config");
+            // A draft active config and a deleted last config both fail closed.
+            startSession.Create("草稿配置", new PcrAxisDocument(), catalog);
+            RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
+                "draft_active_config_rejected", PcrAxisRunner.ConfigRequired);
+            RejectStart(() => PcrAxisRunner.RequireStartAllowed(startDirectory),
+                "draft_active_config_requires_confirmation", PcrAxisRunner.ConfigRequired);
+            var refusedDirectory = DirectoryOf("start-speed");
+            var refused = PcrAxisLibrarySession.Load(refusedDirectory);
+            var refusedConfig = refused.Create("四倍速", new PcrAxisDocument(), catalog);
+            var refusedDocument = Valid();
+            refusedDocument.BattleSpeed = 4;
+            refused.SaveActive(refusedDocument, refusedConfig.Stamp, true, catalog);
+            RejectStart(() => PcrAxisRunner.RequireStartAllowed(refusedDirectory),
+                "library_speed_four_rejected", PcrAxisRunner.SpeedUnsupported);
+            var lateDirectory = DirectoryOf("start-late");
+            var late = PcrAxisLibrarySession.Load(lateDirectory);
+            var lateConfig = late.Create("晚轴", new PcrAxisDocument(), catalog);
+            var lateDocument = Valid();
+            lateDocument.Axis = new List<PcrAxisStep>
+            {
+                new() { RemainingSeconds = 86, UnitId = team[0], Action = PcrAxisRunner.UbAction }
+            };
+            late.SaveActive(lateDocument, lateConfig.Stamp, true, catalog);
+            RejectStart(() => PcrAxisRunner.RequireStartAllowed(lateDirectory),
+                "library_late_step_rejected", PcrAxisRunner.StepSecondsUnsupported);
+            var legacyStartDirectory = DirectoryOf("start-legacy");
+            PcrAxisRunner.Save(Valid(), PcrAxisRunner.StatePath(legacyStartDirectory), null, true, catalog);
+            var legacyRequest = PcrAxisRunner.CreateStartRequest(legacyStartDirectory);
+            Check((string?)legacyRequest["kind"] == PcrAxisRunner.Kind, "legacy_start_still_works");
+            PcrAxisRunner.RequireStartAllowed(legacyStartDirectory);
+            count++;
+        }
+        finally { repositoryField.SetValue(null, previousRepository); }
+        Check(configuredStamp.Length == 64 && configured.Config.Name == "主配置", "configured_stamp_available");
+
+        // 7. Config paths are built from validated 16-hex ids only.
+        Check(PcrAxisLibrarySession.ConfigPath(emptyDirectory, "abcdef0123456789")
+            .EndsWith("abcdef0123456789.json", StringComparison.Ordinal), "config_path_uses_id");
+        RejectData(() => PcrAxisLibrarySession.ConfigPath(emptyDirectory, "../escape"), "config_path_rejects_traversal");
+        RejectData(() => PcrAxisLibrarySession.ConfigPath(emptyDirectory, "ABCDEF0123456789"), "config_path_rejects_uppercase");
+
+        Check(PcrAlphaOwner.ControllerCreations == 0 && PcrAlphaOwner.AgentCreations == 0
+            && PcrAlphaOwner.Grants == 0 && PcrAlphaOwner.SessionCreations == 0,
+            "library_checks_create_no_controller_agent_grant_or_session");
+        Console.WriteLine($"Axis library checks passed: {count}; fixture={root}; controller/agent/grant/session starts=0");
+    }
+}
