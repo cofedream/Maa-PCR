@@ -1,9 +1,9 @@
 """Axis runner request contract. Data only: validation grants no authority.
 
-The GUI builds this request from the confirmed `config/axis-runner.json` and
-passes it to the Agent. The request is self-contained so the runner never reads
-the player's saved document; `confirmed_for` is recomputed from the request
-data before any input.
+The GUI builds this request from the confirmed document of the active config in
+`config/axis-runner/` and passes it to the Agent. The request is self-contained so
+the runner never reads the player's saved document; `confirmed_for` is recomputed
+from the request data before any input.
 """
 from copy import deepcopy
 import hashlib

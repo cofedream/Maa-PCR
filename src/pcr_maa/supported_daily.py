@@ -895,7 +895,20 @@ def _axis_page_label(page):
     return {'AXPage_boss_detail': '魔物详情页', 'AXPage_formation': '编队页',
         'AXPage_battle': '战斗页', 'AXPage_paused': '暂停菜单',
         'AXPage_abandon': '放弃确认页', 'AXPage_training_list': '训练场列表',
-        'AXPage_result': '战斗结果页'}.get(page, str(page) if page else '未知页面')
+        'AXPage_clan_lobby': '会战页面', 'AXPage_result': '战斗结果页'}.get(
+        page, str(page) if page else '未知页面')
+
+
+def _axis_return_text(result):
+    """Player words for the page confirmed after 下一步."""
+    page = result.get('return_page')
+    if result.get('returned_to_list') is True or page == 'AXPage_training_list':
+        return '已点击“下一步”并确认返回训练场列表。'
+    if page == 'AXPage_clan_lobby':
+        return '已点击“下一步”并确认返回会战页面（本次从公会战模拟战开始）。'
+    if page == 'AXPage_boss_detail':
+        return '已点击“下一步”并确认返回魔物详情页。'
+    return '未能确认收到“下一步”的返回列表画面，请核对当前画面。'
 
 
 def _axis_unconfirmed_label(key):
@@ -934,7 +947,8 @@ def _axis_reason(reason):
     for prefix, message in (
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
-            ('axis_runner_start_page_invalid', '请先把游戏停在目标 BOSS 的魔物详情页，再重新开始。'),
+            ('axis_runner_start_page_invalid', '请先把游戏停在目标 BOSS 的魔物详情页（训练场或公会战模拟战均可），再重新开始。'),
+            ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队（编队页未见“设定为模拟战”或“模拟战开始”）；本次未发出开战，请确认在模拟战编队后重试。'),
             ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
             ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
             ('axis_runner_formation_', '编队无法核对，已停止且未继续操作。'),
@@ -955,7 +969,7 @@ def _axis_reason(reason):
             ('axis_runner_resume_unverified', '恢复战斗后读回不一致，已停止且未继续操作。'),
             ('axis_runner_result_unverified', '未能确认战斗结果页，已停止；请手动核对当前画面。'),
             ('axis_runner_result_', '战斗结果页读取失败，已停止；请手动核对当前画面。'),
-            ('axis_runner_return_unverified', '未能确认返回训练场列表，已停止；请手动核对当前画面。'),
+            ('axis_runner_return_unverified', '未能确认“下一步”后的返回页面，已停止；请手动核对当前画面。'),
             ('axis_runner_disconnected_6002', '游戏已断线（6002），已停止；请手动重连并核对战斗结果。')):
         if reason == prefix or reason.startswith(prefix + ':') or (
                 prefix.endswith('_') and reason.startswith(prefix)):
@@ -975,8 +989,7 @@ def summary(report, *, player=False):
                 '打轴器：五人编队已按保存的站位核对并按需重建，开战并完成开局设置。',
                 f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与 BOSS 标记）。",
                 '结果页：' + _axis_result_text(result.get('result_page')) + '。',
-                '已点击“下一步”并确认返回训练场列表。' if result.get('returned_to_list')
-                else '未能确认收到“下一步”的返回列表画面，请核对当前画面。'])
+                _axis_return_text(result)])
         reason = str(result.get('error') or result.get('character_error') or '')
         message = _axis_reason(reason)
         detail = []

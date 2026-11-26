@@ -327,7 +327,8 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_calibration_file_changed', '校准缺失或损坏'),
     ('axis_runner_speed_unsupported:4', '1 倍速或 2 倍速'),
     ('axis_runner_step_seconds_unsupported:86', '85'),
-    ('axis_runner_start_page_invalid:AXPage_home', '魔物详情页'),
+    ('axis_runner_start_page_invalid:AXPage_home', '训练场或公会战模拟战均可'),
+    ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队'),
     ('axis_runner_team_mismatch:formation', '编队无法核对'),
     ('axis_runner_character_not_found:100101', '编队无法核对'),
     ('axis_runner_formation_ambiguous', '编队无法核对'),
@@ -343,7 +344,7 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_runner_axis_timeout', '战斗内执行超时'),
     ('axis_runner_tick_page_unknown', '战斗 HUD 读取不明'),
     ('axis_runner_result_unverified', '未能确认战斗结果页'),
-    ('axis_runner_return_unverified', '未能确认返回训练场列表'),
+    ('axis_runner_return_unverified', '未能确认“下一步”后的返回页面'),
     ('axis_runner_disconnected_6002', '断线')])
 def test_axis_failure_summary_maps_player_reason(reason, fragment):
     report = axis_report(dict(outcome='stopped', error=reason, battle_start='sent',
@@ -367,6 +368,19 @@ def test_axis_success_summary_states_scope_and_continuation():
     assert 'RESULT' not in text and '战斗结束' in text
     assert '已点击“下一步”并确认返回训练场列表。' in text
     assert '已停止' not in text
+
+
+def test_axis_success_summary_confirms_the_guild_simulation_return():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+                              battle_start='sent', cleanup=None, start_variant='clan_simulation',
+                              axis=dict(total=2, executed=[dict(index=0), dict(index=1)],
+                                  ticks=8),
+                              result_page=dict(page='result', title='WIN!', victory=True,
+                                  damage=100, score=200, ratio='1.00%', unconfirmed=[]),
+                              return_page='AXPage_clan_lobby', returned_to_list=False))
+    text = gui_contract.result_text(report)
+    assert '已点击“下一步”并确认返回会战页面（本次从公会战模拟战开始）。' in text
+    assert '训练场列表' not in text and '已停止' not in text
 
 
 def test_axis_success_summary_degrades_unconfirmed_result_fields():
