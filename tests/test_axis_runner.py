@@ -916,7 +916,6 @@ def test_axis_skips_the_pause_when_the_row_state_is_unchanged(calibration, tmp_p
 def test_monitor_confirms_the_ub_release_at_the_recorded_second(calibration, tmp_path):
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner.axis_deadline = module.time.monotonic() + 30
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
@@ -934,7 +933,6 @@ def test_monitor_confirms_the_ub_release_at_the_recorded_second(calibration, tmp
 def test_monitor_ignores_a_transient_flash_in_the_recorded_second(calibration, tmp_path):
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner.axis_deadline = module.time.monotonic() + 30
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
@@ -956,7 +954,6 @@ def test_monitor_ignores_a_transient_flash_in_the_recorded_second(calibration, t
 def test_monitor_ignores_a_release_before_the_recorded_second(calibration, tmp_path):
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner.axis_deadline = module.time.monotonic() + 30
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
@@ -978,7 +975,6 @@ def test_monitor_ignores_a_release_before_the_recorded_second(calibration, tmp_p
 def test_monitor_stops_when_the_release_cannot_bracket_the_recorded_second(calibration, tmp_path):
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner.axis_deadline = module.time.monotonic() + 30
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
@@ -995,7 +991,6 @@ def test_monitor_stops_when_the_release_cannot_bracket_the_recorded_second(calib
 def test_monitor_stops_when_the_ub_never_releases_in_time(calibration, tmp_path):
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    runner.axis_deadline = module.time.monotonic() + 30
     ticks = iter([ready_tick(71, ub_fractions=[.97] * 5),
         ready_tick(70, ub_fractions=[.97] * 5)])
     runner._poll_tick = lambda: next(ticks)
@@ -1005,6 +1000,57 @@ def test_monitor_stops_when_the_ub_never_releases_in_time(calibration, tmp_path)
             axis_contract.slots_of(request))
 
 
+def test_monitor_has_no_wall_clock_budget_while_the_countdown_advances(
+        calibration, tmp_path, monkeypatch):
+    """A slow battle is never cut short by wall time; only a frozen countdown stops it."""
+    clock = dict(now=1000.0)
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(module.time, 'sleep', lambda seconds: None)
+    request = axis_request_for([row(35, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    # One game second per 60 wall seconds: reaching the recorded second takes
+    # 360 s of wall time, far beyond the retired 300 s battle budget, and the
+    # row must still be executed because the countdown keeps advancing.
+    queue = iter([(40, full), (39, full), (38, full), (37, full), (36, full),
+                  (35, empty), (35, empty)])
+
+    def poll():
+        clock['now'] += 60
+        remaining, gauge = next(queue)
+        return ready_tick(remaining, ub_fractions=list(gauge))
+
+    runner._poll_tick = poll
+    tick = runner._monitor_row(dict(remaining_seconds=35, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 35
+    assert clock['now'] == 1000.0 + 7 * 60
+
+
+@pytest.mark.parametrize('unit_id', [UNITS[0], 0])
+def test_monitor_stops_when_the_countdown_makes_no_progress(
+        calibration, tmp_path, monkeypatch, unit_id):
+    clock = dict(now=1000.0)
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(module.time, 'sleep', lambda seconds: None)
+    request = axis_request_for([row(35, unit_id, delay_ms=None if unit_id else 200)])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.last_clock = 40
+
+    def poll():
+        clock['now'] += module.BATTLE_STALL_SECONDS
+        return ready_tick(40, ub_fractions=[.5] * 5)
+
+    runner._poll_tick = poll
+    with pytest.raises(RuntimeError, match='axis_runner_axis_stalled:35:40:120'):
+        runner._monitor_row(dict(remaining_seconds=35, unit_id=unit_id,
+            delay_ms=None if unit_id else 200), axis_contract.slots_of(request))
+
+
 @pytest.mark.parametrize('delay_ms', [200, 1000])
 def test_monitor_waits_for_the_delay_point_then_sleeps_its_delay(
         calibration, tmp_path, monkeypatch, delay_ms):
@@ -1012,7 +1058,6 @@ def test_monitor_waits_for_the_delay_point_then_sleeps_its_delay(
     monkeypatch.setattr(module.time, 'sleep', lambda seconds: sleeps.append(seconds))
     request = axis_request_for([row(71, 0, delay_ms=delay_ms)])
     runner = axis_runner(calibration, request, tmp_path)
-    runner.axis_deadline = module.time.monotonic() + 30
     ticks = iter([ready_tick(72), ready_tick(71)])
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=0, delay_ms=delay_ms),

@@ -963,6 +963,7 @@ def _axis_reason(reason, readback=None):
             ('axis_runner_miss:passed_second', '错过了目标秒，已暂停战斗，等待手动处理。'),
             ('axis_runner_miss:', '执行过程中错过或未确认某一步，已停止且不补点。'),
             ('axis_runner_battle_finished_early', '战斗在轴走完前结束，已停止且不补点。'),
+            ('axis_runner_axis_stalled', '战斗读秒长时间没有变化（疑似卡住或掉线），已停止且不补点。'),
             ('axis_runner_axis_timeout', '战斗内执行超时，已停止且不补点。'),
             ('axis_runner_battle_auto_unknown', '无法确认战斗内 AUTO 状态，已停止且不补点。'),
             ('axis_runner_auto_readback_unknown', 'AUTO 读回不一致，已停止且不补点。'),
