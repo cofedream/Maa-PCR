@@ -92,6 +92,13 @@ internal static class AxisRunnerChecks
             UnitId = unitId,
             Action = action
         };
+        static PcrAxisStep DelayStep(int seconds, int delayMs) => new()
+        {
+            RemainingSeconds = seconds,
+            UnitId = PcrAxisRunner.DelayUnitId,
+            DelayMs = delayMs,
+            Action = PcrAxisRunner.UbAction
+        };
         PcrAxisDocument Valid() => new()
         {
             Units = team.ToList(),
@@ -125,12 +132,28 @@ internal static class AxisRunnerChecks
         PcrAxisRunner.Validate(sameSecond, catalog);
         Check(sameSecond.Axis.Select(step => step.RemainingSeconds).SequenceEqual(new[] { 80, 80, 70 }),
             "same_second_axis_rows_keep_order");
-        // BOSS UB steps use the reserved unit_id 0; character steps still need a team id.
-        var bossStep = Valid();
-        bossStep.Axis = new List<PcrAxisStep> { Step(80, PcrAxisRunner.BossUnitId), Step(70, team[0]) };
-        PcrAxisRunner.Validate(bossStep, catalog);
-        Check(bossStep.Axis[0].UnitId == PcrAxisRunner.BossUnitId && PcrAxisRunner.BossUnitId == 0,
-            "boss_axis_step_allowed");
+        // 跳秒 steps use the reserved unit_id 0 with a 200..1000 ms delay; character
+        // steps still need a team id and must not carry a delay.
+        var delayStep = Valid();
+        delayStep.Axis = new List<PcrAxisStep> { DelayStep(80, 200), Step(70, team[0]) };
+        PcrAxisRunner.Validate(delayStep, catalog);
+        Check(delayStep.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && PcrAxisRunner.DelayUnitId == 0
+            && delayStep.Axis[0].DelayMs == 200, "delay_axis_step_allowed");
+        var maxDelayStep = Valid();
+        maxDelayStep.Axis = new List<PcrAxisStep> { DelayStep(80, PcrAxisRunner.MaxDelayMs) };
+        PcrAxisRunner.Validate(maxDelayStep, catalog);
+        count++;
+        Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 199) }, "delay_below_min");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 1001) }, "delay_above_max");
+        Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 0) }, "delay_zero");
+        Invalid(document => document.Axis = new List<PcrAxisStep>
+        {
+            new() { RemainingSeconds = 80, UnitId = team[0], DelayMs = 200 }
+        }, "delay_on_character_step");
+        Invalid(document => document.Axis = new List<PcrAxisStep>
+        {
+            new() { RemainingSeconds = 80, UnitId = PcrAxisRunner.DelayUnitId }
+        }, "delay_step_without_delay");
         Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, -1) }, "negative_axis_unit");
         Invalid(document => document.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(85, team[1]) },
             "non_decreasing_axis_seconds");
@@ -166,7 +189,7 @@ internal static class AxisRunnerChecks
         RejectRead("confirmed-chars.json", value => value["confirmed_for"] = new string('x', 64), "non_hex_confirmation");
         RejectRead("units-string.json", value => value["units"]![0] = "100101", "string_unit_id");
         var duplicate = Path.Combine(root, "duplicate-property.json");
-        File.WriteAllText(duplicate, "{\"version\":1,\"version\":1}", new UTF8Encoding(false));
+        File.WriteAllText(duplicate, "{\"version\":2,\"version\":2}", new UTF8Encoding(false));
         Reject(() => PcrAxisRunner.Read(duplicate, out _), "duplicate_json_property");
         var validPath = Path.Combine(root, "valid.json");
         File.WriteAllText(validPath, Json().ToString(Formatting.Indented), new UTF8Encoding(false));
@@ -176,15 +199,55 @@ internal static class AxisRunnerChecks
         Check(read.Units.SequenceEqual(team) && read.Stars.SequenceEqual(Enumerable.Repeat(5, 5))
             && read.BattleSpeed == 2 && read.Auto, "read_round_trips_team");
         Check(read.Axis.Count == 1 && read.Axis[0].RemainingSeconds == 80 && read.Axis[0].UnitId == team[0]
-            && read.Axis[0].Action == PcrAxisRunner.UbAction, "read_round_trips_axis");
+            && read.Axis[0].Action == PcrAxisRunner.UbAction && read.Axis[0].DelayMs == null,
+            "read_round_trips_axis");
         Check(read.ConfirmedFor == null, "read_absent_confirmation_is_null");
-        var bossJson = Json();
-        bossJson["axis"]![0]!["unit_id"] = PcrAxisRunner.BossUnitId;
-        var bossPath = Path.Combine(root, "boss.json");
-        File.WriteAllText(bossPath, bossJson.ToString(Formatting.Indented), new UTF8Encoding(false));
-        var bossRead = PcrAxisRunner.Read(bossPath, out _);
-        PcrAxisRunner.Validate(bossRead, catalog);
-        Check(bossRead.Axis[0].UnitId == PcrAxisRunner.BossUnitId, "read_round_trips_boss_unit");
+        var delayJson = Json();
+        var delayRow = (JObject)delayJson["axis"]![0]!;
+        delayRow["unit_id"] = PcrAxisRunner.DelayUnitId;
+        delayRow["delay_ms"] = 200;
+        var delayPath = Path.Combine(root, "delay.json");
+        File.WriteAllText(delayPath, delayJson.ToString(Formatting.Indented), new UTF8Encoding(false));
+        var delayRead = PcrAxisRunner.Read(delayPath, out _);
+        PcrAxisRunner.Validate(delayRead, catalog);
+        Check(delayRead.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && delayRead.Axis[0].DelayMs == 200,
+            "read_round_trips_delay_step");
+        RejectRead("delay-on-character.json", value => value["axis"]![0]!["delay_ms"] = 200,
+            "delay_on_character_step_read");
+        RejectRead("delay-missing.json", value =>
+        {
+            value["axis"]![0]!["unit_id"] = PcrAxisRunner.DelayUnitId;
+            value["axis"]![0]!["delay_ms"] = JValue.CreateNull();
+        }, "delay_missing_on_delay_step_read");
+        RejectRead("delay-range.json", value =>
+        {
+            value["axis"]![0]!["unit_id"] = PcrAxisRunner.DelayUnitId;
+            value["axis"]![0]!["delay_ms"] = 199;
+        }, "delay_out_of_range_read");
+        RejectRead("delay-key-on-v1.json", value =>
+        {
+            value["version"] = 1;
+            value["axis"]![0]!["delay_ms"] = 200;
+        }, "v1_rejects_delay_field");
+        RejectRead("version-three.json", value => value["version"] = 3, "unsupported_version");
+        // v1 documents (BOSS time points with a fixed delay) migrate on read; the old
+        // confirmation can no longer match, so the migrated axis must be re-confirmed.
+        var legacyJson = Json();
+        legacyJson["version"] = 1;
+        ((JObject)legacyJson["axis"]![0]!).Remove("delay_ms");
+        var legacyPath = Path.Combine(root, "legacy-v1.json");
+        File.WriteAllText(legacyPath, legacyJson.ToString(Formatting.Indented), new UTF8Encoding(false));
+        var migrated = PcrAxisRunner.Read(legacyPath, out _);
+        Check(migrated.Version == PcrAxisDocument.CurrentVersion && migrated.Axis[0].DelayMs == null
+            && migrated.Axis[0].UnitId == team[0], "v1_character_step_migrates_to_v2");
+        legacyJson["axis"]![0]!["unit_id"] = PcrAxisRunner.DelayUnitId;
+        File.WriteAllText(legacyPath, legacyJson.ToString(Formatting.Indented), new UTF8Encoding(false));
+        var migratedDelay = PcrAxisRunner.Read(legacyPath, out _);
+        PcrAxisRunner.Validate(migratedDelay, catalog);
+        Check(migratedDelay.Version == PcrAxisDocument.CurrentVersion
+            && migratedDelay.Axis[0].UnitId == PcrAxisRunner.DelayUnitId
+            && migratedDelay.Axis[0].DelayMs == PcrAxisRunner.LegacyDelayMs
+            && migratedDelay.ConfirmedFor == null, "v1_boss_row_migrates_to_delay_step");
 
         var document = Valid();
         var fingerprint = PcrAxisRunner.Fingerprint(document);
@@ -243,15 +306,17 @@ internal static class AxisRunnerChecks
         Check((int)axisRow["remaining_seconds"]! == 80 && (int)axisRow["unit_id"]! == team[0]
             && (string?)axisRow["action"] == PcrAxisRunner.UbAction, "request_axis_row_uses_ub");
         Check((string?)axisRow["name"] == catalog.NameOf(team[0]), "request_axis_row_names_character");
-        var bossRequestDocument = Valid();
-        bossRequestDocument.Axis.Add(Step(70, PcrAxisRunner.BossUnitId));
-        var bossConfirmedPath = Path.Combine(root, "confirmed-boss.json");
-        PcrAxisRunner.Save(bossRequestDocument, bossConfirmedPath, null, true, catalog);
-        var bossRequest = PcrAxisRunner.CreateRequest(PcrAxisRunner.Read(bossConfirmedPath, out _), catalog);
-        var bossRequestRow = bossRequest["axis"]![1]!;
-        Check((int)bossRequestRow["unit_id"]! == PcrAxisRunner.BossUnitId
-            && (string?)bossRequestRow["name"] == PcrAxisRunner.BossName,
-            "request_axis_row_names_boss");
+        Check(axisRow["delay_ms"]?.Type == JTokenType.Null, "request_character_row_delay_is_null");
+        var delayRequestDocument = Valid();
+        delayRequestDocument.Axis.Add(DelayStep(70, 200));
+        var delayConfirmedPath = Path.Combine(root, "confirmed-delay.json");
+        PcrAxisRunner.Save(delayRequestDocument, delayConfirmedPath, null, true, catalog);
+        var delayRequest = PcrAxisRunner.CreateRequest(PcrAxisRunner.Read(delayConfirmedPath, out _), catalog);
+        var delayRequestRow = delayRequest["axis"]![1]!;
+        Check((int)delayRequestRow["unit_id"]! == PcrAxisRunner.DelayUnitId
+            && (int)delayRequestRow["delay_ms"]! == 200
+            && (string?)delayRequestRow["name"] == PcrAxisRunner.DelayName,
+            "request_axis_row_names_delay");
         Check((string?)request["confirmed_for"] == requestDocument.ConfirmedFor, "request_carries_confirmation");
         Check(PcrAxisRunner.Adapter == "axis_runner_v1"
             && (string?)request["adapter"] == PcrAxisRunner.Adapter, "request_adapter");
@@ -297,7 +362,11 @@ internal static class AxisRunnerChecks
             RejectRequest(value => value["execution_available"] = false, "request_execution_flag_false");
             RejectRequest(value => value["units"]![0]!["name"] = "tampered", "request_tampered_unit_name");
             RejectRequest(value => value["axis"]![0]!["remaining_seconds"] = 79, "request_tampered_axis_row");
+            RejectRequest(value => value["axis"]![0]!["delay_ms"] = 200, "request_delay_on_character_row");
             RejectRequest(value => value["confirmed_for"] = new string('0', 64), "request_tampered_confirmation");
+            var delayTampered = (JObject)delayRequest.DeepClone();
+            delayTampered["axis"]![1]!["delay_ms"] = 300;
+            Reject(() => PcrAxisRunner.RequireRequest(delayTampered), "request_tampered_delay");
         });
 
         var missingPath = PcrAxisRunner.StatePath(Path.Combine(root, "state-missing"));

@@ -336,7 +336,9 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_runner_pause_unverified', '页面识别超时'),
     ('axis_runner_page_timeout:AXPage_battle', '页面识别超时'),
     ('axis_runner_switch_readback_unknown', '开局设置读回不一致'),
-    ('axis_runner_opening_readback_mismatch', '开局设置读回不一致'),
+    ('axis_runner_opening_readback_mismatch', '暂停菜单读回不一致'),
+    ('axis_runner_opening_readback_mismatch:auto', '暂停菜单读回不一致'),
+    ('axis_runner_battle_speed_unsupported:4', '4 倍速'),
     ('axis_runner_resume_unverified', '恢复战斗后读回不一致'),
     ('axis_runner_miss:ub_release:71:180601', '仍未释放 UB'),
     ('axis_runner_miss:passed_second:44:43', '错过了目标秒'),
@@ -352,6 +354,16 @@ def test_axis_failure_summary_maps_player_reason(reason, fragment):
     text = gui_contract.result_text(report)
     assert text.startswith('打轴器：已停止。') and fragment in text
     assert '失败' not in text
+
+
+def test_axis_readback_summary_names_the_differing_control():
+    report = axis_report(dict(outcome='stopped',
+        error='axis_runner_opening_readback_mismatch:battle_speed', battle_start='sent',
+        cleanup=None, readback=dict(fields=dict(battle_speed=dict(expected=2, actual=1)))),
+        outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert text.startswith('打轴器：已停止。')
+    assert '暂停菜单读回不一致（倍速（期望 2，实际 1））' in text
 
 
 def test_axis_success_summary_states_scope_and_continuation():

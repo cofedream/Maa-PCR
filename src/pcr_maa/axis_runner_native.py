@@ -16,7 +16,7 @@ import numpy as np
 from maa.custom_recognition import CustomRecognition
 
 from . import native, player_log
-from .axis_contract import BOSS_UNIT_ID, slots_of, units_of
+from .axis_contract import DELAY_UNIT_ID, readback_words, slots_of, units_of
 from .frame_recognition import same_frame_context
 from .labyrinth.character_recognition import load_character_pack, scrollbar
 
@@ -65,9 +65,6 @@ GAUGE_RELEASE_DROP = .25
 # A shorter reading can also be a transient HUD flash; a real release keeps the
 # gauge low on the confirming read while a flash returns to the previous level.
 GAUGE_RELEASE_CONFIRM = .15
-# There is no BOSS UB gauge to read, so a BOSS time point waits a short moment
-# after the second before acting, like the reference clan-battle generator.
-BOSS_ROW_DELAY = .1
 # The battle countdown draws digits on a light pill, and the calibrated clock
 # ROI also contains the animated scene margin around that pill. Two frames show
 # the same countdown when the inner band's grayscale patterns correlate: NCC is
@@ -767,7 +764,7 @@ class AxisCharacters(CustomRecognition):
         return None
 
 
-def _stop_notice(reason):
+def _stop_notice(reason, readback=None):
     """Short player-facing notice for a battle that was left paused."""
     if reason.startswith('axis_runner_miss:ub_release:'):
         parts = reason.split(':')
@@ -775,11 +772,27 @@ def _stop_notice(reason):
             + ' 秒的 UB 没有按轴释放（请检查 AUTO／SET 与 TP 状态）后手动处理。')
     if reason.startswith('axis_runner_miss:passed_second'):
         return '错过了目标秒，请核对轴后手动处理。'
+    if reason.startswith('axis_runner_opening_readback_mismatch'):
+        words = readback_words(readback)
+        return ('读取暂停菜单后与预期不一致'
+            + ('（' + words + '）' if words else '') + '，请手动核对并处理。')
+    if reason.startswith('axis_runner_battle_speed_unsupported'):
+        return '战斗内倍速超出了可逐秒执行的范围，请手动核对后处理。'
     if reason.startswith('axis_runner_pause_unverified'):
         return '战斗仍在运行，但无法打开暂停菜单，请手动暂停并核对画面。'
     if reason.startswith('axis_runner_tick_'):
         return '战斗画面读取不明，请手动暂停并核对画面。'
     return '执行过程中停止，请手动核对并处理。'
+
+
+def _readback_mismatch(expected, actual):
+    """Fields whose paused readback disagrees; None when everything matched."""
+    fields = {key: dict(expected=value, actual=actual.get(key))
+              for key, value in expected.items() if actual.get(key) != value}
+    if not fields:
+        return None
+    return dict(expected=dict(expected),
+        actual={key: actual.get(key) for key in expected}, fields=fields)
 
 
 class AxisBattleFinished(RuntimeError):
@@ -815,6 +828,12 @@ class NativeAxisRunner:
         self.tick_clocks = []
         self.read_failures = 0
         self.axis_deadline = float('inf')
+        # Paused-menu speed observed at each battle-time step; the game can change
+        # it by itself, so it is evidence rather than a hidden hard requirement.
+        self.speed_reads = []
+        self.noted_speed = None
+        # Set when a paused readback disagrees with the expected controls.
+        self.readback_failure = None
         # Last UB-gauge reading per display slot; a sharp drop is a UB release.
         self.last_gauge = [None] * 5
         self.monitor_trace = []
@@ -1093,6 +1112,17 @@ class NativeAxisRunner:
             raise RuntimeError('axis_runner_switch_readback_unknown')
         return reading
 
+    def _record_speed(self, speed):
+        """Keep a battle-time speed change visible without turning it into input."""
+        requested = self.request['battle_speed']
+        self.speed_reads.append(dict(
+            step=self.current_pending.get('index') if self.current_pending else None,
+            requested=requested, observed=speed))
+        if speed != requested and speed != self.noted_speed:
+            self.noted_speed = speed
+            player_log.text('打轴器：战斗内当前为 ' + str(speed) + ' 倍速（保存为 '
+                + str(requested) + ' 倍速），按当前倍速继续执行。')
+
     def _apply_state(self, state, *, target_auto, target_sets, target_speed, actions=None):
         """Set the paused controls to an absolute state; every change is read back.
 
@@ -1157,9 +1187,24 @@ class NativeAxisRunner:
         final = self._read_opening()
         display = slots_of(self.request)
         expected = dict(unit_ids=display, sets=[target_sets[uid] for uid in display],
-            auto=target_auto, battle_speed=self.request['battle_speed'])
-        if any(final[key] != value for key, value in expected.items()):
-            raise RuntimeError('axis_runner_opening_readback_mismatch')
+            auto=target_auto)
+        if target_speed is not None:
+            expected['battle_speed'] = target_speed
+        else:
+            # A battle-time row never clicks the speed button, so the paused menu
+            # only has to stay at an executable speed. The game can present the
+            # other executable speed by itself (2026-11-26 guild-battle simulation:
+            # the opening read 2x, the first paused step read 1x); 1x is the safer
+            # polling speed, so adopt it instead of stopping. 4x stays refused
+            # because the poll loop cannot cover every 4x game second.
+            speed = final.get('battle_speed')
+            if speed not in EXECUTION_SPEEDS:
+                raise RuntimeError('axis_runner_battle_speed_unsupported:' + str(speed))
+            self._record_speed(speed)
+        self.readback_failure = _readback_mismatch(expected, final)
+        if self.readback_failure is not None:
+            raise RuntimeError('axis_runner_opening_readback_mismatch:'
+                + ','.join(self.readback_failure['fields']))
         return final, actions
 
     def _apply_opening(self, state):
@@ -1223,7 +1268,11 @@ class NativeAxisRunner:
             raise RuntimeError('axis_runner_switch_pipeline_rejected')
 
     def _monitor_row(self, row, display):
-        """Wait for the row event: a BOSS time point or the recorded UB release.
+        """Wait for the row event: a 跳秒 pause or the recorded UB release.
+
+        A 跳秒 row has no UB to confirm: the runner waits until the battle clock
+        reaches the recorded second, then pauses after the row's own delay in
+        milliseconds. A character row waits for the recorded release instead.
 
         The HUD is polled continuously. Characters release UBs repeatedly; the
         axis only records the releases its state changes hang on, so a release
@@ -1233,7 +1282,7 @@ class NativeAxisRunner:
         """
         target = row['remaining_seconds']
         unit_id = row['unit_id']
-        if unit_id == BOSS_UNIT_ID:
+        if unit_id == DELAY_UNIT_ID:
             while True:
                 self.checkpoint()
                 if time.monotonic() > self.axis_deadline:
@@ -1250,9 +1299,9 @@ class NativeAxisRunner:
                 if remaining < target:
                     self.save_frame('missed-second', dict(target=target, tick=tick))
                     raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
-                # No BOSS UB gauge exists; mirror the reference generator, which
-                # waits a short moment after the time point before acting.
-                time.sleep(BOSS_ROW_DELAY)
+                # No UB gauge exists for a 跳秒 row; pause after the row's own
+                # delay so the recorded second has already played out.
+                time.sleep(row['delay_ms'] / 1000)
                 return tick
         slot = display.index(unit_id)
         while True:
@@ -1316,8 +1365,9 @@ class NativeAxisRunner:
             unit_id = row['unit_id']
             rows.append(dict(index=index, remaining_seconds=row['remaining_seconds'],
                 unit_id=unit_id,
-                slot=None if unit_id == BOSS_UNIT_ID else display.index(unit_id),
-                auto=auto, sets={uid: sets[uid] for uid in order}))
+                slot=None if unit_id == DELAY_UNIT_ID else display.index(unit_id),
+                auto=auto, sets={uid: sets[uid] for uid in order},
+                delay_ms=row['delay_ms']))
         return rows
 
     def _axis_evidence(self, executed, total, *, early=False):
@@ -1329,6 +1379,7 @@ class NativeAxisRunner:
             slowest_ticks=[dict(tick_ms=round(times[index], 1),
                 remaining_seconds=self.tick_clocks[index]) for index in slowest],
             remaining_seconds=self.current_remaining, set_actions=list(self.set_actions),
+            speed_reads=list(self.speed_reads),
             clock_reads=dict(hits=getattr(self.characters, 'clock_hits', 0),
                 misses=getattr(self.characters, 'clock_misses', 0)),
             monitor_trace=list(self.monitor_trace))
@@ -1630,15 +1681,18 @@ class NativeAxisRunner:
         except Exception as exc:
             result['error'] = str(exc) or type(exc).__name__
             result['axis'] = self.axis_evidence
+            result['readback'] = self.readback_failure
             self.save_frame('stopped', dict(error=result['error'], ticks=self.tick_count,
-                character_error=getattr(self.characters, 'last_error', None)))
+                character_error=getattr(self.characters, 'last_error', None),
+                readback=self.readback_failure))
             if self.battle_start == 'sent' or self.inputs:
                 # Leave a live battle paused for the user instead of abandoning it,
                 # and raise a visible notice for the GUI popup.
                 result['pause'] = self.pause_for_user()
                 result['paused_for_user'] = bool(result['pause'].get('paused'))
                 if result['paused_for_user']:
-                    player_log.notice('打轴器已暂停战斗：' + _stop_notice(result['error']))
+                    player_log.notice('打轴器已暂停战斗：'
+                        + _stop_notice(result['error'], self.readback_failure))
         result['inputs'] = list(self.inputs)
         result['battle_start'] = self.battle_start
         if self.characters is not None and result['outcome'] != 'complete':
