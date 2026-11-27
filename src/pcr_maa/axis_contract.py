@@ -1,4 +1,4 @@
-"""Axis runner request contract. Data only: validation grants no authority.
+"""Axis runner request contract. Data and readback words only: no authority.
 
 The GUI builds this request from the confirmed document of the active config in
 `config/axis-runner/` and passes it to the Agent. The request is self-contained so
@@ -13,14 +13,17 @@ import re
 KIND = 'axis_runner'
 ADAPTER = 'axis_runner_v1'
 UB = 'ub'
-BOSS_UNIT_ID = 0
+DELAY_UNIT_ID = 0
+MIN_DELAY_MS = 200
+MAX_DELAY_MS = 1000
+DELAY_NAME = '跳秒'
 MAX_STEPS = 90
 SPEEDS = (1, 2, 4)
 HEX = re.compile(r'[0-9a-f]{64}')
 REQUEST_KEYS = {'version', 'kind', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit',
     'axis', 'confirmed_for', 'adapter', 'execution_available'}
 UNIT_KEYS = {'unit_id', 'name'}
-STEP_KEYS = {'remaining_seconds', 'unit_id', 'name', 'action', 'auto', 'set_by_unit'}
+STEP_KEYS = {'remaining_seconds', 'unit_id', 'name', 'action', 'auto', 'set_by_unit', 'delay_ms'}
 DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit', 'axis')
 
 
@@ -109,16 +112,23 @@ def validate_request(value):
             raise ValueError('axis_request_step_order_invalid')
         previous = remaining
         unit = _integer(row['unit_id'], 0, 100_000_000, 'step_unit_id')
-        if unit != BOSS_UNIT_ID and unit not in units:
+        if unit != DELAY_UNIT_ID and unit not in units:
             raise ValueError('axis_request_step_unit_invalid')
         name = _text(row['name'], 'step_name')
+        if unit == DELAY_UNIT_ID:
+            delay = _integer(row['delay_ms'], MIN_DELAY_MS, MAX_DELAY_MS, 'step_delay')
+        elif row['delay_ms'] is None:
+            delay = None
+        else:
+            raise ValueError('axis_request_step_delay_invalid')
         if row['action'] != UB:
             raise ValueError('axis_request_step_action_invalid')
         step_auto = row['auto']
         if step_auto is not None and type(step_auto) is not bool:
             raise ValueError('axis_request_step_auto_invalid')
         steps.append(dict(remaining_seconds=remaining, unit_id=unit, name=name, action=UB,
-            auto=step_auto, set_by_unit=_step_sets(row['set_by_unit'], units, 'step_set_by_unit')))
+            auto=step_auto, set_by_unit=_step_sets(row['set_by_unit'], units, 'step_set_by_unit'),
+            delay_ms=delay))
     request = dict(version=1, kind=KIND,
         units=[dict(unit_id=unit, name=name) for unit, name in zip(units, names)],
         stars=stars, battle_speed=speed, auto=auto, set_by_unit=set_by_unit, axis=steps,
@@ -134,8 +144,9 @@ def document_from_request(request):
     axis = []
     for step in request['axis']:
         axis.append(dict(remaining_seconds=step['remaining_seconds'], unit_id=step['unit_id'],
-            action=step['action'], auto=step['auto'], set_by_unit=dict(step['set_by_unit'])))
-    return dict(version=1, units=units, stars=list(request['stars']),
+            action=step['action'], auto=step['auto'], set_by_unit=dict(step['set_by_unit']),
+            delay_ms=step['delay_ms']))
+    return dict(version=2, units=units, stars=list(request['stars']),
         battle_speed=request['battle_speed'], auto=request['auto'],
         set_by_unit={str(unit): request['set_by_unit'][str(unit)] for unit in units}, axis=axis)
 
@@ -170,3 +181,33 @@ def set_targets(request):
 
 def clone(value):
     return deepcopy(value)
+
+
+# ---- player-facing readback words (display only, never decisions) ----------
+READBACK_LABELS = dict(unit_ids='站位', sets='SET', auto='AUTO', battle_speed='倍速')
+
+
+def readback_value_words(value):
+    """One paused-control value in player words; unreadable stays explicit."""
+    if type(value) is bool:
+        return '开' if value else '关'
+    if type(value) is list:
+        return '[' + ','.join(readback_value_words(row) for row in value) + ']'
+    if value is None:
+        return '读不到'
+    return str(value)
+
+
+def readback_words(readback):
+    """Player words for every field of one failed paused readback."""
+    fields = readback.get('fields') if type(readback) is dict else None
+    if type(fields) is not dict:
+        return ''
+    rows = []
+    for key, value in fields.items():
+        if type(value) is not dict:
+            continue
+        rows.append(READBACK_LABELS.get(key, str(key)) + '（期望 '
+            + readback_value_words(value.get('expected')) + '，实际 '
+            + readback_value_words(value.get('actual')) + '）')
+    return '、'.join(rows)

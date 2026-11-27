@@ -11,16 +11,18 @@ UNIT_NAMES = ('凯露', '可可萝', '佩可莉姆', '优衣', '千歌')
 
 
 def document():
-    return dict(version=1, units=list(UNITS), stars=[5, 5, 4, 3, 3], battle_speed=2, auto=True,
+    return dict(version=2, units=list(UNITS), stars=[5, 5, 4, 3, 3], battle_speed=2, auto=True,
         set_by_unit={str(unit): flag for unit, flag in
                      zip(UNITS, (True, True, False, True, False))},
         axis=[
-            dict(remaining_seconds=89, unit_id=contract.BOSS_UNIT_ID, action='ub',
-                 auto=None, set_by_unit={}),
+            dict(remaining_seconds=89, unit_id=contract.DELAY_UNIT_ID, action='ub',
+                 auto=None, set_by_unit={}, delay_ms=200),
+            dict(remaining_seconds=85, unit_id=contract.DELAY_UNIT_ID, action='ub',
+                 auto=None, set_by_unit={}, delay_ms=1000),
             dict(remaining_seconds=80, unit_id=UNITS[0], action='ub',
-                 auto=False, set_by_unit={str(UNITS[1]): False}),
+                 auto=False, set_by_unit={str(UNITS[1]): False}, delay_ms=None),
             dict(remaining_seconds=80, unit_id=UNITS[2], action='ub',
-                 auto=True, set_by_unit={str(UNITS[4]): True}),
+                 auto=True, set_by_unit={str(UNITS[4]): True}, delay_ms=None),
         ])
 
 
@@ -35,10 +37,11 @@ def request(value=None, **changes):
         auto=document_value['auto'],
         set_by_unit={str(unit): flag for unit, flag in document_value['set_by_unit'].items()},
         axis=[dict(remaining_seconds=step['remaining_seconds'], unit_id=step['unit_id'],
-                   name='BOSS' if step['unit_id'] == contract.BOSS_UNIT_ID
+                   name=contract.DELAY_NAME if step['unit_id'] == contract.DELAY_UNIT_ID
                    else names.get(step['unit_id'], '未知角色'),
                    action=step['action'], auto=step['auto'],
-                   set_by_unit=dict(step['set_by_unit'])) for step in document_value['axis']],
+                   set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
+              for step in document_value['axis']],
         confirmed_for=contract.fingerprint(document_value),
         adapter=contract.ADAPTER, execution_available=True)
     result.update(changes)
@@ -67,7 +70,7 @@ def test_fingerprint_is_known_canonical_form_regression():
     # Rebuilt from the contract itself, never from a player file: the saved
     # document shape and its JSON canonicalisation are both pinned here.
     assert contract.fingerprint(document()) == (
-        '45e992b33ad156c5fa3ca8a678128e1de1649df5a1c74ee513561d1dc0a54cd2')
+        '7ea680df224821776015fb5f20e809f806a0ca1398957a07a6af295693be506c')
 
 
 def test_fingerprint_ignores_object_key_order_and_extra_document_fields():
@@ -93,7 +96,9 @@ def test_document_from_request_drops_names_and_normalises_keys():
     assert set(rebuilt) == set(contract.DOCUMENT_KEYS)
     assert rebuilt['units'] == list(UNITS)
     assert all(type(key) is str for key in rebuilt['set_by_unit'])
+    assert rebuilt['version'] == 2
     assert 'name' not in rebuilt['axis'][0]
+    assert [step['delay_ms'] for step in rebuilt['axis']] == [200, 1000, None, None]
 
 
 @pytest.mark.parametrize('kind', ['daily', 'axis', 'Axis_Runner', None, 1])
@@ -196,13 +201,54 @@ def test_set_by_unit_map_rejected(flags):
         contract.validate_request(request(set_by_unit=flags))
 
 
-def test_boss_step_and_subset_sets_are_accepted():
+def test_delay_step_and_subset_sets_are_accepted():
     value = request()
-    assert value['axis'][0]['unit_id'] == contract.BOSS_UNIT_ID
+    assert value['axis'][0]['unit_id'] == contract.DELAY_UNIT_ID
     assert value['axis'][0]['set_by_unit'] == {}
-    assert value['axis'][1]['set_by_unit'] == {str(UNITS[1]): False}
+    assert [step['delay_ms'] for step in value['axis'][:2]] == [200, 1000]
+    assert value['axis'][2]['set_by_unit'] == {str(UNITS[1]): False}
     canonical = contract.validate_request(value)
-    assert canonical['axis'][0]['unit_id'] == 0
+    assert canonical['axis'][0]['unit_id'] == contract.DELAY_UNIT_ID
+    assert canonical['axis'][1]['delay_ms'] == 1000
+
+
+@pytest.mark.parametrize('delay_ms', [contract.MIN_DELAY_MS, contract.MAX_DELAY_MS])
+def test_delay_step_accepts_the_bounded_delay(delay_ms):
+    value = request_for_axis([saved_step(remaining_seconds=50,
+                                         unit_id=contract.DELAY_UNIT_ID, delay_ms=delay_ms)])
+    canonical = contract.validate_request(value)
+    assert canonical['axis'][0]['unit_id'] == contract.DELAY_UNIT_ID
+    assert canonical['axis'][0]['delay_ms'] == delay_ms
+    rebuilt = contract.document_from_request(canonical)
+    assert rebuilt['axis'][0]['delay_ms'] == delay_ms
+    assert rebuilt['version'] == 2
+
+
+@pytest.mark.parametrize('delay_ms', [199, 1001, 0, -200, True, 200.0, '200', [], {}])
+def test_delay_step_rejects_delays_outside_the_recorded_range(delay_ms):
+    with pytest.raises(ValueError, match='axis_request_step_delay_invalid'):
+        contract.validate_request(request_for_axis([
+            saved_step(remaining_seconds=50, unit_id=contract.DELAY_UNIT_ID,
+                       delay_ms=delay_ms)]))
+
+
+def test_character_step_rejects_a_delay():
+    with pytest.raises(ValueError, match='axis_request_step_delay_invalid'):
+        contract.validate_request(request_for_axis([saved_step(delay_ms=200)]))
+
+
+def test_delay_step_requires_a_delay():
+    with pytest.raises(ValueError, match='axis_request_step_delay_invalid'):
+        contract.validate_request(request_for_axis([
+            saved_step(remaining_seconds=50, unit_id=contract.DELAY_UNIT_ID,
+                       delay_ms=None)]))
+
+
+def test_request_step_requires_the_delay_key():
+    value = request()
+    value['axis'][0].pop('delay_ms')
+    with pytest.raises(ValueError, match='axis_request_step_invalid'):
+        contract.validate_request(value)
 
 
 @pytest.mark.parametrize('axis', ['not-a-list', {'a': 1}, [dict(
@@ -215,14 +261,14 @@ def test_axis_list_rejected(axis):
 
 def step(**changes):
     value = dict(remaining_seconds=80, unit_id=UNITS[0], name='凯露', action='ub',
-                 auto=None, set_by_unit={})
+                 auto=None, set_by_unit={}, delay_ms=None)
     value.update(changes)
     return value
 
 
 def saved_step(**changes):
     value = dict(remaining_seconds=80, unit_id=UNITS[0], action='ub',
-                 auto=None, set_by_unit={})
+                 auto=None, set_by_unit={}, delay_ms=None)
     value.update(changes)
     return value
 

@@ -248,6 +248,8 @@ public sealed class PcrAxisStep
 {
     [JsonProperty("remaining_seconds")] public int RemainingSeconds { get; set; }
     [JsonProperty("unit_id")] public int UnitId { get; set; }
+    // 跳秒 row delay in milliseconds; character rows save and send null.
+    [JsonProperty("delay_ms")] public int? DelayMs { get; set; }
     [JsonProperty("action")] public string Action { get; set; } = PcrAxisRunner.UbAction;
     [JsonProperty("auto")] public bool? Auto { get; set; }
     [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
@@ -255,7 +257,7 @@ public sealed class PcrAxisStep
 
 public sealed class PcrAxisDocument
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
     [JsonProperty("version")] public int Version { get; set; } = CurrentVersion;
     [JsonProperty("units")] public List<int> Units { get; set; } = new();
     [JsonProperty("stars")] public List<int> Stars { get; set; } = new();
@@ -654,10 +656,16 @@ public static class PcrAxisRunner
     public const string Kind = "axis_runner";
     public const string Adapter = "axis_runner_v1";
     public const string UbAction = "ub";
-    // 0 is not a player unit id, so the saved axis can name a BOSS UB step with
-    // unit_id 0 while character steps keep their real unit id.
-    public const int BossUnitId = 0;
-    public const string BossName = "BOSS";
+    // 0 is not a player unit id: it marks a 跳秒 row whose trigger is the per-row
+    // delay_ms instead of a character UB confirmation.
+    public const int DelayUnitId = 0;
+    public const string DelayName = "跳秒";
+    public const int MinDelayMs = 200;
+    public const int MaxDelayMs = 1000;
+    // Save format v1 stored 跳秒 rows as BOSS time points with a fixed 100 ms delay.
+    // Reading migrates them to explicit delay_ms = 200 and version 2.
+    public const int LegacyVersion = 1;
+    public const int LegacyDelayMs = 200;
     public const string ConfigRequired = "[axis_runner_config_required]";
     public const string CatalogUnavailable = "[axis_runner_catalog_unavailable]";
     public const string SpeedUnsupported = "[axis_runner_speed_unsupported]";
@@ -669,12 +677,14 @@ public static class PcrAxisRunner
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
+        { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit", "delay_ms" };
+    private static readonly HashSet<string> LegacyStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
     private static readonly HashSet<string> RequestKeys = new(StringComparer.Ordinal)
         { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available" };
     private static readonly HashSet<string> RequestUnitKeys = new(StringComparer.Ordinal) { "unit_id", "name" };
     private static readonly HashSet<string> RequestStepKeys = new(StringComparer.Ordinal)
-        { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit" };
+        { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit", "delay_ms" };
     private static readonly HashSet<int> Speeds = new() { 1, 2, 4 };
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -718,16 +728,39 @@ public static class PcrAxisRunner
             step.SetByUnit ??= new(StringComparer.Ordinal);
             step.Action ??= "";
         }
+        if (document.Version == LegacyVersion) Migrate(document);
         stamp = PcrClanGuide.Hash(bytes);
         return document;
+    }
+
+    // v1 documents described 跳秒 rows as BOSS time points (unit_id 0) with a fixed
+    // delay. Reading migrates them to an explicit delay and drops the stale
+    // confirmation, so an old axis must be re-confirmed after the format change.
+    private static void Migrate(PcrAxisDocument document)
+    {
+        document.Version = PcrAxisDocument.CurrentVersion;
+        foreach (var step in document.Axis ?? new List<PcrAxisStep>())
+            step.DelayMs = step.UnitId == DelayUnitId ? LegacyDelayMs : null;
+        document.ConfirmedFor = null;
+    }
+
+    private static void CheckStepDelay(JObject step, int unitId)
+    {
+        if (unitId == DelayUnitId)
+        {
+            _ = Int(step["delay_ms"], "跳秒延迟", MinDelayMs, MaxDelayMs);
+            return;
+        }
+        if (!step.ContainsKey("delay_ms") || step["delay_ms"]!.Type != JTokenType.Null)
+            throw new InvalidDataException("打轴器轴步骤的跳秒延迟只能用于跳秒行。");
     }
 
     private static void Shape(JObject root)
     {
         if (root.Properties().Any(p => !DocumentKeys.Contains(p.Name)))
             throw new InvalidDataException("打轴器配置包含未知字段，请保留原文件。");
-        if (Int(root["version"], "版本", 1, 1) != PcrAxisDocument.CurrentVersion)
-            throw new InvalidDataException("不支持此打轴器配置版本。");
+        var version = Int(root["version"], "版本", LegacyVersion, PcrAxisDocument.CurrentVersion);
+        var legacy = version == LegacyVersion;
         if (root["units"] is not JArray units || units.Count > 5)
             throw new InvalidDataException("打轴器五人数目无效。");
         foreach (var unit in units) _ = Int(unit, "角色编号", 1, 100_000_000);
@@ -741,10 +774,12 @@ public static class PcrAxisRunner
             throw new InvalidDataException("打轴器轴步骤过多。");
         foreach (var token in axis)
         {
-            if (token is not JObject step || step.Properties().Any(p => !StepKeys.Contains(p.Name)))
+            if (token is not JObject step
+                || step.Properties().Any(p => !(legacy ? LegacyStepKeys : StepKeys).Contains(p.Name)))
                 throw new InvalidDataException("打轴器轴步骤格式无效。");
             _ = Int(step["remaining_seconds"], "剩余秒数", 0, 89);
-            _ = Int(step["unit_id"], "角色编号", 0, 100_000_000);
+            var unitId = Int(step["unit_id"], "角色编号", 0, 100_000_000);
+            if (!legacy) CheckStepDelay(step, unitId);
             if (step["action"]?.Type != JTokenType.String || (string)step["action"]! != UbAction)
                 throw new InvalidDataException("打轴器轴动作只支持 UB。");
             if (step["auto"]?.Type is not (JTokenType.Null or JTokenType.Boolean))
@@ -809,8 +844,18 @@ public static class PcrAxisRunner
             if (step.RemainingSeconds is < 0 or > 89 || step.RemainingSeconds > previous)
                 throw new InvalidDataException("轴须按剩余秒数从大到小排列；同一秒可有多行，按行的先后顺序执行。");
             previous = step.RemainingSeconds;
-            if (step.UnitId != BossUnitId && !units.Contains(step.UnitId))
-                throw new InvalidDataException("轴步骤的角色不在本队五人中。");
+            if (step.UnitId == DelayUnitId)
+            {
+                if (step.DelayMs is not (>= MinDelayMs and <= MaxDelayMs))
+                    throw new InvalidDataException("轴步骤的跳秒延迟必须为 " + MinDelayMs + "～" + MaxDelayMs + " 毫秒。");
+            }
+            else
+            {
+                if (step.DelayMs != null)
+                    throw new InvalidDataException("轴步骤的跳秒延迟只能用于跳秒行。");
+                if (!units.Contains(step.UnitId))
+                    throw new InvalidDataException("轴步骤的角色不在本队五人中。");
+            }
             if (step.Action != UbAction) throw new InvalidDataException("轴动作只支持 UB。");
             var stepSets = step.SetByUnit ?? new();
             if (!stepSets.Keys.ToHashSet(StringComparer.Ordinal).IsSubsetOf(keys))
@@ -850,7 +895,8 @@ public static class PcrAxisRunner
         {
             ["remaining_seconds"] = step.RemainingSeconds,
             ["unit_id"] = step.UnitId,
-            ["name"] = step.UnitId == BossUnitId ? BossName : catalog.NameOf(step.UnitId),
+            ["name"] = step.UnitId == DelayUnitId ? DelayName : catalog.NameOf(step.UnitId),
+            ["delay_ms"] = step.DelayMs is { } delay ? new JValue(delay) : JValue.CreateNull(),
             ["action"] = UbAction,
             ["auto"] = step.Auto.HasValue ? new JValue(step.Auto.Value) : JValue.CreateNull(),
             ["set_by_unit"] = JObject.FromObject(step.SetByUnit ?? new Dictionary<string, bool>())
@@ -919,10 +965,13 @@ public static class PcrAxisRunner
                 throw new InvalidDataException("打轴器执行请求轴动作只支持 UB。");
             if (step["auto"]?.Type is not (JTokenType.Null or JTokenType.Boolean))
                 throw new InvalidDataException("打轴器执行请求轴 AUTO 只能为开启、关闭或不变。");
+            var unitId = Int(step["unit_id"], "执行请求角色编号", 0, 100_000_000);
+            var delayMs = ParseRequestDelay(step, unitId);
             document.Axis.Add(new PcrAxisStep
             {
                 RemainingSeconds = Int(step["remaining_seconds"], "执行请求剩余秒数", 0, 89),
-                UnitId = Int(step["unit_id"], "执行请求角色编号", 0, 100_000_000),
+                UnitId = unitId,
+                DelayMs = delayMs,
                 Action = UbAction,
                 Auto = step["auto"]!.Type == JTokenType.Null ? null : (bool)step["auto"]!,
                 SetByUnit = BoolMap(step["set_by_unit"], "轴 SET")
@@ -941,6 +990,16 @@ public static class PcrAxisRunner
         if (!JToken.DeepEquals(rebuilt, value))
             throw new InvalidDataException("打轴器执行请求与已保存的轴不一致。");
         return rebuilt;
+    }
+
+    private static int? ParseRequestDelay(JObject step, int unitId)
+    {
+        var token = step["delay_ms"];
+        if (unitId == DelayUnitId)
+            return Int(token, "执行请求跳秒延迟", MinDelayMs, MaxDelayMs);
+        if (token?.Type != JTokenType.Null)
+            throw new InvalidDataException("打轴器执行请求的跳秒延迟只能用于跳秒行。");
+        return null;
     }
 
     private static string ResolveRepository() => string.IsNullOrWhiteSpace(PcrAlphaOwner.Repository)

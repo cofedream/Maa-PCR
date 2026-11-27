@@ -13,9 +13,9 @@ using MFAAvalonia.Pcr;
 
 // The 打轴器 page is the only writer of the axis document. This check constructs the
 // real view through its internal test constructor, edits five units and the axis
-// table (开局 row, per-position UB pick, per-step SET/AUTO, team changes), saves once
-// and verifies the Start request built afterwards. It also renders the page
-// to a PNG so the table layout can be reviewed without opening the whole GUI.
+// table (开局 row, character/跳秒 trigger pick, per-step SET/AUTO, team changes),
+// saves once and verifies the Start request built afterwards. It also renders the
+// page to a PNG so the table layout can be reviewed without opening the whole GUI.
 internal static class AxisViewChecks
 {
     internal static void Run(string sourceRoot, string directory)
@@ -85,9 +85,8 @@ internal static class AxisViewChecks
         var persist = viewType.GetMethod("Persist", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var toggleOpeningSet = viewType.GetMethod("ToggleOpeningSet", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var toggleOpeningAuto = viewType.GetMethod("ToggleOpeningAuto", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var selectStepPosition = viewType.GetMethod("SelectStepPosition", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var selectStepBoss = viewType.GetMethod("SelectStepBoss", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var cycleStepSet = viewType.GetMethod("CycleStepSet", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var selectStepTrigger = viewType.GetMethod("SelectStepTrigger", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var toggleStepSet = viewType.GetMethod("ToggleStepSet", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var cycleStepAuto = viewType.GetMethod("CycleStepAuto", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var normalizeSeconds = viewType.GetMethod("NormalizeStepSeconds", BindingFlags.Static | BindingFlags.NonPublic)!;
         // 战斗倍速 defaults to 1x and sits between the 轴顺序编辑器 heading and the table.
@@ -133,7 +132,8 @@ internal static class AxisViewChecks
         } });
         add.Invoke(view, new object?[] { new PcrAxisStep
         {
-            RemainingSeconds = 70, UnitId = units[1], Action = PcrAxisRunner.UbAction,
+            RemainingSeconds = 70, UnitId = PcrAxisRunner.DelayUnitId, DelayMs = 200,
+            Action = PcrAxisRunner.UbAction,
             SetByUnit = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal)
                 { [units[1].ToString()] = true }
         } });
@@ -141,14 +141,15 @@ internal static class AxisViewChecks
             .GetField("stepRows", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(stepRows.Count == 2, "axis_rows_available");
         Check(axisTable.RowDefinitions.Count == 5, "table_has_one_row_per_step");
-        // Two header rows (5 labels + 5 position headers), the fixed 开局 row (9 cells)
-        // and one nine-cell row per step (seconds, five stations, BOSS, AUTO, 操作).
-        Check(axisTable.Children.Count == 10 + 9 + 2 * 9, "table_builds_header_opening_and_steps");
+        // Two header rows (4 merged labels + 5 avatars + 5 station numbers), the fixed
+        // 开局 row (9 cells) and one nine-cell row per step (seconds, trigger, five
+        // stations, AUTO, 操作).
+        Check(axisTable.Children.Count == 14 + 9 + 2 * 9, "table_builds_header_opening_and_steps");
         var tableTexts = axisTable.GetLogicalDescendants().OfType<TextBlock>()
             .Select(text => text.Text ?? "").ToArray();
-        Check(tableTexts.Contains("剩余") && tableTexts.Contains("角色") && tableTexts.Contains("BOSS")
-            && tableTexts.Contains("AUTO") && tableTexts.Contains("操作") && tableTexts.Contains("开局"),
-            "table_headers_match_axis_sheet_columns");
+        Check(tableTexts.Contains("剩余") && tableTexts.Contains("UB/跳秒") && !tableTexts.Contains("BOSS")
+            && !tableTexts.Contains("角色") && tableTexts.Contains("AUTO") && tableTexts.Contains("操作")
+            && tableTexts.Contains("开局"), "table_headers_match_axis_sheet_columns");
         Check(!tableTexts.Contains("不变"), "table_has_no_unchanged_option");
 
         var firstRow = stepRows[0]!;
@@ -158,27 +159,30 @@ internal static class AxisViewChecks
         // The 角色 header row shows only the station numbers 5..1; the character
         // identity lives in the body cells, left of each SET plan.
         var positionHeaders = axisTable.Children.OfType<Border>()
-            .Where(cell => Grid.GetRow(cell) == 1 && Grid.GetColumn(cell) is >= 1 and <= 5)
+            .Where(cell => Grid.GetRow(cell) == 1 && Grid.GetColumn(cell) is >= 2 and <= 6)
             .Select(cell => (cell.Child as TextBlock)?.Text ?? "")
             .OrderBy(text => text, StringComparer.Ordinal)
             .ToArray();
         Check(positionHeaders.SequenceEqual(new[] { "1", "2", "3", "4", "5" }),
             "position_headers_show_numbers_only");
+        var headerAvatars = axisTable.Children.OfType<Border>()
+            .Where(cell => Grid.GetRow(cell) == 0 && Grid.GetColumn(cell) is >= 2 and <= 6)
+            .Select(cell => cell.Child).OfType<Image>().ToArray();
+        Check(headerAvatars.Length == 5 && headerAvatars.All(image => image.Source != null),
+            "position_headers_show_character_avatars");
         // Each 开局 cell is a single button covering the whole cell, so the 开/关
         // target is not just the small label on the right.
         var openingCells = axisTable.Children.OfType<Border>()
-            .Where(cell => Grid.GetRow(cell) == 2 && Grid.GetColumn(cell) is >= 1 and <= 5).ToArray();
+            .Where(cell => Grid.GetRow(cell) == 2 && Grid.GetColumn(cell) is >= 2 and <= 6).ToArray();
         Check(openingCells.Length == 5
-            && openingCells.All(cell => cell.Child is Button { Content: Grid { Children.Count: 2 } }),
-            "opening_cell_is_one_full_width_button");
+            && openingCells.All(cell => cell.Child is Button { Content: TextBlock { Text: "○" or "×" } }),
+            "opening_cell_is_one_full_width_set_toggle");
         var layoutCell = positions.GetValue(3)!;
         var layoutCellType = layoutCell.GetType();
-        var layoutLine = (Grid)((Border)layoutCellType.GetProperty("Root")!.GetValue(layoutCell)!).Child!;
-        Check(layoutLine.ColumnDefinitions.Count == 2 && layoutLine.Children.Count == 2
-            && ReferenceEquals(layoutLine.Children[0], layoutCellType.GetProperty("Choose")!.GetValue(layoutCell))
-            && ReferenceEquals(layoutLine.Children[1], layoutCellType.GetProperty("Set")!.GetValue(layoutCell))
-            && Grid.GetRow(layoutLine.Children[0]) == Grid.GetRow(layoutLine.Children[1]),
-            "position_cell_is_left_right_character_and_set");
+        var layoutToggle = (Button)((Border)layoutCellType.GetProperty("Root")!.GetValue(layoutCell)!).Child!;
+        Check(ReferenceEquals(layoutToggle, layoutCellType.GetProperty("Toggle")!.GetValue(layoutCell))
+            && layoutToggle.Content is TextBlock { Text: "○" or "×" },
+            "position_cell_is_one_set_toggle");
 
         // The fixed 开局 row edits each position's opening SET and the opening AUTO.
         Check((bool)toggleOpeningSet.Invoke(view, new object?[] { 2 })!, "opening_set_toggles_on");
@@ -188,34 +192,32 @@ internal static class AxisViewChecks
         Check(!(bool)toggleOpeningAuto.Invoke(view, null)!, "opening_auto_toggles_off");
         Check(!((PcrAxisDocument)capture.Invoke(view, null)!).Auto, "opening_auto_captured");
         Check((bool)toggleOpeningAuto.Invoke(view, null)!, "opening_auto_toggles_back");
+        // The fixed 开局 row uses the same plain 开/关 text button as every step row.
+        var openingAutoCell = axisTable.Children.OfType<Border>()
+            .FirstOrDefault(cell => Grid.GetRow(cell) == 2 && Grid.GetColumn(cell) == 7);
+        Check(openingAutoCell?.Child is Button { Content: string openingAutoText } && openingAutoText == "开",
+            "opening_auto_uses_text_visual");
+        Check(firstRowType.GetProperty("Auto")!.GetValue(firstRow) is Button { Content: string stepAutoText }
+            && stepAutoText == "开", "step_auto_uses_the_same_text_visual");
 
-        // Picking a position cell selects the UB actor for that row (clicking it again
-        // cancels); the SET button to its right toggles the step's absolute 开/关.
-        selectStepPosition.Invoke(view, new object?[] { firstRow, 3 });
+        // The trigger cell picks the character UB; the station cells only toggle the
+        // absolute SET state after the step (○ = on, × = off).
+        selectStepTrigger.Invoke(view, new object?[] { firstRow, units[2], null });
         Check(firstRowType.GetProperty("UnitId")!.GetValue(firstRow) is int actorId && actorId == units[2],
-            "position_click_selects_ub_actor");
+            "trigger_selects_character_ub");
+        Check(((Button)firstRowType.GetProperty("Trigger")!.GetValue(firstRow)!).BorderThickness.Top == 1,
+            "selected_trigger_is_highlighted");
         var chosenCell = positions.GetValue(3)!;
         var chosenCellType = chosenCell.GetType();
-        Check(((Border)chosenCellType.GetProperty("Badge")!.GetValue(chosenCell)!).IsVisible,
-            "selected_position_shows_ub_badge");
-        // Clicking the current UB position again cancels it instead of forcing a switch.
-        selectStepPosition.Invoke(view, new object?[] { firstRow, 3 });
-        Check(firstRowType.GetProperty("UnitId")!.GetValue(firstRow) == null,
-            "position_click_toggles_ub_actor_off");
-        Check(!((Border)chosenCellType.GetProperty("Badge")!.GetValue(chosenCell)!).IsVisible,
-            "cancelled_position_hides_ub_badge");
-        selectStepPosition.Invoke(view, new object?[] { firstRow, 3 });
-        Check(firstRowType.GetProperty("UnitId")!.GetValue(firstRow) is int reselectedId && reselectedId == units[2],
-            "position_click_reselects_ub_actor");
-        var setButton = (Button)chosenCellType.GetProperty("Set")!.GetValue(chosenCell)!;
-        Check((setButton.Content as string) == "SET 关", "set_button_shows_absolute_state");
-        cycleStepSet.Invoke(view, new object?[] { firstRow, 3 });
-        Check((setButton.Content as string) == "SET 开", "set_button_toggles_on");
+        var setButton = (Button)chosenCellType.GetProperty("Toggle")!.GetValue(chosenCell)!;
+        Check((setButton.Content as TextBlock)?.Text == "×", "set_toggle_shows_off_state");
+        toggleStepSet.Invoke(view, new object?[] { firstRow, 3 });
+        Check((setButton.Content as TextBlock)?.Text == "○", "set_toggle_shows_on_state");
         var afterOn = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(afterOn.Axis[0].SetByUnit.TryGetValue(units[2].ToString(), out var onState) && onState,
             "set_toggle_records_change");
-        cycleStepSet.Invoke(view, new object?[] { firstRow, 3 });
-        Check((setButton.Content as string) == "SET 关", "set_button_toggles_off");
+        toggleStepSet.Invoke(view, new object?[] { firstRow, 3 });
+        Check((setButton.Content as TextBlock)?.Text == "×", "set_toggle_toggles_off");
         var backToOpening = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(!backToOpening.Axis[0].SetByUnit.ContainsKey(units[2].ToString()),
             "set_toggle_back_to_opening_writes_no_change");
@@ -234,23 +236,24 @@ internal static class AxisViewChecks
         Check(((PcrAxisDocument)capture.Invoke(view, null)!).Axis[0].Auto == null,
             "auto_toggle_back_to_opening_writes_no_change");
 
-        // BOSS UB steps live in their own column, exclusive with the five stations.
+        // The second row is the 跳秒 delay from the loaded document: no UB is
+        // confirmed, the runner waits the delay after the recorded second.
         var secondRow = stepRows[1]!;
         var secondRowType = secondRow.GetType();
-        var bossButton = (Button)secondRowType.GetProperty("Boss")!.GetValue(secondRow)!;
-        Check((bossButton.Content as string) == "BOSS", "boss_button_label");
-        selectStepBoss.Invoke(view, new object?[] { secondRow });
-        Check(secondRowType.GetProperty("UnitId")!.GetValue(secondRow) is int bossId
-            && bossId == PcrAxisRunner.BossUnitId, "boss_click_selects_boss_actor");
-        Check(bossButton.BorderThickness.Top == 1, "boss_selected_is_highlighted");
-        Check(((TextBlock)secondRowType.GetProperty("ActionName")!.GetValue(secondRow)!).Text == "BOSS",
-            "boss_action_shows_boss_name");
+        Check(secondRowType.GetProperty("DelayMs")!.GetValue(secondRow) is int delay && delay == 200,
+            "delay_step_loads_its_delay");
+        Check(secondRowType.GetProperty("UnitId")!.GetValue(secondRow) == null, "delay_step_has_no_character");
+        var triggerTexts = ((Control)secondRowType.GetProperty("Trigger")!.GetValue(secondRow)!)
+            .GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text ?? "").ToArray();
+        Check(triggerTexts.Contains("跳秒 200ms"), "delay_trigger_shows_delay");
+        selectStepTrigger.Invoke(view, new object?[] { secondRow, null, 350 });
+        Check(secondRowType.GetProperty("DelayMs")!.GetValue(secondRow) is int changed && changed == 350,
+            "delay_trigger_can_be_edited");
         var bossCaptured = (PcrAxisDocument)capture.Invoke(view, null)!;
-        Check(bossCaptured.Axis[1].UnitId == PcrAxisRunner.BossUnitId, "capture_boss_step");
+        Check(bossCaptured.Axis[1].UnitId == PcrAxisRunner.DelayUnitId
+            && bossCaptured.Axis[1].DelayMs == 350, "capture_delay_step");
         PcrAxisRunner.Validate(bossCaptured, catalog);
-        selectStepBoss.Invoke(view, new object?[] { secondRow });
-        Check(secondRowType.GetProperty("UnitId")!.GetValue(secondRow) == null, "boss_click_toggles_off");
-        selectStepBoss.Invoke(view, new object?[] { secondRow });
+        selectStepTrigger.Invoke(view, new object?[] { secondRow, null, 200 });
 
         // A new row copies the previous row's SET/AUTO; an untouched copied row
         // records no change and can be removed again.
@@ -263,7 +266,7 @@ internal static class AxisViewChecks
         var addedSets = (bool[])addedRowType.GetProperty("SetsByOrder")!.GetValue(addedRow)!;
         Check((bool)addedRowType.GetProperty("AutoOn")!.GetValue(addedRow)! && addedSets[2]
             && !addedSets[1] && !addedSets[3], "new_row_copies_previous_set_and_auto");
-        selectStepPosition.Invoke(view, new object?[] { addedRow, 3 });
+        selectStepTrigger.Invoke(view, new object?[] { addedRow, units[3], null });
         var withCopiedRow = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(withCopiedRow.Axis.Count == 3 && withCopiedRow.Axis[2].Auto == null
             && withCopiedRow.Axis[2].SetByUnit.Count == 0, "copied_row_writes_no_change");
@@ -279,7 +282,8 @@ internal static class AxisViewChecks
         Check(captured.Axis.Count == 2 && captured.Axis[0].RemainingSeconds == 80
             && captured.Axis[1].RemainingSeconds == 70, "captures_axis_in_editor_order");
         Check(captured.Axis[0].UnitId == units[2], "captures_selected_ub_position");
-        Check(captured.Axis[1].UnitId == PcrAxisRunner.BossUnitId, "captures_boss_step");
+        Check(captured.Axis[1].UnitId == PcrAxisRunner.DelayUnitId
+            && captured.Axis[1].DelayMs == 200, "captures_delay_step");
         Check(captured.Axis[1].SetByUnit.TryGetValue(units[1].ToString(), out var secondSet) && secondSet,
             "captures_step_set_from_row");
         PcrAxisRunner.Validate(captured, catalog);
@@ -304,7 +308,8 @@ internal static class AxisViewChecks
             && saved.Axis[1].RemainingSeconds == 70, "saved_file_round_trips_axis_order");
         Check(saved.Axis[0].UnitId == units[2] && saved.Axis[0].Auto == null,
             "saved_file_round_trips_selected_position_and_auto");
-        Check(saved.Axis[1].UnitId == PcrAxisRunner.BossUnitId, "saved_file_round_trips_boss_step");
+        Check(saved.Axis[1].UnitId == PcrAxisRunner.DelayUnitId && saved.Axis[1].DelayMs == 200,
+            "saved_file_round_trips_delay_step");
         PcrAxisRunner.RequireStartAllowed(activePath, repository);
         Check(true, "saved_view_config_allows_start");
         // CreateStartRequest resolves the repository like the production Owner; point
@@ -333,7 +338,7 @@ internal static class AxisViewChecks
             "team_change_clears_missing_actor");
         Check(axisTable.RowDefinitions.Count == 5 && stepRows.Count == 2, "team_change_keeps_table_rows");
         select.Invoke(view, new object?[] { 2, units[2] });
-        selectStepPosition.Invoke(view, new object?[] { firstRow, 3 });
+        selectStepTrigger.Invoke(view, new object?[] { firstRow, units[2], null });
         persist.Invoke(view, new object?[] { false });
         Check(PcrAxisRunner.Read(activePath, out _).ConfirmedFor == null, "draft_save_clears_confirmation");
         RejectConfig(() => PcrAxisRunner.RequireStartAllowed(activePath, repository),
@@ -371,14 +376,14 @@ internal static class AxisViewChecks
         var sameSecond = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(sameSecond.Axis.Count == 3 && sameSecond.Axis[1].RemainingSeconds == 70
             && sameSecond.Axis[2].RemainingSeconds == 70, "capture_allows_same_second_rows");
-        Check(sameSecond.Axis[1].UnitId == PcrAxisRunner.BossUnitId && sameSecond.Axis[2].UnitId == units[3],
+        Check(sameSecond.Axis[1].UnitId == PcrAxisRunner.DelayUnitId && sameSecond.Axis[2].UnitId == units[3],
             "same_second_rows_keep_execution_order");
         PcrAxisRunner.Validate(sameSecond, catalog);
         var sortSteps = viewType.GetMethod("SortSteps", BindingFlags.Instance | BindingFlags.NonPublic)!;
         sortSteps.Invoke(view, null);
         var sorted = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(sorted.Axis.Count == 3 && sorted.Axis[0].RemainingSeconds == 80
-            && sorted.Axis[1].UnitId == PcrAxisRunner.BossUnitId && sorted.Axis[2].UnitId == units[3],
+            && sorted.Axis[1].UnitId == PcrAxisRunner.DelayUnitId && sorted.Axis[2].UnitId == units[3],
             "sort_is_stable_for_same_second_rows");
         persist.Invoke(view, new object?[] { true });
 

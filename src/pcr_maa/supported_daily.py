@@ -7,6 +7,7 @@ import stat
 import time
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from .axis_contract import readback_words
 from .game_day import current_game_day
 from pathlib import Path
 from uuid import uuid4
@@ -940,12 +941,17 @@ def _axis_result_text(page):
     return '，'.join(parts)
 
 
-def _axis_reason(reason):
+def _axis_reason(reason, readback=None):
     """Short player words for the axis-runner error codes; unknown stays raw."""
     if reason.startswith('axis_calibration_'):
         return '轴校准缺失或损坏，当前不可执行；请先完成校准。'
+    if reason.startswith('axis_runner_opening_readback_mismatch'):
+        words = readback_words(readback)
+        return ('暂停菜单读回不一致' + ('（' + words + '）' if words else '')
+            + '，已停止且未继续操作。')
     for prefix, message in (
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
+            ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
             ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
             ('axis_runner_start_page_invalid', '请先把游戏停在目标 BOSS 的魔物详情页（训练场或公会战模拟战均可），再重新开始。'),
             ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队（编队页未见“设定为模拟战”或“模拟战开始”）；本次未发出开战，请确认在模拟战编队后重试。'),
@@ -964,7 +970,6 @@ def _axis_reason(reason):
             ('axis_runner_pause_unverified', '暂停菜单页面识别超时，已停止且不补点。'),
             ('axis_runner_page_timeout', '页面识别超时，已停止且不补点。'),
             ('axis_runner_switch_readback_unknown', '开局设置读回不一致，已停止且未继续操作。'),
-            ('axis_runner_opening_readback_mismatch', '开局设置读回不一致，已停止且未继续操作。'),
             ('axis_runner_speed_readback_unknown', '战斗倍速读回与保存不一致，已停止且不补点。'),
             ('axis_runner_resume_unverified', '恢复战斗后读回不一致，已停止且未继续操作。'),
             ('axis_runner_result_unverified', '未能确认战斗结果页，已停止；请手动核对当前画面。'),
@@ -991,7 +996,7 @@ def summary(report, *, player=False):
                 '结果页：' + _axis_result_text(result.get('result_page')) + '。',
                 _axis_return_text(result)])
         reason = str(result.get('error') or result.get('character_error') or '')
-        message = _axis_reason(reason)
+        message = _axis_reason(reason, result.get('readback'))
         detail = []
         axis = result.get('axis')
         if isinstance(axis, dict) and axis.get('total'):

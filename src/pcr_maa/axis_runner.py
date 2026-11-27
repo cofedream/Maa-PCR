@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import player_log
 from .axis_calibration import load_calibration
-from .axis_contract import BOSS_UNIT_ID, validate_request
+from .axis_contract import DELAY_UNIT_ID, validate_request
 
 OPERATION = 'axis_runner'
 
@@ -19,7 +19,7 @@ def request_summary(request):
     return dict(version=request['version'], kind=request['kind'], units=units, stars=list(request['stars']),
         battle_speed=request['battle_speed'], auto=request['auto'],
         set_by_unit=dict(request['set_by_unit']), axis_steps=len(request['axis']),
-        boss_steps=sum(1 for step in request['axis'] if step['unit_id'] == BOSS_UNIT_ID),
+        delay_steps=sum(1 for step in request['axis'] if step['unit_id'] == DELAY_UNIT_ID),
         confirmed_for=request['confirmed_for'], adapter=request['adapter'])
 
 

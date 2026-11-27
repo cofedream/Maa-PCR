@@ -24,12 +24,13 @@ CLAN_SAMPLES = ROOT / 'assets/resource/clan-battle-calibrations/cn-bilibili-2026
 
 def document():
     units = TEAM
-    return dict(version=1, units=list(units), stars=[5] * 5, battle_speed=2, auto=True,
+    return dict(version=2, units=list(units), stars=[5] * 5, battle_speed=2, auto=True,
         set_by_unit={str(units[0]): True, str(units[1]): False, str(units[2]): True,
                      str(units[3]): True, str(units[4]): False},
-        axis=[dict(remaining_seconds=71, unit_id=units[2], action='ub', auto=None, set_by_unit={}),
+        axis=[dict(remaining_seconds=71, unit_id=units[2], action='ub', auto=None,
+                   set_by_unit={}, delay_ms=None),
               dict(remaining_seconds=32, unit_id=0, action='ub', auto=None,
-                   set_by_unit={str(units[0]): True})])
+                   set_by_unit={str(units[0]): True}, delay_ms=200)])
 
 
 def request_from_document(doc):
@@ -39,8 +40,10 @@ def request_from_document(doc):
         stars=list(doc['stars']), battle_speed=doc['battle_speed'], auto=doc['auto'],
         set_by_unit=dict(doc['set_by_unit']),
         axis=[dict(remaining_seconds=step['remaining_seconds'], unit_id=step['unit_id'],
-                   name=names.get(str(step['unit_id']), 'BOSS'), action=step['action'],
-                   auto=step['auto'], set_by_unit=dict(step['set_by_unit']))
+                   name=axis_contract.DELAY_NAME if step['unit_id'] == axis_contract.DELAY_UNIT_ID
+                   else names.get(str(step['unit_id']), '未知角色'),
+                   action=step['action'], auto=step['auto'],
+                   set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in doc['axis']],
         confirmed_for=axis_contract.fingerprint(doc), adapter='axis_runner_v1', execution_available=True)
     return axis_contract.validate_request(request)
@@ -807,9 +810,9 @@ def test_apply_opening_stops_on_readback_mismatch(calibration, axis_request, tmp
 UNITS = document()['units']
 
 
-def row(seconds, unit_id, *, auto=None, set_by_unit=None):
+def row(seconds, unit_id, *, auto=None, set_by_unit=None, delay_ms=None):
     return dict(remaining_seconds=seconds, unit_id=unit_id, action='ub', auto=auto,
-        set_by_unit=dict(set_by_unit or {}))
+        set_by_unit=dict(set_by_unit or {}), delay_ms=delay_ms)
 
 
 def axis_request_for(rows, *, speed=1, auto=False, sets=None):
@@ -852,7 +855,7 @@ def receipt_detail(detail):
 def test_axis_resolves_saved_deltas_to_absolute_state(calibration, tmp_path):
     request = axis_request_for([
         row(80, UNITS[0], auto=False, set_by_unit={str(UNITS[1]): True}),
-        row(80, 0, set_by_unit={str(UNITS[1]): False}),
+        row(80, 0, set_by_unit={str(UNITS[1]): False}, delay_ms=200),
         row(70, UNITS[2], auto=True),
     ], auto=True)
     runner = axis_runner(calibration, request, tmp_path)
@@ -861,6 +864,8 @@ def test_axis_resolves_saved_deltas_to_absolute_state(calibration, tmp_path):
     assert steps[0]['auto'] is False and steps[0]['sets'][UNITS[1]] is True
     assert steps[0]['slot'] == axis_contract.slots_of(request).index(UNITS[0])
     assert steps[1]['slot'] is None and steps[1]['sets'][UNITS[1]] is False
+    assert steps[1]['delay_ms'] == 200
+    assert steps[0]['delay_ms'] is None
     assert steps[2]['auto'] is True and steps[2]['sets'][UNITS[1]] is False
 
 
@@ -868,7 +873,7 @@ def test_axis_confirms_each_ub_release_then_applies_its_state(calibration, tmp_p
     request = axis_request_for([
         row(55, UNITS[2]),
         row(55, UNITS[1], set_by_unit={str(UNITS[0]): True}),
-        row(55, 0),
+        row(55, 0, delay_ms=200),
         row(52, UNITS[0]),
     ])
     runner = axis_runner(calibration, request, tmp_path)
@@ -1000,20 +1005,25 @@ def test_monitor_stops_when_the_ub_never_releases_in_time(calibration, tmp_path)
             axis_contract.slots_of(request))
 
 
-def test_monitor_waits_for_a_boss_time_point_then_delays(calibration, tmp_path, monkeypatch):
-    monkeypatch.setattr(module, 'BOSS_ROW_DELAY', 0)
-    request = axis_request_for([row(71, 0)])
+@pytest.mark.parametrize('delay_ms', [200, 1000])
+def test_monitor_waits_for_the_delay_point_then_sleeps_its_delay(
+        calibration, tmp_path, monkeypatch, delay_ms):
+    sleeps = []
+    monkeypatch.setattr(module.time, 'sleep', lambda seconds: sleeps.append(seconds))
+    request = axis_request_for([row(71, 0, delay_ms=delay_ms)])
     runner = axis_runner(calibration, request, tmp_path)
     runner.axis_deadline = module.time.monotonic() + 30
     ticks = iter([ready_tick(72), ready_tick(71)])
     runner._poll_tick = lambda: next(ticks)
-    tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=0),
+    tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=0, delay_ms=delay_ms),
         axis_contract.slots_of(request))
     assert tick['remaining_seconds'] == 71
+    assert sleeps[-1] == delay_ms / 1000
 
 
 def test_state_step_applies_the_absolute_state_and_updates_tracking(calibration, tmp_path):
-    request = axis_request_for([row(55, 0, auto=True, set_by_unit={str(UNITS[0]): True})])
+    request = axis_request_for([row(55, 0, auto=True, set_by_unit={str(UNITS[0]): True},
+                                  delay_ms=200)])
     runner = axis_runner(calibration, request, tmp_path)
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(
         native_ok=True, nodes=[])
@@ -1247,6 +1257,100 @@ def test_startup_reports_a_battle_that_ended_before_the_axis(calibration, axis_r
     assert result['cleanup'] == dict(attempted=True, page='AXPage_training_list', battle_ended=True)
 
 
+def test_readback_words_name_the_differing_controls():
+    readback = dict(fields=dict(
+        battle_speed=dict(expected=2, actual=1),
+        sets=dict(expected=[True, False], actual=[True, True]),
+        auto=dict(expected=False, actual=None)))
+    assert axis_contract.readback_words(readback) == (
+        '倍速（期望 2，实际 1）、SET（期望 [开,关]，实际 [开,开]）、AUTO（期望 关，实际 读不到）')
+    assert axis_contract.readback_words(None) == ''
+
+
+def test_battle_step_adopts_the_other_executable_speed(calibration, tmp_path):
+    request = axis_request_for([row(67, UNITS[0], auto=False)], speed=2, auto=False)
+    runner = runner_for(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    paused = opening_state(request, sets=[False] * 5, auto=False, speed=1)
+    final = opening_state(request, sets=[True] * 5, auto=False, speed=1)
+    runner._toggle = lambda node, *, params, confirmed: dict(confirmed)
+    runner._read_opening = lambda: final
+    state, actions = runner._apply_state(paused, target_auto=False,
+        target_sets={unit: True for unit in display}, target_speed=None)
+    # A battle-time row only applies AUTO/SET, so the game's slower supported
+    # speed is adopted and recorded instead of stopping the axis.
+    assert state['battle_speed'] == 1
+    assert [action['control'] for action in actions] == ['set'] * 5
+    assert runner.speed_reads == [dict(step=None, requested=2, observed=1)]
+    assert runner.noted_speed == 1 and runner.readback_failure is None
+
+
+def test_battle_step_refuses_four_times_speed(calibration, tmp_path):
+    request = axis_request_for([row(67, UNITS[0], auto=False)], speed=2, auto=False)
+    runner = runner_for(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    paused = opening_state(request, sets=[False] * 5, auto=False, speed=2)
+    final = opening_state(request, sets=[True] * 5, auto=False, speed=4)
+    runner._toggle = lambda node, *, params, confirmed: dict(confirmed)
+    runner._read_opening = lambda: final
+    with pytest.raises(RuntimeError, match='axis_runner_battle_speed_unsupported:4'):
+        runner._apply_state(paused, target_auto=False,
+            target_sets={unit: True for unit in display}, target_speed=None)
+
+
+def test_opening_readback_names_the_mismatched_field(calibration, axis_request, tmp_path):
+    runner = runner_for(calibration, axis_request, tmp_path)
+    target_sets = {unit: axis_request['set_by_unit'][str(unit)]
+                   for unit in axis_contract.units_of(axis_request)}
+    display = axis_contract.slots_of(axis_request)
+    initial = opening_state(axis_request, sets=[False] * 5, auto=True, speed=1)
+    final = opening_state(axis_request, sets=[target_sets[unit] for unit in display],
+        auto=True, speed=1)
+    runner._toggle = lambda node, *, params, confirmed: dict(confirmed)
+    runner._read_opening = lambda: final
+    # The opening still requires the requested speed, but now names the field.
+    with pytest.raises(RuntimeError, match='axis_runner_opening_readback_mismatch:battle_speed'):
+        runner._apply_opening(initial)
+    assert runner.readback_failure == dict(
+        expected=dict(unit_ids=display, sets=[target_sets[unit] for unit in display],
+            auto=True, battle_speed=2),
+        actual=dict(unit_ids=display, sets=[target_sets[unit] for unit in display],
+            auto=True, battle_speed=1),
+        fields=dict(battle_speed=dict(expected=2, actual=1)))
+
+
+def test_startup_stop_report_keeps_the_readback_detail(calibration, axis_request, tmp_path):
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.configure = lambda: None
+    runner.run = lambda node, *, click=False: (
+        setattr(runner, 'battle_start', 'sent') if node == 'AXStartBattle' else None
+    ) or dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+    pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
+    runner.wait = lambda names, *, seconds=30: next(pages)
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
+    runner.read_clock = lambda: 89
+    opening = dict(unit_ids=axis_contract.slots_of(axis_request), sets=[True] * 5, auto=True,
+        battle_speed=2)
+    runner._read_opening = lambda: dict(opening)
+    runner._apply_opening = lambda state: (opening, [])
+    runner.resume_battle = lambda final: dict(opening)
+
+    def mismatch(resumed):
+        runner.readback_failure = dict(expected=dict(auto=True), actual=dict(auto=False),
+            fields=dict(auto=dict(expected=True, actual=False)))
+        raise RuntimeError('axis_runner_opening_readback_mismatch:auto')
+
+    runner.run_axis = mismatch
+    runner.pause_for_user = lambda: dict(attempted=True, paused=True, page='AXPage_paused')
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped' and result['paused_for_user'] is True
+    assert result['error'] == 'axis_runner_opening_readback_mismatch:auto'
+    assert result['readback'] == dict(expected=dict(auto=True), actual=dict(auto=False),
+        fields=dict(auto=dict(expected=True, actual=False)))
+    stopped = json.loads(next(tmp_path.glob('*-stopped.json')).read_text(encoding='utf-8'))
+    assert stopped['readback']['fields']['auto'] == dict(expected=True, actual=False)
+
+
 
 
 
@@ -1259,7 +1363,8 @@ def max_size_request():
     doc = document()
     doc['axis'] = [dict(remaining_seconds=89 - (index % 90), unit_id=TEAM[index % 5] if index % 7 else 0,
         action='ub', auto=(None if index % 3 else bool(index % 2)),
-        set_by_unit={str(unit): bool((index + offset) % 2) for offset, unit in enumerate(TEAM)})
+        set_by_unit={str(unit): bool((index + offset) % 2) for offset, unit in enumerate(TEAM)},
+        delay_ms=None if index % 7 else 1000)
         for index in range(90)]
     # Keep the step seconds non-increasing for the contract.
     for index, step in enumerate(doc['axis']):
