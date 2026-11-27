@@ -78,8 +78,13 @@ PAUSE_MAX_ATTEMPTS = 3
 BATTLE_END_SECONDS = 20
 RESULT_SECONDS = 210
 RETURN_SECONDS = 30
-# 90 game seconds of battle plus real-time cut-in pauses that freeze the clock.
-BATTLE_BUDGET_SECONDS = 300
+# A live battle countdown keeps moving; UB/skill cut-ins freeze it for seconds
+# (a 2026-11-27 run measured 17 s), so only a countdown that makes no progress
+# at all is a stall: stuck HUD, frozen emulator, or a disconnect shown as a
+# battle frame. There is deliberately no overall battle-time budget because an
+# axis legitimately takes as long as its countdown plus pause/cut-in wall time;
+# the whole run is still bounded by the Owner grant deadline.
+BATTLE_STALL_SECONDS = 60
 # The start page is any boss detail page with the 挑战 button: the training
 # ground and the guild-battle simulation page share that title and button. The
 # markers below mirror the reviewed clan-battle calibration
@@ -827,7 +832,6 @@ class NativeAxisRunner:
         self.tick_times = []
         self.tick_clocks = []
         self.read_failures = 0
-        self.axis_deadline = float('inf')
         # Paused-menu speed observed at each battle-time step; the game can change
         # it by itself, so it is evidence rather than a hidden hard requirement.
         self.speed_reads = []
@@ -1282,17 +1286,19 @@ class NativeAxisRunner:
         """
         target = row['remaining_seconds']
         unit_id = row['unit_id']
+        progress_at = time.monotonic()
         if unit_id == DELAY_UNIT_ID:
             while True:
                 self.checkpoint()
-                if time.monotonic() > self.axis_deadline:
-                    raise RuntimeError('axis_runner_axis_timeout')
                 tick = self._poll_tick()
                 if tick is None:
                     time.sleep(MONITOR_SLEEP)
                     continue
                 remaining = tick['remaining_seconds']
+                around = self.last_clock
                 self.last_clock = remaining
+                progress_at = self._countdown_progress(progress_at, around, remaining,
+                    target, unit_id)
                 if remaining > target:
                     time.sleep(MONITOR_SLEEP)
                     continue
@@ -1306,8 +1312,6 @@ class NativeAxisRunner:
         slot = display.index(unit_id)
         while True:
             self.checkpoint()
-            if time.monotonic() > self.axis_deadline:
-                raise RuntimeError('axis_runner_axis_timeout')
             tick = self._poll_tick()
             if tick is None:
                 time.sleep(MONITOR_SLEEP)
@@ -1315,6 +1319,8 @@ class NativeAxisRunner:
             remaining = tick['remaining_seconds']
             around = self.last_clock
             self.last_clock = remaining
+            progress_at = self._countdown_progress(progress_at, around, remaining,
+                target, unit_id)
             gauge = tick['ub_fractions'][slot]
             previous = self.last_gauge[slot]
             self._trace(remaining, slot, gauge, previous, around)
@@ -1351,6 +1357,25 @@ class NativeAxisRunner:
                     dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
                 raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
             time.sleep(MONITOR_SLEEP)
+
+    def _countdown_progress(self, progress_at, previous, remaining, target, unit_id):
+        """Refresh the countdown progress stamp; stop when the HUD clock is stuck.
+
+        A live battle keeps the countdown moving, and cut-in animations freeze it
+        for seconds, so a row is only abandoned when no new second has been read
+        for BATTLE_STALL_SECONDS. A slow but advancing countdown is never cut
+        short by a wall-clock budget; the Owner grant bounds the whole task.
+        """
+        now = time.monotonic()
+        if previous is None or remaining != previous:
+            return now
+        stalled = now - progress_at
+        if stalled <= BATTLE_STALL_SECONDS:
+            return progress_at
+        self.save_frame('battle-stalled', dict(target=target, unit_id=unit_id,
+            remaining=remaining, stall_seconds=round(stalled, 1)))
+        raise RuntimeError('axis_runner_axis_stalled:' + str(target) + ':'
+            + str(remaining) + ':' + str(round(stalled, 1)))
 
     def _steps(self):
         display = slots_of(self.request)
@@ -1434,7 +1459,6 @@ class NativeAxisRunner:
         self.current_sets = {uid: flag for uid, flag in zip(display, resumed['sets'])}
         self.last_gauge = [None] * len(display)
         rows = self._steps()
-        self.axis_deadline = time.monotonic() + BATTLE_BUDGET_SECONDS
         executed = []
         try:
             for row in rows:

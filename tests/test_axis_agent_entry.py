@@ -343,6 +343,7 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_runner_miss:ub_release:71:180601', '仍未释放 UB'),
     ('axis_runner_miss:passed_second:44:43', '错过了目标秒'),
     ('axis_runner_battle_finished_early:step=2:remaining=40', '战斗在轴走完前结束'),
+    ('axis_runner_axis_stalled:33:34:61.4', '读秒长时间没有变化'),
     ('axis_runner_axis_timeout', '战斗内执行超时'),
     ('axis_runner_tick_page_unknown', '战斗 HUD 读取不明'),
     ('axis_runner_result_unverified', '未能确认战斗结果页'),
