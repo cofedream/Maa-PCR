@@ -65,6 +65,18 @@ GAUGE_RELEASE_DROP = .25
 # A shorter reading can also be a transient HUD flash; a real release keeps the
 # gauge low on the confirming read while a flash returns to the previous level.
 GAUGE_RELEASE_CONFIRM = .15
+# A UB release always empties the gauge. A TP-granting effect can fill the gauge
+# and a SET-on character can release it between two polls, and a cut-in portrait
+# can hide part of the bar, so the sampled drop can be smaller than
+# GAUGE_RELEASE_DROP (2026-11-28: 0.218 -> 0.000 at the recorded 31 s). An empty
+# reading that still shows a real downward change is the release.
+GAUGE_RELEASE_EMPTY = .08
+GAUGE_RELEASE_MIN_DROP = .12
+# The gauge can reset one display second before the recorded cut-in second: the
+# TP reset is read on the frame, while the axis records the countdown the cut-in
+# freezes. A release confirmed in the second right before the target is kept and
+# only accepted when the recorded second itself shows no release of its own.
+EARLY_RELEASE_SECONDS = 1
 # The battle countdown draws digits on a light pill, and the calibrated clock
 # ROI also contains the animated scene margin around that pill. Two frames show
 # the same countdown when the inner band's grayscale patterns correlate: NCC is
@@ -286,6 +298,21 @@ def _clock_correlation(first, second):
     return float((a * b).sum()) / denominator if denominator else 1.0
 
 
+def _gauge_released(gauge, previous):
+    """True when two adjacent gauge readings show a UB reset.
+
+    Usually the reset drops a near-full bar; a TP grant can fill the bar and the
+    release can happen between two polls, leaving only a small sampled drop that
+    still empties the gauge. Both shapes count; the confirming read filters HUD
+    flashes separately.
+    """
+    if gauge is None or previous is None:
+        return False
+    return (gauge <= previous - GAUGE_RELEASE_DROP
+        or (gauge <= GAUGE_RELEASE_EMPTY
+            and gauge <= previous - GAUGE_RELEASE_MIN_DROP))
+
+
 def _detail(receipt):
     try:
         detail = receipt['nodes'][-1]['recognition']['best']['detail']
@@ -369,6 +396,12 @@ class AxisCharacters(CustomRecognition):
         self.clock_read = None
         self.clock_hits = 0
         self.clock_misses = 0
+        self.clock_fresh_reads = 0
+        # Previous tick's five gauge readings. A drop between two ticks is the
+        # release signature, and the countdown on that frame must be read fresh
+        # instead of reused from the correlation cache (the cut-in flash starts on
+        # the same frame, which is exactly when a cached second can be wrong).
+        self.tick_gauges = None
 
     def _templates(self, marker):
         names, digests = _names(marker), _digests(marker)
@@ -594,6 +627,28 @@ class AxisCharacters(CustomRecognition):
         self.clock_read = (gray, remaining)
         return remaining
 
+    def _fresh_clock_seconds(self, context, image):
+        """Countdown for this exact frame with the NCC cache bypassed.
+
+        A candidate release frame is the one moment the cached reading must not
+        be trusted: the cut-in flash can change the clock crop exactly when the
+        TP gauge resets, so the release's second is re-OCR'd on the same frame.
+        The cache still accepts the fresh reading afterwards.
+        """
+        x, y, width, height = self.clock_read_roi
+        if (width <= 0 or height <= 0 or image.shape[0] < y + height
+                or image.shape[1] < x + width):
+            return None
+        gray = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2GRAY)
+        self.clock_misses += 1
+        self.clock_fresh_reads += 1
+        try:
+            remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
+        except RuntimeError:
+            return None
+        self.clock_read = (gray, remaining)
+        return remaining
+
     def read_tick(self, context, image):
         """One battle read: clock, per-slot tappable UB, AUTO, or battle end.
 
@@ -618,10 +673,25 @@ class AxisCharacters(CustomRecognition):
             auto = [value for value, template in self.battle_auto.items()
                     if (score := self._score(image, template, self.battle['auto_on']['roi']))
                     is not None and score >= .9]
+            previous_gauges = self.tick_gauges
+            self.tick_gauges = evidence
+            drop_slot = None
+            if previous_gauges is not None:
+                for slot, (before, after) in enumerate(zip(previous_gauges, evidence)):
+                    if _gauge_released(after, before):
+                        drop_slot = slot
+                        break
+            clock_fresh = False
+            if drop_slot is not None:
+                refreshed = self._fresh_clock_seconds(context, image)
+                if refreshed is not None:
+                    remaining, clock_fresh = refreshed, True
             return dict(page='battle', paused=False, result=False, remaining_seconds=remaining,
                 ub_ready=ready, ub_fractions=evidence, auto=auto[0] if len(auto) == 1 else None,
+                clock_fresh=clock_fresh, drop_slot=drop_slot,
                 same_frame=True, source='maa',
                 frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+        self.tick_gauges = None
         if self._hit(context, image, 'AXPage_result'):
             return dict(page='result', paused=False, result=True, same_frame=True, source='maa',
                 frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
@@ -841,6 +911,7 @@ class NativeAxisRunner:
         # Last UB-gauge reading per display slot; a sharp drop is a UB release.
         self.last_gauge = [None] * 5
         self.monitor_trace = []
+        self.early_releases = []
         self.last_clock = None
 
     def checkpoint(self):
@@ -1310,6 +1381,7 @@ class NativeAxisRunner:
                 time.sleep(row['delay_ms'] / 1000)
                 return tick
         slot = display.index(unit_id)
+        early = None
         while True:
             self.checkpoint()
             tick = self._poll_tick()
@@ -1326,8 +1398,7 @@ class NativeAxisRunner:
             self._trace(remaining, slot, gauge, previous, around)
             if gauge is not None:
                 self.last_gauge[slot] = gauge
-            dropped = (gauge is not None and previous is not None
-                and gauge <= previous - GAUGE_RELEASE_DROP)
+            dropped = _gauge_released(gauge, previous)
             if dropped:
                 first = remaining if around is None else min(remaining, around)
                 last = remaining if around is None else max(remaining, around)
@@ -1346,17 +1417,50 @@ class NativeAxisRunner:
                             self.last_gauge[slot] = after
                             continue
                     return tick
+                if first == last == target + EARLY_RELEASE_SECONDS:
+                    # The TP reset can be read one display second before the
+                    # recorded cut-in second. Keep this confirmed release only as
+                    # a fallback; the recorded second still gets the first chance
+                    # (a flash recovers and is ignored like the in-window path).
+                    try:
+                        confirmed = self._poll_tick()
+                    except AxisBattleFinished:
+                        raise
+                    if confirmed is not None:
+                        after = confirmed['ub_fractions'][slot]
+                        if after is not None and after >= previous - GAUGE_RELEASE_CONFIRM:
+                            self._trace(confirmed['remaining_seconds'], slot, after,
+                                previous, remaining)
+                            self.last_gauge[slot] = after
+                            continue
+                    early = tick
+                    continue
                 if last < target:
                     # Both readings are already past the recorded second.
+                    if early is not None:
+                        return self._accept_early_release(early, row, target)
                     self.save_frame('ub-release-missing',
                         dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
                     raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
                 # An unrelated release before the recorded second; keep waiting.
             if remaining < target:
+                if early is not None:
+                    return self._accept_early_release(early, row, target)
                 self.save_frame('ub-release-missing',
                     dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
                 raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
             time.sleep(MONITOR_SLEEP)
+
+    def _accept_early_release(self, tick, row, target):
+        """Keep a release confirmed in the second before the recorded second.
+
+        The recorded second passed without a release of its own, so the early
+        confirmed reset is the row's release; it is reported as evidence rather
+        than silently treated as an on-target confirmation.
+        """
+        self.early_releases.append(dict(index=row.get('index'), unit_id=row['unit_id'],
+            remaining_seconds=target, observed_seconds=tick['remaining_seconds']))
+        return tick
 
     def _countdown_progress(self, progress_at, previous, remaining, target, unit_id):
         """Refresh the countdown progress stamp; stop when the HUD clock is stuck.
@@ -1404,9 +1508,10 @@ class NativeAxisRunner:
             slowest_ticks=[dict(tick_ms=round(times[index], 1),
                 remaining_seconds=self.tick_clocks[index]) for index in slowest],
             remaining_seconds=self.current_remaining, set_actions=list(self.set_actions),
-            speed_reads=list(self.speed_reads),
+            speed_reads=list(self.speed_reads), early_releases=list(self.early_releases),
             clock_reads=dict(hits=getattr(self.characters, 'clock_hits', 0),
-                misses=getattr(self.characters, 'clock_misses', 0)),
+                misses=getattr(self.characters, 'clock_misses', 0),
+                fresh=getattr(self.characters, 'clock_fresh_reads', 0)),
             monitor_trace=list(self.monitor_trace))
 
     def _trace(self, remaining, slot, gauge, previous, around=None):
@@ -1458,6 +1563,9 @@ class NativeAxisRunner:
         self.current_auto = resumed['auto']
         self.current_sets = {uid: flag for uid, flag in zip(display, resumed['sets'])}
         self.last_gauge = [None] * len(display)
+        self.early_releases = []
+        if self.characters is not None:
+            self.characters.tick_gauges = None
         rows = self._steps()
         executed = []
         try:

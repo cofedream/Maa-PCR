@@ -475,6 +475,34 @@ def test_tick_reuses_a_matching_clock_reading(calibration, axis_request):
     assert characters.clock_misses == 2
 
 
+def test_tick_re_reads_the_clock_fresh_when_a_slot_releases(calibration, axis_request,
+        monkeypatch):
+    class CountingContext(FrameContext):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.recognitions = []
+
+        def run_recognition(self, name, image):
+            self.recognitions.append(name)
+            return super().run_recognition(name, image)
+
+    characters = module.AxisCharacters(axis_request, calibration)
+    # The cut-in flash and the gauge reset arrive on the same frame; force the
+    # cache to look like a hit so only the release path can explain a second OCR.
+    monkeypatch.setattr(module, '_clock_correlation', lambda first, second: 1.0)
+    context = CountingContext(words={'AXBattleClock': '1:23'})
+    cutin = sample(calibration, 'battle', 'battle-cutin.png')
+    fired = sample(calibration, 'battle', 'battle-ub-fired.png')
+    first = characters.analyze(context, argv(dict(mode='tick'), cutin))
+    assert first is not None and first.detail['clock_fresh'] is False
+    assert context.recognitions.count('AXBattleClock') == 1
+    second = characters.analyze(context, argv(dict(mode='tick'), fired))
+    assert second is not None and second.detail['clock_fresh'] is True
+    assert second.detail['drop_slot'] is not None
+    assert context.recognitions.count('AXBattleClock') == 2
+    assert characters.clock_fresh_reads == 1
+
+
 def test_clock_correlation_separates_countdowns(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     x, y, width, height = characters.clock_read_roi
@@ -970,6 +998,91 @@ def test_monitor_ignores_a_release_before_the_recorded_second(calibration, tmp_p
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
     assert tick['remaining_seconds'] == 71
+
+
+def test_monitor_accepts_a_release_confirmed_one_second_before_the_recorded_second(
+        calibration, tmp_path):
+    """2026-11-28 00:09 replay: the TP reset was read while the countdown showed 46."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+
+    def gauge(value):
+        bars = [.5] * 5
+        bars[slot] = value
+        return bars
+
+    # The recorded row is 45; the slot resets from 0.504 to 0.000 while both
+    # bracketing ticks still read 46, then refills during 45 and passes to 44.
+    ticks = iter([ready_tick(47, ub_fractions=gauge(.37)),
+        ready_tick(46, ub_fractions=gauge(.504)), ready_tick(46, ub_fractions=gauge(.0)),
+        ready_tick(46, ub_fractions=gauge(.202)), ready_tick(45, ub_fractions=gauge(.202)),
+        ready_tick(45, ub_fractions=gauge(.336)), ready_tick(44, ub_fractions=gauge(.353))])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=45, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 46
+    assert runner.early_releases == [dict(index=0, unit_id=UNITS[0],
+        remaining_seconds=45, observed_seconds=46)]
+
+
+def test_gauge_release_accepts_an_empty_reset_after_a_tp_grant():
+    """2026-11-28 01:47/01:51 replay: the sampled drop was only 0.218."""
+    assert module._gauge_released(.0, .218) is True
+    assert module._gauge_released(.0, module.GAUGE_RELEASE_MIN_DROP) is True
+    assert module._gauge_released(.0, .05) is False
+    # A small non-empty drop is not a release; it could be a HUD flash.
+    assert module._gauge_released(.15, .3) is False
+    assert module._gauge_released(None, .9) is False
+    assert module._gauge_released(.0, None) is False
+
+
+def test_monitor_accepts_an_empty_reset_smaller_than_the_drop_threshold(
+        calibration, tmp_path):
+    """2026-11-28 01:47/01:51: 31 s 格蕾丝 reset 0.218 -> 0.000 and stayed empty."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+
+    def gauge(value):
+        bars = [.5] * 5
+        bars[slot] = value
+        return bars
+
+    # The bar was hidden/partly filled at 32 and the TP grant plus the SET-on
+    # release happened between two polls; the empty reset is the release.
+    ticks = iter([ready_tick(32, ub_fractions=gauge(.218)),
+        ready_tick(32, ub_fractions=gauge(.218)),
+        ready_tick(31, ub_fractions=gauge(.0)), ready_tick(31, ub_fractions=gauge(.0)),
+        ready_tick(31, ub_fractions=gauge(.0))])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=31, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 31
+    assert runner.early_releases == []
+
+
+def test_monitor_prefers_a_release_inside_the_recorded_second(calibration, tmp_path):
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    mid = [.5] * 5
+    mid[slot] = .3
+    # An early release at 72 is remembered, then the recorded second shows its own
+    # release; that one wins and the early release stays out of the evidence.
+    ticks = iter([ready_tick(72, ub_fractions=full), ready_tick(72, ub_fractions=empty),
+        ready_tick(72, ub_fractions=mid), ready_tick(71, ub_fractions=mid),
+        ready_tick(71, ub_fractions=full), ready_tick(71, ub_fractions=empty),
+        ready_tick(71, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 71
+    assert runner.early_releases == []
 
 
 def test_monitor_stops_when_the_release_cannot_bracket_the_recorded_second(calibration, tmp_path):
