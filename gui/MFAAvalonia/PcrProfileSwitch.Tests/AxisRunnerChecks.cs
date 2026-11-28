@@ -230,6 +230,18 @@ internal static class AxisRunnerChecks
             value["axis"]![0]!["delay_ms"] = 200;
         }, "v1_rejects_delay_field");
         RejectRead("version-four.json", value => value["version"] = 4, "unsupported_version");
+        // A development v3 document carried a per-axis capture_backend. Reading now
+        // downgrades it to v2 and drops the stale confirmation, so the axis must be
+        // re-confirmed before it can start again.
+        var captureJson = Json();
+        captureJson["version"] = 3;
+        captureJson["capture_backend"] = PcrAxisRunner.RawGzipBackend;
+        captureJson["confirmed_for"] = new string('a', 64);
+        var capturePath = Path.Combine(root, "legacy-v3.json");
+        File.WriteAllText(capturePath, captureJson.ToString(Formatting.Indented), new UTF8Encoding(false));
+        var downgraded = PcrAxisRunner.Read(capturePath, out _);
+        Check(downgraded.Version == PcrAxisDocument.CurrentVersion && downgraded.ConfirmedFor == null,
+            "v3_document_downgrades_to_v2");
         // v1 documents (BOSS time points with a fixed delay) migrate on read; the old
         // confirmation can no longer match, so the migrated axis must be re-confirmed.
         var legacyJson = Json();
@@ -355,6 +367,10 @@ internal static class AxisRunnerChecks
             }
             RejectRequest(value => value.Remove("adapter"), "request_missing_key");
             RejectRequest(value => value["extra"] = true, "request_extra_key");
+            // The old development build sent the scheme in the request; the settings
+            // card owns it now, so an unknown field must stay rejected.
+            RejectRequest(value => value["capture_backend"] = PcrAxisRunner.RawGzipBackend,
+                "request_rejects_capture_backend");
             RejectRequest(value => value["version"] = 2, "request_wrong_version");
             RejectRequest(value => value["kind"] = "daily", "request_wrong_kind");
             RejectRequest(value => value["adapter"] = "axis_runner_v2", "request_wrong_adapter");

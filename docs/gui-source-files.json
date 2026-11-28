@@ -315,6 +315,7 @@
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptchaOverlay.axaml",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptchaOverlay.axaml.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptchaWebHost.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptureBackends.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCapturePerformance.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrChannelCatalog.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrClanCalibration.cs",

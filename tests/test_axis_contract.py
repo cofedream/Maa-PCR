@@ -133,7 +133,8 @@ def test_missing_request_field_rejected(key):
         contract.validate_request(value)
 
 
-@pytest.mark.parametrize('key', ['blocked_reason', 'execute', 'selection_mode', 'grant'])
+@pytest.mark.parametrize('key', ['blocked_reason', 'execute', 'selection_mode', 'grant',
+    'capture_backend'])
 def test_extra_request_field_rejected(key):
     with pytest.raises(ValueError, match='axis_request_fields_invalid'):
         contract.validate_request(request(**{key: True}))
