@@ -82,7 +82,7 @@ internal static class AlphaOwnerChecks
             PcrAlphaOwner.ControllerBuilder = neverAllocate;
             PcrAlphaOwner.OfflineMuMuFactory = null;
             PcrAlphaOwner.OfflineAgentScript = "inert-offline-fixture";
-            session = Construct(sessionType, processor, schedule, Construct(configType, "{}"), gui);
+            session = Construct(sessionType, processor, schedule, Construct(configType, "{}"), gui, PcrAxisRunner.RawGzipBackend);
             current.SetValue(null, session);
             PcrAlphaOwner.ControllerBuilder = null;
             PcrAlphaOwner.OfflineAgentScript = null;

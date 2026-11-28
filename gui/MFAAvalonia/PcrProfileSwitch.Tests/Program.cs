@@ -82,6 +82,11 @@ var managerType = typeof(MaaProcessorManager);
 var manager = (MaaProcessorManager)RuntimeHelpers.GetUninitializedObject(managerType);
 var processor = (MaaProcessor)RuntimeHelpers.GetUninitializedObject(typeof(MaaProcessor));
 typeof(MaaProcessor).GetField("<InstanceId>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(processor, "pcr-labyrinth-v1");
+// Production processors always carry an instance configuration; the axis request
+// reads the saved MAA screenshot scheme through it. The uninitialized fixture needs
+// the same, otherwise settings construction fails before any device work.
+typeof(MaaProcessor).GetField("<InstanceConfiguration>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
+    .SetValue(processor, new MFAAvalonia.Configuration.InstanceConfiguration("pcr-labyrinth-v1"));
 managerType.GetField("<Current>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, processor);
 managerType.GetField("_lock", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, new object());
 managerType.GetField("_instanceOrder", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, new List<string> { processor.InstanceId });
