@@ -129,6 +129,50 @@ internal static class PcrMuMuDisplay
         return new Mapping(logical, physical[0][6..]);
     }
 
+    // 打轴器不判断渠道：它从游戏内页面开始，不启动或导航游戏，登录界面与运行无关。
+    // 只要读回里有一个明确的输入焦点目标，就按该目标反推前台组件，再交给
+    // ParseMapping 完成同一套严格的前台/输入焦点/物理显示屏校验。
+    internal static (string Package, string Activity) ForegroundComponent(string activity, string input)
+    {
+        try { return ForegroundComponentOnce(activity, input); }
+        catch (RegexMatchTimeoutException) { return ForegroundComponentOnce(activity, input); }
+    }
+
+    private static (string Package, string Activity) ForegroundComponentOnce(string activity, string input)
+    {
+        if (activity.Length > 2_000_000 || input.Length > 2_000_000)
+            throw new InvalidOperationException("Display readback too large");
+        Match[] Matches(string text, string pattern) => Regex.Matches(text, pattern, RegexOptions.Multiline,
+            TimeSpan.FromSeconds(1)).Cast<Match>().ToArray();
+        string? Single(string text, string pattern)
+        {
+            var rows = Matches(text, pattern);
+            return rows.Length == 1 ? rows[0].Groups[1].Value : null;
+        }
+        string? component = null;
+        var blocks = Matches(input, @"^  FocusedApplications:\r?\n([\s\S]*?)(?=^  \S|\z)");
+        if (blocks.Length == 1)
+            component = Single(blocks[0].Groups[1].Value,
+                @"^\s*displayId=\S+, name='ActivityRecord\{\S+ u\d+ (\S+/\S+) t\d+\}'");
+        if (component == null)
+        {
+            blocks = Matches(input, @"^  FocusedWindows:\r?\n([\s\S]*?)(?=^  \S|\z)");
+            if (blocks.Length == 1)
+                component = Single(blocks[0].Groups[1].Value,
+                    @"^\s*displayId=\S+, name='\S+ (\S+/\S+)'\s*$");
+        }
+        component ??= Single(input,
+            @"^\s*FocusedApplication: name='AppWindowToken\{\S+ token=Token\{\S+ ActivityRecord\{\S+ u0 (\S+/\S+) t\d+\}\}\}', dispatchingTimeout=\S+\s*$");
+        component ??= Single(activity, @"^\s*topResumedActivity=ActivityRecord\{\S+ u\d+ (\S+/\S+) t\d+\}");
+        component ??= Single(activity, @"^\s*mResumedActivity: ActivityRecord\{\S+ u0 (\S+/\S+) t\d+\}");
+        if (component == null)
+            throw new InvalidOperationException("PCR foreground application missing or ambiguous");
+        var split = component.IndexOf('/');
+        if (split <= 0 || split == component.Length - 1)
+            throw new InvalidOperationException("PCR foreground application invalid");
+        return (component[..split], component[(split + 1)..]);
+    }
+
     // Android 9 has single global input focus. Accept only its uniquely verified
     // default display. Formats follow AOSP android-9.0.0_r61 AM/InputDispatcher/
     // InputReader; frame dimensions and transport ports never choose the target.

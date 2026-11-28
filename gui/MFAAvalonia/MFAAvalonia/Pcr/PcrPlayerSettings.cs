@@ -187,7 +187,10 @@ public partial class PcrPlayerSettings : ObservableObject
         $"普通本次 {NormalCount}" }.Select(x => x.EndsWith(" 0") ? x + "（本次跳过）" : x));
     private JObject Config(string[]? selected = null)
     {
-        if (SelectedChannel == null)
+        // 打轴器不判断渠道：它从游戏内页面开始，前台组件由 Owner 从设备读回反推。
+        // 配置里的渠道字段只保留原有草稿值，不参与前台识别，也不要求是已收录渠道。
+        var axis = vm is { IsAxisProfile: true };
+        if (!axis && SelectedChannel == null)
             throw new InvalidOperationException("该渠道配置尚未收录，请在高级设置选择已收录渠道；原设置和历史记录保留。");
         JObject Preset(string kind, string label, string slot, string? count)
         {
@@ -205,10 +208,10 @@ public partial class PcrPlayerSettings : ObservableObject
         _ = PcrMuMuDisplay.ComponentPattern(GamePackage, GameActivity);
         var controller = new JObject { ["kind"] = "adb", ["app_package"] = GamePackage };
         if (GameActivity != ".MainActivity") controller["app_activity"] = GameActivity;
-        if (ledgerIdentity != null && (string?)ledgerIdentity["app_package"] == GamePackage
+        if (!axis && ledgerIdentity != null && (string?)ledgerIdentity["app_package"] == GamePackage
             && JToken.DeepEquals(connection, identityConnection))
             controller["ledger_identity"] = ledgerIdentity.DeepClone();
-        if (managerIdentity != null && (string?)managerIdentity["app_package"] == GamePackage
+        if (!axis && managerIdentity != null && (string?)managerIdentity["app_package"] == GamePackage
             && JToken.DeepEquals(connection, managerConnection))
             controller["manager_identity"] = managerIdentity.DeepClone();
         // GUI one-key is scoped to this explicit Start, not the legacy CLI ledger.

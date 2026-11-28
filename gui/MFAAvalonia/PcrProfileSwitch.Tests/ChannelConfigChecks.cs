@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.ViewModels.Pages;
 using MFAAvalonia.Views.Pages;
 using MFAAvalonia.Pcr;
@@ -24,6 +25,7 @@ internal static class ChannelConfigChecks
         var pattern = type.GetMethod("ComponentPattern", hidden)!;
         string Pattern(string package, string activity) => (string)pattern.Invoke(null, [package, activity])!;
         var parse = type.GetMethod("ParseMapping", hidden)!;
+        var foreground = type.GetMethod("ForegroundComponent", hidden)!;
         const string package = "example.channel.client";
         const string activity = "example.sdk.GameActivity";
         var component = package + "/" + activity;
@@ -165,6 +167,31 @@ ActivityStackSupervisor state:
             try { Pattern(package, invalid); throw new Exception("invalid activity accepted"); }
             catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
         }
+        // 打轴器不判断渠道：前台组件从输入焦点反推，再走同一套 ParseMapping 校验。
+        (string Package, string Activity) Derive(string a, string i)
+        {
+            var result = foreground.Invoke(null, [a, i])!;
+            return ((string)result.GetType().GetField("Item1")!.GetValue(result)!,
+                (string)result.GetType().GetField("Item2")!.GetValue(result)!);
+        }
+        var derived = Derive(modernActivity, modernInput);
+        Check(derived == (package, activity), "foreground_component_derived_modern");
+        Mapping(modernActivity, modernInput, derived.Package, derived.Activity, true);
+        Check(Derive(a9, i9) == (package, activity), "foreground_component_derived_android9");
+        // 渠道服是全限定 Activity（Activity 类与包名不同包），原样反推后 ParseMapping 仍接受。
+        var channelComponent = xiaomi.Package + "/com.bilibili.priconne.MainActivity";
+        var channelActivityText = modernActivity.Replace(component, channelComponent);
+        var channelInputText = modernInput.Replace(component, channelComponent);
+        var channelDerived = Derive(channelActivityText, channelInputText);
+        Check(channelDerived == (xiaomi.Package, "com.bilibili.priconne.MainActivity"),
+            "foreground_component_derived_channel_full_activity");
+        Mapping(channelActivityText, channelInputText, channelDerived.Package, channelDerived.Activity, true);
+        try { Derive(modernActivity.Replace("topResumedActivity", "lastPausedActivity"), ""); throw new Exception("missing foreground accepted"); }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
+        var ambiguousActivity = modernActivity.Replace("ActivityTaskSupervisor state:",
+            "Display #1 (activities from top to bottom):\n  topResumedActivity=ActivityRecord{other u0 example.other/.Main t2}\nActivityTaskSupervisor state:");
+        try { Derive(ambiguousActivity, ""); throw new Exception("ambiguous foreground accepted"); }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
         // Exercise the real saved draft serializer without creating a device or account.
         var settings = (PcrPlayerSettings)RuntimeHelpers.GetUninitializedObject(typeof(PcrPlayerSettings));
         const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -197,6 +224,35 @@ ActivityStackSupervisor state:
         saved = (JObject)payload.Invoke(settings, null)!;
         Check(JToken.DeepEquals(saved["managerIdentity"], oldIdentity) && JToken.DeepEquals(saved["ledgerIdentity"], oldIdentity),
             "old identities preserved in draft");
+        // 打轴器不判断渠道：渠道选择已从打轴器页移除，配置里的渠道值按原草稿保留、
+        // 不参与前台识别，也不要求是已收录渠道；历史实例身份不能带进打轴器配置。
+        var axisProcessor = (MaaProcessor)RuntimeHelpers.GetUninitializedObject(typeof(MaaProcessor));
+        typeof(MaaProcessor).GetField("<InstanceId>k__BackingField", instance)!.SetValue(axisProcessor, PcrAxisRunner.ProfileId);
+        var axisVm = (TaskQueueViewModel)RuntimeHelpers.GetUninitializedObject(typeof(TaskQueueViewModel));
+        typeof(TaskQueueViewModel).GetField("_processorField", instance)!.SetValue(axisVm, axisProcessor);
+        var axisSettings = (PcrPlayerSettings)RuntimeHelpers.GetUninitializedObject(typeof(PcrPlayerSettings));
+        typeof(PcrPlayerSettings).GetField("<Schedule>k__BackingField", instance)!.SetValue(axisSettings,
+            new System.Collections.ObjectModel.ObservableCollection<PcrScheduleChoice>());
+        typeof(PcrPlayerSettings).GetField("vm", instance)!.SetValue(axisSettings, axisVm);
+        Check(axisVm.IsAxisProfile, "axis fixture resolves to the axis profile");
+        load.Invoke(axisSettings, [new JObject { ["gamePackage"] = xiaomi.Package, ["gameActivity"] = xiaomi.Activity }]);
+        typeof(PcrPlayerSettings).GetField("managerIdentity", instance)!.SetValue(axisSettings, new JObject { ["app_package"] = xiaomi.Package });
+        typeof(PcrPlayerSettings).GetField("managerConnection", instance)!.SetValue(axisSettings, new JObject());
+        Check(axisSettings.SelectedChannel == xiaomi, "axis draft keeps the legacy channel value");
+        var axisExport = (JObject)typeof(PcrPlayerSettings).GetMethod("Config", instance)!
+            .Invoke(axisSettings, [Array.Empty<string>()])!;
+        Check((string?)axisExport["controller"]?["app_package"] == xiaomi.Package
+            && (string?)axisExport["controller"]?["app_activity"] == xiaomi.Activity,
+            "axis export keeps the draft component without requiring a known channel");
+        Check(axisExport["controller"]?["manager_identity"] == null && axisExport["controller"]?["ledger_identity"] == null,
+            "axis export inherits no channel identity");
+        load.Invoke(axisSettings, [new JObject { ["gamePackage"] = "com.example.unlisted", ["gameActivity"] = ".MainActivity" }]);
+        Check(axisSettings.SelectedChannel == null, "axis draft keeps an unlisted legacy package");
+        axisExport = (JObject)typeof(PcrPlayerSettings).GetMethod("Config", instance)!
+            .Invoke(axisSettings, [Array.Empty<string>()])!;
+        Check((string?)axisExport["controller"]?["app_package"] == "com.example.unlisted"
+            && axisExport["controller"]?["app_activity"] == null,
+            "axis export accepts an unlisted draft because the foreground is derived");
         var cache = (System.Collections.Concurrent.ConcurrentDictionary<Type, Lazy<object>>)
             typeof(MFAAvalonia.Helper.Instances).GetField("ServiceCache", hidden)!.GetValue(null)!;
         var rootType = typeof(PcrAlphaOwner).Assembly.GetType("MFAAvalonia.ViewModels.Windows.RootViewModel")!;
@@ -213,6 +269,9 @@ ActivityStackSupervisor state:
         }
         var channel = view.FindControl<Expander>("PcrChannelSettings")!;
         var selector = view.FindControl<ComboBox>("PcrChannelSelector")!;
+        Check(view.FindControl<ComboBox>("PcrAxisChannelSelector") == null
+            && view.FindControl<CheckBox>("PcrAxisDisplayMappingCheckBox") != null,
+            "axis page keeps display mapping and drops the channel selector");
         Check(view.FindControl<TextBox>("PcrGamePackage") == null && view.FindControl<TextBox>("PcrGameActivity") == null,
             "players do not fill package or Activity");
         ((Panel)channel.Parent!).Children.Remove(channel);

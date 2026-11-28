@@ -337,7 +337,9 @@ public static partial class PcrAlphaOwner
             else if (ex.Message == "schedule_manager_timeout")
                 message += "\n读取所选 MuMu 信息超过 5 秒，任务尚未开始。请等模拟器启动完成，确认 PCR 已打开，再开始；仍超时时请保留日志。";
             else if (ex.Message is "PCR resumed target missing or ambiguous" or "PCR activity focus mismatch" or "PCR input focus mismatch")
-                message += "\n无法确认所选模拟器中的 PCR 游戏画面，任务尚未开始。请打开并登录 PCR，切回游戏主页后再开始；请在高级设置选择正确渠道，未收录渠道请反馈维护者，仍提示冲突时请核对设备选择并保留日志。";
+                message += vm.IsAxisProfile
+                    ? "\n无法确认所选模拟器的前台应用与输入焦点，任务尚未开始。打轴器从游戏内页面开始；请打开并登录 PCR，停在目标 BOSS 的魔物详情页后再开始，仍提示冲突时请核对设备选择并保留日志。"
+                    : "\n无法确认所选模拟器中的 PCR 游戏画面，任务尚未开始。请打开并登录 PCR，切回游戏主页后再开始；请在高级设置选择正确渠道，未收录渠道请反馈维护者，仍提示冲突时请核对设备选择并保留日志。";
             else if (ex.Message.StartsWith("schedule_manager_", StringComparison.Ordinal))
                 message += "\n无法核验所选模拟器，任务尚未开始。请确认所选 MuMu 和 PCR 已打开并核对设备；仍失败时保留日志交维护端核查。";
             vm.ShowPcrStartError(feedbackRun, message);
@@ -463,9 +465,19 @@ public static partial class PcrAlphaOwner
         var input = await Read(PcrDisplayRead.Input).ConfigureAwait(false);
         s.Cancel.Token.ThrowIfCancellationRequested();
         var target = s.Config.Binding();
-        return PcrMuMuDisplay.ParseMapping(activity, input, s.ValidatePhysicalViewport,
-            (string?)(target["controller"] ?? target["mumu"])?["app_package"] ?? PcrMuMuDisplay.Package,
-            (string?)target["controller"]?["app_activity"] ?? ".MainActivity");
+        string package;
+        string appActivity;
+        if ((string?)s.Selection["kind"] == PcrAxisRunner.Kind)
+        {
+            // 打轴器不判断渠道/服务器：前台组件从设备读回反推，再复用同一套映射校验。
+            (package, appActivity) = PcrMuMuDisplay.ForegroundComponent(activity, input);
+        }
+        else
+        {
+            package = (string?)(target["controller"] ?? target["mumu"])?["app_package"] ?? PcrMuMuDisplay.Package;
+            appActivity = (string?)target["controller"]?["app_activity"] ?? ".MainActivity";
+        }
+        return PcrMuMuDisplay.ParseMapping(activity, input, s.ValidatePhysicalViewport, package, appActivity);
     }
 
     private static async Task CheckMappingAsync(Session s)
