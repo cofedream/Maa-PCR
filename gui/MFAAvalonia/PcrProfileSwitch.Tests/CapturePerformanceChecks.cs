@@ -38,6 +38,10 @@ internal static class CapturePerformanceChecks
             allowed: new[] { "MinicapStream" }) == 32, "observed minicap stream");
         Check(Parse(Create(requested: 64) + Selection("MuMuPlayerExtras"), requested: 64,
             allowed: new[] { "MuMuPlayerExtras" }) == 64, "observed MuMu extras");
+        Check(Parse(Create(requested: 64) + Selection("LDPlayerExtras"), requested: 64,
+            allowed: new[] { "LDPlayerExtras" }) == 64, "observed preconfigured LDPlayer extras");
+        Check(Parse(Create(requested: 64) + Selection("AndrowsExtras"), requested: 64,
+            allowed: new[] { "AndrowsExtras" }) == 64, "observed preconfigured Androws extras");
         Check(Parse(Create(requested: 64) + Selection("MuMuPlayerExtras"), requested: 6) == null,
             "extras selection outside the request mask is unknown");
 
@@ -130,7 +134,8 @@ internal static class CapturePerformanceChecks
             && encodeAxis.Allowed.Length == 1 && encodeAxis.Allowed[0] == "Encode",
             "encode_axis_scheme_requests_one_method");
         foreach (var backend in new[] { PcrAxisRunner.RawNetcatBackend, PcrAxisRunner.MinicapStreamBackend,
-                     PcrAxisRunner.EmulatorExtrasBackend })
+                     PcrAxisRunner.EmulatorExtrasBackend, PcrAxisRunner.EmulatorExtrasLdBackend,
+                     PcrAxisRunner.EmulatorExtrasAndrowsBackend })
         {
             try
             {

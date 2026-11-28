@@ -114,9 +114,13 @@ EmulatorExtras 换掉的是约 190 ms 的 ADB 子进程 + 设备端 screencap/gz
   `MaaAdbScreencapMethod.EmulatorExtras`（`1<<6`）覆盖 MuMu 12 / LDPlayer 9 / Androws，本机框架
   5.16.1 的日志里还有 `AVDExtras`；各厂商分别动态加载自己的渲染 SDK（MuMu 用
   `external_renderer_ipc.dll`，LDPlayer 用 `ldopengl64.dll`），直接向模拟器渲染进程取 RGBA 帧。
-- 本项目**目前只接入并验证了 MuMu 12**：controller config 走
-  `extras.mumu = {enable, path, index, app_package, app_cloned_index[, lib]}`，按 ADB 端口解析 MuMu 实例；
-  LDPlayer/Androws 的 extras 需要各自解析安装路径、实例与厂商 DLL，尚未接入。输入方式仍为 `AdbShell`。
+- 本项目**已验证 MuMu 12**：controller config 走
+  `extras.mumu = {enable, path, index, app_package, app_cloned_index[, lib]}`，按 ADB 端口解析 MuMu 实例。
+- **LDPlayer 9 与 Androws 已预先配置但未经本机验证**（界面标“未测试”）：LDPlayer 走
+  `extras.ld = {enable, path, lib, index, pid}`（从 adb.exe 所在目录解析 `ldconsole.exe list2` 与
+  `ldopengl64.dll`，按 ADB 串号推导实例）、Androws 走 `extras.androws = {enable, app_package}`；
+  解析失败或识别异常都会在输入前停止，不回退其它后端。AVD 的 `extras.avd` 需要 AVD 的
+  `emu screenrecord webrtc`，本版未提供入口。输入方式仍为 `AdbShell`。
 - 本机产物：MuMu Player 12（新布局 `MuMu Player 12/shell/sdk/external_renderer_ipc.dll`）；交付包不附带
   厂商 DLL，运行时动态加载玩家已安装模拟器组件（见 [SOURCE_BUILD_R24.md](SOURCE_BUILD_R24.md#L49)）。
 - 风险：依赖厂商 SDK 与实例/显示身份。当前 `PcrMuMuDisplay.RequireProductionQualification` 仍无条件阻断
@@ -151,12 +155,14 @@ EmulatorExtras 换掉的是约 190 ms 的 ADB 子进程 + 设备端 screencap/gz
 ## 5. 对打轴器与后续界面识图的落地建议
 
 1. **打轴器（已落地）**：打轴设置新增“截图方案”下拉框，默认 `raw-gzip`，可在 `raw-gzip`／
-   `emulator-extras`／`minicap-stream`／`encode` 四个模式中选择，下方只读显示该模式的实测性能说明；
-   所选后端随轴配置一起确认保存，开始前校验。4x 仍由现有规则拒绝，直到行规则与实机 AB 完成。
-   使用说明见[打轴器](PCR_AXIS_RUNNER.md)「截图方案」。
-2. **产品化 EmulatorExtras 的前置**：当前接入的是 MuMu 12——按 adb serial 解析 MuMu 安装根/实例 index
+   `emulator-extras`（MuMu 12，已测试）／`emulator-extras-ld`（LDPlayer 9，未测试）／
+   `emulator-extras-androws`（Androws，未测试）／`minicap-stream`／`encode` 六个模式中选择，下方只读显示
+   该模式的实测性能说明；所选后端随轴配置一起确认保存，开始前校验。4x 仍由现有规则拒绝，直到行规则与
+   实机 AB 完成。使用说明见[打轴器](PCR_AXIS_RUNNER.md)「截图方案」。
+2. **产品化 EmulatorExtras 的前置**：MuMu 12 已接入——按 adb serial 解析 MuMu 安装根/实例 index
    （本机新布局为 `MuMu Player 12/shell/MuMuManager.exe`，旧布局为 `nx_main/MuMuManager.exe`），核对包名与实例状态；
-   若要支持 LDPlayer 9／Androws，需要分别为其解析安装/实例与厂商 DLL（`ldopengl64.dll` 等）；
+   LDPlayer 9／Androws 已按各自厂商 SDK 与实例表预配置（`ldconsole list2` + `ldopengl64.dll`；Androws 走其
+   adb/display 通道），但**需要实机验证后**才能从“未测试”改为正式支持；
    输入仍用 `AdbShell`；非默认物理显示（`mapping.Physical != "0"`）时禁止非 `-d` 绑定后端；
    `capture_performance` 侧车允许 `EmulatorExtras` 作为"实际选中"；失败一律停止、不回退到其它后端。
 3. **其它界面识别**：EmulatorExtras 无损，可安全复用同一帧语义；MinicapStream/RawByNetcat 不建议。

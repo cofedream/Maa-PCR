@@ -302,7 +302,9 @@ public sealed partial class PcrAxisView : UserControl
 
     private static string CaptureBackendChoiceLabel(string backend) => backend switch
     {
-        PcrCaptureBackends.EmulatorExtras => "emulator-extras（模拟器原生截图，最快）",
+        PcrCaptureBackends.EmulatorExtras => "emulator-extras（MuMu 12，已测试）",
+        PcrCaptureBackends.EmulatorExtrasLD => "emulator-extras（LDPlayer 9，未测试）",
+        PcrCaptureBackends.EmulatorExtrasAndrows => "emulator-extras（Androws，未测试）",
         PcrCaptureBackends.MinicapStream => "minicap-stream（快速，有损）",
         PcrCaptureBackends.Encode => "encode（ADB PNG，最慢）",
         _ => "raw-gzip（默认，ADB 无损）"

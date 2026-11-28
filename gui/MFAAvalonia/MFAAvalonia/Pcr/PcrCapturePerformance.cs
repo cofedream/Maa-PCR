@@ -100,7 +100,7 @@ internal sealed class PcrCapturePerformance : IDisposable
     private static int? MethodMask(string name) => name switch
     {
         "Encode" => 2, "RawWithGzip" => 4, "RawByNetcat" => 8, "MinicapStream" => 32,
-        "MuMuPlayerExtras" => 64, _ => null
+        "MuMuPlayerExtras" => 64, "LDPlayerExtras" => 64, "AndrowsExtras" => 64, _ => null
     };
 
     private static string? MethodName(int? mask) => mask switch
@@ -137,7 +137,8 @@ internal sealed class PcrCapturePerformance : IDisposable
                 ["run_id"] = invocation, ["invocation_id"] = invocation, ["process_id"] = Environment.ProcessId,
                 ["requested_screencap_methods"] = requested, ["input_methods"] = 1, ["scope"] = "formal",
                 ["allowed_screencap_methods"] = new JArray(allowed),
-                ["actual_screencap_method"] = actual, ["actual_backend"] = MethodName(actual),
+                ["actual_screencap_method"] = actual,
+                ["actual_backend"] = actual == 64 && allowed.Length == 1 ? allowed[0] : MethodName(actual),
                 ["observation"] = actual == null ? "unknown" : "observed", ["observation_window"] = "connection_only",
                 ["options_sha256"] = optionsHash, ["options_encoding"] = "utf8_json",
                 ["display_binding_basis"] = basis, ["logical_input_display"] = logical, ["physical_screenshot_display"] = physical,
