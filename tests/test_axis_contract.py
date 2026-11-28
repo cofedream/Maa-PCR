@@ -11,7 +11,8 @@ UNIT_NAMES = ('凯露', '可可萝', '佩可莉姆', '优衣', '千歌')
 
 
 def document():
-    return dict(version=2, units=list(UNITS), stars=[5, 5, 4, 3, 3], battle_speed=2, auto=True,
+    return dict(version=3, units=list(UNITS), stars=[5, 5, 4, 3, 3], battle_speed=2, auto=True,
+        capture_backend=contract.DEFAULT_CAPTURE_BACKEND,
         set_by_unit={str(unit): flag for unit, flag in
                      zip(UNITS, (True, True, False, True, False))},
         axis=[
@@ -42,6 +43,7 @@ def request(value=None, **changes):
                    action=step['action'], auto=step['auto'],
                    set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in document_value['axis']],
+        capture_backend=document_value['capture_backend'],
         confirmed_for=contract.fingerprint(document_value),
         adapter=contract.ADAPTER, execution_available=True)
     result.update(changes)
@@ -70,7 +72,7 @@ def test_fingerprint_is_known_canonical_form_regression():
     # Rebuilt from the contract itself, never from a player file: the saved
     # document shape and its JSON canonicalisation are both pinned here.
     assert contract.fingerprint(document()) == (
-        '7ea680df224821776015fb5f20e809f806a0ca1398957a07a6af295693be506c')
+        'ae0aa71cabcc0fc52ed458ef4b2683821402e92d88e3c9617017a0fd0ca023a2')
 
 
 def test_fingerprint_ignores_object_key_order_and_extra_document_fields():
@@ -96,7 +98,7 @@ def test_document_from_request_drops_names_and_normalises_keys():
     assert set(rebuilt) == set(contract.DOCUMENT_KEYS)
     assert rebuilt['units'] == list(UNITS)
     assert all(type(key) is str for key in rebuilt['set_by_unit'])
-    assert rebuilt['version'] == 2
+    assert rebuilt['version'] == 3
     assert 'name' not in rebuilt['axis'][0]
     assert [step['delay_ms'] for step in rebuilt['axis']] == [200, 1000, None, None]
 
@@ -221,7 +223,7 @@ def test_delay_step_accepts_the_bounded_delay(delay_ms):
     assert canonical['axis'][0]['delay_ms'] == delay_ms
     rebuilt = contract.document_from_request(canonical)
     assert rebuilt['axis'][0]['delay_ms'] == delay_ms
-    assert rebuilt['version'] == 2
+    assert rebuilt['version'] == 3
 
 
 @pytest.mark.parametrize('delay_ms', [199, 1001, 0, -200, True, 200.0, '200', [], {}])
@@ -324,6 +326,32 @@ def test_maximum_step_count_is_bounded_but_allowed():
     assert len(contract.validate_request(request_for_axis(rows))['axis']) == contract.MAX_STEPS
     with pytest.raises(ValueError, match='axis_request_axis_invalid'):
         contract.validate_request(request_for_axis(rows + [saved_step(remaining_seconds=0)]))
+
+
+def test_capture_backend_round_trips_with_the_confirmation():
+    value = document()
+    value['capture_backend'] = 'emulator-extras'
+    req = request(value)
+    assert contract.validate_request(req)['capture_backend'] == 'emulator-extras'
+    rebuilt = contract.document_from_request(req)
+    assert rebuilt['capture_backend'] == 'emulator-extras'
+    assert contract.fingerprint(rebuilt) == req['confirmed_for']
+    changed = copy.deepcopy(req)
+    changed['capture_backend'] = 'encode'
+    with pytest.raises(ValueError, match='axis_request_confirmation_mismatch'):
+        contract.validate_request(changed)
+
+
+@pytest.mark.parametrize('backend,error', [
+    ('bogus', 'axis_request_capture_backend_invalid'),
+    ('', 'axis_request_capture_backend_invalid'),
+    (None, 'axis_request_capture_backend_invalid'),
+    (1, 'axis_request_capture_backend_invalid'),
+    (['raw-gzip'], 'axis_request_capture_backend_invalid'),
+])
+def test_invalid_capture_backend_rejected(backend, error):
+    with pytest.raises(ValueError, match=error):
+        contract.validate_request(request(capture_backend=backend))
 
 
 def test_oversized_serialised_request_still_validates():

@@ -10,6 +10,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MFAAvalonia.Pcr;
+using Newtonsoft.Json.Linq;
 
 // The 打轴器 page is the only writer of the axis document. This check constructs the
 // real view through its internal test constructor, edits five units and the axis
@@ -104,6 +105,24 @@ internal static class AxisViewChecks
             && rootPanel.Children.IndexOf(speedParent) < rootPanel.Children.IndexOf(axisFrame)
             && rootPanel.Children.IndexOf(heading) < rootPanel.Children.IndexOf(speedParent),
             "battle_speed_sits_between_heading_and_axis_table");
+        // The capture backend sits right after battle speed as a plain dropdown with
+        // a read-only performance note; the default is raw-gzip.
+        var captureScheme = (ComboBox)viewType
+            .GetField("captureScheme", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        Check(captureScheme.SelectedIndex == 0, "capture_backend_defaults_to_first");
+        var initialDocument = (PcrAxisDocument)capture.Invoke(view, null)!;
+        Check(initialDocument.CaptureBackend == PcrAxisRunner.RawGzipBackend,
+            "capture_backend_defaults_to_raw_gzip");
+        Check(captureScheme.ItemsSource is IEnumerable<object> schemes && schemes.Count() == 4,
+            "capture_backend_offers_four_modes");
+        captureScheme.SelectedIndex = 1;
+        var changedDocument = (PcrAxisDocument)capture.Invoke(view, null)!;
+        Check(changedDocument.CaptureBackend == PcrAxisRunner.EmulatorExtrasBackend,
+            "capture_backend_can_be_selected");
+        var backendNote = (TextBlock)viewType
+            .GetField("captureNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        Check((backendNote.Text ?? "").Contains("6–7ms", StringComparison.Ordinal),
+            "capture_backend_shows_performance_note");
         var units = catalog!.Units.Take(5).Select(unit => unit.UnitId).ToArray();
         // SelectUnit takes the 0-based position: 0 = ①号位 (front, right-most card).
         for (var index = 0; index < 5; index++) select.Invoke(view, new object?[] { index, units[index] });
@@ -326,8 +345,11 @@ internal static class AxisViewChecks
                 && (string?)startRequest["adapter"] == PcrAxisRunner.Adapter
                 && (bool?)startRequest["execution_available"] == true
                 && !startRequest.ContainsKey("blocked_reason")
-                && (string?)startRequest["confirmed_for"] == saved.ConfirmedFor,
+                && (string?)startRequest["confirmed_for"] == saved.ConfirmedFor
+                && (string?)startRequest["capture_backend"] == saved.CaptureBackend,
                 "saved_view_builds_executable_request");
+            Check(startRequest["capture_backend"]?.Type == JTokenType.String,
+                "saved_view_request_carries_capture_backend");
         }
         finally { repositoryField.SetValue(null, previousRepository); }
 

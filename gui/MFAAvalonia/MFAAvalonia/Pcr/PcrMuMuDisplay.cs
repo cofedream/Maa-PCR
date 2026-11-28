@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using MaaFramework.Binding;
 using Newtonsoft.Json;
@@ -263,6 +266,148 @@ internal static class PcrMuMuDisplay
             : new MaaAdbController(adb, serial, StandardCapture, AdbInputMethods.AdbShell, options,
                 agentPath, LinkOption.None, CheckStatusOption.None);
     }
+    // ---- axis screenshot schemes -------------------------------------------
+    // The axis profile can pick a capture scheme per saved config. The backend is
+    // applied here when the Owner builds the controller; input stays AdbShell.
+
+    internal static AdbScreencapMethods CaptureMethods(string backend) => PcrCaptureBackends.Methods(backend);
+
+    internal static string CaptureMethodName(AdbScreencapMethods methods) => PcrCaptureBackends.MethodName(methods);
+
+    // Resolve methods/options once, so the evidence sidecar records exactly the
+    // controller the Owner is about to build. The default scheme keeps the
+    // existing Encode|RawWithGzip compatibility pair.
+    internal static (AdbScreencapMethods Methods, string Options, string[] Allowed) AxisCapture(
+        string backend, JObject binding, Mapping mapping)
+    {
+        if (backend == PcrAxisRunner.RawGzipBackend)
+            return (StandardCapture, StandardOptions(mapping), new[] { "Encode", "RawWithGzip" });
+        var methods = CaptureMethods(backend);
+        if ((backend is PcrAxisRunner.RawNetcatBackend or PcrAxisRunner.MinicapStreamBackend
+            or PcrAxisRunner.EmulatorExtrasBackend) && (mapping.Logical != 0 || mapping.Physical != "0"))
+            throw new InvalidOperationException("该截图方案只支持默认显示屏（0）；请改用 raw-gzip 或 encode。");
+        var options = StandardOptions(mapping);
+        if (backend == PcrAxisRunner.EmulatorExtrasBackend)
+            options = MergeExtras(options, MuMuExtras(binding, (string)binding["connection"]!["serial"]!));
+        return (methods, options, new[] { CaptureMethodName(methods) });
+    }
+
+    internal static MaaController CreateAxisController(JObject binding, string agentPath, Mapping mapping,
+        (AdbScreencapMethods Methods, string Options, string[] Allowed) capture,
+        Func<string, string, AdbScreencapMethods, AdbInputMethods, string, MaaCustomController>? offlineFactory)
+    {
+        if (offlineFactory == null) RequireTransport(binding);
+        var adb = (string)binding["connection"]!["adb_path"]!;
+        var serial = (string)binding["connection"]!["serial"]!;
+        return offlineFactory != null
+            ? offlineFactory(adb, serial, capture.Methods, AdbInputMethods.AdbShell, capture.Options)
+                ?? throw new InvalidOperationException("Offline factory returned null")
+            : new MaaAdbController(adb, serial, capture.Methods, AdbInputMethods.AdbShell, capture.Options,
+                agentPath, LinkOption.None, CheckStatusOption.None);
+    }
+
+    private static string MergeExtras(string options, JObject extras)
+    {
+        var root = JObject.Parse(options, new JsonLoadSettings
+            { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+        root["extras"] = extras;
+        return root.ToString(Formatting.None);
+    }
+
+    // Resolve the local MuMu installation and instance that own this adb endpoint.
+    // Every failure throws before controller creation, so a wrong/missing SDK or
+    // instance never silently falls back to another capture backend.
+    internal static JObject MuMuExtras(JObject binding, string serial)
+    {
+        const string prefix = "127.0.0.1:";
+        if (!serial.StartsWith(prefix, StringComparison.Ordinal)
+            || !int.TryParse(serial[prefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var port))
+            throw new InvalidOperationException("emulator-extras 截图方案只支持本机 MuMu（127.0.0.1:端口）。");
+        var adb = (string)binding["connection"]!["adb_path"]!;
+        if (!Path.IsPathFullyQualified(adb) || !File.Exists(adb))
+            throw new InvalidOperationException("emulator-extras 截图方案需要本机 MuMu 安装内的 adb.exe。");
+        var root = MuMuRoot(adb);
+        var manager = new[] { Path.Combine(root, "nx_main", "MuMuManager.exe"),
+                              Path.Combine(root, "shell", "MuMuManager.exe") }.FirstOrDefault(File.Exists)
+            ?? throw new InvalidOperationException("emulator-extras 截图方案：未找到 MuMuManager.exe。");
+        var sdk = new[] { Path.Combine(root, "nx_main", "sdk", "external_renderer_ipc.dll"),
+                          Path.Combine(root, "shell", "sdk", "external_renderer_ipc.dll") }.FirstOrDefault(File.Exists)
+            ?? throw new InvalidOperationException("emulator-extras 截图方案：未找到 external_renderer_ipc.dll。");
+        var inventory = MuMuInventory(manager);
+        var rows = inventory["index"] != null ? new[] { inventory }
+            : inventory.Properties().Select(property => property.Value).OfType<JObject>().ToArray();
+        var matches = rows.Where(row => (string?)row["adb_host_ip"] == "127.0.0.1"
+            && row["adb_port"]?.Type == JTokenType.Integer
+            && int.TryParse(row["adb_port"]!.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var rowPort)
+            && rowPort == port).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidOperationException("emulator-extras 截图方案：所选 ADB 地址未匹配到唯一 MuMu 实例。");
+        var row = matches[0];
+        if (row["index"]?.Type != JTokenType.String
+            || !int.TryParse((string?)row["index"], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+            || index < 0)
+            throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例编号无效。");
+        if (row["error_code"]?.Type != JTokenType.Integer || (long)row["error_code"]! != 0
+            || row["is_android_started"]?.Type != JTokenType.Boolean || (bool?)row["is_android_started"] != true
+            || row["is_process_started"]?.Type != JTokenType.Boolean || (bool?)row["is_process_started"] != true)
+            throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例未就绪。");
+        var package = (string?)binding["mumu"]?["app_package"]
+            ?? (string?)binding["controller"]?["app_package"] ?? Package;
+        if (package.Length is < 1 or > 200)
+            throw new InvalidOperationException("emulator-extras 截图方案：游戏包名无效。");
+        return new JObject { ["mumu"] = new JObject {
+            ["enable"] = true, ["path"] = root, ["lib"] = sdk, ["index"] = index,
+            ["app_package"] = package, ["app_cloned_index"] = 0 } };
+    }
+
+    // <root>/nx_device/12.0/shell/adb.exe (old) and <root>/shell/adb.exe (new).
+    internal static string MuMuRoot(string adbPath)
+    {
+        var normalized = Path.GetFullPath(adbPath).Replace('\\', '/');
+        const string shell = "/shell/adb.exe";
+        if (!normalized.EndsWith(shell, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("emulator-extras 截图方案需要 MuMu 安装内的 adb.exe。");
+        var root = normalized[..^shell.Length];
+        const string legacy = "/nx_device/12.0";
+        if (root.EndsWith(legacy, StringComparison.OrdinalIgnoreCase))
+            root = root[..^legacy.Length];
+        if (!Directory.Exists(root))
+            throw new InvalidOperationException("emulator-extras 截图方案：MuMu 安装目录不存在。");
+        return root;
+    }
+
+    private static JObject MuMuInventory(string manager)
+    {
+        var info = new ProcessStartInfo(manager)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8
+        };
+        info.ArgumentList.Add("info");
+        info.ArgumentList.Add("--vmindex");
+        info.ArgumentList.Add("all");
+        using var process = Process.Start(info)
+            ?? throw new InvalidOperationException("emulator-extras 截图方案：无法启动 MuMuManager。");
+        var output = process.StandardOutput.ReadToEnd();
+        _ = process.StandardError.ReadToEnd();
+        if (!process.WaitForExit(5000))
+        {
+            try { process.Kill(true); } catch { }
+            throw new InvalidOperationException("emulator-extras 截图方案：读取 MuMu 实例信息超时。");
+        }
+        if (process.ExitCode != 0 || output.Length is 0 or > 1_000_000)
+            throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例信息读取失败。");
+        try
+        {
+            return JObject.Parse(output, new JsonLoadSettings
+                { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例信息无法解析。", ex);
+        }
+    }
+
     internal const string Package = "com.bilibili.priconne";
     internal const string Blocked = "MuMu Start BLOCKED: SDK display resolution success, fresh package/display identity and input target are not attestable by the current binding; raw dimensions are insufficient";
 

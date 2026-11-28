@@ -315,7 +315,7 @@
 |---|---|---|---|---|
 | 1 | **GUI 监测期关闭 DebugMode**（轴 profile 不启用 `PcrOcrDiagnostics`，或仅在非战斗段启用） | **约 −40ms/tick**（时钟 OCR 调试放大 ~15ms + 外层 Custom 回调 ~27ms）→ tick ~225ms、间隔 ~263ms | owner 政策：R53"生产保留 DebugMode/取证"需给 axis 豁免；C# 小改 | 失败"原始识别帧"由 `save_frame` 的 controller 缓存帧替代；需同机开/关 AB |
 | 2 | **取消每 tick 嵌套任务，改单回调直连 `post_screencap` + 本地读**（P1-2） | **约 −50~70ms/tick**（任务/RPC/事件开销），tick 可到 ~200–215ms | 纯 Python；需 `bounded_screencap(deadline)`、每轮 checkpoint、owner_source 节流 | 离线原型有 1 次未复现 access violation；stop 响应/借用上下文 blocked 语义需 soak + 实机只读原型 |
-| 3 | **换截图后端**（EmulatorExtras 优先；MinicapStream/RawByNetcat 备选） | 截图 196ms → 10–40ms [推测]；**4x 的唯一现实杠杆** | owner 资格门/证据口径；只读 AB（`PcrMuMuReadOnlyDiagnostic`/dev-only 探针） | EmulatorExtras 厂商 DLL/显示身份/维护；MinicapStream 静屏 2s 返回旧帧；scrcpy 不推荐（帧只在画面变化时产生） |
+| 3 | **换截图后端**（EmulatorExtras 优先；MinicapStream/RawByNetcat 备选） | 截图 196ms → 10–40ms [推测]；**4x 的唯一现实杠杆** | owner 资格门/证据口径；只读 AB（`PcrMuMuReadOnlyDiagnostic`/dev-only 探针） | EmulatorExtras 厂商 DLL/显示身份/维护；MinicapStream 静屏 2s 返回旧帧；scrcpy 不推荐（帧只在画面变化时产生）。**2026-11-28 实测：EmulatorExtras p50 6.2–7.0ms、无损，见[截图后端 A/B](CAPTURE_BACKENDS.md)** |
 | 4 | **4x 解锁配套**（仅在换后端后） | 4x 从"不可行"变"可设计" | owner 决策：BOSS/时间点行"首次 remaining≤S 即时间点（记录迟到量）"；resume 只读 AUTO ROI；轴行距约束 | 4x 单秒 250ms 需 tick p95 ≤200ms，当前 p95 423ms 远不够；同秒链窗口需实机专项 |
 | 5 | **同秒链稳健性：全槽位 gauge 跟踪** | 无速度收益；消除慢机/高负载下同秒链误 miss（2026-11-24 20:13 失败模式） | 纯 Python；`last_gauge` 每 tick 更新 5 槽（当前只更新被监控槽）；补回归与语义说明 | 让下一行能利用"暂停前高槽 → 恢复后低槽"作为突降证据；不改变判定阈值 |
 | 6 | **动作链耗时**（真实秒，非游戏秒） | 每次 12 步轴约省 15–40s 真实时间；4x 下改善恢复段 | owner 决策读回范围/纪律：暂停页跳过 3 次倍速 OCR、resume 只读 AUTO、同秒/多次 SET 合并读回 | 不影响 tick 频率；暂停期间游戏时钟冻结，收益主要是用时/观感 |
@@ -341,9 +341,9 @@
 
 **不是放宽区间**：只接受“记录秒前 1 秒内、已通过低槽确认、且记录秒本身没有发动”的这一次；`target±1` 的无条件放宽仍未实施。
 
-**截图后端 A/B（下一步）**：`scripts/axis-capture-backends.py` 是只读探针（输入方式为 `None`，不会发送点击/滑动/按键），对同一设备依次请求 Encode / RawWithGzip / RawByNetcat / MinicapStream / EmulatorExtras，记录连接耗时、速度测试选中的后端、每帧截图耗时（mean/p50/p95/max）、帧与 4x 时钟裁切；加 `--ocr` 时再用离线回放路径对同一帧跑 `AXBattleClock` 与 `AXBattleTick`，直接比较有损后端下的时钟文字与 HUD 读数。输出 `.runtime/capture-backends/<时间戳>/report.json`。
+**截图后端 A/B（已完成，2026-11-28）**：`scripts/axis-capture-backends.py` 是只读探针（输入方式为 `None`，不会发送点击/滑动/按键），对同一设备依次请求 Encode / RawWithGzip / RawByNetcat / MinicapStream / EmulatorExtras，记录连接耗时、速度测试选中的后端、每帧截图耗时（mean/p50/p95/max）、帧与 4x 时钟裁切；加 `--ocr` 时再用离线回放路径对同一帧跑 `AXBattleClock` 与 `AXBattleTick`。探针本轮修正了 MuMu extras 配置、50ms 轮询量化和 `--ocr` 的 pipeline 绑定；六轮 1x／2x／4x 实机结论见[截图后端 A/B](CAPTURE_BACKENDS.md)（EmulatorExtras p50 6.2–7.0ms 无损、RawWithGzip 171–212ms、MinicapStream 有损、RawByNetcat 不稳、Encode 最慢）。输出仍在 `.runtime/capture-backends/<时间戳>/report.json`。
 
-**实机验证（2026-11-28）**：修正后 2 倍速两轮都是 19/19 步 `complete`（`run-72926541f5a3421fac25a1e2c1c77541`、`run-08656206241e42a98d6c4a5988976bc4`），593／599 个 tick、平均约 302 ms，`clock_reads.fresh` 66／67；第一轮第 10 行（31 秒、格蕾丝）的 `0.218→0.000` 在 `0:31` 被接受，第二轮同样走完。截图后端 A/B 尚未实机执行。
+**实机验证（2026-11-28）**：修正后 2 倍速两轮都是 19/19 步 `complete`（`run-72926541f5a3421fac25a1e2c1c77541`、`run-08656206241e42a98d6c4a5988976bc4`），593／599 个 tick、平均约 302 ms，`clock_reads.fresh` 66／67；第一轮第 10 行（31 秒、格蕾丝）的 `0.218→0.000` 在 `0:31` 被接受，第二轮同样走完。截图后端 A/B 已实机执行，结论见[截图后端 A/B](CAPTURE_BACKENDS.md)。
 
 ## 战斗内暂停读回与倍速变化（2026-11-26）
 

@@ -238,3 +238,25 @@
 - MaaFramework 5.16.1 源码/文档快照（主 checkout `.runtime/axis-runner/maa-src/framework5161/MaaXYZ-MaaFramework-ea944bd/`）：`include/MaaFramework/MaaDef.h`、`docs/zh_cn/2.4-控制方式说明.md`、`source/MaaAdbControlUnit/{Manager/ScreencapAgent.cpp, Screencap/*, EmulatorExtras/MuMuPlayerExtras.cpp}`、`source/MaaToolkit/AdbDevice/AdbDeviceWin32Finder.cpp`、`source/MaaFramework/Controller/ControllerAgent.cpp`；Python binding `.venv/Lib/site-packages/maa/{define.py,controller.py,job.py}`。
 - 官方文档（同版本口径）：https://github.com/MaaXYZ/MaaFramework/blob/main/docs/zh_cn/2.4-控制方式说明.md 、https://github.com/MaaXYZ/MaaFramework/blob/main/include/MaaFramework/MaaDef.h
 - 仓库文档：`docs/R53_PERFORMANCE.md:73-79`、`docs/SOURCE_BUILD_R24.md:47-51`。
+
+## 7. 实机回填（2026-11-28）
+
+本文此前"所有后端结论 [需实机]/[推测]"的缺口已由只读探针 `scripts/axis-capture-backends.py` 补齐。
+设备 MuMu Player 12 实例 0（`127.0.0.1:16384`，1280×720），六轮 1x／2x／4x 实机（含 cut-in 全屏闪光），
+输入方式全程 `None`，未改变游戏状态。完整数据、各后端说明与复现命令见
+[`docs/CAPTURE_BACKENDS.md`](../../../docs/CAPTURE_BACKENDS.md)；代表性帧归档在
+`tests/data/axis-capture-backends-20261128.json`。
+
+- **EmulatorExtras 可用且有量级收益**：p50 **6.2–7.0 ms**、p95 ≤7.6 ms（4x 轮次一次 11.7 ms 离群），
+  与 ADB 截图在静态 UI ROI **逐像素一致**（菜单/AUTO mean=0/max=0）→ 无损；此前"预期 10–40 ms [推测]"
+  被实测超越。
+- **RawWithGzip** p50 171–212 ms（与 §1 日志口径 184–208 ms 一致）；**RawByNetcat** 176–205 ms 且方差更大
+  （单轮 695 ms 离群），无收益；**MinicapStream** 12–16 ms 但 JPEG 有损（静态 ROI mean 5–7）且静屏旧帧
+  风险未解决，不推荐；**Encode** 265–355 ms 最慢。
+- **测量口径**：探针改用 1 ms 有界轮询（`native.wait_job` 的 50 ms 量化会把快后端压在 50.7 ms 地板）；
+  50 ms 量化问题至此关闭。
+- **`--ocr` 读帧**：原先普通 resource 没有 `AXBattleClock`/`AXBattleTick` 节点、读数恒为空；已改为绑定
+  生产 axis pipeline + `AxisCharacters` 回调后在抓到的同一帧上离线读数。暂停 HUD、1x cut-in 闪光、
+  2x、4x 五后端均能读出正确时钟与 HUD。
+- **仍未覆盖**：EmulatorExtras 输入（本次仍用 AdbShell）、厂商 SDK 版本/前向兼容、多开与前台切换、
+  LDPlayer/Androws、4x 轴行语义与同秒链；生产入口仍受 `PcrMuMuDisplay.RequireProductionQualification` 阻断。

@@ -5,6 +5,14 @@ device: Encode, RawWithGzip, RawByNetcat, MinicapStream and EmulatorExtras.
 Only screenshots are posted (input methods are None, so the controller cannot
 send any click/swipe/key); the game state is never changed.
 
+EmulatorExtras needs the emulator SDK configuration: pass ``--mumu-path`` (and
+optionally ``--mumu-lib``/``--mumu-index``/``--mumu-clone``/``--mumu-package``)
+or the backend fails at connection time with "cannot find any method to
+screencap".  Example::
+
+    python scripts/axis-capture-backends.py --methods emulator-extras \\
+        --mumu-path "D:/Program Files/Netease/MuMu Player 12" --mumu-index 0
+
 Put the game on the battle screen before running if you want the optional clock
 OCR / HUD check (``--ocr``); the timing numbers do not depend on the page.
 
@@ -32,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 from maa.controller import AdbController
 from maa.define import MaaAdbInputMethodEnum, MaaAdbScreencapMethodEnum
-from pcr_maa import axis_calibration, native
+from pcr_maa import axis_calibration, capture_backend, native
 from pcr_maa.replay import SavedImages
 
 HUD = (720, 1280, 3)
@@ -40,19 +48,30 @@ DEFAULT_ADB = 'D:/Program Files/Netease/MuMu Player 12/shell/adb.exe'
 DEFAULT_SERIAL = '127.0.0.1:16384'
 SELECTED = re.compile(r'The fastest method is (\w+) \[cost=(\d+)ms\]')
 CLOCK = re.compile(r'^(?:1[:：][0-5][0-9]|0[:：][0-5][0-9])$')
-METHODS = (
-    ('encode', MaaAdbScreencapMethodEnum.Encode),
-    ('raw-gzip', MaaAdbScreencapMethodEnum.RawWithGzip),
-    ('raw-netcat', MaaAdbScreencapMethodEnum.RawByNetcat),
-    ('minicap-stream', MaaAdbScreencapMethodEnum.MinicapStream),
-    ('emulator-extras', MaaAdbScreencapMethodEnum.EmulatorExtras),
-)
+# One entry per protocol backend; names/masks live in the shared module.
+METHODS = tuple((name, MaaAdbScreencapMethodEnum(capture_backend.screencap_mask(name)))
+    for name in capture_backend.ALL)
 
 
 def percentile(values, fraction):
     ordered = sorted(values)
     index = min(len(ordered) - 1, max(0, round(fraction * (len(ordered) - 1))))
     return ordered[index]
+
+
+def wait_precise(job, seconds):
+    """Wait for one native job with a 1 ms poll.
+
+    ``native.wait_job`` polls at 50 ms, which floors every fast backend at
+    ~50 ms and hides exactly the difference this probe exists to measure.
+    The deadline is still enforced; the job is never waited on unconstrained.
+    """
+    deadline = time.perf_counter() + seconds
+    while not job.done:
+        if time.perf_counter() >= deadline:
+            raise TimeoutError(f'Native job exceeded {seconds} seconds')
+        time.sleep(.001)
+    return job
 
 
 def log_window(path, start):
@@ -81,11 +100,42 @@ def clock_crop(calibration, frame):
     return cv2.resize(crop, (width * 4, height * 4), interpolation=cv2.INTER_NEAREST)
 
 
-def hud_check(resource, calibration, frame):
+def axis_replay(calibration):
+    """Offline Tasker carrying the production axis pipeline for the HUD read.
+
+    The probe's plain resource has no ``AXBattleClock``/``AXBattleTick`` nodes,
+    so without this binding the HUD check silently reports nulls for every
+    backend.  ``--ocr`` therefore binds one offline Tasker, registers the real
+    ``AxisCharacters`` callback, and swaps the captured frame between backends.
+    """
+    from pcr_maa.axis_runner_native import AxisCharacters, build_pipeline
+    from pcr_maa.labyrinth.character_recognition import load_character_pack
+    entries, _images, _ = load_character_pack()
+    units = [int(entry['character_id']) * 100 + 1 for entry in entries[:5]]
+    request = dict(units=[dict(unit_id=uid, name='probe') for uid in units],
+        set_by_unit={str(uid): False for uid in units})
+    controller = SavedImages([[None]])
+    tasker = native.bind(native.load_resource(), controller)
+    if tasker.resource.override_pipeline(build_pipeline(calibration)) is False:
+        raise RuntimeError('probe_axis_pipeline_rejected')
+    characters = AxisCharacters(request, calibration)
+    if not tasker.resource.register_custom_recognition('AxisCharacters', characters):
+        raise RuntimeError('probe_axis_callback_rejected')
+    return tasker, controller, characters
+
+
+def hud_check(replay, calibration, frame):
     """Clock OCR and HUD read on the captured frame with the offline replay path."""
     if frame is None or frame.shape != HUD:
         return dict(available=False, reason='frame_not_1280x720')
-    tasker = native.bind(resource, SavedImages([[frame]]))
+    tasker, controller, characters = replay
+    controller.stages[0][0] = frame
+    controller.stage = 0
+    controller.frame = 0
+    # Each backend frame is an independent read: no clock reuse from the NCC
+    # cache and no gauge-drop baseline carried over from the previous backend.
+    characters.tick_gauges = None
+    characters.clock_read = None
     try:
         receipt = native.run(tasker, 'AXBattleClock')
         node = receipt['nodes'][-1]['recognition']['best'] if receipt['nodes'] else {}
@@ -94,27 +144,39 @@ def hud_check(resource, calibration, frame):
             valid=type(text) is str and CLOCK.fullmatch(text) is not None)
         tick = native.run(tasker, 'AXBattleTick')
         node = tick['nodes'][-1]['recognition']['best'] if tick['nodes'] else {}
-        detail = node.get('detail') or {}
+        detail = node.get('detail')
+        detail = json.loads(detail) if type(detail) is str else detail
+        detail = detail if type(detail) is dict else {}
         clock['tick'] = dict(page=detail.get('page'),
             remaining_seconds=detail.get('remaining_seconds'),
             auto=detail.get('auto'), ub_fractions=detail.get('ub_fractions'))
         return clock
     except Exception as exc:
         return dict(available=False, reason=str(exc) or type(exc).__name__)
-    finally:
-        tasker.post_stop().wait()
 
 
-def measure(method, mask, args, log_path, out):
+def extras_config(args):
+    """MuMu EmulatorExtras config; None keeps Maa's default (extras disabled)."""
+    if args.mumu_path is None:
+        return None
+    mumu = dict(enable=True, path=args.mumu_path, index=args.mumu_index,
+        app_package=args.mumu_package, app_cloned_index=args.mumu_clone)
+    if args.mumu_lib is not None:
+        mumu['lib'] = args.mumu_lib
+    return dict(extras=dict(mumu=mumu))
+
+
+def measure(method, mask, args, log_path, out, config=None):
     result = dict(name=method, requested_mask=int(mask), frames=args.frames)
     start = Path(log_path).stat().st_size if Path(log_path).is_file() else 0
     controller = None
     try:
-        controller = AdbController(args.adb, args.serial, mask, MaaAdbInputMethodEnum.Null)
+        controller = AdbController(args.adb, args.serial, mask, MaaAdbInputMethodEnum.Null,
+            config=config)
         if not controller.set_screenshot_target_short_side(720):
             raise RuntimeError('cannot_set_720_short_side')
         began = time.perf_counter()
-        connection = native.wait_job(controller.post_connection(), seconds=args.timeout)
+        connection = wait_precise(controller.post_connection(), args.timeout)
         result['connect_ms'] = round((time.perf_counter() - began) * 1000, 1)
         if not connection.succeeded:
             raise RuntimeError('connection_failed')
@@ -122,11 +184,11 @@ def measure(method, mask, args, log_path, out):
         window = log_window(log_path, start)
         result['selected'] = selected_backend(window)
         for _ in range(args.warmup):
-            native.wait_job(controller.post_screencap(), seconds=args.timeout)
+            wait_precise(controller.post_screencap(), args.timeout)
         times, frame = [], None
         for _ in range(args.frames):
             began = time.perf_counter()
-            capture = native.wait_job(controller.post_screencap(), seconds=args.timeout)
+            capture = wait_precise(controller.post_screencap(), args.timeout)
             elapsed = (time.perf_counter() - began) * 1000
             if not capture.succeeded:
                 raise RuntimeError('screencap_failed')
@@ -149,7 +211,7 @@ def measure(method, mask, args, log_path, out):
                 native.write_png(path, crop)
                 result['clock_png'] = str(path)
             if args.ocr:
-                result['hud'] = hud_check(args.resource, args.calibration, frame)
+                result['hud'] = hud_check(args.replay, args.calibration, frame)
     except Exception as exc:
         result['error'] = str(exc) or type(exc).__name__
     finally:
@@ -171,6 +233,16 @@ def main():
     parser.add_argument('--methods', default=','.join(name for name, _ in METHODS))
     parser.add_argument('--ocr', action='store_true',
         help='also run the calibrated clock OCR and battle HUD read on one frame')
+    parser.add_argument('--mumu-path', default=None,
+        help='MuMu 12 installation root; enables the EmulatorExtras extras config')
+    parser.add_argument('--mumu-lib', default=None,
+        help='external_renderer_ipc.dll path (default: auto-resolved under --mumu-path)')
+    parser.add_argument('--mumu-index', type=int, default=0,
+        help='MuMu instance index (default: 0)')
+    parser.add_argument('--mumu-clone', type=int, default=0,
+        help='MuMu app clone index (default: 0)')
+    parser.add_argument('--mumu-package', default='com.bilibili.priconne',
+        help='game package inside the emulator (default: com.bilibili.priconne)')
     parser.add_argument('--out', default=None)
     args = parser.parse_args()
     if args.frames < 1 or args.warmup < 0:
@@ -187,19 +259,25 @@ def main():
     native.setup()
     log_path = native.RUNTIME / 'maa' / 'maafw.log'
     args.calibration = axis_calibration.load_calibration()
-    args.resource = native.load_resource() if args.ocr else None
+    args.replay = axis_replay(args.calibration) if args.ocr else None
     results = []
     for name, mask in METHODS:
         if name not in wanted:
             continue
         print('measuring ' + name + ' ...', flush=True)
-        row = measure(name, mask, args, log_path, out)
+        row = measure(name, mask, args, log_path, out,
+            config=extras_config(args) if mask == MaaAdbScreencapMethodEnum.EmulatorExtras else None)
         results.append(row)
         print('  ' + json.dumps(row, ensure_ascii=False), flush=True)
+    if args.replay is not None:
+        try:
+            args.replay[0].post_stop().wait()
+        except Exception:
+            pass
     report = dict(schema='axis-capture-backends-v1',
         generated_at=datetime.now(timezone.utc).isoformat(),
         adb=args.adb, serial=args.serial, frames=args.frames,
-        input_methods='None', output=str(out), methods=results)
+        input_methods='None', output=str(out), methods=results, mumu=extras_config(args))
     path = out / 'report.json'
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print('\n{:<16} {:<18} {:>8} {:>8} {:>8} {:>8}  {}'.format(
