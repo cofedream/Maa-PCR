@@ -282,24 +282,58 @@ internal static class PcrMuMuDisplay
             return (StandardCapture, StandardOptions(mapping), new[] { "Encode", "RawWithGzip" });
         var methods = CaptureMethods(backend);
         if ((backend is PcrAxisRunner.RawNetcatBackend or PcrAxisRunner.MinicapStreamBackend
-            || PcrCaptureBackends.IsEmulatorExtras(backend)) && (mapping.Logical != 0 || mapping.Physical != "0"))
+            || backend == PcrAxisRunner.EmulatorExtrasBackend) && (mapping.Logical != 0 || mapping.Physical != "0"))
             throw new InvalidOperationException("该截图方案只支持默认显示屏（0）；请改用 raw-gzip 或 encode。");
         var options = StandardOptions(mapping);
-        if (PcrCaptureBackends.IsEmulatorExtras(backend))
-            options = MergeExtras(options, EmulatorExtras(backend, binding, (string)binding["connection"]!["serial"]!));
+        if (backend == PcrAxisRunner.EmulatorExtrasBackend)
+            options = MergeExtras(options, AutoEmulatorExtras(binding, (string)binding["connection"]!["serial"]!));
         return (methods, options, PcrCaptureBackends.ExpectedMethodNames(backend));
     }
 
-    // EmulatorExtras covers several emulator vendors; only MuMu 12 is tested.
-    // The LDPlayer/Androws routes are pre-configured best-effort and fail closed
-    // when the installation/instance cannot be identified unambiguously.
-    internal static JObject EmulatorExtras(string backend, JObject binding, string serial) => backend switch
+    // EmulatorExtras is one backend; resolve which vendor owns the selected ADB
+    // endpoint from the transport itself (adb.exe location/files). MuMu 12 is the
+    // tested route; LDPlayer 9 and Androws are pre-configured but untested. An
+    // ambiguous or unknown endpoint fails closed before any input.
+    internal static JObject AutoEmulatorExtras(JObject binding, string serial)
     {
-        PcrCaptureBackends.EmulatorExtras => MuMuExtras(binding, serial),
-        PcrCaptureBackends.EmulatorExtrasLD => LDPlayerExtras(binding, serial),
-        PcrCaptureBackends.EmulatorExtrasAndrows => AndrowsExtras(binding, serial),
-        _ => throw new InvalidOperationException("未知的模拟器原生截图方案。")
-    };
+        var adb = (string)binding["connection"]!["adb_path"]!;
+        if (!Path.IsPathFullyQualified(adb) || !File.Exists(adb))
+            throw new InvalidOperationException("模拟器原生截图：所选 ADB 不是本机已有的模拟器安装内 adb.exe。");
+        var full = Path.GetFullPath(adb);
+        var directory = Path.GetDirectoryName(full)!;
+        var candidates = new List<string>();
+        if (IsMuMuAdb(full)) candidates.Add("mumu");
+        if (IsLDPlayerDirectory(directory)) candidates.Add("ldplayer");
+        if (full.Replace('\\', '/').IndexOf("/Androws/", StringComparison.OrdinalIgnoreCase) >= 0)
+            candidates.Add("androws");
+        return candidates.Count switch
+        {
+            0 => throw new InvalidOperationException(
+                "模拟器原生截图：无法从所选设备识别模拟器（仅支持 MuMu 12／LDPlayer 9／Androws；LDPlayer/Androws 为预配置未测试路径）。"),
+            1 => candidates[0] switch
+            {
+                "mumu" => MuMuExtras(binding, serial),
+                "ldplayer" => LDPlayerExtras(binding, serial),
+                _ => AndrowsExtras(binding, serial)
+            },
+            _ => throw new InvalidOperationException(
+                "模拟器原生截图：设备同时匹配多个模拟器特征，无法唯一识别，已在输入前停止。")
+        };
+    }
+
+    // MuMu 12 installs its adb under shell/ (new layout) or nx_device/12.0/shell/
+    // (legacy); bilibili variants keep the same shape.
+    private static bool IsMuMuAdb(string adb)
+    {
+        var normalized = adb.Replace('\\', '/');
+        return normalized.EndsWith("/shell/adb.exe", StringComparison.OrdinalIgnoreCase)
+            || normalized.IndexOf("/nx_device/12.0/shell/adb.exe", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool IsLDPlayerDirectory(string directory)
+        => (File.Exists(Path.Combine(directory, "ldconsole.exe"))
+            || File.Exists(Path.Combine(directory, "dnconsole.exe")))
+           && File.Exists(Path.Combine(directory, "ldopengl64.dll"));
 
     // Pre-configured, untested: LDPlayer 9 exposes its renderer through
     // ldopengl64.dll; the instance index/PID come from ldconsole list2, matched

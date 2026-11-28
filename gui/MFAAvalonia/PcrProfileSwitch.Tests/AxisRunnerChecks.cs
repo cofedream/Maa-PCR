@@ -458,27 +458,6 @@ internal static class AxisRunnerChecks
                 "capture_backend_switch_requires_reconfirmation");
         });
 
-        // The pre-configured but untested emulator routes still travel through the
-        // same document/request contract; only the Owner's controller resolution
-        // differs (and fails closed when the emulator is not identifiable).
-        var ldDocument = Valid();
-        ldDocument.CaptureBackend = PcrAxisRunner.EmulatorExtrasLdBackend;
-        var ldDirectory = Path.Combine(root, "state-emulator-extras-ld");
-        PcrAxisRunner.Save(ldDocument, PcrAxisRunner.StatePath(ldDirectory), null, true, catalog);
-        WithCheckoutRepository(() =>
-        {
-            var ldRequest = PcrAxisRunner.CreateStartRequest(ldDirectory);
-            Check(PcrAxisRunner.RequireCaptureBackend(ldRequest) == PcrAxisRunner.EmulatorExtrasLdBackend,
-                "owner_reads_untested_ldplayer_backend");
-            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)ldRequest.DeepClone()), ldRequest),
-                "untested_ldplayer_request_round_trips");
-        });
-
-        // In-battle execution polls the HUD once per game second, so only 1x/2x may
-        // start; a confirmed 4x document is refused at the start entry before any
-        // input. Saving and validation still accept 4x: only the start contract
-        // tightens. The 2x positive already exists above (confirmed_state_allows_start
-        // saves Valid(), whose BattleSpeed is 2).
         var speedOnePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-speed-one"));
         var speedOneDocument = Valid();
         speedOneDocument.BattleSpeed = 1;
