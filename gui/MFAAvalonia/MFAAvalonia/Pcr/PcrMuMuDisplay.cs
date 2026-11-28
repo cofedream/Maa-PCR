@@ -272,8 +272,6 @@ internal static class PcrMuMuDisplay
 
     internal static AdbScreencapMethods CaptureMethods(string backend) => PcrCaptureBackends.Methods(backend);
 
-    internal static string CaptureMethodName(AdbScreencapMethods methods) => PcrCaptureBackends.MethodName(methods);
-
     // Resolve methods/options once, so the evidence sidecar records exactly the
     // controller the Owner is about to build. The default scheme keeps the
     // existing Encode|RawWithGzip compatibility pair.
@@ -284,12 +282,121 @@ internal static class PcrMuMuDisplay
             return (StandardCapture, StandardOptions(mapping), new[] { "Encode", "RawWithGzip" });
         var methods = CaptureMethods(backend);
         if ((backend is PcrAxisRunner.RawNetcatBackend or PcrAxisRunner.MinicapStreamBackend
-            or PcrAxisRunner.EmulatorExtrasBackend) && (mapping.Logical != 0 || mapping.Physical != "0"))
+            || PcrCaptureBackends.IsEmulatorExtras(backend)) && (mapping.Logical != 0 || mapping.Physical != "0"))
             throw new InvalidOperationException("该截图方案只支持默认显示屏（0）；请改用 raw-gzip 或 encode。");
         var options = StandardOptions(mapping);
-        if (backend == PcrAxisRunner.EmulatorExtrasBackend)
-            options = MergeExtras(options, MuMuExtras(binding, (string)binding["connection"]!["serial"]!));
-        return (methods, options, new[] { CaptureMethodName(methods) });
+        if (PcrCaptureBackends.IsEmulatorExtras(backend))
+            options = MergeExtras(options, EmulatorExtras(backend, binding, (string)binding["connection"]!["serial"]!));
+        return (methods, options, PcrCaptureBackends.ExpectedMethodNames(backend));
+    }
+
+    // EmulatorExtras covers several emulator vendors; only MuMu 12 is tested.
+    // The LDPlayer/Androws routes are pre-configured best-effort and fail closed
+    // when the installation/instance cannot be identified unambiguously.
+    internal static JObject EmulatorExtras(string backend, JObject binding, string serial) => backend switch
+    {
+        PcrCaptureBackends.EmulatorExtras => MuMuExtras(binding, serial),
+        PcrCaptureBackends.EmulatorExtrasLD => LDPlayerExtras(binding, serial),
+        PcrCaptureBackends.EmulatorExtrasAndrows => AndrowsExtras(binding, serial),
+        _ => throw new InvalidOperationException("未知的模拟器原生截图方案。")
+    };
+
+    // Pre-configured, untested: LDPlayer 9 exposes its renderer through
+    // ldopengl64.dll; the instance index/PID come from ldconsole list2, matched
+    // by the ADB serial (emulator-5554 or 127.0.0.1:5555 for index 0).
+    internal static JObject LDPlayerExtras(JObject binding, string serial)
+    {
+        var adb = (string)binding["connection"]!["adb_path"]!;
+        if (!Path.IsPathFullyQualified(adb) || !File.Exists(adb))
+            throw new InvalidOperationException("LDPlayer 预配置方案需要本机 LDPlayer 安装内的 adb.exe（该方案未测试）。");
+        var root = Path.GetDirectoryName(Path.GetFullPath(adb))!;
+        var console = new[] { Path.Combine(root, "ldconsole.exe"), Path.Combine(root, "dnconsole.exe") }
+            .FirstOrDefault(File.Exists)
+            ?? throw new InvalidOperationException("LDPlayer 预配置方案：未找到 ldconsole.exe（该方案未测试）。");
+        var library = Path.Combine(root, "ldopengl64.dll");
+        if (!File.Exists(library))
+            throw new InvalidOperationException("LDPlayer 预配置方案：未找到 ldopengl64.dll（该方案未测试）。");
+        var index = LDPlayerIndex(serial)
+            ?? throw new InvalidOperationException("LDPlayer 预配置方案：无法从 ADB 地址推导实例索引（该方案未测试）。");
+        var pid = LDPlayerVBoxPid(console, index)
+            ?? throw new InvalidOperationException("LDPlayer 预配置方案：未在实例列表中找到运行中的目标实例（该方案未测试）。");
+        return new JObject { ["ld"] = new JObject {
+            ["enable"] = true, ["path"] = root, ["lib"] = library,
+            ["index"] = index, ["pid"] = pid } };
+    }
+
+    private static int? LDPlayerIndex(string serial)
+    {
+        const string emulator = "emulator-";
+        if (serial.StartsWith(emulator, StringComparison.Ordinal)
+            && int.TryParse(serial[emulator.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var device)
+            && device >= 5554 && (device - 5554) % 2 == 0)
+            return (device - 5554) / 2;
+        var colon = serial.LastIndexOf(':');
+        if (colon > 0 && int.TryParse(serial[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            && port >= 5555 && (port - 5555) % 2 == 0)
+            return (port - 5555) / 2;
+        return null;
+    }
+
+    private static int? LDPlayerVBoxPid(string console, int index)
+    {
+        var info = new ProcessStartInfo(console)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            CreateNoWindow = true, StandardOutputEncoding = Encoding.Latin1
+        };
+        info.ArgumentList.Add("list2");
+        using var process = Process.Start(info)
+            ?? throw new InvalidOperationException("LDPlayer 预配置方案：无法运行 ldconsole.exe（该方案未测试）。");
+        var output = process.StandardOutput.ReadToEnd();
+        _ = process.StandardError.ReadToEnd();
+        if (!process.WaitForExit(5000))
+        {
+            try { process.Kill(true); } catch { }
+            throw new InvalidOperationException("LDPlayer 预配置方案：读取实例列表超时（该方案未测试）。");
+        }
+        if (process.ExitCode != 0 || output.Length is 0 or > 1_000_000)
+            throw new InvalidOperationException("LDPlayer 预配置方案：读取实例列表失败（该方案未测试）。");
+        // list2: index,title,topHandle,bindHandle,androidStarted,pid,vboxPid
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.Trim().TrimEnd('\r');
+            if (line.Length == 0) continue;
+            var fields = line.Split(',');
+            if (fields.Length < 7
+                || !int.TryParse(fields[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var row)
+                || row != index) continue;
+            if (fields[4].Trim() != "1")
+                throw new InvalidOperationException("LDPlayer 预配置方案：目标实例未进入 Android（该方案未测试）。");
+            if (!int.TryParse(fields[5].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
+                continue;
+            if (int.TryParse(fields[6].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var vbox) && vbox > 0)
+                return vbox;
+        }
+        return null;
+    }
+
+    // Pre-configured, untested: Androws identifies itself by its install path and
+    // only needs the game package in the extras config.
+    internal static JObject AndrowsExtras(JObject binding, string serial)
+    {
+        if (!serial.StartsWith("127.0.0.1:", StringComparison.Ordinal)
+            && !serial.StartsWith("emulator-", StringComparison.Ordinal))
+            throw new InvalidOperationException("Androws 预配置方案只支持本机 ADB 地址（该方案未测试）。");
+        var adb = (string)binding["connection"]!["adb_path"]!;
+        if (!Path.IsPathFullyQualified(adb) || !File.Exists(adb))
+            throw new InvalidOperationException("Androws 预配置方案需要本机 Androws 安装内的 adb.exe（该方案未测试）。");
+        var normalized = Path.GetFullPath(adb).Replace('\\', '/');
+        if (normalized.IndexOf("/Androws/", StringComparison.OrdinalIgnoreCase) < 0
+            && normalized.IndexOf("/Tencent/Androws", StringComparison.OrdinalIgnoreCase) < 0)
+            throw new InvalidOperationException("Androws 预配置方案：所选 ADB 不是 Androws 安装内的 adb.exe（该方案未测试）。");
+        var package = (string?)binding["mumu"]?["app_package"]
+            ?? (string?)binding["controller"]?["app_package"] ?? Package;
+        if (package.Length is < 1 or > 200)
+            throw new InvalidOperationException("Androws 预配置方案：游戏包名无效（该方案未测试）。");
+        return new JObject { ["androws"] = new JObject {
+            ["enable"] = true, ["app_package"] = package } };
     }
 
     internal static MaaController CreateAxisController(JObject binding, string agentPath, Mapping mapping,

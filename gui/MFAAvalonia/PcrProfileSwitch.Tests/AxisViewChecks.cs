@@ -113,8 +113,11 @@ internal static class AxisViewChecks
         var initialDocument = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(initialDocument.CaptureBackend == PcrAxisRunner.RawGzipBackend,
             "capture_backend_defaults_to_raw_gzip");
-        Check(captureScheme.ItemsSource is IEnumerable<object> schemes && schemes.Count() == 4,
-            "capture_backend_offers_four_modes");
+        Check(captureScheme.ItemsSource is IEnumerable<object> schemes && schemes.Count() == 6,
+            "capture_backend_offers_six_modes");
+        Check(captureScheme.ItemsSource is IEnumerable<object> withUntested
+            && withUntested.Count(choice => choice.ToString()!.Contains("未测试", StringComparison.Ordinal)) == 2,
+            "capture_backend_marks_untested_emulators");
         captureScheme.SelectedIndex = 1;
         var changedDocument = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(changedDocument.CaptureBackend == PcrAxisRunner.EmulatorExtrasBackend,
