@@ -238,7 +238,7 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(new TextBlock { Text = "打轴器", FontSize = 22, FontWeight = FontWeight.SemiBold });
         root.Children.Add(BuildConfigBar());
         root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置时，当前未保存的修改会自动暂存为草稿（草稿不能开始任务），删除配置前会要求确认。"));
-        root.Children.Add(Note("选择五人并编辑时间轴；“核对并保存轴”只保存配置。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会按保存的五人编队、开战、套用开局 SET/倍速/AUTO 并读回，然后按轴表逐秒执行战斗内操作（角色 UB、跳秒、AUTO、SET），战斗结束后读取 RESULT 页并点“下一步”回到训练场列表。战斗内执行只支持 1 倍速或 2 倍速；轴步骤的剩余秒数最多 85（开局暂停后剩余时间不够，超过 85 的步会在开始前被拒绝）。"));
+        root.Children.Add(Note("选择五人和轴表，核对并保存后开始。开始前把游戏停在目标 BOSS 的魔物详情（挑战）页。"));
         root.Children.Add(Heading("五人队伍"));
         root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
@@ -448,7 +448,7 @@ public sealed partial class PcrAxisView : UserControl
     {
         if (library?.ActiveName is not { } name) return "还没有配置；点“新建配置”创建第一个打轴器配置。";
         return HasConfirmedPlan
-            ? "已载入配置“" + name + "”的已核对保存的轴。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会编队、开战、套用开局设置，并按轴表在战斗内逐秒执行，结束后读取 RESULT 页并返回训练场列表。"
+            ? "已载入配置“" + name + "”的已核对保存的轴。"
             : "已载入配置“" + name + "”的草稿；请选择五人并编辑轴，核对后一次保存。";
     }
 
@@ -805,7 +805,7 @@ public sealed partial class PcrAxisView : UserControl
         dirty = false;
         RefreshSummary(document);
         status.Text = confirm
-            ? "已核对并保存。开始前请把游戏停在目标 BOSS 的魔物详情（挑战）页；开始后会编队、开战、套用开局设置，并按轴表在战斗内逐秒执行，结束后读取 RESULT 页并返回训练场列表。"
+            ? "已核对并保存。"
             : "草稿已保存，尚未确认执行。";
     }
 

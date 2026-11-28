@@ -366,17 +366,11 @@
         <Grid x:Name="PcrAxisWorkspace" Grid.Row="1" IsVisible="{Binding IsAxisProfile}" IsEnabled="{Binding CanEditPcrTarget}"
               RowDefinitions="Auto,*" RowSpacing="8" MinHeight="0">
             <suki:GlassCard Padding="14,8" IsAnimated="False">
-                <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" RowSpacing="5">
-                    <TextBlock Text="渠道" VerticalAlignment="Center" />
-                    <ComboBox x:Name="PcrAxisChannelSelector" Grid.Column="1" ItemsSource="{Binding PcrSettings.Channels}"
-                              SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" HorizontalAlignment="Stretch" PlaceholderText="请选择已收录渠道">
-                        <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
-                    </ComboBox>
-                    <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Grid.Column="2" Content="多显示屏映射校验"
-                              IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
-                    <Button Grid.Column="3" Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" />
-                    <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="打轴器：先把游戏停在目标 BOSS 的魔物详情（挑战）页——训练场或公会战模拟战均可，正式战/实战不会开战；点开始会按页面顶部当前选中配置的五人编队、开战并套用开局 SET/倍速/AUTO，读回后按轴表在战斗内逐秒执行，结束后读取 RESULT 页并返回开始页（训练场列表或会战页面）。战斗内执行只支持 1 倍速或 2 倍速，轴步骤剩余秒数最多 85。"
-                               FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                    <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Content="多显示屏映射校验" VerticalAlignment="Center"
+                              IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}"
+                              ToolTip.Tip="默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。" />
+                    <Button Grid.Column="1" Content="保存设置" VerticalAlignment="Center" Command="{Binding PcrSettings.SaveCommand}" />
                 </Grid>
             </suki:GlassCard>
             <ContentControl x:Name="PcrAxisHost" Grid.Row="1" />
