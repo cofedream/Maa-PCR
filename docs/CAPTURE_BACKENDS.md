@@ -10,7 +10,7 @@
 
 | 后端 | 机制 | 有损 | 本机实测 p50 | 结论 |
 |---|---|---:|---:|---|
-| **EmulatorExtras（MuMuPlayerExtras）** | 动态加载 `external_renderer_ipc.dll`，直接向模拟器渲染进程要 RGBA 帧 | 否 | **6.2–7.0 ms** | **首选**：无损、比现状快约 28 倍；1x/2x/4x 全部可读；生产入口仍需放开与证据口径 |
+| **EmulatorExtras（模拟器原生截图）** | 模拟器厂商渲染接口（MuMu 的 `external_renderer_ipc.dll`、LDPlayer 的 `ldopengl64.dll` 等），直接向模拟器渲染进程要 RGBA 帧；MaaFramework 支持 MuMu 12／LDPlayer 9／Androws 等 | 否 | **6.2–7.0 ms**（仅 MuMu 12 实测） | **首选**：无损、比现状快约 28 倍；1x/2x/4x 全部可读；本版只接入 MuMu 12 |
 | RawWithGzip | `adb exec-out screencap \| gzip -1` | 否 | 171.6–212.3 ms | **当前产品默认**：稳定、兼容性高，但 4x 不可行 |
 | RawByNetcat | adb 管道裸帧（依赖设备端 `nc`） | 否 | 176.2–204.7 ms | 与 RawWithGzip 同量级且更不稳（单轮 max 695ms），不推荐 |
 | MinicapStream | minicap 流式 JPEG | **是** | 11.8–15.9 ms | 快但有损 + 静屏可能返回旧帧；会改变槽位阈值/模板/OCR 的输入，不推荐 |
@@ -108,11 +108,15 @@ EmulatorExtras 换掉的是约 190 ms 的 ADB 子进程 + 设备端 screencap/gz
 
 ## 4. 各后端说明与适用判断
 
-### 4.1 EmulatorExtras（MuMuPlayerExtras）
+### 4.1 EmulatorExtras（模拟器原生截图）
 
-- MaaFramework 的 `MaaAdbScreencapMethod.EmulatorExtras`（`1<<6`）覆盖 MuMu 12 / LDPlayer 9 / Androws；
-  MuMu 路径通过 `external_renderer_ipc.dll` 向渲染进程取 RGBA 帧，需在 controller config 里给
-  `extras.mumu = {enable, path, index, app_package, app_cloned_index[, lib]}`。输入方式可仍为 `AdbShell`。
+- 这是**模拟器厂商提供的截图接口**，不是 MuMu 专属：MaaFramework 的
+  `MaaAdbScreencapMethod.EmulatorExtras`（`1<<6`）覆盖 MuMu 12 / LDPlayer 9 / Androws，本机框架
+  5.16.1 的日志里还有 `AVDExtras`；各厂商分别动态加载自己的渲染 SDK（MuMu 用
+  `external_renderer_ipc.dll`，LDPlayer 用 `ldopengl64.dll`），直接向模拟器渲染进程取 RGBA 帧。
+- 本项目**目前只接入并验证了 MuMu 12**：controller config 走
+  `extras.mumu = {enable, path, index, app_package, app_cloned_index[, lib]}`，按 ADB 端口解析 MuMu 实例；
+  LDPlayer/Androws 的 extras 需要各自解析安装路径、实例与厂商 DLL，尚未接入。输入方式仍为 `AdbShell`。
 - 本机产物：MuMu Player 12（新布局 `MuMu Player 12/shell/sdk/external_renderer_ipc.dll`）；交付包不附带
   厂商 DLL，运行时动态加载玩家已安装模拟器组件（见 [SOURCE_BUILD_R24.md](SOURCE_BUILD_R24.md#L49)）。
 - 风险：依赖厂商 SDK 与实例/显示身份。当前 `PcrMuMuDisplay.RequireProductionQualification` 仍无条件阻断
@@ -150,8 +154,9 @@ EmulatorExtras 换掉的是约 190 ms 的 ADB 子进程 + 设备端 screencap/gz
    `emulator-extras`／`minicap-stream`／`encode` 四个模式中选择，下方只读显示该模式的实测性能说明；
    所选后端随轴配置一起确认保存，开始前校验。4x 仍由现有规则拒绝，直到行规则与实机 AB 完成。
    使用说明见[打轴器](PCR_AXIS_RUNNER.md)「截图方案」。
-2. **产品化 EmulatorExtras 的前置**：按 adb serial 解析 MuMu 安装根/实例 index（本机新布局为
-   `MuMu Player 12/shell/MuMuManager.exe`，旧布局为 `nx_main/MuMuManager.exe`），核对包名与实例状态；
+2. **产品化 EmulatorExtras 的前置**：当前接入的是 MuMu 12——按 adb serial 解析 MuMu 安装根/实例 index
+   （本机新布局为 `MuMu Player 12/shell/MuMuManager.exe`，旧布局为 `nx_main/MuMuManager.exe`），核对包名与实例状态；
+   若要支持 LDPlayer 9／Androws，需要分别为其解析安装/实例与厂商 DLL（`ldopengl64.dll` 等）；
    输入仍用 `AdbShell`；非默认物理显示（`mapping.Physical != "0"`）时禁止非 `-d` 绑定后端；
    `capture_performance` 侧车允许 `EmulatorExtras` 作为"实际选中"；失败一律停止、不回退到其它后端。
 3. **其它界面识别**：EmulatorExtras 无损，可安全复用同一帧语义；MinicapStream/RawByNetcat 不建议。

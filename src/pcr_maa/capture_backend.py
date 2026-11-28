@@ -12,6 +12,8 @@ back a global settings entry without touching each business module.
 
 # Every backend the wire protocol accepts. raw-netcat stays accepted for
 # compatibility, but it showed no benefit over raw-gzip and is unstable.
+# emulator-extras is the emulator-native path (MaaFramework: MuMu 12, LDPlayer 9,
+# Androws and other vendor renderers); this build only wires the MuMu 12 route.
 ALL = ('raw-gzip', 'encode', 'raw-netcat', 'minicap-stream', 'emulator-extras')
 
 # The subset offered in the settings dropdown, in display order.
