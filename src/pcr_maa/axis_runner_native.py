@@ -32,6 +32,8 @@ MAX_EXECUTABLE_SECONDS = 85
 SPEED_CYCLE = {1: 2, 2: 4, 4: 1}
 # Battle-time polling cannot keep up with 4x (about 250 ms per game second).
 EXECUTION_SPEEDS = (1, 2)
+# Display order is ⑤…① left to right; `units_of` is ①…⑤, `slots_of` reverses it.
+SLOT_MARKS = '①②③④⑤'
 # Result/summary field OCR markers: the profile only carries their ROIs.
 # The WIN! title art is stylised and scores lower than the plain page labels.
 RESULT_FIELDS = {
@@ -841,6 +843,8 @@ class AxisCharacters(CustomRecognition):
 
 def _stop_notice(reason, readback=None):
     """Short player-facing notice for a battle that was left paused."""
+    if reason.startswith('axis_runner_team_recognition_failed'):
+        return '编队选人时无法识别角色，已停止，请手动核对游戏画面后处理。'
     if reason.startswith('axis_runner_miss:ub_release:'):
         parts = reason.split(':')
         return ('第 ' + (parts[2] if len(parts) > 2 else '?')
@@ -913,6 +917,72 @@ class NativeAxisRunner:
         self.monitor_trace = []
         self.early_releases = []
         self.last_clock = None
+        self.axis_total = 0
+        # Last paused readback applied for one axis row; only used for player logs.
+        self.last_applied = None
+
+    # ---- player-facing progress words (display only, never decisions) ----
+    def _unit_name(self, unit_id):
+        for row in self.request['units']:
+            if row['unit_id'] == unit_id:
+                return row['name']
+        return '未知角色'
+
+    def _unit_slot(self, unit_id):
+        units = units_of(self.request)
+        return SLOT_MARKS[units.index(unit_id)] if unit_id in units else '?'
+
+    def _display_sets(self, flags):
+        """The ⑤④③②① ○／× pattern in display order."""
+        return '⑤④③②① ' + ''.join('○' if flag else '×' for flag in flags)
+
+    def _state_words(self, auto, flags):
+        """One absolute state in player words: SET pattern plus AUTO."""
+        return self._display_sets(list(flags)) + '，AUTO ' + ('开' if auto else '关')
+
+    def _action_words(self, actions):
+        """Paused-control changes in player words; unknown controls stay implied."""
+        words = []
+        for action in actions or ():
+            control = action.get('control')
+            if control == 'auto':
+                words.append('AUTO ' + ('打开' if action.get('target') else '关闭'))
+            elif control == 'set':
+                words.append(self._unit_slot(action.get('unit_id')) + '号位 SET '
+                    + ('打开' if action.get('target') else '关闭'))
+            elif control == 'speed':
+                words.append('倍速 ' + str(action.get('previous')) + '→'
+                    + str(action.get('target')))
+        return '、'.join(words)
+
+    def _step_label(self, row):
+        return '[' + str(row.get('index', 0) + 1) + '/' + str(self.axis_total) + '] '
+
+    def _step_words(self, row):
+        """The row being waited for: recorded second plus character or 跳秒."""
+        if row['unit_id'] == DELAY_UNIT_ID:
+            return '第 ' + str(row['remaining_seconds']) + ' 秒 跳秒 ' + str(row['delay_ms']) + 'ms'
+        return ('第 ' + str(row['remaining_seconds']) + ' 秒 角色「'
+            + self._unit_name(row['unit_id']) + '」UB')
+
+    def _done_words(self, row):
+        if row['unit_id'] == DELAY_UNIT_ID:
+            return '第 ' + str(row['remaining_seconds']) + ' 秒 跳秒已到点'
+        return ('第 ' + str(row['remaining_seconds']) + ' 秒「'
+            + self._unit_name(row['unit_id']) + '」UB 已确认发动')
+
+    def _recognition_words(self, detail):
+        """Player words for the last character-recognition failure."""
+        detail = str(detail or '')
+        if detail.startswith('axis_runner_formation_ambiguous'):
+            return '队伍站位里的角色识别到多个候选或成员身份不明'
+        if detail.startswith('axis_runner_page_unknown'):
+            return '当前画面不是可识别的队伍编组页'
+        if detail.startswith('axis_runner_word_unknown'):
+            return '编队页文字无法识别'
+        if detail.startswith('axis_runner_tick_frame_invalid'):
+            return '编队读取的画面尺寸不正确'
+        return ('识别详情：' + detail) if detail else '未取得识别详情'
 
     def checkpoint(self):
         native._check_receipt(self.tasker)
@@ -1033,13 +1103,46 @@ class NativeAxisRunner:
         raise RuntimeError('axis_runner_clan_battle_not_simulation')
 
     def _read_team(self):
-        return _detail(self.run('AXReadTeam'))
+        if self.characters is not None:
+            self.characters.last_error = None
+        try:
+            return _detail(self.run('AXReadTeam'))
+        except RuntimeError:
+            detail = getattr(self.characters, 'last_error', None)
+            if not detail:
+                raise
+            player_log.text('打轴器：读取编队角色时无法识别（'
+                + self._recognition_words(detail) + '），已停止。')
+            raise RuntimeError('axis_runner_team_recognition_failed:' + str(detail)) from None
 
     def _click_edit(self, **params):
         if self.tasker.resource.override_pipeline(
                 {'AXEditTeam': dict(custom_recognition_param=dict(mode='edit', **params))}) is False:
             raise RuntimeError('axis_runner_switch_pipeline_rejected')
-        self.run('AXEditTeam', click=True)
+        try:
+            self.run('AXEditTeam', click=True)
+        except native.NativeInputNotSent:
+            raise self._refuse_edit(params) from None
+        except RuntimeError as exc:
+            if str(exc) != 'axis_runner_page_unknown:AXEditTeam':
+                # Keep stop/deadline/switch failures as they are.
+                raise
+            raise self._refuse_edit(params) from None
+
+    def _refuse_edit(self, params):
+        """Player-facing refusal for an edit click that was never sent."""
+        detail = self._edit_failure_words(params)
+        player_log.text('打轴器：编队操作没有发出：' + detail + '，已停止。')
+        return RuntimeError('axis_runner_team_recognition_failed:' + detail)
+
+    def _edit_failure_words(self, params):
+        if params.get('action') == 'add':
+            unit_id = params.get('unit_id')
+            return ('没有在角色列表里识别到 ' + self._unit_slot(unit_id) + '号位角色「'
+                + self._unit_name(unit_id) + '」')
+        if params.get('action') == 'clear':
+            return '清空队员时没有识别到可点击的队员'
+        return '编队操作无法识别'
 
     def _read_team_after_edit(self, previous_count, *, adding_uid=None):
         expected = previous_count + (1 if adding_uid is not None else -1)
@@ -1050,6 +1153,8 @@ class NativeAxisRunner:
                 if adding_uid is None or adding_uid in team['unit_ids']:
                     return team
             if time.monotonic() >= deadline:
+                player_log.text('打轴器：编队修改后人数读回不符（期望 '
+                    + str(expected) + ' 人，读到 ' + str(team['member_count']) + ' 人）。')
                 raise RuntimeError('axis_runner_edit_readback_unknown')
             self.checkpoint()
             time.sleep(.05)
@@ -1057,16 +1162,36 @@ class NativeAxisRunner:
     def _list_position(self):
         frame = self.tasker.controller.cached_image
         if frame is None or frame.shape != HUD:
+            player_log.text('打轴器：读取不到角色列表画面，已停止。')
             raise RuntimeError('axis_runner_list_position_unknown')
         return scrollbar(frame, 'battle', include_geometry=True)
 
     def _guard_frame(self):
         """Page-guard one fresh formation frame; scanning never needs the team."""
-        self.run('AXPage_formation')
+        try:
+            self.run('AXPage_formation')
+        except RuntimeError as exc:
+            if str(exc) == 'axis_runner_page_unknown:AXPage_formation':
+                player_log.text('打轴器：查找角色时无法确认队伍编组页，已停止。')
+            raise
         frame = self.tasker.controller.cached_image
         if frame is None or frame.shape != HUD:
+            player_log.text('打轴器：读取不到编队画面，已停止。')
             raise RuntimeError('axis_runner_frame_unknown')
         return frame
+
+    def _scroll(self, node):
+        """One list swipe plus its page guard; failures get player words first."""
+        try:
+            self.run(node, click=True)
+            self.run('AXPage_formation')
+        except native.NativeInputNotSent:
+            player_log.text('打轴器：角色列表滑动没有发出，已停止。')
+            raise
+        except RuntimeError as exc:
+            if str(exc) == 'axis_runner_page_unknown:AXPage_formation':
+                player_log.text('打轴器：角色列表滑动后无法确认队伍编组页，已停止。')
+            raise
 
     def _reset_list(self, *, find=None):
         """Scroll to the absolute list top; True only when `find` was actually seen."""
@@ -1084,12 +1209,14 @@ class NativeAxisRunner:
                 return False
             before = geometry['absolute_top']
             if before is None:
+                player_log.text('打轴器：读不到角色列表的滚动位置，已停止。')
                 raise RuntimeError('axis_runner_list_position_unknown')
-            self.run('AXScrollTop', click=True)
-            self.run('AXPage_formation')
+            self._scroll('AXScrollTop')
             after = self._list_position()['absolute_top']
             if after is None or after >= before:
+                player_log.text('打轴器：角色列表向上滚动后没有位移，已停止。')
                 raise RuntimeError('axis_runner_list_unchanged_no_retry')
+        player_log.text('打轴器：无法确认角色列表已回到顶部，已停止。')
         raise RuntimeError('axis_runner_list_top_not_verified')
 
     def _next_list(self):
@@ -1100,11 +1227,12 @@ class NativeAxisRunner:
             return False
         before = geometry['absolute_top']
         if before is None:
+            player_log.text('打轴器：读不到角色列表的滚动位置，已停止。')
             raise RuntimeError('axis_runner_list_position_unknown')
-        self.run('AXScrollNext', click=True)
-        self.run('AXPage_formation')
+        self._scroll('AXScrollNext')
         after = self._list_position()['absolute_top']
         if after is None or after <= before:
+            player_log.text('打轴器：角色列表向下滚动后没有位移，已停止。')
             raise RuntimeError('axis_runner_list_unchanged_no_retry')
         return True
 
@@ -1112,6 +1240,7 @@ class NativeAxisRunner:
         matches = [(row, roi) for roi in self.calibration['formation']['candidates']
                    if (row := self.characters.match(frame, uid, roi))]
         if len(matches) > 1 and not hint_only:
+            player_log.text('打轴器：角色头像识别到多个候选匹配，无法确定，已停止。')
             raise RuntimeError('axis_runner_candidate_ambiguous')
         if len(matches) != 1:
             return False
@@ -1122,6 +1251,7 @@ class NativeAxisRunner:
         visible = [box[0], box[1], box[2], roi[1] + roi[3] - box[1]]
         if hint_only or (box[1] + box[3] >= roi[1] + roi[3] and box_inside(visible, roi)):
             return False
+        player_log.text('打轴器：角色头像被角色列表边缘截断，无法确认，已停止。')
         raise RuntimeError('axis_runner_candidate_clipped')
 
     def _find_unit(self, uid, later, hints):
@@ -1147,28 +1277,49 @@ class NativeAxisRunner:
         team = self._read_team()
         try:
             self.characters.require_slots(team, page='formation')
+            player_log.text('打轴器：编队已是保存的五人，直接复用。')
             return team
         except RuntimeError:
             pass
+        if team['member_count']:
+            player_log.text('打轴器：编队与保存的五人不同（当前 '
+                + str(team['member_count']) + ' 人），正在清空。')
         for _ in range(5):
             if team['member_count'] == 0:
                 break
             self._click_edit(action='clear', count=team['member_count'])
             team = self._read_team_after_edit(team['member_count'])
         if team['member_count'] != 0:
+            player_log.text('打轴器：未能清空原有编队（仍有 '
+                + str(team['member_count']) + ' 人）。')
             raise RuntimeError('axis_runner_team_not_cleared')
         units = units_of(self.request)
         hints = {}
+        player_log.text('打轴器：正在按保存的站位选人（①→⑤号位）。')
         for index, uid in enumerate(units):
             expected_slot = 4 - index
+            mark = SLOT_MARKS[index]
+            player_log.text('打轴器：正在查找 ' + mark + '号位角色「'
+                + self._unit_name(uid) + '」。')
             if not self._find_unit(uid, [other for other in units[index + 1:]], hints):
+                player_log.text('打轴器：没有找到 ' + mark + '号位角色「'
+                    + self._unit_name(uid) + '」，已停止。')
                 raise RuntimeError('axis_runner_character_not_found:' + str(uid))
             self._click_edit(action='add', unit_id=uid)
             team = self._read_team_after_edit(team['member_count'], adding_uid=uid)
             if team['unit_ids'][expected_slot] != uid:
+                player_log.text('打轴器：加入 ' + mark + '号位角色「'
+                    + self._unit_name(uid) + '」后站位读回不符，已停止。')
                 raise RuntimeError('axis_runner_add_readback_unknown')
+            player_log.text('打轴器：已加入 ' + mark + '号位角色「'
+                + self._unit_name(uid) + '」。')
         team = self._read_team()
-        self.characters.require_slots(team, page='formation')
+        try:
+            self.characters.require_slots(team, page='formation')
+        except RuntimeError:
+            player_log.text('打轴器：重建后编队仍与保存的站位不一致，已停止。')
+            raise
+        player_log.text('打轴器：五人编队已按保存的站位重建完成。')
         return team
 
     def read_clock(self):
@@ -1278,6 +1429,9 @@ class NativeAxisRunner:
             self._record_speed(speed)
         self.readback_failure = _readback_mismatch(expected, final)
         if self.readback_failure is not None:
+            words = readback_words(self.readback_failure)
+            player_log.text('打轴器：暂停菜单读回与预期不一致'
+                + ('（' + words + '）' if words else '') + '，已停止。')
             raise RuntimeError('axis_runner_opening_readback_mismatch:'
                 + ','.join(self.readback_failure['fields']))
         return final, actions
@@ -1335,6 +1489,7 @@ class NativeAxisRunner:
         if self.read_failures <= MAX_READ_FAILURES:
             return None
         self.save_frame('tick-unreadable', dict(tick=tick, failures=self.read_failures))
+        player_log.text('打轴器：连续无法读取战斗 HUD（剩余秒数或 AUTO 读不到），已停止。')
         raise RuntimeError('axis_runner_tick_page_unknown')
 
     def _param(self, node, params):
@@ -1374,6 +1529,8 @@ class NativeAxisRunner:
                     time.sleep(MONITOR_SLEEP)
                     continue
                 if remaining < target:
+                    player_log.text('打轴器：' + self._step_words(row)
+                        + ' 已越过目标秒（读到剩余 ' + str(remaining) + ' 秒）。')
                     self.save_frame('missed-second', dict(target=target, tick=tick))
                     raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
                 # No UB gauge exists for a 跳秒 row; pause after the row's own
@@ -1439,6 +1596,8 @@ class NativeAxisRunner:
                     # Both readings are already past the recorded second.
                     if early is not None:
                         return self._accept_early_release(early, row, target)
+                    player_log.text('打轴器：' + self._step_words(row)
+                        + ' 未在记录秒内确认到发动。')
                     self.save_frame('ub-release-missing',
                         dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
                     raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
@@ -1446,6 +1605,8 @@ class NativeAxisRunner:
             if remaining < target:
                 if early is not None:
                     return self._accept_early_release(early, row, target)
+                player_log.text('打轴器：' + self._step_words(row)
+                    + ' 未在记录秒内确认到发动。')
                 self.save_frame('ub-release-missing',
                     dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
                 raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
@@ -1460,6 +1621,7 @@ class NativeAxisRunner:
         """
         self.early_releases.append(dict(index=row.get('index'), unit_id=row['unit_id'],
             remaining_seconds=target, observed_seconds=tick['remaining_seconds']))
+        player_log.text('打轴器：' + self._step_words(row) + ' 在记录秒前 1 秒确认到发动。')
         return tick
 
     def _countdown_progress(self, progress_at, previous, remaining, target, unit_id):
@@ -1478,6 +1640,8 @@ class NativeAxisRunner:
             return progress_at
         self.save_frame('battle-stalled', dict(target=target, unit_id=unit_id,
             remaining=remaining, stall_seconds=round(stalled, 1)))
+        player_log.text('打轴器：战斗读秒连续 ' + str(BATTLE_STALL_SECONDS)
+            + ' 秒没有变化，疑似卡住或掉线。')
         raise RuntimeError('axis_runner_axis_stalled:' + str(target) + ':'
             + str(remaining) + ':' + str(round(stalled, 1)))
 
@@ -1555,6 +1719,8 @@ class NativeAxisRunner:
         display = slots_of(self.request)
         self.current_auto = state['auto']
         self.current_sets = {uid: flag for uid, flag in zip(display, state['sets'])}
+        self.last_applied = dict(actions=list(actions), auto=state['auto'],
+            flags=list(state['sets']))
         return self._resume_from_pause(state)
 
     def run_axis(self, resumed):
@@ -1567,14 +1733,27 @@ class NativeAxisRunner:
         if self.characters is not None:
             self.characters.tick_gauges = None
         rows = self._steps()
+        self.axis_total = len(rows)
         executed = []
+        player_log.text('打轴器：开始按轴执行，共 ' + str(len(rows)) + ' 步。')
         try:
             for row in rows:
                 self.current_pending = dict(index=row['index'],
                     target=row['remaining_seconds'])
+                player_log.text('打轴器：' + self._step_label(row) + self._step_words(row)
+                    + '；' + self._state_words(row['auto'],
+                        [row['sets'][uid] for uid in display]) + '。')
                 self._monitor_row(row, display)
+                player_log.text('打轴器：' + self._step_label(row) + self._done_words(row) + '。')
                 if self._state_changed(row):
                     self._apply_step_state(row)
+                    if self.last_applied is not None:
+                        applied = self.last_applied
+                        player_log.text('打轴器：' + self._step_label(row) + '已应用：'
+                            + (self._action_words(applied['actions']) or '读回状态')
+                            + '；读回 ' + self._state_words(applied['auto'], applied['flags'])
+                            + '。')
+                        self.last_applied = None
                 executed.append(dict(index=row['index'],
                     remaining_seconds=row['remaining_seconds'], unit_id=row['unit_id'],
                     auto=self.current_auto,
@@ -1627,9 +1806,12 @@ class NativeAxisRunner:
             except RuntimeError:
                 tick = None
             if tick is not None and tick.get('result') is True:
-                return _detail(self.run('AXResultRead'))
+                page = _detail(self.run('AXResultRead'))
+                player_log.text('打轴器：已读取战斗结果页，正在确认返回页面。')
+                return page
             time.sleep(.2)
         self.save_frame('result-unverified', dict(ticks=self.tick_count))
+        player_log.text('打轴器：未能确认战斗结果页。')
         raise RuntimeError('axis_runner_result_unverified')
 
     def return_to_list(self, *, seconds=RETURN_SECONDS, clan=False):
@@ -1651,8 +1833,13 @@ class NativeAxisRunner:
             self.checkpoint()
             hit = self.choose(pages, timeout=4000)
             if hit in ('AXPage_training_list', 'AXPage_boss_detail', 'AXPage_clan_lobby'):
+                player_log.text('打轴器：已确认“下一步”返回'
+                    + {'AXPage_training_list': '训练场列表',
+                       'AXPage_boss_detail': '魔物详情页',
+                       'AXPage_clan_lobby': '会战页面'}[hit] + '。')
                 return hit
             time.sleep(.2)
+        player_log.text('打轴器：未能确认“下一步”后的返回页面。')
         raise RuntimeError('axis_runner_return_unverified')
 
     def cleanup(self):
@@ -1757,6 +1944,7 @@ class NativeAxisRunner:
                 raise
             result['start_page'] = page
             if page != 'AXPage_boss_detail':
+                player_log.text('打轴器：当前页面不是魔物详情页，本次未发出任何输入。')
                 raise RuntimeError('axis_runner_start_page_invalid:' + page)
             # The guild-battle simulation detail page and the training-ground
             # detail page share title and 挑战 button; only the guild one shows
@@ -1764,30 +1952,44 @@ class NativeAxisRunner:
             # so the simulation marker is required before any formation input.
             clan = self.clan_start()
             result['start_variant'] = 'clan_simulation' if clan else 'training'
+            player_log.text('打轴器：已确认起始页（'
+                + ('公会战模拟战' if clan else '训练场') + '魔物详情页）。')
+            player_log.text('打轴器：正在点击“挑战”，进入队伍编组页。')
             self.run('AXChallenge', click=True)
             self.wait(['AXPage_formation'], seconds=40)
+            player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
             if clan:
                 self.require_clan_simulation()
+                player_log.text('打轴器：已确认是公会战模拟战编队。')
             result['team'] = self.form_team()
+            player_log.text('打轴器：五人编队已就绪，正在点击“战斗开始”。')
             self.run('AXStartBattle', click=True)
             self.wait(['AXPage_battle'], seconds=45)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining
             if not OPENING_MIN_SECONDS < remaining <= OPENING_MAX_SECONDS:
+                player_log.text('打轴器：错过了开局暂停窗口（剩余 '
+                    + str(remaining) + ' 秒），已停止且不补点。')
                 raise RuntimeError('axis_runner_opening_window_missed:' + str(remaining))
             result['battle_start'] = self.battle_start
+            player_log.text('打轴器：已开战（剩余 ' + str(remaining)
+                + ' 秒），正在暂停并设置开局。')
             self.run('AXOpenMenu', click=True)
             self.wait(['AXPage_paused'], seconds=10)
             opening = self._read_opening()
             result['opening_before'] = opening
+            player_log.text('打轴器：开局暂停读到 '
+                + self._state_words(opening['auto'], opening['sets']) + '，正在设置。')
             final, actions = self._apply_opening(opening)
             result.update(opening=final, actions=actions)
+            player_log.text('打轴器：开局设置完成'
+                + ('：' + self._action_words(actions) if actions else '（与保存一致，无需调整）')
+                + '；读回 ' + self._state_words(final['auto'], final['sets']) + '。')
             result['resumed'] = self.resume_battle(final)
             player_log.text('打轴器：开局设置已生效，开始按轴执行。')
             result['axis'] = self.run_axis(result['resumed'])
             player_log.text('打轴器：轴已执行完，等待战斗结束。')
             result['result_page'] = self.wait_result()
-            player_log.text('打轴器：已读取战斗结果页，正在确认返回页面。')
             result['return_page'] = self.return_to_list(clan=clan)
             result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
             result['outcome'] = 'complete'
@@ -1797,6 +1999,7 @@ class NativeAxisRunner:
             result['axis'] = self.axis_evidence
             result['error'] = ('axis_runner_battle_finished_early:step=' + str(pending.get('index'))
                 + ':remaining=' + str(self.current_remaining))
+            player_log.text('打轴器：战斗在轴走完前结束，正在读取结果页。')
             try:
                 result['result_page'] = self.wait_result(seconds=BATTLE_END_SECONDS)
                 result['return_page'] = self.return_to_list(clan=clan)
@@ -1825,6 +2028,8 @@ class NativeAxisRunner:
                 if result['paused_for_user']:
                     player_log.notice('打轴器已暂停战斗：'
                         + _stop_notice(result['error'], self.readback_failure))
+            if not result['paused_for_user']:
+                player_log.text('打轴器：' + _stop_notice(result['error'], self.readback_failure))
         result['inputs'] = list(self.inputs)
         result['battle_start'] = self.battle_start
         if self.characters is not None and result['outcome'] != 'complete':

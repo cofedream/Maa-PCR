@@ -949,6 +949,9 @@ def _axis_reason(reason, readback=None):
         words = readback_words(readback)
         return ('暂停菜单读回不一致' + ('（' + words + '）' if words else '')
             + '，已停止且未继续操作。')
+    if reason.startswith('axis_runner_team_recognition_failed'):
+        return ('编队选人时无法识别角色，已停止且未继续操作；请确认游戏停在队伍编组页、'
+            '角色列表完整可见后重新开始。')
     for prefix, message in (
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
@@ -958,6 +961,16 @@ def _axis_reason(reason, readback=None):
             ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
             ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
             ('axis_runner_formation_', '编队无法核对，已停止且未继续操作。'),
+            ('axis_runner_edit_readback_unknown', '编队修改后人数读回不符，已停止且未继续操作。'),
+            ('axis_runner_add_readback_unknown', '加入角色后站位读回不符，已停止且未继续操作。'),
+            ('axis_runner_team_not_cleared', '未能清空原有编队，已停止且未继续操作。'),
+            ('axis_runner_list_unchanged_no_retry', '角色列表滚动后没有位移，已停止且未继续操作。'),
+            ('axis_runner_list_position_unknown', '读不到角色列表的滚动位置，已停止且未继续操作。'),
+            ('axis_runner_list_top_not_verified', '无法确认角色列表已回到顶部，已停止且未继续操作。'),
+            ('axis_runner_frame_unknown', '读取不到编队画面，已停止且未继续操作。'),
+            ('axis_runner_candidate_ambiguous', '角色头像识别异常，已停止且未继续操作。'),
+            ('axis_runner_candidate_clipped', '角色头像被列表边缘截断，已停止且未继续操作。'),
+            ('axis_runner_page_unknown', '页面识别不明，已停止且未继续操作。'),
             ('axis_runner_opening_window_missed', '错过了开局暂停窗口，已停止且不补点。'),
             ('axis_runner_miss:ub_release', '目标角色到记录秒数时仍未释放 UB（AUTO／SET 或 TP 状态不符）；已暂停战斗，等待手动处理。'),
             ('axis_runner_miss:passed_second', '错过了目标秒，已暂停战斗，等待手动处理。'),
@@ -993,7 +1006,7 @@ def summary(report, *, player=False):
             executed = axis.get('executed') or []
             return '\n'.join([
                 '打轴器：五人编队已按保存的站位核对并按需重建，开战并完成开局设置。',
-                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与 BOSS 标记）。",
+                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。",
                 '结果页：' + _axis_result_text(result.get('result_page')) + '。',
                 _axis_return_text(result)])
         reason = str(result.get('error') or result.get('character_error') or '')

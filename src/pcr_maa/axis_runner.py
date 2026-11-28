@@ -42,14 +42,8 @@ def run_owned(tasker, request, directory):
             player_log.text('打轴器：正在核对魔物详情页。')
         runner = NativeAxisRunner(tasker, directory / 'native', request, calibration)
         result = runner.run_startup()
-        if result.get('team') is not None:
-            player_log.text('打轴器：已在编队页按保存的站位重建五人队伍。')
-        if result.get('axis') is not None:
-            player_log.text('打轴器：战斗内轴执行已结束。')
-        if result.get('outcome') == 'complete':
-            player_log.text('打轴器：已读取战斗结果页并返回训练场列表。')
-        elif result.get('cleanup') is not None:
-            player_log.text('打轴器：本次已停止，已尝试退出训练场战斗。')
+        if result.get('outcome') != 'complete' and result.get('cleanup') is not None:
+            player_log.text('打轴器：本次已停止，已尝试退出战斗并返回列表。')
     complete = (result.get('outcome') == 'complete' and result.get('supported_chain_complete') is True
                 and not result.get('error'))
     report = dict(outcome='complete' if complete else 'stopped', daily_complete=False,
