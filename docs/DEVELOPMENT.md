@@ -60,6 +60,8 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 2026-11-28 打轴器 `axis_request_fields_invalid` 实机报错排查（构建错位 + 测试回归修复）：玩家在 14:45／14:46 连续启动打轴器，Agent 在进入任何设备输入前拒绝请求（`.runtime/alpha-agent/entry-*.json` 记录 `axis_request_fields_invalid`；`.runtime/alpha-agent/server-*/maafw.log` 里 `custom_action_param` 多出 `capture_backend`，该次只有截图读取、没有点击或滑动）。原因是正在运行的 GUI 还是 14:32 构建，它按已被撤销的“截图方案写入轴文档／执行请求”契约发送请求；14:43 的源码已把截图方案移到 MAA 设置卡、执行请求不再携带该字段，而 Python 契约要求字段集合完全一致，因此拒绝。修复：关闭旧窗口后用当前源码重建 `gui/MFAAvalonia/bin/x64/Release`（旧实例锁定该输出目录，官方 `scripts/verify.py gui` 也确实先失败在 `MFAAvalonia.Desktop-build`），并补齐上一提交遗漏的回归——`PcrAlphaOwner.Session` 新增的截图方案构造参数没有同步到 7 处测试反射构造（`PcrUpdate.Tests` 玩家日志 3 处，`PcrProfileSwitch.Tests` 的 owner／profile／shutdown／connection-monitor 4 处），测试夹具的合成 `MaaProcessor` 也缺少 `InstanceConfiguration`（`vm.PcrSettings` 懒加载时空引用，`stop_activity_reaches_real_mapping` 报“拒绝启动”）。新增检查：v3 开发期轴文档读取时降级到 v2 并清空旧确认、执行请求继续拒绝 `capture_backend`，Python 额外字段用例加入 `capture_backend`。检查：Python 轴契约／执行器／入口／截图后端 272 项通过；`scripts/verify.py gui` 通过（记录 `20261128T065902.768473Z`：轴执行契约 144、方案库 72、页面 122、通知 14，profile switch 全体 275，玩家日志 222，启动／完成动作 167，其余各组均通过）。玩家侧：旧 v3 轴配置在新构建中读成 v2 草稿，重新打开打轴器页点“核对并保存轴”后即可开始；截图方案改在页面顶部 MAA 设置卡选择并“保存设置”，本次失败没有发出游戏输入，不需要删账或换日。
 
+2026-11-28 打轴器实时日志补全（离线验证，待实机）：玩家反馈打轴器日志几乎没有输出——18:56 两次实跑的 `events.log` 只有 8 行，编队阶段失败时只留下诊断码（`axis_runner_edit_readback_unknown`、`axis_runner_list_unchanged_no_retry`），而“自动选人”（编队页按保存的五人重建）没有任何过程记录。现在 `NativeAxisRunner` 在真实节点写入 `player_log.text`：起始页／挑战／编队页、编队复用或清空与逐号位“正在查找／已加入 ①～⑤号位角色「名称」”、五人重建完成、开战与开局暂停读回、开局设置变更项与读回、战斗内每步 `[i/总] 第 N 秒 角色「名称」UB；⑤④③②① ○××××，AUTO 开`（跳秒行为 `第 N 秒 跳秒 Nms`）、确认发动／跳秒到点、`已应用：…；读回 …`、结果页与“下一步”返回页，以及未确认到发动、错过目标秒、读秒停滞、HUD 读取失败、编队人数／列表位置／滚动／站位读回异常等停止上下文；`axis_runner.run_owned` 删除了任务结束后才打印的阶段汇总行，改由上述实时行代替。`supported_daily._axis_reason` 补充了编队修改读回、列表滚动、列表位置、候选识别、页面识别等错误码的玩家文案，成功摘要里的“BOSS 标记”改为“跳秒行”。玩家随后明确“自动选人”指开始任务时编队页判断角色是否符合、不符合则自动选人，因此再补选人识别失败的日志：`_read_team` 读不到站位角色、`_click_edit` 点选头像未识别、列表滑动未发出、查找时确认不到编组页、头像出现多个候选或被边缘截断，都会先写明号位／角色和识别原因再停止；新增 `axis_runner_team_recognition_failed` 错误码与摘要文案“编队选人时无法识别角色”（用“无法识别”而不是“失败”，避免与战败混淆）。日志只用于显示，不参与页面、UB、SET／AUTO 或结果判定，失败即停／不补点语义不变。检查：新增离线用例覆盖逐步日志（秒数、角色、○／× 模式、AUTO、应用与读回）、编队复用／逐人选择／找不到角色、编队读取与点选头像的识别失败、起始阶段与结果／返回页文案、错误码摘要映射；轴契约／执行器／入口 168 项通过，`scripts/verify.py public` 通过（记录 `20261128T115330.860912Z`：8110 passed、404 skipped、215 deselected）。见[打轴器](PCR_AXIS_RUNNER.md)「实时日志」与[日志与问题反馈](PLAYER_LOGS_AND_FEEDBACK.md)。
+
 ## 日常核销证据的保留
 
 深渊和深域的维护核销会在写入终态前，将步骤报告、关联截图和原生日志一起保存到对应账本的 `result-evidence` 目录。文件按内容摘要命名，写入后刷盘；读取副本时继续核对摘要。普通 `debug` 日志和截图可以过期清理，账本及其证据目录应随私有数据保留。
@@ -83,6 +85,16 @@ python -X utf8 -B scripts/verify.py all
 - `public` 使用 `scripts.public_test_policy`，明确排除 `private_replay`，不要求 .NET。
 - `gui` 校验 SDK 精确版本，依次离线锁定恢复、Release 构建桌面程序，运行 `PcrUpdate.Tests`、`PcrProfileSwitch.Tests`（包括 owner 契约）、`PcrLabyrinthCredentials.Tests`、`PcrLabyrinthAccounts.Tests` 和 `PcrLabyrinthRatings.Tests`。后两组覆盖账号迁移、隔离保存及评分窗口。每组检查使用的 Core 哈希必须与桌面构建一致。
 - `all` 执行上述两组；前置条件或任一步失败就停止并返回非零退出码。`passed` 只表示所选范围的命令成功，不把跳过、未选中或缺失的私有回放计作通过。
+
+`public` 是全量公开回归（本机最近记录约 33 分钟），入口刻意清除 `PYTEST_ADDOPTS`、不接受收窄参数，提交前必须跑完整一组。开发时可先按模块直接运行 pytest 取得快速反馈，再跑全量入口：
+
+```powershell
+python -X utf8 -B -m pytest tests/test_axis_runner.py tests/test_axis_agent_entry.py -q
+python -X utf8 -B -m pytest tests/test_axis_runner.py -k "log or form_team" -q
+python -X utf8 -B -m pytest tests/test_axis_runner.py::test_form_team_reuses_a_matching_team -q
+```
+
+`pyproject.toml` 的 pytest 配置已把 `src` 放进 `pythonpath`，可以直接按文件、`-k` 关键字或节点选择。这些窄范围结果只作开发反馈，不产生 `verify.py` 的整组记录，也不能代替全量 `passed` 结论；涉及 `private_replay` 标记的模块按全量入口的同一过滤运行。GUI 的轴执行契约另有 `PcrProfileSwitch.Tests --axis-only`（`verify.py gui` 会附带运行该模式）。
 
 入口固定使用所在 checkout 作为源码根目录，不依赖调用方当前目录。通过 `--dotnet` 指定 SDK 可执行文件，通过 `--nuget-cache` 指定已有包缓存；不指定时分别使用 PATH 和 `NUGET_PACKAGES`（未设置则为用户 `.nuget/packages`）。入口不安装依赖、不联网恢复、不打包、不连接设备、不复制到玩家安装。缺依赖时先按锁文件单独准备环境，再重新运行。
 

@@ -574,9 +574,11 @@ def runner_for(calibration, axis_request, tmp_path):
     return module.NativeAxisRunner(FakeTasker(), tmp_path, axis_request, calibration)
 
 
-def test_startup_happy_path_sequence(calibration, axis_request, tmp_path):
+def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkeypatch):
     runner = runner_for(calibration, axis_request, tmp_path)
     events = []
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     runner.configure = lambda: events.append('configure')
 
     def run(node, *, click=False):
@@ -609,6 +611,12 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path):
     assert result['axis'] == executed and result['result_page'] == page
     assert result['returned_to_list'] is True and result['cleanup'] is None
     assert result['paused_for_user'] is False and result['pause'] is None
+    # The player log names each startup stage at the moment it happens.
+    for fragment in ('已确认起始页（训练场魔物详情页）', '正在点击“挑战”，进入队伍编组页',
+            '已进入队伍编组页，正在核对编队', '已开战（剩余 89 秒），正在暂停并设置开局',
+            '开局设置完成：倍速 1→2；读回 ⑤④③②① ○○○○○，AUTO 开。',
+            '开局设置已生效，开始按轴执行', '轴已执行完，等待战斗结束'):
+        assert any(fragment in message for message in messages), fragment
 
 
 def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, tmp_path):
@@ -939,6 +947,155 @@ def test_axis_skips_the_pause_when_the_row_state_is_unchanged(calibration, tmp_p
     runner._apply_step_state = fail
     evidence = runner.run_axis(resumed_for(request))
     assert len(evidence['executed']) == 2
+
+
+def test_axis_step_logs_report_the_second_character_and_set_pattern(calibration, tmp_path,
+        monkeypatch):
+    request = axis_request_for([row(80, UNITS[0]),
+        row(80, 0, delay_ms=300, auto=True, set_by_unit={str(UNITS[1]): True}),
+        row(32, UNITS[1])], sets={UNITS[0]: True})
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner._monitor_row = lambda row, shown: None
+
+    def apply_step(row):
+        runner.current_auto = row['auto']
+        runner.current_sets = dict(row['sets'])
+        runner.last_applied = dict(actions=[
+            dict(control='set', unit_id=UNITS[1], slot=display.index(UNITS[1]),
+                previous=False, target=True),
+            dict(control='auto', previous=False, target=True)],
+            auto=row['auto'], flags=[row['sets'][uid] for uid in display])
+
+    runner._apply_step_state = apply_step
+    runner.run_axis(resumed_for(request))
+    assert messages[0] == '打轴器：开始按轴执行，共 3 步。'
+    assert messages[1] == ('打轴器：[1/3] 第 80 秒 角色「角色' + str(UNITS[0])
+        + '」UB；⑤④③②① ××××○，AUTO 关。')
+    assert messages[2] == ('打轴器：[1/3] 第 80 秒「角色' + str(UNITS[0])
+        + '」UB 已确认发动。')
+    assert messages[3] == ('打轴器：[2/3] 第 80 秒 跳秒 300ms；'
+        '⑤④③②① ×××○○，AUTO 开。')
+    assert messages[4] == '打轴器：[2/3] 第 80 秒 跳秒已到点。'
+    assert messages[5] == ('打轴器：[2/3] 已应用：②号位 SET 打开、AUTO 打开；'
+        '读回 ⑤④③②① ×××○○，AUTO 开。')
+
+
+def test_form_team_reuses_a_matching_team(calibration, axis_request, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.characters = NS(require_slots=lambda detail, *, page: None)
+    runner._read_team = lambda: dict(page='formation', member_count=5,
+        unit_ids=axis_contract.slots_of(axis_request))
+    assert runner.form_team()['member_count'] == 5
+    assert messages == ['打轴器：编队已是保存的五人，直接复用。']
+
+
+def test_form_team_logs_each_automatically_selected_character(calibration, axis_request,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    added, cleared = [], []
+
+    def current():
+        members = [None] * 5
+        for index, uid in enumerate(added):
+            members[4 - index] = uid
+        return dict(page='formation', member_count=len(added), unit_ids=members)
+
+    def read_team():
+        if not cleared:
+            return dict(page='formation', member_count=2,
+                unit_ids=[None, None, 777, 888, None])
+        return current()
+
+    def read_after(previous_count, *, adding_uid=None):
+        if adding_uid is None:
+            cleared.append(True)
+            return dict(page='formation', member_count=0, unit_ids=[None] * 5)
+        added.append(adding_uid)
+        return current()
+
+    calls = []
+
+    def require_slots(detail, *, page):
+        calls.append(page)
+        if len(calls) == 1:
+            raise RuntimeError('axis_runner_team_mismatch:formation')
+
+    runner.characters = NS(require_slots=require_slots)
+    runner._read_team = read_team
+    runner._read_team_after_edit = read_after
+    runner._click_edit = lambda **params: None
+    runner._find_unit = lambda uid, later, hints: True
+    team = runner.form_team()
+    assert team['unit_ids'] == axis_contract.slots_of(axis_request)
+    expected = ['打轴器：编队与保存的五人不同（当前 2 人），正在清空。',
+        '打轴器：正在按保存的站位选人（①→⑤号位）。']
+    for index, uid in enumerate(axis_contract.units_of(axis_request)):
+        mark = module.SLOT_MARKS[index]
+        expected.append('打轴器：正在查找 ' + mark + '号位角色「角色' + str(uid) + '」。')
+        expected.append('打轴器：已加入 ' + mark + '号位角色「角色' + str(uid) + '」。')
+    expected.append('打轴器：五人编队已按保存的站位重建完成。')
+    assert messages == expected
+
+
+def test_form_team_reports_a_character_the_list_never_shows(calibration, axis_request,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+
+    def require_slots(detail, *, page):
+        raise RuntimeError('axis_runner_team_mismatch:formation')
+
+    runner.characters = NS(require_slots=require_slots)
+    runner._read_team = lambda: dict(page='formation', member_count=0, unit_ids=[None] * 5)
+    runner._find_unit = lambda uid, later, hints: False
+    with pytest.raises(RuntimeError, match='axis_runner_character_not_found'):
+        runner.form_team()
+    assert messages[-1] == ('打轴器：没有找到 ①号位角色「角色'
+        + str(axis_contract.units_of(axis_request)[0]) + '」，已停止。')
+
+
+def test_read_team_logs_a_character_recognition_failure(calibration, axis_request, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.characters = NS(last_error=None)
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        runner.characters.last_error = 'axis_runner_formation_ambiguous'
+        raise RuntimeError('axis_runner_page_unknown:AXReadTeam')
+
+    runner.run = run
+    with pytest.raises(RuntimeError, match='axis_runner_team_recognition_failed:'
+            'axis_runner_formation_ambiguous'):
+        runner._read_team()
+    assert messages == ['打轴器：读取编队角色时无法识别（队伍站位里的角色识别到多个候选'
+        '或成员身份不明），已停止。']
+
+
+def test_click_edit_logs_a_character_avatar_that_was_not_recognized(
+        calibration, axis_request, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner.tasker.resource.override_pipeline = lambda pipeline: True
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+
+    runner.run = run
+    with pytest.raises(RuntimeError, match='axis_runner_team_recognition_failed'):
+        runner._click_edit(action='add', unit_id=UNITS[0])
+    assert messages == ['打轴器：编队操作没有发出：没有在角色列表里识别到 ①号位角色「角色'
+        + str(UNITS[0]) + '」，已停止。']
 
 
 def test_monitor_confirms_the_ub_release_at_the_recorded_second(calibration, tmp_path):
@@ -1295,7 +1452,9 @@ def test_run_classifies_a_tolerated_node_miss_as_not_sent(calibration, axis_requ
         runner.run('AXOpenMenu', click=True)
 
 
-def test_wait_result_polls_until_the_result_page(calibration, tmp_path):
+def test_wait_result_polls_until_the_result_page(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     ticks = iter([dict(result=False, remaining_seconds=10), dict(result=True)])
     runner._tick = lambda: next(ticks)
@@ -1303,6 +1462,7 @@ def test_wait_result_polls_until_the_result_page(calibration, tmp_path):
         ratio=None, unconfirmed=['damage'])
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(detail)
     assert runner.wait_result(seconds=5) == detail
+    assert messages == ['打轴器：已读取战斗结果页，正在确认返回页面。']
 
 
 def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, monkeypatch):
@@ -1313,7 +1473,9 @@ def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, mo
         runner.wait_result(seconds=0)
 
 
-def test_return_to_list_confirms_the_training_list(calibration, tmp_path):
+def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     events = []
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: events.append(node) or dict(
@@ -1322,6 +1484,7 @@ def test_return_to_list_confirms_the_training_list(calibration, tmp_path):
     runner.choose = lambda names, timeout=4000: next(hits)
     assert runner.return_to_list() == 'AXPage_training_list'
     assert events == ['AXResultNext']
+    assert messages == ['打轴器：已确认“下一步”返回训练场列表。']
 
 
 def test_return_to_list_reports_a_boss_detail_page(calibration, tmp_path):
