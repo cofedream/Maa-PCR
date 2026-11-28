@@ -852,16 +852,24 @@ public static partial class PcrAlphaOwner
             current.ConstructionAttempted = true;
             var binding = current.Config.Binding();
             var builder = current.OfflineControllerBuilder;
+            var agentPath = Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary");
+            // The axis profile's saved scheme picks the capture backend before any
+            // device work. Other profiles keep the existing Encode|RawWithGzip pair.
+            var backend = current.Mapping != null
+                ? PcrAxisRunner.RequireCaptureBackend(current.Selection) : PcrAxisRunner.RawGzipBackend;
+            var capture = !preparation && current.Mapping != null
+                ? PcrMuMuDisplay.AxisCapture(backend, binding, current.Mapping) : default;
             if (!preparation && current.Mapping != null && !current.IsOffline)
                 current.CapturePerformance = PcrCapturePerformance.Begin(repository, current.Invocation,
-                    PcrMuMuDisplay.StandardOptions(current.Mapping), current.Mapping, (string)binding["connection"]!["serial"]!);
+                    capture.Options, current.Mapping, (string)binding["connection"]!["serial"]!,
+                    (int)capture.Methods, capture.Allowed);
             var controller = preparation
-                ? PcrMuMuDisplay.CreatePreparationController(binding, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"), current.MuMuFactory)
+                ? PcrMuMuDisplay.CreatePreparationController(binding, agentPath, current.MuMuFactory)
                 : current.Mapping != null
-                ? PcrMuMuDisplay.CreateStandardController(binding, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"), current.Mapping, current.MuMuFactory)
+                ? PcrMuMuDisplay.CreateAxisController(binding, agentPath, current.Mapping, capture, current.MuMuFactory)
                 : builder != null
                 ? builder((JObject)binding.DeepClone()) ?? throw new InvalidOperationException("Injected controller returned null")
-                : PcrMuMuDisplay.CreateController(binding, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"));
+                : PcrMuMuDisplay.CreateController(binding, agentPath);
             if (builder != null && controller is not MaaCustomController)
             {
                 controller.Dispose();

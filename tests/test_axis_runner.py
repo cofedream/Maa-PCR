@@ -24,7 +24,8 @@ CLAN_SAMPLES = ROOT / 'assets/resource/clan-battle-calibrations/cn-bilibili-2026
 
 def document():
     units = TEAM
-    return dict(version=2, units=list(units), stars=[5] * 5, battle_speed=2, auto=True,
+    return dict(version=3, units=list(units), stars=[5] * 5, battle_speed=2, auto=True,
+        capture_backend=axis_contract.DEFAULT_CAPTURE_BACKEND,
         set_by_unit={str(units[0]): True, str(units[1]): False, str(units[2]): True,
                      str(units[3]): True, str(units[4]): False},
         axis=[dict(remaining_seconds=71, unit_id=units[2], action='ub', auto=None,
@@ -45,6 +46,7 @@ def request_from_document(doc):
                    action=step['action'], auto=step['auto'],
                    set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in doc['axis']],
+        capture_backend=doc['capture_backend'],
         confirmed_for=axis_contract.fingerprint(doc), adapter='axis_runner_v1', execution_available=True)
     return axis_contract.validate_request(request)
 

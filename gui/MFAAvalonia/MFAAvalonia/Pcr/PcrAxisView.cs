@@ -150,6 +150,10 @@ public sealed partial class PcrAxisView : UserControl
     private readonly Dictionary<int, int> starsByUnit = new();
     private readonly Dictionary<int, bool> openingSetByUnit = new();
     private readonly List<StepRow> stepRows = new();
+    // Screenshot backend selected in the axis settings; it is saved in the axis
+    // document and applied by the Owner when it builds the controller.
+    private ComboBox captureScheme = null!;
+    private TextBlock captureNote = null!;
     private readonly ComboBox battleSpeed = new()
     {
         ItemsSource = new[] { new Choice("1", "1 倍速"), new Choice("2", "2 倍速"), new Choice("4", "4 倍速") },
@@ -249,6 +253,7 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(Heading("轴顺序编辑器"));
         AutomationProperties.SetName(battleSpeed, "战斗倍速");
         root.Children.Add(Buttons(Note("战斗倍速"), battleSpeed));
+        root.Children.Add(BuildCaptureSection());
         root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。"));
         axisFrame.Child = axisTable;
         axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
@@ -269,6 +274,57 @@ public sealed partial class PcrAxisView : UserControl
         battleSpeed.SelectionChanged += (_, _) => { if (!displaying) Invalidate(); };
         RebuildAxisTable();
         return root;
+    }
+
+    private StackPanel BuildCaptureSection()
+    {
+        var section = new StackPanel { Spacing = 6 };
+        section.Children.Add(Heading("截图方案"));
+        section.Children.Add(Note("战斗内读帧使用的截图后端，默认 raw-gzip；下方是该方案的实测性能说明。修改方案需要重新核对保存。"));
+        captureScheme = new ComboBox
+        {
+            MinWidth = 260,
+            ItemsSource = PcrCaptureBackends.Ui
+                .Select(backend => new Choice(backend, CaptureBackendChoiceLabel(backend))).ToArray(),
+            SelectedIndex = 0
+        };
+        AutomationProperties.SetName(captureScheme, "截图方案");
+        captureScheme.SelectionChanged += (_, _) => ChooseCapture();
+        section.Children.Add(Buttons(Note("截图后端"), captureScheme));
+        captureNote = Note("");
+        AutomationProperties.SetName(captureNote, "截图性能说明");
+        section.Children.Add(captureNote);
+        RefreshCaptureNote();
+        return section;
+    }
+
+    private IEnumerable<Choice> CaptureChoices() => captureScheme.ItemsSource as IEnumerable<Choice> ?? Array.Empty<Choice>();
+
+    private static string CaptureBackendChoiceLabel(string backend) => backend switch
+    {
+        PcrCaptureBackends.EmulatorExtras => "emulator-extras（MuMu 12，最快）",
+        PcrCaptureBackends.MinicapStream => "minicap-stream（快速，有损）",
+        PcrCaptureBackends.Encode => "encode（ADB PNG，最慢）",
+        _ => "raw-gzip（默认，ADB 无损）"
+    };
+
+    private void RefreshCaptureNote()
+    {
+        if (captureNote != null) captureNote.Text = "性能：" + PcrCaptureBackends.PerformanceNote(ReadCaptureBackend());
+    }
+
+    private string ReadCaptureBackend()
+        => captureScheme.SelectedItem is Choice choice && PcrAxisRunner.UiCaptureBackends.Contains(choice.Value)
+            ? choice.Value : PcrAxisRunner.RawGzipBackend;
+
+    private void ChooseCapture()
+    {
+        if (displaying) return;
+        RefreshCaptureNote();
+        // Programmatic display assignments can raise change events after the
+        // displaying flag is cleared; only a real change invalidates the plan.
+        if (ReadCaptureBackend() == (document.CaptureBackend ?? PcrAxisRunner.RawGzipBackend)) return;
+        Invalidate();
     }
 
     private Border BuildUnitCard(int index)
@@ -696,6 +752,7 @@ public sealed partial class PcrAxisView : UserControl
         var value = new PcrAxisDocument
         {
             BattleSpeed = ReadBattleSpeed(),
+            CaptureBackend = ReadCaptureBackend(),
             Auto = openingAutoOn,
             SetByUnit = new Dictionary<string, bool>(StringComparer.Ordinal)
         };
@@ -760,6 +817,9 @@ public sealed partial class PcrAxisView : UserControl
             battleSpeed.SelectedItem = BattleChoices()
                 .FirstOrDefault(choice => choice.Value == value.BattleSpeed.ToString(CultureInfo.InvariantCulture));
             openingAutoOn = value.Auto;
+            captureScheme.SelectedItem = CaptureChoices().FirstOrDefault(choice =>
+                choice.Value == (value.CaptureBackend ?? PcrAxisRunner.RawGzipBackend));
+            RefreshCaptureNote();
             selection.Clear();
             starsByUnit.Clear();
             openingSetByUnit.Clear();
