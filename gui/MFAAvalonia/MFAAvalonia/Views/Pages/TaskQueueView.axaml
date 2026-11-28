@@ -366,11 +366,23 @@
         <Grid x:Name="PcrAxisWorkspace" Grid.Row="1" IsVisible="{Binding IsAxisProfile}" IsEnabled="{Binding CanEditPcrTarget}"
               RowDefinitions="Auto,*" RowSpacing="8" MinHeight="0">
             <suki:GlassCard Padding="14,8" IsAnimated="False">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="10">
                     <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Content="多显示屏映射校验" VerticalAlignment="Center"
                               IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}"
                               ToolTip.Tip="默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。" />
                     <Button Grid.Column="1" Content="保存设置" VerticalAlignment="Center" Command="{Binding PcrSettings.SaveCommand}" />
+                    <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="截图方案" VerticalAlignment="Center" />
+                            <ComboBox x:Name="PcrAxisScreenshotBackendSelector" MinWidth="260" VerticalAlignment="Center"
+                                      ItemsSource="{Binding PcrSettings.ScreenshotBackendOptions}"
+                                      SelectedItem="{Binding PcrSettings.SelectedScreenshotBackend, Mode=TwoWay}">
+                                <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
+                        <TextBlock Text="{Binding PcrSettings.ScreenshotBackendNote}" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource SukiLowText}" />
+                    </StackPanel>
                 </Grid>
             </suki:GlassCard>
             <ContentControl x:Name="PcrAxisHost" Grid.Row="1" />

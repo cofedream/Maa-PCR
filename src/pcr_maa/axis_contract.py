@@ -10,8 +10,6 @@ import hashlib
 import json
 import re
 
-from . import capture_backend as capture_backends
-
 KIND = 'axis_runner'
 ADAPTER = 'axis_runner_v1'
 UB = 'ub'
@@ -20,17 +18,13 @@ MIN_DELAY_MS = 200
 MAX_DELAY_MS = 1000
 DELAY_NAME = '跳秒'
 MAX_STEPS = 90
-# The shared capture-backend module owns names/default/UI order/mask mapping.
-CAPTURE_BACKENDS = capture_backends.ALL
-DEFAULT_CAPTURE_BACKEND = capture_backends.DEFAULT
 SPEEDS = (1, 2, 4)
 HEX = re.compile(r'[0-9a-f]{64}')
 REQUEST_KEYS = {'version', 'kind', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit',
-    'axis', 'capture_backend', 'confirmed_for', 'adapter', 'execution_available'}
+    'axis', 'confirmed_for', 'adapter', 'execution_available'}
 UNIT_KEYS = {'unit_id', 'name'}
 STEP_KEYS = {'remaining_seconds', 'unit_id', 'name', 'action', 'auto', 'set_by_unit', 'delay_ms'}
-DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit', 'axis',
-    'capture_backend')
+DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit', 'axis')
 
 
 def _integer(value, low, high, label):
@@ -71,14 +65,6 @@ def _step_sets(value, units, label):
     return dict(value)
 
 
-def _capture_backend(value):
-    """The screenshot backend name is data only; the Owner builds the controller."""
-    try:
-        return capture_backends.validate(value)
-    except ValueError:
-        raise ValueError('axis_request_capture_backend_invalid') from None
-
-
 def validate_request(value):
     """Return a canonical request with exactly the fields the GUI sends."""
     if type(value) is not dict or set(value) != REQUEST_KEYS:
@@ -114,7 +100,6 @@ def validate_request(value):
         raise ValueError('axis_request_battle_speed_invalid')
     auto = _bool(value['auto'], 'auto')
     set_by_unit = _bool_map(value['set_by_unit'], units, 'set_by_unit')
-    capture_backend = _capture_backend(value['capture_backend'])
     axis = value['axis']
     if type(axis) is not list or len(axis) > MAX_STEPS:
         raise ValueError('axis_request_axis_invalid')
@@ -147,7 +132,6 @@ def validate_request(value):
     request = dict(version=1, kind=KIND,
         units=[dict(unit_id=unit, name=name) for unit, name in zip(units, names)],
         stars=stars, battle_speed=speed, auto=auto, set_by_unit=set_by_unit, axis=steps,
-        capture_backend=capture_backend,
         confirmed_for=confirmed, adapter=ADAPTER, execution_available=True)
     if fingerprint(document_from_request(request)) != confirmed:
         raise ValueError('axis_request_confirmation_mismatch')
@@ -162,10 +146,9 @@ def document_from_request(request):
         axis.append(dict(remaining_seconds=step['remaining_seconds'], unit_id=step['unit_id'],
             action=step['action'], auto=step['auto'], set_by_unit=dict(step['set_by_unit']),
             delay_ms=step['delay_ms']))
-    return dict(version=3, units=units, stars=list(request['stars']),
+    return dict(version=2, units=units, stars=list(request['stars']),
         battle_speed=request['battle_speed'], auto=request['auto'],
-        set_by_unit={str(unit): request['set_by_unit'][str(unit)] for unit in units}, axis=axis,
-        capture_backend=request['capture_backend'])
+        set_by_unit={str(unit): request['set_by_unit'][str(unit)] for unit in units}, axis=axis)
 
 
 def canonical(value):

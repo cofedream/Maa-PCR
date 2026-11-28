@@ -39,6 +39,15 @@ internal static class PcrCaptureBackends
 
     internal static bool IsKnown(string? backend) => backend is not null && Array.IndexOf(All, backend) >= 0;
 
+    // Settings dropdown label for one backend.
+    internal static string UiLabel(string backend) => backend switch
+    {
+        EmulatorExtras => "emulator-extras（模拟器原生截图，自动识别）",
+        MinicapStream => "minicap-stream（快速，有损）",
+        Encode => "encode（ADB PNG，最慢）",
+        _ => "raw-gzip（默认，ADB 无损）"
+    };
+
     internal static AdbScreencapMethods Methods(string backend) => backend switch
     {
         Encode => AdbScreencapMethods.Encode,

@@ -257,8 +257,9 @@ public sealed class PcrAxisStep
 
 public sealed class PcrAxisDocument
 {
-    // v3 adds "capture_backend"; v1/v2 documents migrate with the raw-gzip default.
-    public const int CurrentVersion = 3;
+    // v1 documents migrate to explicit delay_ms; the screenshot scheme lives in the
+    // MAA settings card, not in the axis document.
+    public const int CurrentVersion = 2;
     [JsonProperty("version")] public int Version { get; set; } = CurrentVersion;
     [JsonProperty("units")] public List<int> Units { get; set; } = new();
     [JsonProperty("stars")] public List<int> Stars { get; set; } = new();
@@ -266,7 +267,6 @@ public sealed class PcrAxisDocument
     [JsonProperty("auto")] public bool Auto { get; set; } = true;
     [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
     [JsonProperty("axis")] public List<PcrAxisStep> Axis { get; set; } = new();
-    [JsonProperty("capture_backend")] public string CaptureBackend { get; set; } = PcrAxisRunner.RawGzipBackend;
     [JsonProperty("confirmed_for")] public string? ConfirmedFor { get; set; }
 }
 
@@ -663,14 +663,12 @@ public static class PcrAxisRunner
     public const int DelayUnitId = 0;
     public const string DelayName = "跳秒";
     // The names/UI order/mask mapping live in PcrCaptureBackends; these aliases
-    // keep the axis contract readable and the existing callers/tests stable.
+    // keep the existing callers/tests stable.
     public const string RawGzipBackend = PcrCaptureBackends.RawGzip;
     public const string EncodeBackend = PcrCaptureBackends.Encode;
     public const string RawNetcatBackend = PcrCaptureBackends.RawNetcat;
     public const string MinicapStreamBackend = PcrCaptureBackends.MinicapStream;
     public const string EmulatorExtrasBackend = PcrCaptureBackends.EmulatorExtras;
-    public static readonly string[] CaptureBackends = PcrCaptureBackends.All;
-    public static readonly string[] UiCaptureBackends = PcrCaptureBackends.Ui;
     public const int MinDelayMs = 200;
     public const int MaxDelayMs = 1000;
     // Save format v1 stored 跳秒 rows as BOSS time points with a fixed 100 ms delay.
@@ -686,15 +684,13 @@ public static class PcrAxisRunner
     // a confirmed step above this can never be reached. The saved range stays 0..89.
     public const int MaxExecutableSeconds = 85;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
-        { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis",
-          "capture_backend", "confirmed_for" };
+        { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit", "delay_ms" };
     private static readonly HashSet<string> LegacyStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
     private static readonly HashSet<string> RequestKeys = new(StringComparer.Ordinal)
-        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis",
-          "capture_backend", "confirmed_for", "adapter", "execution_available" };
+        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available" };
     private static readonly HashSet<string> RequestUnitKeys = new(StringComparer.Ordinal) { "unit_id", "name" };
     private static readonly HashSet<string> RequestStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit", "delay_ms" };
@@ -728,6 +724,15 @@ public static class PcrAxisRunner
         }
         catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
         { throw new InvalidDataException("打轴器配置格式无效或字段重复，请保留原文件。", ex); }
+        // Interim: a development build stored a per-axis capture_backend (version 3);
+        // the scheme now lives in the MAA settings card. Downgrade those documents and
+        // drop their stale confirmation.
+        if (root["version"]?.Type == JTokenType.Integer && (int)root["version"]! == 3)
+        {
+            root["version"] = PcrAxisDocument.CurrentVersion;
+            root.Remove("capture_backend");
+            root["confirmed_for"] = JValue.CreateNull();
+        }
         Shape(root);
         PcrAxisDocument document;
         try { document = root.ToObject<PcrAxisDocument>() ?? throw new InvalidDataException("打轴器配置为空。"); }
@@ -755,8 +760,6 @@ public static class PcrAxisRunner
             foreach (var step in document.Axis ?? new List<PcrAxisStep>())
                 step.DelayMs = step.UnitId == DelayUnitId ? LegacyDelayMs : null;
         document.Version = PcrAxisDocument.CurrentVersion;
-        if (!CaptureBackends.Contains(document.CaptureBackend ?? ""))
-            document.CaptureBackend = RawGzipBackend;
         document.ConfirmedFor = null;
     }
 
@@ -786,12 +789,6 @@ public static class PcrAxisRunner
         _ = Int(root["battle_speed"], "战斗倍速", 1, 4);
         if (root["auto"]?.Type != JTokenType.Boolean) throw new InvalidDataException("打轴器开场 AUTO 无效。");
         Object(root["set_by_unit"], "开场 SET");
-        if (version >= PcrAxisDocument.CurrentVersion)
-        {
-            if (root["capture_backend"]?.Type != JTokenType.String
-                || !CaptureBackends.Contains((string)root["capture_backend"]!))
-                throw new InvalidDataException("打轴器截图后端无效。");
-        }
         if (root["axis"] is not JArray axis || axis.Count > MaxSteps)
             throw new InvalidDataException("打轴器轴步骤过多。");
         foreach (var token in axis)
@@ -854,8 +851,6 @@ public static class PcrAxisRunner
         var keys = units.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray();
         if (sets.Count != 5 || !sets.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(keys))
             throw new InvalidDataException("开场 SET 必须对应本队五人的角色编号。");
-        if (!CaptureBackends.Contains(document.CaptureBackend ?? ""))
-            throw new InvalidDataException("截图后端无效。");
         var axis = document.Axis ?? new();
         if (axis.Count > MaxSteps) throw new InvalidDataException("轴步骤不能超过 " + MaxSteps + " 条。");
         var previous = 90;
@@ -930,9 +925,7 @@ public static class PcrAxisRunner
             ["version"] = 1, ["kind"] = Kind, ["units"] = units, ["stars"] = new JArray(document.Stars),
             ["battle_speed"] = document.BattleSpeed, ["auto"] = document.Auto,
             ["set_by_unit"] = JObject.FromObject(document.SetByUnit ?? new Dictionary<string, bool>()),
-            ["axis"] = axis,
-            ["capture_backend"] = document.CaptureBackend,
-            ["confirmed_for"] = document.ConfirmedFor,
+            ["axis"] = axis, ["confirmed_for"] = document.ConfirmedFor,
             ["adapter"] = Adapter, ["execution_available"] = true
         };
     }
@@ -944,19 +937,6 @@ public static class PcrAxisRunner
     {
         var (document, catalog) = ConfirmedLibraryDocument(configDirectory, ResolveRepository());
         return CreateRequest(document, catalog);
-    }
-
-    // The Owner builds the controller before Agent dispatch. For the axis profile
-    // the saved backend decides the screenshot method; a malformed request fails
-    // closed instead of silently falling back.
-    public static string RequireCaptureBackend(JObject? selection)
-    {
-        if (selection?["kind"]?.Type != JTokenType.String || (string)selection["kind"]! != Kind)
-            return RawGzipBackend;
-        var backend = selection["capture_backend"];
-        if (backend?.Type != JTokenType.String || !CaptureBackends.Contains((string)backend!))
-            throw new InvalidDataException("打轴器执行请求截图后端无效。");
-        return (string)backend!;
     }
 
     // Validates a request that came back through the pipeline parameter. Only the
@@ -993,10 +973,6 @@ public static class PcrAxisRunner
             throw new InvalidDataException("打轴器执行请求开场 AUTO 无效。");
         document.Auto = (bool)value["auto"]!;
         document.SetByUnit = BoolMap(value["set_by_unit"], "开场 SET");
-        var backend = value["capture_backend"];
-        if (backend?.Type != JTokenType.String || !CaptureBackends.Contains((string)backend!))
-            throw new InvalidDataException("打轴器执行请求截图后端无效。");
-        document.CaptureBackend = (string)backend!;
         if (value["axis"] is not JArray axis || axis.Count > MaxSteps)
             throw new InvalidDataException("打轴器执行请求轴步骤无效。");
         foreach (var token in axis)
@@ -1142,7 +1118,6 @@ public static class PcrAxisRunner
         if (document.Units is not { Count: 5 }) return "尚未选定五人。";
         return string.Join(" / ", document.Units.Select((id, index) =>
             (index + 1).ToString(CultureInfo.InvariantCulture) + "." + catalog.NameOf(id)))
-            + " · " + document.BattleSpeed + " 倍速 · 轴 " + (document.Axis?.Count ?? 0) + " 步"
-            + " · 截图 " + (document.CaptureBackend ?? RawGzipBackend);
+            + " · " + document.BattleSpeed + " 倍速 · 轴 " + (document.Axis?.Count ?? 0) + " 步";
     }
 }

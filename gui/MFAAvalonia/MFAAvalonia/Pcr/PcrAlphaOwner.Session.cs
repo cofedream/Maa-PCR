@@ -14,8 +14,11 @@ namespace MFAAvalonia.Pcr;
 // The same owner and locks span startup, channel revocation and child cleanup.
 public static partial class PcrAlphaOwner
 {
-    private sealed class Session(MaaProcessor processor, JObject selection, ValidatedConfig config, PcrStartConsent consent)
+    private sealed class Session(MaaProcessor processor, JObject selection, ValidatedConfig config,
+        PcrStartConsent consent, string captureBackend)
     {
+        // MAA-level screenshot scheme; applied to the controller before any input.
+        public readonly string CaptureBackend = captureBackend;
         // Capture the test-only construction seam per session. Changing static
         // hooks later cannot turn a production session into an offline one.
         public readonly Func<JObject, MaaController>? OfflineControllerBuilder = OfflineAgentScript != null ? ControllerBuilder : null;

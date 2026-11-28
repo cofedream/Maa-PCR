@@ -20,7 +20,6 @@ def request_summary(request):
         battle_speed=request['battle_speed'], auto=request['auto'],
         set_by_unit=dict(request['set_by_unit']), axis_steps=len(request['axis']),
         delay_steps=sum(1 for step in request['axis'] if step['unit_id'] == DELAY_UNIT_ID),
-        capture_backend=request['capture_backend'],
         confirmed_for=request['confirmed_for'], adapter=request['adapter'])
 
 

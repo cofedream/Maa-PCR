@@ -25,6 +25,9 @@ public partial class PcrScheduleChoice(string id, string label) : ObservableObje
 }
 
 // Uses MFA's existing per-instance persistence. A saved plan is data, never a grant.
+// One selectable screenshot scheme for the MAA-level settings card.
+public sealed record PcrScreenshotBackendOption(string Value, string Label);
+
 public partial class PcrPlayerSettings : ObservableObject
 {
     private const string Key = "PcrPlayerSettingsV1";
@@ -51,6 +54,23 @@ public partial class PcrPlayerSettings : ObservableObject
     [ObservableProperty] private string normalSlot = "";
     [ObservableProperty] private string? normalCount = "0";
     [ObservableProperty] private bool validateDisplayMapping;
+    // MAA-level capture backend: applies to the axis runner (and later to other
+    // profiles once validated); not part of the saved axis document.
+    [ObservableProperty] private string screenshotBackend = PcrCaptureBackends.Default;
+    public System.Collections.Generic.IReadOnlyList<PcrScreenshotBackendOption> ScreenshotBackendOptions { get; } =
+        PcrCaptureBackends.Ui.Select(backend =>
+            new PcrScreenshotBackendOption(backend, PcrCaptureBackends.UiLabel(backend))).ToList();
+    public PcrScreenshotBackendOption? SelectedScreenshotBackend
+    {
+        get => ScreenshotBackendOptions.FirstOrDefault(option => option.Value == ScreenshotBackend);
+        set { if (value != null) ScreenshotBackend = value.Value; }
+    }
+    public string ScreenshotBackendNote => PcrCaptureBackends.PerformanceNote(ScreenshotBackend);
+    partial void OnScreenshotBackendChanged(string value)
+    {
+        OnPropertyChanged(nameof(SelectedScreenshotBackend));
+        OnPropertyChanged(nameof(ScreenshotBackendNote));
+    }
     [ObservableProperty] private string gamePackage = PcrMuMuDisplay.Package;
     [ObservableProperty] private string gameActivity = ".MainActivity";
     public System.Collections.Generic.IReadOnlyList<PcrChannelPreset> Channels => PcrChannelCatalog.All;
@@ -144,6 +164,7 @@ public partial class PcrPlayerSettings : ObservableObject
         ["hardSlot"] = HardSlot, ["hardCount"] = HardCount,
         ["normalSlot"] = NormalSlot, ["normalCount"] = NormalCount,
         ["validateDisplayMapping"] = ValidateDisplayMapping,
+        ["screenshotBackend"] = ScreenshotBackend,
         ["gamePackage"] = GamePackage, ["gameActivity"] = GameActivity,
         ["collectGiftStamina"] = CollectGiftStamina,
         ["event_targets"] = EventTargets(),
@@ -164,6 +185,10 @@ public partial class PcrPlayerSettings : ObservableObject
             ? false : p["validateDisplayMapping"]!.Type == JTokenType.Boolean
             ? p["validateDisplayMapping"]!.Value<bool>()
             : throw new InvalidOperationException("多显示屏映射校验设置必须为布尔值");
+        var backend = (string?)p["screenshotBackend"];
+        ScreenshotBackend = backend == null ? PcrCaptureBackends.Default
+            : PcrCaptureBackends.IsKnown(backend) ? backend
+            : throw new InvalidOperationException("截图方案设置无效");
         CollectGiftStamina = ReadGiftStamina(p, "collectGiftStamina");
         var targets = ReadEventTargets(p);
         CurrentEvent = targets.Contains("current"); RevivalEvent = targets.Contains("revival");
