@@ -669,8 +669,6 @@ public static class PcrAxisRunner
     public const string RawNetcatBackend = PcrCaptureBackends.RawNetcat;
     public const string MinicapStreamBackend = PcrCaptureBackends.MinicapStream;
     public const string EmulatorExtrasBackend = PcrCaptureBackends.EmulatorExtras;
-    public const string EmulatorExtrasLdBackend = PcrCaptureBackends.EmulatorExtrasLD;
-    public const string EmulatorExtrasAndrowsBackend = PcrCaptureBackends.EmulatorExtrasAndrows;
     public static readonly string[] CaptureBackends = PcrCaptureBackends.All;
     public static readonly string[] UiCaptureBackends = PcrCaptureBackends.Ui;
     public const int MinDelayMs = 200;

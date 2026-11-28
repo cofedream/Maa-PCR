@@ -79,7 +79,7 @@ internal sealed class PcrCapturePerformance : IDisposable
     // Maa emits this exact selection after the connection speed test. Require one
     // controller creation in this process and this startup window, and accept only
     // the methods this connection actually requested.
-    internal static int? SelectedMethod(string text, int processId, string expectedSerial,
+    internal static (int Mask, string Name)? SelectedMethod(string text, int processId, string expectedSerial,
         int requested = 6, string[]? allowed = null)
     {
         allowed ??= new[] { "Encode", "RawWithGzip" };
@@ -94,19 +94,15 @@ internal sealed class PcrCapturePerformance : IDisposable
         var method = Regex.Match(selected[0].Value,
             @" The fastest method is (\w+) \[cost=\d+ms\][^\S\r\n]*$", RegexOptions.None, TimeSpan.FromSeconds(1));
         if (!method.Success || Array.IndexOf(allowed, method.Groups[1].Value) < 0) return null;
-        return MethodMask(method.Groups[1].Value);
+        var name = method.Groups[1].Value;
+        var mask = MethodMask(name);
+        return mask is null ? null : (mask.Value, name);
     }
 
     private static int? MethodMask(string name) => name switch
     {
         "Encode" => 2, "RawWithGzip" => 4, "RawByNetcat" => 8, "MinicapStream" => 32,
         "MuMuPlayerExtras" => 64, "LDPlayerExtras" => 64, "AndrowsExtras" => 64, _ => null
-    };
-
-    private static string? MethodName(int? mask) => mask switch
-    {
-        2 => "Encode", 4 => "RawWithGzip", 8 => "RawByNetcat", 32 => "MinicapStream",
-        64 => "MuMuPlayerExtras", _ => null
     };
 
     internal void Write()
@@ -131,14 +127,14 @@ internal sealed class PcrCapturePerformance : IDisposable
                 segments.Add(new JObject { ["file"] = Path.GetFileName(log.Path), ["file_identity"] = log.Identity,
                     ["start_offset"] = log.Start, ["end_offset"] = log.Start + length, ["sha256"] = Hash(bytes) });
             }
-            var actual = failed ? null : SelectedMethod(text.ToString(), Environment.ProcessId, serial, requested, allowed);
+            var observed = failed ? null : SelectedMethod(text.ToString(), Environment.ProcessId, serial, requested, allowed);
+            var actual = observed?.Mask;
             var manifest = Path.Combine(root, "package-manifest.json");
             var report = new JObject { ["evidence_version"] = 2, ["purpose"] = "capture_performance_only",
                 ["run_id"] = invocation, ["invocation_id"] = invocation, ["process_id"] = Environment.ProcessId,
                 ["requested_screencap_methods"] = requested, ["input_methods"] = 1, ["scope"] = "formal",
                 ["allowed_screencap_methods"] = new JArray(allowed),
-                ["actual_screencap_method"] = actual,
-                ["actual_backend"] = actual == 64 && allowed.Length == 1 ? allowed[0] : MethodName(actual),
+                ["actual_screencap_method"] = actual, ["actual_backend"] = observed?.Name,
                 ["observation"] = actual == null ? "unknown" : "observed", ["observation_window"] = "connection_only",
                 ["options_sha256"] = optionsHash, ["options_encoding"] = "utf8_json",
                 ["display_binding_basis"] = basis, ["logical_input_display"] = logical, ["physical_screenshot_display"] = physical,

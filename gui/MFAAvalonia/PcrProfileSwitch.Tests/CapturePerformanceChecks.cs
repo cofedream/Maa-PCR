@@ -19,8 +19,8 @@ internal static class CapturePerformanceChecks
         string Create(int process = pid, int requested = 6) => $"[2026-10-16 02:42:49.958][DBG][Px{process}][Tx1][MaaAdbController.cpp][L25][MaaAdbControllerCreate] [address=fixture] [screencap_methods={requested}] [input_methods=1] [config={{}}] | enter \n";
         string Selection(string method, int process = pid) => $"[2026-10-16 02:42:50.958][INF][Px{process}][Tx1][ScreencapAgent.cpp][L251][MaaNS::CtrlUnitNs::ScreencapAgent::speed_test] The fastest method is {method} [cost=445ms] \n";
         int? Parse(string text, string serial = "fixture", int requested = 6, string[]? allowed = null)
-            => (int?)selected.Invoke(null, [text, pid, serial, requested,
-                allowed ?? new[] { "Encode", "RawWithGzip" }]);
+            => ((ValueTuple<int, string>?)selected.Invoke(null, [text, pid, serial, requested,
+                allowed ?? new[] { "Encode", "RawWithGzip" }]))?.Item1;
         Check(Parse(Create() + Selection("Encode")) == 2, "observed Encode");
         Check(Parse(Create() + Selection("RawWithGzip")) == 4, "observed gzip");
         Check(Parse(Create() + Selection("6")) == null, "request mask is not a backend");
@@ -134,8 +134,7 @@ internal static class CapturePerformanceChecks
             && encodeAxis.Allowed.Length == 1 && encodeAxis.Allowed[0] == "Encode",
             "encode_axis_scheme_requests_one_method");
         foreach (var backend in new[] { PcrAxisRunner.RawNetcatBackend, PcrAxisRunner.MinicapStreamBackend,
-                     PcrAxisRunner.EmulatorExtrasBackend, PcrAxisRunner.EmulatorExtrasLdBackend,
-                     PcrAxisRunner.EmulatorExtrasAndrowsBackend })
+                     PcrAxisRunner.EmulatorExtrasBackend })
         {
             try
             {
