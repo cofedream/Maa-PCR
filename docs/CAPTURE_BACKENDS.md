@@ -155,10 +155,12 @@ EmulatorExtras 换掉的是约 190 ms 的 ADB 子进程 + 设备端 screencap/gz
 
 ## 5. 对打轴器与后续界面识图的落地建议
 
-1. **打轴器（已落地）**：打轴设置新增“截图方案”下拉框，默认 `raw-gzip`，可在 `raw-gzip`／
-   `emulator-extras`（自动识别 MuMu 12／LDPlayer 9／Androws，MuMu 已测试）／`minicap-stream`／`encode`
-   四个模式中选择，下方只读显示该模式的实测性能说明；所选后端随轴配置一起确认保存，开始前校验。4x 仍由
-   现有规则拒绝，直到行规则与实机 AB 完成。使用说明见[打轴器](PCR_AXIS_RUNNER.md)「截图方案」。
+1. **打轴器（已落地）**：截图方案是 **MAA/控制器级设置**，放在打轴器页顶部的 MAA 设置卡（与
+   “多显示屏映射校验”“保存设置”同卡），不是单个轴配置的一部分，也不写入轴文档/执行请求。下拉框默认
+   `raw-gzip`，可在 `raw-gzip`／`emulator-extras`（自动识别 MuMu 12／LDPlayer 9／Androws，MuMu 已测试）／
+   `minicap-stream`／`encode` 四个模式中选择，下方只读显示该模式的实测性能说明；改完点“保存设置”，
+   Owner 在创建控制器前读取。4x 仍由现有规则拒绝，直到行规则与实机 AB 完成。使用说明见
+   [打轴器](PCR_AXIS_RUNNER.md)「截图方案（MAA 设置）」。
 2. **产品化 EmulatorExtras 的前置**：MuMu 12 已接入——按 adb serial 解析 MuMu 安装根/实例 index
    （本机新布局为 `MuMu Player 12/shell/MuMuManager.exe`，旧布局为 `nx_main/MuMuManager.exe`），核对包名与实例状态；
    LDPlayer 9／Androws 已按各自厂商 SDK 与实例表预配置（`ldconsole list2` + `ldopengl64.dll`；Androws 走其

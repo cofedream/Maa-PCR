@@ -201,6 +201,19 @@ ActivityStackSupervisor state:
         var payload = typeof(PcrPlayerSettings).GetMethod("Payload", instance)!;
         load.Invoke(settings, [new JObject()]);
         Check(settings.GamePackage == "com.bilibili.priconne" && settings.GameActivity == ".MainActivity", "old draft defaults");
+        Check(settings.ScreenshotBackend == "raw-gzip"
+            && settings.ScreenshotBackendNote.Contains("ADB gzip", StringComparison.Ordinal),
+            "screenshot_backend_defaults_to_raw_gzip");
+        load.Invoke(settings, [new JObject { ["screenshotBackend"] = "emulator-extras" }]);
+        Check(settings.ScreenshotBackend == "emulator-extras"
+            && settings.ScreenshotBackendNote.Contains("模拟器原生", StringComparison.Ordinal),
+            "screenshot_backend_setting_round_trip");
+        try
+        {
+            load.Invoke(settings, [new JObject { ["screenshotBackend"] = "bogus" }]);
+            throw new Exception("invalid screenshot backend accepted");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
         load.Invoke(settings, [new JObject { ["gamePackage"] = package, ["gameActivity"] = activity }]);
         var saved = (JObject)payload.Invoke(settings, null)!;
         Check((string?)saved["gamePackage"] == package && (string?)saved["gameActivity"] == activity, "channel draft roundtrip");

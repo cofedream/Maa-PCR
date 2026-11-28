@@ -279,7 +279,8 @@ public static partial class PcrAlphaOwner
                     throw new InvalidOperationException("Offline construction changed during Start");
                 if (offline && offlineReader == null || offlineReader != null && offlineMuMu == null && offlineBuilder == null)
                     throw new InvalidOperationException("Offline allocation and fixed readback must be installed together");
-                current = new Session(vm.Processor, selection, snapshot, consent) {
+                current = new Session(vm.Processor, selection, snapshot, consent,
+                    vm.PcrSettings.ScreenshotBackend) {
                     ReportSummary = line => vm.ReceivePcrRunOutput(feedbackRun, line),
                     ReportPlayerLog = value => vm.ReceivePlayerLog(feedbackRun, value),
                     DiagnosticRunId = vm.PlayerLog?.RunId,
@@ -855,8 +856,11 @@ public static partial class PcrAlphaOwner
             var agentPath = Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary");
             // The axis profile's saved scheme picks the capture backend before any
             // device work. Other profiles keep the existing Encode|RawWithGzip pair.
-            var backend = current.Mapping != null
-                ? PcrAxisRunner.RequireCaptureBackend(current.Selection) : PcrAxisRunner.RawGzipBackend;
+            // The MAA settings card owns the screenshot scheme; other profiles keep
+            // the standard Encode|RawWithGzip pair until they validate it too.
+            var backend = current.Mapping != null && current.Processor.InstanceId == PcrAxisRunner.ProfileId
+                && PcrCaptureBackends.IsKnown(current.CaptureBackend)
+                ? current.CaptureBackend : PcrCaptureBackends.Default;
             var capture = !preparation && current.Mapping != null
                 ? PcrMuMuDisplay.AxisCapture(backend, binding, current.Mapping) : default;
             if (!preparation && current.Mapping != null && !current.IsOffline)

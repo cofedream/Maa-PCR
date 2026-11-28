@@ -171,9 +171,6 @@ internal static class AxisRunnerChecks
         Invalid(document => document.Axis = Enumerable.Range(0, 91).Select(_ => Step(80, team[0])).ToList(),
             "too_many_axis_steps");
         Invalid(document => document.Axis = new List<PcrAxisStep> { null! }, "null_axis_step");
-        // Capture backend: one protocol value; the settings UI offers four of them.
-        Invalid(document => document.CaptureBackend = "bogus", "unknown_capture_backend");
-        Invalid(document => document.CaptureBackend = "", "empty_capture_backend");
 
         // Shape (unknown fields, duplicate properties, bad confirmation) must reject before
         // anything is trusted; a saved valid file reads back with its file hash as stamp.
@@ -233,10 +230,6 @@ internal static class AxisRunnerChecks
             value["axis"]![0]!["delay_ms"] = 200;
         }, "v1_rejects_delay_field");
         RejectRead("version-four.json", value => value["version"] = 4, "unsupported_version");
-        RejectRead("capture-bad-backend.json", value => value["capture_backend"] = "bogus",
-            "bad_capture_backend_read");
-        RejectRead("capture-missing.json", value => value.Remove("capture_backend"),
-            "missing_capture_backend_read");
         // v1 documents (BOSS time points with a fixed delay) migrate on read; the old
         // confirmation can no longer match, so the migrated axis must be re-confirmed.
         var legacyJson = Json();
@@ -255,18 +248,6 @@ internal static class AxisRunnerChecks
             && migratedDelay.Axis[0].UnitId == PcrAxisRunner.DelayUnitId
             && migratedDelay.Axis[0].DelayMs == PcrAxisRunner.LegacyDelayMs
             && migratedDelay.ConfirmedFor == null, "v1_boss_row_migrates_to_delay_step");
-        // v2 documents predate the capture backend; reading adds the raw-gzip default
-        // and drops the now-stale confirmation.
-        var legacy2Json = Json();
-        legacy2Json["version"] = 2;
-        legacy2Json.Remove("capture_backend");
-        var legacy2Path = Path.Combine(root, "legacy-v2.json");
-        File.WriteAllText(legacy2Path, legacy2Json.ToString(Formatting.Indented), new UTF8Encoding(false));
-        var migrated2 = PcrAxisRunner.Read(legacy2Path, out _);
-        Check(migrated2.Version == PcrAxisDocument.CurrentVersion
-            && migrated2.CaptureBackend == PcrAxisRunner.RawGzipBackend
-            && migrated2.ConfirmedFor == null, "v2_document_migrates_to_default_capture_backend");
-
         var document = Valid();
         var fingerprint = PcrAxisRunner.Fingerprint(document);
         Check(fingerprint.Length == 64 && PcrAxisRunner.Fingerprint(document) == fingerprint, "fingerprint_is_stable");
@@ -340,10 +321,6 @@ internal static class AxisRunnerChecks
             && (string?)request["adapter"] == PcrAxisRunner.Adapter, "request_adapter");
         Check(request["execution_available"]?.Type == JTokenType.Boolean && (bool)request["execution_available"]!,
             "request_execution_available");
-        Check((string?)request["capture_backend"] == PcrAxisRunner.RawGzipBackend,
-            "request_carries_default_capture_backend");
-        Check(PcrAxisRunner.RequireCaptureBackend(request) == PcrAxisRunner.RawGzipBackend,
-            "owner_reads_default_capture_backend");
         Check(PcrAxisRunner.Kind == "axis_runner" && !request.ContainsKey("blocked_reason"),
             "request_has_no_blocked_reason");
         RejectStart(() => PcrAxisRunner.CreateRequest(Valid(), catalog), "unconfirmed_request_rejected",
@@ -386,9 +363,6 @@ internal static class AxisRunnerChecks
             RejectRequest(value => value["axis"]![0]!["remaining_seconds"] = 79, "request_tampered_axis_row");
             RejectRequest(value => value["axis"]![0]!["delay_ms"] = 200, "request_delay_on_character_row");
             RejectRequest(value => value["confirmed_for"] = new string('0', 64), "request_tampered_confirmation");
-            RejectRequest(value => value.Remove("capture_backend"), "request_missing_capture_backend");
-            RejectRequest(value => value["capture_backend"] = "bogus", "request_unknown_capture_backend");
-            RejectRequest(value => value["capture_backend"] = null, "request_null_capture_backend");
             var delayTampered = (JObject)delayRequest.DeepClone();
             delayTampered["axis"]![1]!["delay_ms"] = 300;
             Reject(() => PcrAxisRunner.RequireRequest(delayTampered), "request_tampered_delay");
@@ -437,25 +411,6 @@ internal static class AxisRunnerChecks
                 "start_request_missing_config", PcrAxisRunner.ConfigRequired);
             RejectStart(() => PcrAxisRunner.CreateStartRequest(Path.Combine(root, "state-draft")),
                 "start_request_draft_config", PcrAxisRunner.ConfigRequired);
-        });
-
-        // A selected emulator-extras scheme flows from the saved document into the
-        // canonical request; the Owner reads the active backend before any device work.
-        var extrasDocument = Valid();
-        extrasDocument.CaptureBackend = PcrAxisRunner.EmulatorExtrasBackend;
-        var extrasDirectory = Path.Combine(root, "state-extras");
-        PcrAxisRunner.Save(extrasDocument, PcrAxisRunner.StatePath(extrasDirectory), null, true, catalog);
-        WithCheckoutRepository(() =>
-        {
-            var extrasRequest = PcrAxisRunner.CreateStartRequest(extrasDirectory);
-            Check(PcrAxisRunner.RequireCaptureBackend(extrasRequest) == PcrAxisRunner.EmulatorExtrasBackend,
-                "owner_reads_selected_capture_backend");
-            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)extrasRequest.DeepClone()), extrasRequest),
-                "capture_scheme_request_round_trips");
-            var switched = (JObject)extrasRequest.DeepClone();
-            switched["capture_backend"] = PcrAxisRunner.RawGzipBackend;
-            Reject(() => PcrAxisRunner.RequireRequest(switched),
-                "capture_backend_switch_requires_reconfirmation");
         });
 
         var speedOnePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-speed-one"));

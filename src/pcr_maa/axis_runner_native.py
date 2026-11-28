@@ -886,9 +886,6 @@ class NativeAxisRunner:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.request = request
         self.calibration = calibration
-        # Execution scheme chosen by the player; the backend is applied by the
-        # Owner's controller. The runner only records it in the evidence.
-        self.capture = request['capture_backend']
         self.characters = None
         self.sequence = 0
         self.inputs = []
@@ -1512,7 +1509,6 @@ class NativeAxisRunner:
                 remaining_seconds=self.tick_clocks[index]) for index in slowest],
             remaining_seconds=self.current_remaining, set_actions=list(self.set_actions),
             speed_reads=list(self.speed_reads), early_releases=list(self.early_releases),
-            capture_backend=self.capture,
             clock_reads=dict(hits=getattr(self.characters, 'clock_hits', 0),
                 misses=getattr(self.characters, 'clock_misses', 0),
                 fresh=getattr(self.characters, 'clock_fresh_reads', 0)),
