@@ -51,8 +51,10 @@ internal static class PcrCaptureBackends
     // Measured on this project's MuMu 12 baseline (see docs/CAPTURE_BACKENDS.md).
     internal static string PerformanceNote(string backend) => backend switch
     {
+        // EmulatorExtras is the emulator-native path (MuMu 12, LDPlayer 9, Androws
+        // and other vendor renderers); this build only wires the MuMu 12 route.
         EmulatorExtras =>
-            "MuMu 12 渲染进程截图，实测 p50 约 6–7ms、无损；需要本机 MuMu 12 且游戏在默认显示屏（0），实例不匹配时开始前拒绝。",
+            "模拟器原生截图（EmulatorExtras：直接向模拟器渲染进程取帧），实测 p50 约 6–7ms、无损；MaaFramework 支持 MuMu 12／LDPlayer 9／Androws 等，本版仅接入并验证 MuMu 12（需本机 MuMu 12 且游戏在默认显示屏（0），实例不匹配时开始前拒绝）。",
         MinicapStream =>
             "流式 JPEG，实测 p50 约 12–16ms；有损、静屏可能返回旧帧，会改变模板/槽位阈值判定，不推荐。",
         Encode =>
