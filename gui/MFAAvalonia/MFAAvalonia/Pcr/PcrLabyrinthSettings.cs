@@ -128,6 +128,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty] private bool refreshShop = true;
     [ObservableProperty] private string refreshFromArea = "5";
     [ObservableProperty] private string refreshMinBalance = "0";
+    [ObservableProperty] private string shopRefreshLimit = "0";
+    [ObservableProperty] private string area3ShopMinRelicRarity = "0";
     [ObservableProperty] private string normalWinRate = "95";
     [ObservableProperty] private string extremeWinRate = "70";
     public string[] EventChainPolicies { get; } = { "自动（按价值模型）", "优先继续", "优先停止" };
@@ -299,6 +301,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             RelicMarkPriority=NormalizeRelicPriority(strategy["relic_mark_priority"] as JArray);
             RefreshFromArea=strategy["refresh_from_area"]?.ToString() ?? "5";
             RefreshMinBalance=strategy["refresh_min_balance"]?.ToString() ?? "0";
+            ShopRefreshLimit=strategy["shop_refresh_limit"]?.ToString() ?? "0";
+            Area3ShopMinRelicRarity=strategy["area3_shop_min_relic_rarity"]?.ToString() ?? "0";
             NormalWinRate=strategy["normal_win_rate"]?.ToString() ?? "95";
             ExtremeWinRate=strategy["extreme_win_rate"]?.ToString() ?? "70";
             EventChainPolicy=(string?)strategy["event_chain_policy"] switch { "continue"=>EventChainPolicies[1],"stop"=>EventChainPolicies[2],_=>EventChainPolicies[0] };
@@ -600,6 +604,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             ["relic_mark_priority"]=RelicPrioritySnapshot(),
             ["refresh_from_area"]=Number(RefreshFromArea,1,5,"商店刷新起始区域"),
             ["refresh_min_balance"]=Number(RefreshMinBalance,0,int.MaxValue,"商店刷新后最低余额"),
+            ["shop_refresh_limit"]=Number(ShopRefreshLimit,0,99,"每家商店最多刷新次数"),
+            ["area3_shop_min_relic_rarity"]=Number(Area3ShopMinRelicRarity,0,3,"第 3 区商店最低遗物星级"),
             ["normal_win_rate"]=Number(NormalWinRate,0,100,"普通战胜率"),
             ["extreme_win_rate"]=Number(ExtremeWinRate,0,100,"EX战胜率"),
             ["event_chain_policy"]=EventChainPolicy==EventChainPolicies[1] ? "continue" : EventChainPolicy==EventChainPolicies[2] ? "stop" : "auto",

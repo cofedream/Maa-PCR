@@ -81,6 +81,11 @@ try {
     Require(settings.Status.Contains("商店刷新后最低余额") && Reload().RefreshMinBalance=="500",
         "invalid_shop_refresh_reserve_keeps_last_valid_value");
     settings.RefreshMinBalance="500";
+    settings.ShopRefreshLimit="2";
+    settings.Area3ShopMinRelicRarity="3";
+    Require((int?)Reload().Snapshot()["strategy"]?["shop_refresh_limit"]==2
+        && (int?)Reload().Snapshot()["strategy"]?["area3_shop_min_relic_rarity"]==3,
+        "shop_visit_limit_and_area3_rarity_persist");
     settings.SpecialEquipmentMode="自动装备"; settings.SpecialEquipmentEx=false;
     Require((int?)Reload().Snapshot()["strategy"]?["response_interval_ms"]==500
         && (bool?)Reload().Snapshot()["strategy"]?["auto_database_update"]==false,"response_and_database_options_persist");
@@ -88,6 +93,8 @@ try {
         "special_equipment_mode_and_scope_persist");
     settings.AddAccountCommand.Execute(null);
     Require(settings.RefreshMinBalance=="0","new_account_has_default_shop_refresh_reserve");
+    Require(settings.ShopRefreshLimit=="0" && settings.Area3ShopMinRelicRarity=="0",
+        "new_account_has_no_additional_shop_restrictions");
     Require(settings.Accounts.Count==2 && settings.SelectedAccount!=primary && settings.Username=="" && settings.Password==""
         && settings.ExpectedPlayerId=="" && !settings.ShowCredentials,"adding_account_starts_empty_and_masked");
     Require(settings.Difficulty=="1" && settings.Goals[0].Clears=="1" && settings.GetPersonalScores().Count==0

@@ -18,8 +18,9 @@ def shelf(*, state='exhausted', known=True, allowed=True, balance=1000):
         refresh_known=known, refresh_allowed=allowed, words={'Refresh':[dict(text='用600更新')] if known else []})
 
 
-def make_shop(monkeypatch, states, *, area=5, start=5, refresh=True, stop=False, minimum_balance=0, final_shop=False):
-    batch, stamp = harness(Strategy.parse(dict(refresh_from_area=start, refresh_min_balance=minimum_balance)))
+def make_shop(monkeypatch, states, *, area=5, start=5, refresh=True, stop=False, minimum_balance=0,
+              final_shop=False, **strategy):
+    batch, stamp = harness(Strategy.parse(dict(refresh_from_area=start, refresh_min_balance=minimum_balance, **strategy)))
     shop = shops.MaaShop.__new__(shops.MaaShop)
     shop.stamp, shop.tasker, shop.blocked = stamp, NS(), False
     shop.observer, shop.pending, shop.spent = NS(), None, set()
@@ -67,6 +68,27 @@ def test_refresh_minimum_balance_legacy_and_roundtrip():
     for invalid in (-1, 2**31, True, 1.2):
         with pytest.raises(ValueError, match='invalid_refresh_min_balance'):
             Strategy.parse(dict(refresh_min_balance=invalid))
+
+
+def test_area3_shop_stops_after_two_confirmed_refreshes(monkeypatch):
+    states = [shelf(balance=7000), shelf(balance=6400), shelf(known=False, balance=5800)]
+    run, actions, reads, _, shop = make_shop(monkeypatch, states, area=3, start=3,
+        minimum_balance=5000, shop_refresh_limit=2)
+    shop._refresh = lambda *args: actions.append('refresh')
+    assert run()['refresh_performed']
+    assert actions == ['refresh', 'refresh', 'leave_shop']
+    assert reads == states
+
+
+@pytest.mark.parametrize('rarity', [None, 2])
+def test_area3_shop_skips_relic_below_the_verified_rarity_minimum(monkeypatch, rarity):
+    current = shelf(state='ready')
+    current['items'] = [dict(kind='relic', currency='run_coins', price=300, verified=True,
+        purchasable=True, current_stacks=0, rarity=rarity, relic=dict(relic_id='candidate', mark='加速', bonus=2))]
+    run, actions, _, _, _ = make_shop(monkeypatch, [current], area=3, refresh=False,
+        area3_shop_min_relic_rarity=3)
+    assert run()['purchases'] == []
+    assert actions == ['leave_shop']
 
 
 @pytest.mark.parametrize('start', [1, 4])
