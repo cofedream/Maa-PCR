@@ -177,6 +177,7 @@ def test_missing_boss_title_requires_owned_start_and_native_button():
                     last_action={'type': 'start_battle'}, battle_started=True)
     calls = []
     port = SimpleNamespace(progress=progress, last_scene=scene,
+                           tasker=SimpleNamespace(controller=SimpleNamespace(cached_image=None)),
                            runtime=SimpleNamespace(perform=lambda s, op: calls.append((s.kind, op))))
     before = battle.observe(port, scene)
     assert before['scene'] == 'boss_summary' and before['final_boss_victory']
