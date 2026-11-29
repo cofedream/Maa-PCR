@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 INDEX_PATH = 'assets/resource/axis-calibrations/index.json'
-INDEX_SHA256 = '5562163c4cc5123c45b295d0f54a298326cc9a88175ccb3763bd7323884c4c3a'
+INDEX_SHA256 = '7a6955355c46161be0f80466010cf853dded0af68c5b82b7f30efbf80620a18a'
 IMAGE_ROOT = 'assets/resource/image'
 HEX = re.compile(r'[0-9a-f]{64}')
 FRAME = (1280, 720)
@@ -179,9 +179,12 @@ def _battle(spec):
     if type(spec) is not dict or set(spec) != BATTLE_KEYS:
         raise ValueError('axis_calibration_battle_invalid')
     _labels(spec['labels'], least=2)
-    if type(spec['fields']) is not dict or set(spec['fields']) != {'remaining_seconds'}:
+    # The live HUD clock is read every tick; the 伤害合计 counter is only read when
+    # the 01-pause end setting needs the current damage (one OCR per run).
+    if type(spec['fields']) is not dict or set(spec['fields']) != {'remaining_seconds', 'damage'}:
         raise ValueError('axis_calibration_battle_invalid')
-    _roi(spec['fields']['remaining_seconds'])
+    for roi in spec['fields'].values():
+        _roi(roi)
     _marker(spec['auto_on'])
     _marker(spec['auto_off'])
     _marker(spec['set_badge'])

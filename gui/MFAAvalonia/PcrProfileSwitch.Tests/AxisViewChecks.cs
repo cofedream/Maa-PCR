@@ -71,6 +71,33 @@ internal static class AxisViewChecks
         Check(configBar != null && pageRoot != null && fivePersonHeading != null
             && pageRoot.Children.IndexOf(configBar) < pageRoot.Children.IndexOf(fivePersonHeading),
             "config_bar_sits_above_five_person_section");
+        // The page title is gone. The page-level 结束设置 row sits immediately above
+        // the config bar, and its three choices follow the execution order.
+        var endModeSelector = (ComboBox)viewType
+            .GetField("endModeSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var endModeRow = endModeSelector.GetLogicalParent()?.GetLogicalParent() as StackPanel;
+        Check(pageRoot != null
+            && !pageRoot.Children.OfType<TextBlock>().Any(text => text.Text == "打轴器"),
+            "page_has_no_axis_title");
+        Check(endModeRow != null && pageRoot != null && configBar != null
+            && pageRoot.Children.IndexOf(endModeRow!) >= 0
+            && pageRoot.Children.IndexOf(endModeRow!) < pageRoot.Children.IndexOf(configBar),
+            "end_mode_row_sits_above_config_bar");
+        Check(endModeSelector.ItemsSource is IEnumerable<object> endModeItems
+            && endModeItems.Select(item => item.ToString())
+                .SequenceEqual(new[] { "01暂停", "结算页", "全流程" }),
+            "end_mode_selector_order_and_labels");
+        Check(endModeSelector.SelectedIndex == 2 && endModeSelector.SelectedItem?.ToString() == "全流程"
+            && library!.EndMode == PcrAxisRunner.EndModeFull,
+            "end_mode_defaults_to_full");
+        // The note explains only the selected ending, not all three at once.
+        var endModeNoteText = (TextBlock)viewType
+            .GetField("endModeNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        Check(endModeNoteText.Text == PcrAxisRunner.EndModeDescription(PcrAxisRunner.EndModeFull),
+            "end_mode_note_explains_the_selected_mode");
+        Check(!endModeNoteText.Text.Contains("01暂停", StringComparison.Ordinal)
+            && !endModeNoteText.Text.Contains("结算页", StringComparison.Ordinal),
+            "end_mode_note_does_not_list_other_modes");
         // The picker keeps its filters/search in a narrow left column and limits the
         // candidate grid width so the page can be scrolled beside it.
         var searchBox = (TextBox)viewType
@@ -329,6 +356,35 @@ internal static class AxisViewChecks
                 && !startRequest.ContainsKey("blocked_reason")
                 && (string?)startRequest["confirmed_for"] == saved.ConfirmedFor,
                 "saved_view_builds_executable_request");
+            Check((string?)startRequest["end_mode"] == PcrAxisRunner.EndModeFull,
+                "saved_view_start_request_defaults_to_full_end_mode");
+            // 结束设置 saves immediately; only the index changes, so the confirmed
+            // document still allows Start and the request keeps the same axis.
+            endModeSelector.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Check(endModeSelector.SelectedItem?.ToString() == "01暂停"
+                && PcrAxisLibrarySession.Load(configDirectory).EndMode == PcrAxisRunner.EndModePause01,
+                "end_mode_switch_saves_immediately");
+            Check(((string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
+                    .GetValue(view)!).Contains("结束设置已保存", StringComparison.Ordinal),
+                "end_mode_switch_reports_status");
+            Check(endModeNoteText.Text == PcrAxisRunner.EndModeDescription(PcrAxisRunner.EndModePause01),
+                "end_mode_note_follows_the_selection");
+            Check((bool)viewType.GetProperty("HasConfirmedPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(view)!, "end_mode_switch_keeps_confirmed_plan");
+            var pauseRequest = PcrAxisRunner.CreateStartRequest(configDirectory);
+            Check((string?)pauseRequest["end_mode"] == PcrAxisRunner.EndModePause01
+                && (string?)pauseRequest["confirmed_for"] == saved.ConfirmedFor
+                && JToken.DeepEquals(pauseRequest["axis"], startRequest["axis"]),
+                "end_mode_switch_changes_only_the_ending");
+            endModeSelector.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            Check(PcrAxisLibrarySession.Load(configDirectory).EndMode == PcrAxisRunner.EndModeResult,
+                "end_mode_switch_saves_result");
+            endModeSelector.SelectedIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            Check(PcrAxisLibrarySession.Load(configDirectory).EndMode == PcrAxisRunner.EndModeFull,
+                "end_mode_switch_returns_to_full");
         }
         finally { repositoryField.SetValue(null, previousRepository); }
 
@@ -455,12 +511,36 @@ internal static class AxisViewChecks
         Check(LibraryOf(multiView)!.ActiveName == "我的轴", "multi_rename_updates_active_name");
         Check(((IEnumerable<object>)SelectorOf(multiView).ItemsSource!).Select(item => item.ToString())
             .Contains("我的轴"), "multi_rename_updates_selector");
+        // The page-level ending is saved immediately and kept across configs.
+        var multiEndMode = (ComboBox)viewType
+            .GetField("endModeSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(multiView)!;
+        Check(multiEndMode.SelectedIndex == 2, "multi_end_mode_starts_full");
+        multiEndMode.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        Check(multiEndMode.SelectedItem?.ToString() == "结算页"
+            && LibraryOf(multiView)!.EndMode == PcrAxisRunner.EndModeResult
+            && PcrAxisLibrarySession.Load(multiConfig).EndMode == PcrAxisRunner.EndModeResult,
+            "multi_end_mode_switch_persists");
         createConfig.Invoke(multiView, null);
         var multiSecondId = LibraryOf(multiView)!.ActiveId!;
         Check(multiSecondId != multiFirstId && LibraryOf(multiView)!.Configs.Count == 2,
             "multi_new_config_adds_entry");
+        Check(LibraryOf(multiView)!.EndMode == PcrAxisRunner.EndModeResult,
+            "multi_create_config_keeps_end_mode");
         Check(((PcrAxisDocument)capture.Invoke(multiView, null)!).Units.Count == 0,
             "multi_new_config_starts_empty");
+        // A fresh page loads the saved ending, and 重新载入 re-syncs the selector after
+        // another window changed the index.
+        var endModePage = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(multiConfig), multiConfig });
+        Check(((ComboBox)viewType.GetField("endModeSelector", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(endModePage)!).SelectedItem?.ToString() == "结算页",
+            "fresh_view_loads_saved_end_mode");
+        PcrAxisLibrarySession.Load(multiConfig).SetEndMode(PcrAxisRunner.EndModeFull);
+        var reload = viewType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        reload.Invoke(multiView, null);
+        Check(multiEndMode.SelectedItem?.ToString() == "全流程"
+            && LibraryOf(multiView)!.EndMode == PcrAxisRunner.EndModeFull,
+            "reload_refreshes_end_mode_selector");
         switchConfig.Invoke(multiView, new object?[] { multiFirstId });
         Check(LibraryOf(multiView)!.ActiveId == multiFirstId,
             "multi_switch_restores_active_config");

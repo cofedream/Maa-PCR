@@ -16,7 +16,8 @@ import numpy as np
 from maa.custom_recognition import CustomRecognition
 
 from . import native, player_log
-from .axis_contract import DELAY_UNIT_ID, readback_words, slots_of, units_of
+from .axis_contract import (DELAY_UNIT_ID, END_MODE_FULL, END_MODE_PAUSE_01, END_MODE_RESULT,
+    readback_words, slots_of, units_of)
 from .frame_recognition import same_frame_context
 from .labyrinth.character_recognition import load_character_pack, scrollbar
 
@@ -140,6 +141,15 @@ RETURN_SECONDS = 30
 # axis legitimately takes as long as its countdown plus pause/cut-in wall time;
 # the whole run is still bounded by the Owner grant deadline.
 BATTLE_STALL_SECONDS = 60
+# 结束设置 01暂停: the run keeps waiting after the axis until the battle clock
+# reads this last second, reads the top-left 伤害合计 counter from that same
+# frame, then opens the paused menu and ends there. The counter OCR is a single
+# read-only sample; a miss is retried on the next frame a few times before the
+# pause still happens and the damage is reported as 读不到.
+PAUSE_AT_SECONDS = 1
+PAUSE_DAMAGE_ATTEMPTS = 3
+DAMAGE_PATTERN = r'^\d{1,12}$'
+DAMAGE = re.compile(DAMAGE_PATTERN)
 # The start page is any boss detail page with the 挑战 button: the training
 # ground and the guild-battle simulation page share that title and button. The
 # markers below mirror the reviewed clan-battle calibration
@@ -250,6 +260,11 @@ def build_pipeline(calibration):
         nodes[f'AXLabel_battle_{index}'] = _node(label)
     nodes['AXBattleClock'] = dict(recognition='OCR', roi=_roi(list(battle['fields']['remaining_seconds'])),
         expected=CLOCK.pattern, threshold=.9, action='DoNothing', next=[], timeout=1000, pre_delay=0, post_delay=0)
+    # The top-left 伤害合计 counter, read only when 结束设置 is 01暂停 and only on
+    # the 01-second frame: this node never sends input.
+    nodes['AXBattleDamage'] = dict(recognition='OCR', roi=_roi(list(battle['fields']['damage'])),
+        expected=DAMAGE_PATTERN, threshold=.9, action='DoNothing', next=[], timeout=1000,
+        pre_delay=0, post_delay=0)
     nodes['AXPage_battle'] = _group(['AXLabel_battle_0', 'AXLabel_battle_1'])
     paused = pages['paused']
     for index, label in enumerate(paused['labels']):
@@ -783,6 +798,21 @@ class AxisCharacters(CustomRecognition):
         self.clock_read = (gray, remaining)
         return remaining
 
+    def _damage_counter(self, context, image):
+        """Current 伤害合计 on this exact frame; unreadable or odd stays None.
+
+        This is read at most once per run and only on the 01-second frame the
+        结束设置 needs it, so a miss costs nothing: the caller may sample the
+        next frame (read-only) a few times and then reports 读不到.
+        """
+        try:
+            word = self._word(context, image, 'AXBattleDamage')
+        except RuntimeError:
+            return None
+        if DAMAGE.fullmatch(word) is None:
+            return None
+        return int(word)
+
     def read_tick(self, context, image):
         """One battle read: clock, per-slot tappable UB, AUTO, or battle end.
 
@@ -794,6 +824,10 @@ class AxisCharacters(CustomRecognition):
         """
         if self._battle_page(image):
             remaining = self._clock_seconds(context, image)
+            # The 结束设置 01暂停 reads the damage counter on the same frame the
+            # countdown reaches 01; every other tick leaves it unread.
+            damage = (self._damage_counter(context, image)
+                      if remaining is not None and remaining <= PAUSE_AT_SECONDS else None)
             ready, evidence, unknown = [], [], []
             for slot in range(5):
                 fraction, unsure = self._tp_reading(image, slot)
@@ -826,17 +860,17 @@ class AxisCharacters(CustomRecognition):
                 if refreshed is not None:
                     remaining, clock_fresh = refreshed, True
             return dict(page='battle', paused=False, result=False, remaining_seconds=remaining,
-                ub_ready=ready, ub_fractions=evidence, ub_unknown=unknown,
+                damage=damage, ub_ready=ready, ub_fractions=evidence, ub_unknown=unknown,
                 gauges_trusted=trusted, auto=auto[0] if len(auto) == 1 else None,
                 clock_fresh=clock_fresh, drop_slot=drop_slot, drop_slots=drops,
                 same_frame=True, source='maa',
                 frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
         self.tick_gauges = None
         if self._hit(context, image, 'AXPage_result'):
-            return dict(page='result', paused=False, result=True, same_frame=True, source='maa',
-                frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
-        return dict(page='unknown', paused=False, result=False, same_frame=True, source='maa',
-            frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+            return dict(page='result', paused=False, result=True, damage=None, same_frame=True,
+                source='maa', frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+        return dict(page='unknown', paused=False, result=False, damage=None, same_frame=True,
+            source='maa', frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
 
     def read_result(self, context, image):
         """Read the result page. Unreadable fields degrade to unconfirmed."""
@@ -1040,6 +1074,8 @@ class NativeAxisRunner:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.request = request
         self.calibration = calibration
+        # 结束设置 for this run only: where the task ends after the axis / battle.
+        self.end_mode = request['end_mode']
         self.characters = None
         # TP bar thresholds: "a bar reads empty" identifies a release/dim frame,
         # "a bar reads full" proves the gauge had a UB to release.
@@ -1836,7 +1872,7 @@ class NativeAxisRunner:
             # frames and stops with a clear reason instead (2026-11-29 13:58 stop
             # "Callback scope blocked" after one miss).
             detail = dict(page='unknown', result=False, remaining_seconds=None,
-                auto=None, paused=False, same_frame=True, source='maa')
+                auto=None, paused=False, damage=None, same_frame=True, source='maa')
         self.tick_times.append((time.monotonic() - started) * 1000)
         self.current_remaining = detail.get('remaining_seconds')
         self.tick_clocks.append(self.current_remaining)
@@ -2498,8 +2534,88 @@ class NativeAxisRunner:
         self.save_frame('resume-unverified')
         raise RuntimeError('axis_runner_resume_unverified')
 
-    def wait_result(self, *, seconds=RESULT_SECONDS):
-        """Poll the battle tick until the calibrated result page is up."""
+    def pause_at_01(self):
+        """Wait for the battle clock to reach 01, read the damage, then pause.
+
+        This is the 结束设置 01暂停 ending: after the axis the runner keeps the
+        battle running until the last readable countdown second, reads the
+        top-left 伤害合计 counter on that frame, clicks 菜单 and confirms the
+        paused menu. ``None`` means the battle ended before 01 (the caller then
+        falls back to reading the result page and staying there). The countdown
+        progress rule is the axis one: a clock that never changes is a stall.
+        """
+        progress_at = time.monotonic()
+        while True:
+            self.checkpoint()
+            try:
+                tick = self._poll_tick()
+            except AxisBattleFinished:
+                return None
+            if tick is None:
+                time.sleep(MONITOR_SLEEP)
+                continue
+            remaining = tick['remaining_seconds']
+            around = self.last_clock
+            self.last_clock = remaining
+            progress_at = self._countdown_progress(progress_at, around, remaining,
+                PAUSE_AT_SECONDS, DELAY_UNIT_ID)
+            if remaining > PAUSE_AT_SECONDS:
+                time.sleep(MONITOR_SLEEP)
+                continue
+            if remaining < PAUSE_AT_SECONDS:
+                # The 01 second passed between two reads; the result page is next.
+                return None
+            damage = tick.get('damage')
+            for _ in range(PAUSE_DAMAGE_ATTEMPTS):
+                if damage is not None:
+                    break
+                # A single OCR miss is a read-only miss: sample the next frame,
+                # but never let the retry cost the 01-second pause window.
+                try:
+                    retry = self._poll_tick()
+                except AxisBattleFinished:
+                    return None
+                if retry is None:
+                    continue
+                if retry['remaining_seconds'] != PAUSE_AT_SECONDS:
+                    return None
+                damage = retry.get('damage')
+            if damage is None:
+                player_log.text('打轴器：倒计时 01 秒的伤害合计读不到，仍按结束设置暂停战斗。')
+            return self._pause_after_01(damage, remaining)
+
+    def _pause_after_01(self, damage, remaining):
+        """Click 菜单 on the 01-second frame and confirm the paused menu.
+
+        The click is sent once: a guard that hit and clicked but did not show the
+        paused menu stops the run instead of pressing 菜单 again. Only a
+        recognition miss that proves no input started is retried.
+        """
+        for attempt in range(3):
+            self.checkpoint()
+            try:
+                self.run('AXOpenMenu', click=True, tolerate_failure=True)
+                break
+            except native.NativeInputNotSent:
+                if attempt == 2:
+                    raise RuntimeError('axis_runner_pause_unverified') from None
+        try:
+            hit = self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
+        except RuntimeError:
+            hit = None
+        if hit != 'AXPage_paused':
+            raise RuntimeError('axis_runner_pause_unverified')
+        player_log.text('打轴器：已按结束设置“01暂停”暂停战斗（倒计时 '
+            + str(remaining) + ' 秒，伤害合计 '
+            + (str(damage) if type(damage) is int else '读不到') + '）。')
+        return dict(remaining_seconds=remaining, damage=damage, paused=True)
+
+    def wait_result(self, *, seconds=RESULT_SECONDS, next_step=True):
+        """Poll the battle tick until the calibrated result page is up.
+
+        ``next_step`` selects the log line only: the 结算页 / 01暂停 endings read
+        the page and stop there, while the full flow goes on to 下一步.
+        """
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.checkpoint()
@@ -2509,7 +2625,10 @@ class NativeAxisRunner:
                 tick = None
             if tick is not None and tick.get('result') is True:
                 page = _detail(self.run('AXResultRead'))
-                player_log.text('打轴器：已读取战斗结果页，正在确认返回页面。')
+                if next_step:
+                    player_log.text('打轴器：已读取战斗结果页，正在确认返回页面。')
+                else:
+                    player_log.text('打轴器：已读取战斗结果页，按结束设置停在结果页，不点击“下一步”。')
                 return page
             time.sleep(.2)
         self.save_frame('result-unverified', dict(ticks=self.tick_count))
@@ -2544,8 +2663,13 @@ class NativeAxisRunner:
         player_log.text('打轴器：未能确认“下一步”后的返回页面。')
         raise RuntimeError('axis_runner_return_unverified')
 
-    def cleanup(self):
-        """Best-effort return to the training-ground list; never retries a failed input."""
+    def cleanup(self, *, next_step=True):
+        """Best-effort return to the training-ground list; never retries a failed input.
+
+        ``next_step=False`` is used by the 结算页 / 01暂停 endings: a result page
+        reached on the early-end failure path is left as-is instead of pressing
+        下一步, because that ending deliberately stops there.
+        """
         evidence = dict(attempted=True, page=None)
         try:
             for _ in range(4):
@@ -2568,6 +2692,10 @@ class NativeAxisRunner:
                     self.run('AXDetailConfirm', click=True)
                     continue
                 if hit == 'AXPage_result':
+                    if not next_step:
+                        # The 结算页 / 01暂停 ending stops on the result page.
+                        evidence['page'] = hit
+                        return evidence
                     # The battle already ended; 下一步 leaves the result page.
                     try:
                         self.run('AXResultNext', click=True)
@@ -2630,7 +2758,8 @@ class NativeAxisRunner:
             inputs=[], axis_steps=len(self.request['axis']), team=None, opening=None, actions=[],
             resumed=None, pause_seconds=None, cleanup=None, stars_verified=False,
             axis=None, result_page=None, returned_to_list=False, pause=None,
-            paused_for_user=False, start_page=None, start_variant=None, return_page=None)
+            paused_for_user=False, start_page=None, start_variant=None, return_page=None,
+            end_mode=self.end_mode)
         clan = False
         try:
             speed = self.request['battle_speed']
@@ -2708,10 +2837,28 @@ class NativeAxisRunner:
             result['resumed'] = self.resume_battle(final)
             player_log.text('打轴器：开局设置已生效，开始按轴执行。')
             result['axis'] = self.run_axis(result['resumed'])
-            player_log.text('打轴器：轴已执行完，等待战斗结束。')
-            result['result_page'] = self.wait_result()
-            result['return_page'] = self.return_to_list(clan=clan)
-            result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
+            mode = self.end_mode
+            if mode == END_MODE_PAUSE_01:
+                # 01暂停: keep the battle running, stop it on the 01-second frame
+                # and read the damage counter; when the battle ends first, the
+                # result page is read and the run stays there (下一步 is not sent).
+                player_log.text('打轴器：轴已执行完，等待倒计时到 01 秒后暂停。')
+                pause = self.pause_at_01()
+                if pause is None:
+                    player_log.text('打轴器：战斗在倒计时到 01 秒前结束，正在读取结果页。')
+                    result['result_page'] = self.wait_result(next_step=False)
+                else:
+                    result['pause'] = pause
+            else:
+                if mode == END_MODE_RESULT:
+                    player_log.text(
+                        '打轴器：轴已执行完，等待战斗结果页（按结束设置“结算页”停在结果页）。')
+                else:
+                    player_log.text('打轴器：轴已执行完，等待战斗结束。')
+                result['result_page'] = self.wait_result(next_step=(mode == END_MODE_FULL))
+                if mode == END_MODE_FULL:
+                    result['return_page'] = self.return_to_list(clan=clan)
+                    result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
             result['outcome'] = 'complete'
             result['supported_chain_complete'] = True
         except AxisBattleFinished as exc:
@@ -2724,31 +2871,50 @@ class NativeAxisRunner:
                 executed=len(evidence.get('executed') or []),
                 total=evidence.get('total'))
             player_log.text('打轴器：战斗在轴走完前结束，正在读取结果页。')
+            mode = self.end_mode
             try:
-                result['result_page'] = self.wait_result(seconds=BATTLE_END_SECONDS)
-                result['return_page'] = self.return_to_list(clan=clan)
-                result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
+                result['result_page'] = self.wait_result(seconds=BATTLE_END_SECONDS,
+                    next_step=(mode == END_MODE_FULL))
+                if mode == END_MODE_FULL:
+                    result['return_page'] = self.return_to_list(clan=clan)
+                    result['returned_to_list'] = (
+                        result['return_page'] == 'AXPage_training_list')
             except Exception as inner:
                 result['error'] = reason
                 result['exit_error'] = str(inner) or type(inner).__name__
                 if self.battle_start == 'sent' or self.inputs:
-                    result['cleanup'] = self.cleanup()
+                    result['cleanup'] = self.cleanup(next_step=(mode == END_MODE_FULL))
                 if result['cleanup'] is None:
                     result['result_page'] = None
             else:
                 # The battle ended on its own (timer / boss defeated): the runner
-                # still read the result and returned to the list, so the task
-                # finished without manual handling. Report it as complete with an
-                # early-end warning instead of pausing for the user (the user's
-                # unattended-run requirement).
+                # still read the result, so the task finished without manual
+                # handling. Report it as complete with an early-end warning
+                # instead of pausing for the user (the user's unattended-run
+                # requirement).
                 result['outcome'] = 'complete'
                 result['supported_chain_complete'] = False
-                result['cleanup'] = dict(attempted=True,
-                    page=result['return_page'], battle_ended=True)
-                player_log.text('打轴器：战斗在轴走完前结束（'
-                    + str(len(evidence.get('executed') or [])) + '/'
-                    + str(evidence.get('total')) + ' 步），已读取结果页并返回；'
-                    '本次无需人工处理。')
+                if mode == END_MODE_FULL:
+                    result['cleanup'] = dict(attempted=True,
+                        page=result['return_page'], battle_ended=True)
+                    player_log.text('打轴器：战斗在轴走完前结束（'
+                        + str(len(evidence.get('executed') or [])) + '/'
+                        + str(evidence.get('total')) + ' 步），已读取结果页并返回；'
+                        '本次无需人工处理。')
+                else:
+                    # 结算页 / 01暂停: the end setting stops on the result page, so
+                    # 下一步 is never clicked. The ending page is recorded as the
+                    # cleanup evidence so the early end still counts as a clean
+                    # finish without changing _axis_early_end_clean.
+                    result['return_page'] = None
+                    result['returned_to_list'] = False
+                    result['cleanup'] = dict(attempted=True, page='AXPage_result',
+                        battle_ended=True)
+                    player_log.text('打轴器：战斗在轴走完前结束（'
+                        + str(len(evidence.get('executed') or [])) + '/'
+                        + str(evidence.get('total')) + ' 步），已读取结果页并停留在结果页'
+                        + ('；未能读到 01 秒的伤害合计' if mode == END_MODE_PAUSE_01 else '')
+                        + '；本次无需人工处理。')
         except Exception as exc:
             result['error'] = str(exc) or type(exc).__name__
             result['axis'] = self.axis_evidence

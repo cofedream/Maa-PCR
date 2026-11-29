@@ -254,8 +254,8 @@ def test_run_dispatches_axis_runner_and_publishes_an_ok_result(dispatch, monkeyp
     result = dispatch.action.last_result
     assert result['outcome'] == 'complete' and result['action_success'] is True
     assert result['supported_chain_complete'] is True and result['daily_complete'] is False
-    assert '打轴器：五人编队已按保存的站位核对并按需重建' in result['summary']
-    assert '战斗内已按轴执行 2/2 步' in result['summary']
+    assert '打轴器：五人编队' not in result['summary']
+    assert '打轴器：战斗内已按轴执行 2/2 步' in result['summary']
     assert len(calls) == 1 and calls[0][0] is dispatch.facade
     assert calls[0][1] == dispatch.selection and calls[0][2].name.startswith('run-')
     assert Path(result['report_path']).is_file()
@@ -380,7 +380,7 @@ def test_axis_readback_summary_names_the_differing_control():
     assert '暂停菜单读回不一致（倍速（期望 2，实际 1））' in text
 
 
-def test_axis_success_summary_states_scope_and_continuation():
+def test_axis_success_summary_is_two_console_lines():
     report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
                               battle_start='sent', cleanup=None,
                               axis=dict(total=3, executed=[dict(index=0), dict(index=1)],
@@ -389,11 +389,13 @@ def test_axis_success_summary_states_scope_and_continuation():
                                   damage=100, score=200, ratio='1.00%', unconfirmed=[]),
                               returned_to_list=True))
     text = gui_contract.result_text(report)
-    assert '五人编队' in text and '开局设置' in text
-    assert '战斗内已按轴执行 2/3 步' in text and 'UB' in text
+    lines = text.split('\n')
+    assert len(lines) == 2
+    assert lines[0].startswith('打轴器：战斗内已按轴执行 2/3 步')
+    assert '已按结束设置“全流程”结束' in lines[1]
     assert 'RESULT' not in text and '战斗结束' in text
     assert '已点击“下一步”并确认返回训练场列表。' in text
-    assert '已停止' not in text
+    assert '五人编队' not in text and '已停止' not in text
 
 
 def test_axis_early_end_with_cleanup_counts_as_success():
@@ -417,7 +419,7 @@ def test_axis_early_end_with_cleanup_counts_as_success():
     assert module._axis_early_end_clean(report) is False
 
 
-def test_axis_success_summary_reports_late_and_unconfirmed_releases():
+def test_axis_success_summary_keeps_step_details_out_of_the_console():
     report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
                               battle_start='sent', cleanup=None,
                               axis=dict(total=3, executed=[dict(index=0), dict(index=1), dict(index=2)],
@@ -425,14 +427,22 @@ def test_axis_success_summary_reports_late_and_unconfirmed_releases():
                                   late_releases=[dict(index=1, remaining_seconds=10,
                                       observed_seconds=9)],
                                   unconfirmed_steps=[dict(index=2, remaining_seconds=6,
-                                      observed_seconds=4)]),
+                                      observed_seconds=4)],
+                                  hud_artifacts=304,
+                                  state_skips=[dict(index=2, remaining_seconds=6)],
+                                  dim_releases=[dict(remaining_seconds=10)]),
                               result_page=dict(page='result', title='RESULT', victory=None,
                                   damage=100, score=200, ratio='1.00%', unconfirmed=[]),
                               returned_to_list=True))
     text = gui_contract.result_text(report)
-    assert '比记录秒晚确认到 UB 发动' in text and '第 10 秒晚 1 秒' in text
-    assert '未在记录秒确认到 UB 发动' in text and '第 6 秒' in text
-    assert '已按轴继续、不补点' in text
+    # Details stay in the run report/evidence; the console prompt is only the two lines.
+    lines = text.split('\n')
+    assert len(lines) == 2
+    assert '打轴器：战斗内已按轴执行 3/3 步' in lines[0]
+    assert '已按结束设置“全流程”结束' in lines[1]
+    for detail in ('比记录秒晚确认到 UB 发动', '未在记录秒确认到 UB 发动', 'TP 条读数',
+                   '画面压暗', 'SET／AUTO 调整未能完成'):
+        assert detail not in text
     assert '已停止' not in text
 
 
@@ -460,6 +470,94 @@ def test_axis_success_summary_degrades_unconfirmed_result_fields():
     text = gui_contract.result_text(report)
     assert '胜负未确认' in text and '未确认：' in text
     assert '未能确认收到“下一步”的返回列表画面' in text
+
+
+def test_axis_pause_01_summary_reports_the_damage_and_the_paused_end():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+        battle_start='sent', cleanup=None, end_mode='pause_01',
+        pause=dict(remaining_seconds=1, damage=1234567, paused=True),
+        axis=dict(total=2, executed=[dict(index=0), dict(index=1)], ticks=6)))
+    text = gui_contract.result_text(report)
+    assert '已按结束设置“01暂停”结束' in text
+    assert '倒计时 1 秒' in text and '伤害合计 1234567' in text
+    assert '已点击“菜单”暂停战斗' in text and '战斗仍停在暂停菜单' in text
+    assert '未点击“下一步”' not in text
+    assert '结果页' not in text and '已停止' not in text
+
+
+def test_axis_pause_01_summary_keeps_unreadable_damage_explicit():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+        battle_start='sent', cleanup=None, end_mode='pause_01',
+        pause=dict(remaining_seconds=1, damage=None, paused=True),
+        axis=dict(total=1, executed=[dict(index=0)])))
+    text = gui_contract.result_text(report)
+    assert '已按结束设置“01暂停”结束' in text and '伤害合计读不到' in text
+    assert '已点击“菜单”暂停战斗' in text and '已停止' not in text
+
+
+def test_axis_result_mode_summary_stops_on_the_result_page():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+        battle_start='sent', cleanup=None, end_mode='result',
+        axis=dict(total=2, executed=[dict(index=0), dict(index=1)], ticks=8),
+        result_page=dict(page='result', title='RESULT', victory=None, damage=100, score=200,
+            ratio='1.00%', unconfirmed=[]),
+        returned_to_list=False))
+    text = gui_contract.result_text(report)
+    assert '战斗结束' in text and '结果页：' not in text
+    assert '已按结束设置“结算页”结束' in text
+    assert '未点击“下一步”' in text and '任务停留在结果页' in text
+    assert '训练场列表' not in text and '返回列表' not in text
+    assert '已停止' not in text
+
+
+def test_axis_result_mode_early_end_summary_stays_on_the_result_page():
+    module = __import__('pcr_maa.agent_entry', fromlist=['_axis_early_end_clean'])
+    report = axis_report(dict(outcome='complete', supported_chain_complete=False,
+        error=None, battle_start='sent', end_mode='result',
+        early_end=dict(reason='axis_runner_battle_finished_early:step=11:remaining=None',
+            executed=11, total=19),
+        cleanup=dict(attempted=True, page='AXPage_result', battle_ended=True),
+        axis=dict(total=19, executed=[dict(index=i) for i in range(11)]),
+        result_page=dict(page='result', title='RESULT', victory=None, damage=100, score=200,
+            ratio='1.00%', unconfirmed=[]),
+        returned_to_list=False), outcome='complete')
+    assert module._axis_early_end_clean(report) is True
+    text = gui_contract.result_text(report)
+    assert '战斗在轴走完前结束' in text and '停留在结果页' in text
+    assert '未点击“下一步”' in text and '无需人工处理' in text
+    assert '返回列表' not in text and '训练场列表' not in text and '已停止' not in text
+
+
+def test_axis_pause_01_early_end_summary_reports_the_missed_second():
+    module = __import__('pcr_maa.agent_entry', fromlist=['_axis_early_end_clean'])
+    report = axis_report(dict(outcome='complete', supported_chain_complete=False,
+        error=None, battle_start='sent', end_mode='pause_01',
+        early_end=dict(reason='axis_runner_battle_finished_early:step=11:remaining=None',
+            executed=11, total=19),
+        cleanup=dict(attempted=True, page='AXPage_result', battle_ended=True),
+        axis=dict(total=19, executed=[dict(index=i) for i in range(11)]),
+        result_page=dict(page='result', title='RESULT', victory=None, damage=100, score=200,
+            ratio='1.00%', unconfirmed=[]),
+        returned_to_list=False), outcome='complete')
+    assert module._axis_early_end_clean(report) is True
+    text = gui_contract.result_text(report)
+    assert '战斗在轴走完前结束' in text and '未等到 01 秒' in text
+    assert '停留在结果页' in text and '无需人工处理' in text
+    assert '返回列表' not in text and '训练场列表' not in text
+
+
+def test_axis_pause_01_fallback_summary_reports_the_result_page():
+    """The battle ended during the 01-second wait: the result page is the fallback end."""
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+        battle_start='sent', cleanup=None, end_mode='pause_01',
+        axis=dict(total=2, executed=[dict(index=0), dict(index=1)], ticks=8),
+        result_page=dict(page='result', title='RESULT', victory=None, damage=100, score=200,
+            ratio='1.00%', unconfirmed=[]),
+        returned_to_list=False))
+    text = gui_contract.result_text(report)
+    assert '已按结束设置“01暂停”结束' in text
+    assert '战斗没有等到 01 秒' in text and '未点击“下一步”' in text
+    assert '返回列表' not in text and '已停止' not in text
 
 
 @pytest.mark.parametrize('battle_start,fragment', [

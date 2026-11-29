@@ -1582,7 +1582,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.TargetMode == g.TargetModes[1] ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? "正在读取会战执行模式";
-            if (IsAxisProfile) return "本次：打轴器 · 魔物详情页挑战→编队→开战→开局设置→按轴战斗内执行→读取 RESULT 并返回训练场列表（只支持 1/2 倍速）";
+            if (IsAxisProfile) return "本次：打轴器 · 魔物详情页挑战→编队→开战→开局设置→按轴战斗内执行→按打轴器页的“结束设置”结束（只支持 1/2 倍速）";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;

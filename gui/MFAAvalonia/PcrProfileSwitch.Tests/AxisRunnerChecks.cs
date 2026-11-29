@@ -335,6 +335,39 @@ internal static class AxisRunnerChecks
             "request_execution_available");
         Check(PcrAxisRunner.Kind == "axis_runner" && !request.ContainsKey("blocked_reason"),
             "request_has_no_blocked_reason");
+        // The ending is a page-level request field with default "full". Its three
+        // values, dropdown order and labels are the contract the Python side reads.
+        Check(PcrAxisRunner.EndModePause01 == "pause_01" && PcrAxisRunner.EndModeResult == "result"
+            && PcrAxisRunner.EndModeFull == "full", "end_mode_values");
+        Check(PcrAxisRunner.EndModes.SequenceEqual(new[]
+                { PcrAxisRunner.EndModePause01, PcrAxisRunner.EndModeResult, PcrAxisRunner.EndModeFull }),
+            "end_mode_dropdown_order");
+        Check(PcrAxisRunner.EndModeLabel(PcrAxisRunner.EndModePause01) == "01暂停"
+            && PcrAxisRunner.EndModeLabel(PcrAxisRunner.EndModeResult) == "结算页"
+            && PcrAxisRunner.EndModeLabel(PcrAxisRunner.EndModeFull) == "全流程", "end_mode_labels");
+        Check(PcrAxisRunner.EndModeDescription(PcrAxisRunner.EndModePause01)
+                .Contains("01 秒", StringComparison.Ordinal)
+            && PcrAxisRunner.EndModeDescription(PcrAxisRunner.EndModePause01)
+                .Contains("伤害合计", StringComparison.Ordinal)
+            && PcrAxisRunner.EndModeDescription(PcrAxisRunner.EndModeResult)
+                .Contains("结算页", StringComparison.Ordinal)
+            && PcrAxisRunner.EndModeDescription(PcrAxisRunner.EndModeFull)
+                .Contains("训练场列表", StringComparison.Ordinal),
+            "end_mode_descriptions_match_the_selection");
+        Reject(() => PcrAxisRunner.EndModeLabel("pause"), "end_mode_label_rejects_unknown");
+        Reject(() => PcrAxisRunner.EndModeDescription("pause"), "end_mode_description_rejects_unknown");
+        Reject(() => PcrAxisRunner.RequireEndMode("bogus"), "end_mode_require_rejects_unknown");
+        Reject(() => PcrAxisRunner.RequireEndMode(null), "end_mode_require_rejects_null");
+        Check((string?)request["end_mode"] == PcrAxisRunner.EndModeFull, "request_defaults_to_full_end_mode");
+        foreach (var mode in PcrAxisRunner.EndModes)
+        {
+            var modeRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, mode);
+            Check((string?)modeRequest["end_mode"] == mode, "request_carries_end_mode_" + mode);
+            Check(!JObject.FromObject(requestDocument).ContainsKey("end_mode"),
+                "document_never_carries_end_mode_" + mode);
+        }
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, "pause"),
+            "request_rejects_unknown_end_mode");
         RejectStart(() => PcrAxisRunner.CreateRequest(Valid(), catalog), "unconfirmed_request_rejected",
             PcrAxisRunner.ConfigRequired);
 
@@ -375,6 +408,17 @@ internal static class AxisRunnerChecks
             RejectRequest(value => value["kind"] = "daily", "request_wrong_kind");
             RejectRequest(value => value["adapter"] = "axis_runner_v2", "request_wrong_adapter");
             RejectRequest(value => value["execution_available"] = false, "request_execution_flag_false");
+            RejectRequest(value => value.Remove("end_mode"), "request_missing_end_mode");
+            RejectRequest(value => value["end_mode"] = "bogus", "request_unknown_end_mode");
+            RejectRequest(value => value["end_mode"] = 1, "request_non_string_end_mode");
+            // A request built with another known ending is still canonical: the Agent
+            // receives the ending the GUI saved, and the rebuild keeps it.
+            var resultRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeResult);
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)resultRequest.DeepClone()), resultRequest),
+                "result_end_mode_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(
+                    JObject.Parse(resultRequest.ToString(Formatting.None))), resultRequest),
+                "result_end_mode_request_round_trips_through_pipeline_text");
             RejectRequest(value => value["units"]![0]!["name"] = "tampered", "request_tampered_unit_name");
             RejectRequest(value => value["axis"]![0]!["remaining_seconds"] = 79, "request_tampered_axis_row");
             RejectRequest(value => value["axis"]![0]!["delay_ms"] = 200, "request_delay_on_character_row");
