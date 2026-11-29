@@ -1016,6 +1016,13 @@ def ready_tick(target, **values):
     return tick
 
 
+def washed_tick(target, **values):
+    """A frame whose bars are repainted by a bloom/overlay: no gauge reading."""
+    values.setdefault('gauges_trusted', False)
+    values.setdefault('ub_unknown', [40] * 5)
+    return ready_tick(target, **values)
+
+
 def receipt_detail(detail):
     return dict(native_ok=True, nodes=[dict(name='node',
         recognition={'best': {'detail': json.dumps(detail)}})])
@@ -1734,20 +1741,71 @@ def test_resume_battle_retries_a_transient_read_miss(calibration, tmp_path):
         ('AXResumeConfirmed', True)]
 
 
-def test_gauge_release_accepts_an_empty_reset_after_a_tp_grant():
-    """2026-11-28 01:47/01:51 replay: the sampled drop was only 0.218."""
+def test_gauge_release_is_a_leftward_boundary_move():
+    """The reading is the fill boundary, so a real leftward move is the release."""
+    # 2026-11-28 01:47/01:51 replay: a TP grant filled the gauge and the SET-on
+    # release happened between two polls, so the sampled drop was only 0.218 —
+    # below the old 0.25 threshold, which missed a real release.
     assert module._gauge_released(.0, .218) is True
-    assert module._gauge_released(.0, module.GAUGE_RELEASE_MIN_DROP) is True
-    assert module._gauge_released(.0, .05) is False
-    # A small non-empty drop is not a release; it could be a HUD flash.
-    assert module._gauge_released(.15, .3) is False
+    # 90 % -> release -> recharged to 70 % is the shape a magnitude threshold
+    # cannot express; as a boundary move it is a large, unambiguous left shift.
+    assert module._gauge_released(.70, .90) is True
+    assert module._gauge_released(.95, .90) is False
+    # The calibrated step is three columns of the 119-px bar: two columns is the
+    # jitter of a still bar, three is a release.
+    columns = module.GAUGE_COLUMNS
+    assert module._gauge_released(1 - 2 / columns, 1.0) is False
+    assert module._gauge_released(1 - 3 / columns, 1.0) is True
+    assert module._gauge_released(1 - 1 / columns, 1.0) is False
     assert module._gauge_released(None, .9) is False
     assert module._gauge_released(.0, None) is False
 
 
-def test_monitor_accepts_an_empty_reset_smaller_than_the_drop_threshold(
+def test_tp_reading_is_the_fill_boundary_not_a_brightness_length(calibration):
+    """Regression for the 2026-11-29 16:24 false release.
+
+    Measured on a frozen live frame: filled columns are B253 G221 R64 (S≈189
+    V≈251) and the empty track is B55 G50 R51 (S≈26 V≈55). The reading must be
+    the fill boundary, so a brightness overlay cannot move it, and a wash
+    towards white must leave the frame untrusted instead of reading as a reset
+    (a single washed frame read 0.655 while 千爱瑠's gauge stayed full).
+    """
+    characters = module.AxisCharacters(request_from_document(document()), calibration)
+    bars = calibration['pages']['battle']['ub']['tp_bars']
+    width = bars[0][2]
+    # BGR, as measured on the frozen frame: filled B253 G221 R64 / track B55 G50 R51.
+    fill, track = (251, 221, 64), (55, 50, 51)
+
+    def frame(columns):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for x, y, bar_width, height in bars:
+            image[y:y + height, x:x + bar_width] = track
+            keep = max(0, min(bar_width, int(round(columns))))
+            image[y:y + height, x:x + keep] = fill
+        return image
+
+    assert characters._tp_reading(frame(width), 0) == (1.0, 0)
+    assert characters._tp_reading(frame(0), 0) == (0.0, 0)
+    assert characters._tp_reading(frame(round(width * .655)), 0)[0] == pytest.approx(.655, abs=.01)
+    # A dark overlay (pause-menu close, cut-in) scales the brightness only.
+    full = frame(width)
+    for factor in (.8, .6, .5):
+        dimmed = np.clip(full.astype(np.float32) * factor, 0, 255).astype(np.uint8)
+        assert characters._tp_reading(dimmed, 0) == (1.0, 0), factor
+    # A wash towards white desaturates every column: no reading may come from it.
+    for alpha in (.25, .35):
+        washed = (full.astype(np.float32) * (1 - alpha) + 255 * alpha).astype(np.uint8)
+        fraction, unknown = characters._tp_reading(washed, 0)
+        assert unknown == width, alpha
+        assert unknown > module.GAUGE_UNKNOWN_COLUMNS, alpha
+
+
+def test_monitor_accepts_a_reset_sampled_well_below_the_old_drop_threshold(
         calibration, tmp_path):
-    """2026-11-28 01:47/01:51: 31 s 格蕾丝 reset 0.218 -> 0.000 and stayed empty."""
+    """2026-11-28 01:47/01:51: 31 s 格蕾丝 reset 0.218 -> 0.000 and stayed empty.
+
+    The boundary rule no longer needs a magnitude special case for this shape.
+    """
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
     display = axis_contract.slots_of(request)
@@ -1793,71 +1851,77 @@ def test_monitor_prefers_a_release_inside_the_recorded_second(calibration, tmp_p
     assert runner.early_releases == []
 
 
-def test_monitor_ignores_a_multi_bar_drop_caused_by_a_dim_overlay(calibration, tmp_path):
-    """A dim overlay blanks several TP bars; a real UB reset touches exactly one."""
-    request = axis_request_for([row(71, UNITS[0])])
+def test_monitor_ignores_a_washed_frame_caused_by_a_cut_in(calibration, tmp_path):
+    """A washed frame is dropped as evidence instead of read as a reset.
+
+    Regression for 2026-11-29 16:24: step 13 at 23 s was confirmed right after
+    碧's release because one washed frame read 0.655 while the gauge stayed full
+    for another 35 polls.
+    """
+    request = axis_request_for([row(68, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
     full[slot] = .98
-    dim = [0.0] * 5
+    washed = [.655] * 5          # the bloom's own reading: neither filled nor empty
     empty = [.5] * 5
     empty[slot] = .02
-    ticks = iter([ready_tick(71, ub_fractions=full), ready_tick(70, ub_fractions=full),
-        ready_tick(70, ub_fractions=dim),          # pause-menu close / cut-in dim
-        ready_tick(69, ub_fractions=full), ready_tick(69, ub_fractions=dim),
-        ready_tick(68, ub_fractions=full),         # overlay gone
+    ticks = iter([ready_tick(68, ub_fractions=full),
+        ready_tick(68, ub_fractions=washed, gauges_trusted=False, ub_unknown=[40] * 5),
+        ready_tick(68, ub_fractions=full),         # bloom cleared, gauge unchanged
         ready_tick(68, ub_fractions=empty),        # the real reset
         ready_tick(68, ub_fractions=empty)])
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(index=0, remaining_seconds=68, unit_id=UNITS[0]), display)
     assert tick['remaining_seconds'] == 68
-    assert runner.hud_artifacts >= 1
-    assert runner.artifact_evidence[0]['drops'] == 5
-    assert runner.release_evidence[0]['drops'] == 1
+    assert runner.hud_artifacts == 1
+    assert runner.artifact_evidence[0]['slot'] == slot
+    assert runner.artifact_evidence[0]['unknown'] == [40] * 5
+    # The washed frame never became the baseline: the real reset is still measured
+    # against the last trusted reading.
+    assert runner.release_evidence[0]['previous'] == .98
+    assert runner.release_evidence[0]['observed'] == 68
 
 
-def test_monitor_recovers_a_release_hidden_behind_the_dim_overlay(calibration, tmp_path,
-        monkeypatch):
-    """A queued UB can reset its bar while the screen is dimmed; recover it later."""
+def test_monitor_recovers_a_release_hidden_behind_a_washed_frame(calibration, tmp_path):
+    """A queued UB can reset its bar while the screen is washed; recover it later."""
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    messages = []
-    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
     full[slot] = .98
-    dim = [0.0] * 5
+    washed = [0.0] * 5
     empty = [.5] * 5
     empty[slot] = .02
     ticks = iter([ready_tick(71, ub_fractions=full),
-        ready_tick(71, ub_fractions=dim),      # the overlay hides the reset
-        ready_tick(71, ub_fractions=dim),
-        ready_tick(70, ub_fractions=empty),    # overlay gone, the bar stays empty
+        washed_tick(71, ub_fractions=washed),    # the bloom hides the reset
+        washed_tick(71, ub_fractions=washed),
+        ready_tick(70, ub_fractions=empty),      # bloom gone, the bar stays empty
         ready_tick(70, ub_fractions=empty)])
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
     assert tick['remaining_seconds'] == 70
-    assert runner.dim_releases[0]['observed_seconds'] == 71
+    assert runner.release_evidence[0]['previous'] == .98
+    assert runner.release_evidence[0]['observed'] == 70
+    assert runner.dim_releases == []
     assert runner.unconfirmed_steps == []
-    assert any('画面压暗期间确认到发动' in message for message in messages)
 
 
-def test_monitor_does_not_accept_a_dim_frame_without_a_real_reset(calibration, tmp_path):
-    """A dim overlay followed by a refilled bar is not a release."""
+def test_monitor_does_not_accept_a_washed_frame_without_a_real_reset(calibration, tmp_path):
+    """A washed frame followed by a refilled gauge is not a release."""
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
     display = axis_contract.slots_of(request)
     slot = display.index(UNITS[0])
     full = [.5] * 5
     full[slot] = .98
-    dim = [0.0] * 5
+    washed = [0.0] * 5
     empty = [.5] * 5
     empty[slot] = .02
     ticks = iter([ready_tick(71, ub_fractions=full),
-        ready_tick(71, ub_fractions=dim),
+        washed_tick(71, ub_fractions=washed),
         ready_tick(71, ub_fractions=full),
         ready_tick(70, ub_fractions=full),
         ready_tick(70, ub_fractions=empty),
@@ -1865,8 +1929,10 @@ def test_monitor_does_not_accept_a_dim_frame_without_a_real_reset(calibration, t
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
     assert tick['remaining_seconds'] == 70
-    assert runner.dim_releases == []
     assert runner.hud_artifacts >= 1
+    assert runner.dim_releases == []
+    assert runner.unconfirmed_steps == []
+    assert runner.release_evidence[0]['observed'] == 70
 
 
 def test_monitor_accepts_a_release_whose_bracket_crosses_the_recorded_second(calibration, tmp_path):
@@ -1911,7 +1977,7 @@ def test_monitor_stops_when_the_release_is_only_seen_after_the_recorded_second(
 
 
 def test_monitor_recovers_a_reset_hidden_until_after_the_next_row_target(calibration, tmp_path):
-    """A dim-hidden reset must survive the same-second next row's early give-up.
+    """A washed-out reset must survive the same-second next row's give-up point.
 
     2026-11-29 14:16 live: the 51 s reset of 碧（驾驶员）was replaced by "未确认" because
     the next row's target (50 s) ended the window while the overlay still covered the bar.
@@ -1923,26 +1989,28 @@ def test_monitor_recovers_a_reset_hidden_until_after_the_next_row_target(calibra
     other = display.index(UNITS[1])
     full = [.5] * 5
     full[slot] = .98
-    dim = [0.0] * 5
+    washed = [0.0] * 5
     empty = [.5] * 5
     empty[slot] = .02
     empty[other] = .98
     ticks = iter([ready_tick(51, ub_fractions=full),
-        ready_tick(51, ub_fractions=dim),   # overlay hides the reset
-        ready_tick(50, ub_fractions=dim),
-        ready_tick(50, ub_fractions=dim),
-        ready_tick(50, ub_fractions=empty),  # overlay gone, the bar stays empty
+        washed_tick(51, ub_fractions=washed),   # overlay hides the reset
+        washed_tick(50, ub_fractions=washed),
+        washed_tick(50, ub_fractions=washed),
+        ready_tick(50, ub_fractions=empty),     # overlay gone, the bar stays empty
         ready_tick(50, ub_fractions=empty)])
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(index=0, remaining_seconds=51, unit_id=UNITS[0],
         next_target=50, late_floor=49), display)
     assert tick['remaining_seconds'] == 50
-    assert runner.dim_releases[0]['observed_seconds'] == 51
+    # The give-up point is deferred while the HUD is washed out, so the reset is
+    # confirmed inside the post-target grace window instead of being lost.
+    assert runner.late_releases[0]['observed_seconds'] == 50
     assert runner.unconfirmed_steps == []
 
 
-def test_monitor_keeps_a_dim_candidate_through_a_fading_frame(calibration, tmp_path):
-    """A fading overlay reading must not discard the hidden-release candidate."""
+def test_monitor_keeps_the_baseline_through_differently_washed_frames(calibration, tmp_path):
+    """A weakly and a strongly washed frame are both non-evidence, not a reset."""
     request = axis_request_for([row(51, UNITS[0]), row(50, UNITS[1])])
     runner = axis_runner(calibration, request, tmp_path)
     display = axis_contract.slots_of(request)
@@ -1950,23 +2018,26 @@ def test_monitor_keeps_a_dim_candidate_through_a_fading_frame(calibration, tmp_p
     other = display.index(UNITS[1])
     full = [.5] * 5
     full[slot] = .98
-    dim = [0.0] * 5
-    fading = [.5] * 5
-    fading[slot] = .5
-    fading[other] = .5
+    partly = [.5] * 5
+    partly[slot] = .5
+    partly[other] = .5
     empty = [.5] * 5
     empty[slot] = .02
     empty[other] = .98
     ticks = iter([ready_tick(51, ub_fractions=full),
-        ready_tick(51, ub_fractions=dim),     # overlay hides the reset
-        ready_tick(51, ub_fractions=fading),  # overlay still fading
+        ready_tick(51, ub_fractions=partly, gauges_trusted=False, ub_unknown=[8] * 5),
+        ready_tick(51, ub_fractions=[0.0] * 5, gauges_trusted=False, ub_unknown=[60] * 5),
         ready_tick(50, ub_fractions=empty),   # overlay gone, bar stays empty
         ready_tick(50, ub_fractions=empty)])
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(index=0, remaining_seconds=51, unit_id=UNITS[0],
         next_target=50, late_floor=49), display)
     assert tick['remaining_seconds'] == 50
-    assert runner.dim_releases[0]['observed_seconds'] == 51
+    assert runner.hud_artifacts == 2
+    # The first trusted frame is bracketed 51..50, so the reset is confirmed on the
+    # recorded second from the pre-overlay baseline.
+    assert runner.release_evidence[0]['previous'] == .98
+    assert runner.release_evidence[0]['observed'] == 50
     assert runner.unconfirmed_steps == []
 
 

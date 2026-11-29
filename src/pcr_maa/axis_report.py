@@ -158,8 +158,8 @@ def summary(report, *, player=False):
                 + str(early.get('total')) + ' 步。')
         artifacts = axis.get('hud_artifacts') or 0
         if artifacts:
-            lines.append('另有 ' + str(artifacts) + ' 帧 TP 条读数因画面压暗被忽略'
-                '（不是 UB 发动，已继续按轴核对）。')
+            lines.append('另有 ' + str(artifacts) + ' 帧 TP 条读数因画面被光效冲淡不可信'
+                '（已丢弃，不作为 UB 发动证据，基线保持不变）。')
         dim_releases = axis.get('dim_releases') or []
         if dim_releases:
             lines.append('其中 ' + str(len(dim_releases)) + ' 步的 UB 发动在画面压暗期间确认'
