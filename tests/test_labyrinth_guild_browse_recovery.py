@@ -59,6 +59,7 @@ def profile_readback(uid):
 class Replay:
     def __init__(self, monkeypatch, guild, *, uid=UID, tickets=43, active=False):
         self.tasker = SimpleNamespace(stopping=False)
+        self.progress = {}
         self.stop = lambda: False
         self.settings = SimpleNamespace(difficulty=2)
         self.page = 'client_home'

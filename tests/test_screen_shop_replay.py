@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 from pcr_maa.labyrinth import screen_shop as shop
+from pcr_maa.labyrinth.screen_run import _advance
 from pcr_maa.labyrinth.strategies import Relic, shop_relic
 from test_labyrinth_shop_relic_identity import AFTER, COMPLETE, CONFIRM, PRE, _image, replay
 
@@ -51,4 +52,36 @@ def test_screen_only_shop_reconciles_a_purchase_before_allowing_more(replay):
     assert shop.reconcile(close, complete, after)
     due = {'before': 5585, 'price': 2850}
     assert shop.choose(port, shelf, {'region': 3, 'shop_balance_due': due}, None) is None
+    assert not controller.clicks and not controller.swipes
+
+
+
+def test_screen_shop_respects_area_three_rarity_and_verified_refresh_count(replay):
+    controller, tasker, recognizer = replay([_image(PRE)])
+    strategy = dict(refresh_from_area=3, shop_refresh_limit=1, area3_shop_min_relic_rarity=3)
+    port = SimpleNamespace(tasker=tasker, _screen_shop=recognizer, stop=lambda: False,
+                           settings=dict(strategy=strategy), progress=dict(region=3))
+    before = shop.observe(port, SimpleNamespace(kind='shop'))
+    reading = before['shop_reading']
+    reading['items'] = [dict(item, rarity=2) for item in reading['items'] if item['kind'] == 'relic']
+    reading.update(refresh_allowed=True, refresh_enabled=True, stock_state='ready')
+    reading['words']['Refresh'] = [dict(text='用200刷新商店')]
+    quoted = shop.choose(port, before, port.progress, None)
+    assert quoted == dict(type='shop_refresh_quote', quote=dict(gold=5585, price=200))
+
+    dialog = dict(scene='shop', shop_state='refresh_confirmation')
+    assert _advance(port.progress, quoted, before, dialog).get('shop_refresh_count', 0) == 0
+    paid = dict(scene='shop', shop_state='shop', gold=5385)
+    for action in (quoted, dict(quoted, type='shop_refresh_confirm')):
+        assert shop.reconcile(action, before, paid)
+        state = _advance(port.progress, action, before, paid)
+        assert state['shop_refresh_count'] == 1
+        assert shop.choose(port, before, state, None) == {'type': 'shop_leave'}
+        left = _advance(state, {'type': 'shop_leave_confirm'}, before, {'scene': 'map'})
+        assert 'shop_refresh_count' not in left
+
+    reading['items'][0]['rarity'] = 3
+    assert shop.choose(port, before, {'region': 3}, None)['type'] == 'shop_buy_quote'
+    reading['items'][0]['rarity'] = 2
+    assert shop.choose(port, before, {'region': 4}, None)['type'] == 'shop_buy_quote'
     assert not controller.clicks and not controller.swipes

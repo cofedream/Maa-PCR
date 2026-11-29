@@ -51,7 +51,7 @@ def test_screen_move_classifies_only_correlated_guard_and_input(monkeypatch, cas
     if not accepted:
         fresh['edges'].clear()
     holder = SimpleNamespace(expected=None, AnalyzeResult=SimpleNamespace,
-                             anchor=SimpleNamespace(read_frame=lambda *args, **kwargs: fresh))
+                             anchor=SimpleNamespace(read_frame=lambda *args, **kwargs: fresh, crop_pairs=set()))
     raw = dict(action='Click', action_id=72, point=[670, 374])
     rows = []
     if case in ('success', 'contradictory_node'):

@@ -189,6 +189,12 @@ def _advance(saved, action, before, after):
             and after['scene'] == 'map' and before.get('added_relic_ids')):
         field = 'owned_relic_ids' if 'owned_relic_ids' in updated else 'known_relic_ids'
         updated[field] = [*updated.get(field, []), *before['added_relic_ids']]
+    if kind == 'move' or (kind in ('shop_leave', 'shop_leave_confirm') and after['scene'] == 'map'):
+        updated.pop('shop_refresh_count', None)
+    if kind in ('shop_refresh_quote', 'shop_refresh_confirm') and after.get('shop_state') == 'shop':
+        quote = action['quote']
+        if after.get('gold') == quote['gold'] - quote['price']:
+            updated['shop_refresh_count'] = saved.get('shop_refresh_count', 0) + 1
     if kind == 'shop_buy_confirm':
         quote = action['quote']
         updated['shop_balance_due'] = dict(before=quote['gold'], price=quote['price'])

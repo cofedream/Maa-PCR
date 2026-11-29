@@ -133,10 +133,7 @@ def paid_receipt_matches(view, quote):
         return False
 
 
-def _choose_relic(port, before, progress, decision, strategy, area, allow_area4):
-    items = before['shop_reading']['items']
-    available = [item for item in items if item.get('purchasable') is True
-                 and item.get('verified') is True and item['kind'] == 'relic']
+def _choose_relic(port, before, progress, decision, strategy, area, allow_area4, available):
     if not available:
         return None
     rows = [dict(item, relic=Relic(**item['relic'])) for item in available]
@@ -175,6 +172,12 @@ def _choose_relic(port, before, progress, decision, strategy, area, allow_area4)
     return chosen
 
 
+def _under_refresh_limit(strategy, progress):
+    limit = strategy_value(strategy, 'shop_refresh_limit', 0)
+    count = progress.get('shop_refresh_count', 0)
+    return not limit or type(count) is int and 0 <= count < limit
+
+
 def _shelf_action(port, before, progress, decision):
     reading = before['shop_reading']
     due = progress.get('shop_balance_due')
@@ -191,14 +194,20 @@ def _shelf_action(port, before, progress, decision):
     if area == 4 and not refresh_permitted and before.get('final_shop') is not True:
         return leave
     items = reading['items']
+    rarity = strategy_value(strategy, 'area3_shop_min_relic_rarity', 0) if area == 3 else 0
+    available = [item for item in items if item.get('purchasable') is True
+                 and item.get('verified') is True and item['kind'] == 'relic'
+                 and (not rarity or type(item.get('rarity')) is int and item['rarity'] >= rarity)]
     choice = _choose_relic(port, before, progress, decision, strategy, area,
-                           refresh_permitted or before.get('final_shop') is True)
+                           refresh_permitted or before.get('final_shop') is True, available)
     if choice:
         return {'type': 'shop_buy_quote', 'quote': _item_quote(reading, choice)}
     price = shop.refresh_quote(reading)
     minimum = strategy_value(strategy, 'refresh_min_balance', 0)
-    exhausted = reading.get('stock_state') == 'exhausted'
-    if refresh_permitted and exhausted and shop._refresh_within_budget(reading, price, minimum):
+    stock = reading.get('stock_state')
+    exhausted = stock == 'exhausted' or bool(rarity and stock == 'ready' and not available)
+    if (refresh_permitted and _under_refresh_limit(strategy, progress) and exhausted
+            and shop._refresh_within_budget(reading, price, minimum)):
         return {'type': 'shop_refresh_quote', 'quote': {'gold': before['gold'], 'price': price}}
     if reading.get('stock_state') == 'unknown':
         return None
@@ -227,8 +236,9 @@ def choose(port, before, progress, decision):
     if last.get('type') == 'shop_buy_confirm' and _dialog_matches(reading, quote, 'complete'):
         return {'type': 'shop_buy_close', 'quote': quote}
     if last.get('type') == 'shop_refresh_quote' and _dialog_matches(reading, quote, 'refresh_confirmation'):
-        minimum = strategy_value(strategy_value(port.settings, 'strategy', None), 'refresh_min_balance', 0)
-        if quote['gold'] - quote['price'] >= minimum:
+        strategy = strategy_value(port.settings, 'strategy', None)
+        minimum = strategy_value(strategy, 'refresh_min_balance', 0)
+        if _under_refresh_limit(strategy, progress) and quote['gold'] - quote['price'] >= minimum:
             return {'type': 'shop_refresh_confirm', 'quote': quote}
     return None
 
