@@ -564,6 +564,7 @@ class MaaSceneRuntime:
         previous_kind = None
         saw_team = False
         started=native.active_now()
+        checked_at = started
         parent_deadline=native.RUN_DEADLINE.get()
         deadline=min(parent_deadline,started+timeout)
         read_deadline = deadline
@@ -606,7 +607,7 @@ class MaaSceneRuntime:
             else ('character_animation',) if animation_off
             else ('unknown','event_animation','character_animation'))
 
-        def log_failure(stage, error=None):
+        def log_failure(stage, failed_at, error=None):
             last = '无'
             if last_observed is not None:
                 task_id = last_observed.native['task_id']
@@ -620,7 +621,7 @@ class MaaSceneRuntime:
                 entry, task_id = pending
                 idle = '是' if error.native_stop.get('idle') is True else '否'
                 native_detail = f'，原生任务={entry}（task={task_id}，停止后空闲={idle}）'
-            elapsed = min(native.active_now(), read_deadline) - started
+            elapsed = min(failed_at, read_deadline) - started
             player_log.text(f'黎明界页面读回失败（{reason}）：阶段={stage}，'
                             f'起始页={"/".join(sorted(sources)) or "无"}，等待页={"/".join(sorted(allowed))}，'
                             f'等待={elapsed:.1f}/{read_deadline - started:.1f} 秒，'
@@ -630,14 +631,18 @@ class MaaSceneRuntime:
             while True:
                 batch.checkpoint()
                 read_deadline=joined_read_deadline if joined_read_deadline is not None else deadline
-                remaining=read_deadline-native.active_now()
+                checked_at = native.active_now()
+                remaining=read_deadline-checked_at
                 if remaining<=0:raise BatchStopped(reason)
                 native.RUN_DEADLINE.set(read_deadline)
                 after=self.observe(timeout=min(timeout,remaining));batch.checkpoint()
                 native.RUN_DEADLINE.set(deadline)
                 accept_deadline=read_deadline if after.kind=='joined' else deadline
                 joined_read_deadline=None
-                if native.active_now()>=accept_deadline:raise BatchStopped(reason)
+                checked_at = native.active_now()
+                if checked_at >= accept_deadline:
+                    read_deadline = accept_deadline
+                    raise BatchStopped(reason)
                 _native_ok(after.native)
                 last_observed = after
                 observations += 1
@@ -701,7 +706,10 @@ class MaaSceneRuntime:
                 if after.kind in allowed and not partial_map:
                     accepted=accept is None or accept(after)
                     batch.checkpoint()
-                    if native.active_now()>=accept_deadline:raise BatchStopped(reason)
+                    checked_at = native.active_now()
+                    if checked_at >= accept_deadline:
+                        read_deadline = accept_deadline
+                        raise BatchStopped(reason)
                     if accepted:
                         if acquisition_fields is not None:
                             after=Scene(after.kind,after.native,dict(after.payload,acquisition_driver_advanced=acquisition_clicks>0))
@@ -710,13 +718,14 @@ class MaaSceneRuntime:
                 _poll_pause(self.tasker,batch,'LabySceneTransitionPollSpacing',reason)
         except BatchStopped as error:
             if error.args == (reason,):
-                log_failure('页面等待到期' if native.active_now() >= read_deadline else '页面未通过核对')
+                stage = '页面等待到期' if checked_at >= read_deadline else '页面未通过核对'
+                log_failure(stage, checked_at)
             raise
         except RuntimeError as error:
             stage = _NATIVE_WAIT_DEADLINES.get(str(error))
             if stage is None:raise
             batch.checkpoint()
-            log_failure(stage, error)
+            log_failure(stage, native.active_now(), error)
             raise BatchStopped(reason) from error
         finally:
             native.RUN_DEADLINE.reset(token);self._scene_probe_kinds=previous_probe
