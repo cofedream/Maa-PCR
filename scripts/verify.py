@@ -87,6 +87,7 @@ def public_shards(root: Path, output: Path, jobs: int) -> list[tuple[str, list[s
     files = public_test_files(root)
     if not files:
         raise RuntimeError("no public test files found under tests/")
+    jobs = min(jobs, len(files))
     seconds = recorded_test_seconds(root)
     if seconds:
         # Files without a record (new or fully filtered modules) are estimated
@@ -271,16 +272,17 @@ def main(argv: list[str] | None = None) -> int:
             gui = ROOT / "gui/MFAAvalonia"
             commands.extend(gui_commands(dotnet, gui, output))
         if args.jobs > 1:
-            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            shard_count = len(commands)
+            with ThreadPoolExecutor(max_workers=shard_count) as pool:
                 futures = [pool.submit(run_step, name, command, cwd, output, env,
                                        receipt, timeout=3600)
                            for name, command, cwd in commands]
                 for future in futures:
                     future.result()
-            merge_public_results(output, args.jobs)
+            merge_public_results(output, shard_count)
             receipt["steps"] = sorted(receipt["steps"],
                                       key=lambda step: int(step["name"].rsplit("-", 1)[1]))
-            receipt["public_jobs"] = args.jobs
+            receipt["public_jobs"] = shard_count
         else:
             for name, command, cwd in commands:
                 run_step(name, command, cwd, output, env, receipt,

@@ -147,7 +147,8 @@ def test_public_shards_estimate_files_missing_from_the_record(tmp_path):
                       "public-tests-1": ["test_a.py", "test_c.py"]}
 
 
-def test_public_jobs_run_shards_concurrently_and_merge_the_record(monkeypatch, tmp_path):
+@pytest.mark.parametrize("requested_jobs", [2, 8])
+def test_public_jobs_run_shards_concurrently_and_merge_the_record(monkeypatch, tmp_path, requested_jobs):
     import xml.etree.ElementTree as ET
     monkeypatch.setattr(verify, "ROOT", tmp_path)
     monkeypatch.setattr(verify, "check_python", lambda: None)
@@ -166,7 +167,7 @@ def test_public_jobs_run_shards_concurrently_and_merge_the_record(monkeypatch, t
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert verify.main(["public", "--jobs", "2"]) == 0
+    assert verify.main(["public", "--jobs", str(requested_jobs)]) == 0
     result = json.loads(next(tmp_path.rglob("result.json")).read_text(encoding="utf-8"))
     assert result["status"] == "passed" and result["public_jobs"] == 2
     assert [step["name"] for step in result["steps"]] == ["public-tests-0", "public-tests-1"]
