@@ -150,9 +150,10 @@ public sealed partial class PcrAxisView : UserControl
     private readonly Dictionary<int, int> starsByUnit = new();
     private readonly Dictionary<int, bool> openingSetByUnit = new();
     private readonly List<StepRow> stepRows = new();
+    // 战斗内打轴按游戏秒逐秒读数，4 倍速做不到，所以这里只提供 1 倍速和 2 倍速。
     private readonly ComboBox battleSpeed = new()
     {
-        ItemsSource = new[] { new Choice("1", "1 倍速"), new Choice("2", "2 倍速"), new Choice("4", "4 倍速") },
+        ItemsSource = new[] { new Choice("1", "1 倍速"), new Choice("2", "2 倍速") },
         SelectedIndex = 0, MinWidth = 120
     };
     private const int SecondsColumn = 0;
@@ -251,7 +252,11 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(BuildCharacterPicker());
         root.Children.Add(Heading("轴顺序编辑器"));
         AutomationProperties.SetName(battleSpeed, "战斗倍速");
-        root.Children.Add(Buttons(Note("战斗倍速"), battleSpeed));
+        // WrapPanel 会把每个子元素拉到行高，标签不垂直居中的话文字会贴顶，
+        // 和下拉框里的文字不在同一条水平线上。
+        var speedLabel = Note("战斗倍速");
+        speedLabel.VerticalAlignment = VerticalAlignment.Center;
+        root.Children.Add(Buttons(speedLabel, battleSpeed));
         root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。"));
         axisFrame.Child = axisTable;
         axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
@@ -843,8 +848,10 @@ public sealed partial class PcrAxisView : UserControl
             var units = value.Units ?? new List<int>();
             var stars = value.Stars ?? new List<int>();
             var openingSets = value.SetByUnit ?? new Dictionary<string, bool>(StringComparer.Ordinal);
+            // 旧配置可能存着已经不提供的 4 倍速，载入时收敛到最近的可用倍速。
+            var loadedSpeed = OfferedBattleSpeed(value.BattleSpeed);
             battleSpeed.SelectedItem = BattleChoices()
-                .FirstOrDefault(choice => choice.Value == value.BattleSpeed.ToString(CultureInfo.InvariantCulture));
+                .FirstOrDefault(choice => choice.Value == loadedSpeed.ToString(CultureInfo.InvariantCulture));
             openingAutoOn = value.Auto;
             selection.Clear();
             starsByUnit.Clear();
@@ -1531,6 +1538,11 @@ public sealed partial class PcrAxisView : UserControl
         catch (Exception ex) { summary.Text = prefix + "摘要不可用：" + ex.Message; }
     }
 
+    // 下拉框只提供 1 倍速和 2 倍速；旧配置里的 4 倍速（或其它未提供值）
+    // 在载入时收敛到最近的可用值，不再落到未选中而读回默认 1 倍速。
+    private static int OfferedBattleSpeed(int speed) => speed >= 2 ? 2 : 1;
+
+    // 只提供 1 倍速和 2 倍速；未选中时按默认的 1 倍速读。
     private int ReadBattleSpeed()
     {
         if (battleSpeed.SelectedItem is Choice choice
