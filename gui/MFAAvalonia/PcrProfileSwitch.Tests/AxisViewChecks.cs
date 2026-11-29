@@ -132,6 +132,21 @@ internal static class AxisViewChecks
             && rootPanel.Children.IndexOf(speedParent) < rootPanel.Children.IndexOf(axisFrame)
             && rootPanel.Children.IndexOf(heading) < rootPanel.Children.IndexOf(speedParent),
             "battle_speed_sits_between_heading_and_axis_table");
+        // 4 倍速下无法逐秒读数，选项里不再提供；标签要和下拉框文字在同一水平线。
+        var speedValues = speedBox.ItemsSource!.Cast<object>()
+            .Select(choice => (string)choice.GetType().GetProperty("Value")!.GetValue(choice)!)
+            .ToArray();
+        Check(speedValues.SequenceEqual(new[] { "1", "2" }), "battle_speed_only_offers_one_and_two");
+        var speedLabel = ((Panel)speedParent!).Children.OfType<TextBlock>()
+            .FirstOrDefault(text => text.Text == "战斗倍速");
+        Check(speedLabel != null && speedLabel.VerticalAlignment == Avalonia.Layout.VerticalAlignment.Center,
+            "battle_speed_label_is_vertically_centred");
+        var offeredSpeed = viewType.GetMethod("OfferedBattleSpeed", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Check((int)offeredSpeed.Invoke(null, new object?[] { 4 })! == 2
+            && (int)offeredSpeed.Invoke(null, new object?[] { 2 })! == 2
+            && (int)offeredSpeed.Invoke(null, new object?[] { 1 })! == 1
+            && (int)offeredSpeed.Invoke(null, new object?[] { 0 })! == 1,
+            "legacy_four_speed_loads_as_two");
         var units = catalog!.Units.Take(5).Select(unit => unit.UnitId).ToArray();
         // SelectUnit takes the 0-based position: 0 = ①号位 (front, right-most card).
         for (var index = 0; index < 5; index++) select.Invoke(view, new object?[] { index, units[index] });
