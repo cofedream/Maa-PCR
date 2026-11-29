@@ -272,13 +272,13 @@ def test_imprint_actual_joined_is_read_and_shop_return_required(monkeypatch,choi
  shop.scene.wait_for=lambda *a,**kw:returned
  with pytest.raises(BatchStopped,match='shop_imprint_result_unknown'):shop._imprint_following(batch,1,'other',[],characters,selected)
 
-@pytest.mark.parametrize('current_stacks,expected,purchases',[(8,10,1),(30,30,1),(8,10,3)])
-def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkeypatch,current_stacks,expected,purchases):
- batch,stamp=harness(NS(refresh_from_area=5));shop=shops.MaaShop.__new__(shops.MaaShop)
+@pytest.mark.parametrize('current_stacks,expected,purchases,area',[(8,10,1,5),(30,30,1,5),(8,10,3,5),(8,10,1,3)])
+def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkeypatch,current_stacks,expected,purchases,area):
+ batch,stamp=harness(NS(refresh_from_area=area,area3_shop_min_relic_rarity=3));shop=shops.MaaShop.__new__(shops.MaaShop)
  shop.stamp=stamp;shop.blocked=False;shop.pending=None;shop.spent=set();shop.observer=NS();shop.timings=NS()
  stock=[dict(kind='role_imprint',slot=i,item_id=str(i),name='攻击型职能的随机印记',price=780,purchasable=True,choice_imprint=False,box=[233+i*384,320,100,40]) for i in range(3)]
  current=dict(state='shop',items=stock,balance=2000,refresh_allowed=True,words={'Refresh':[word('用300更新')]});phase=['shop'];selected=[None];log=[]
- relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
+ relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,rarity=3,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
  def capture():
   if phase[0]=='shop':return dict(current),{}
   title='confirmation' if phase[0]=='confirmation' else 'complete'
@@ -315,9 +315,9 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
   observer=NS()
   def observe(self,**kwargs):return Scene('shop',{}, {})
   def perform(self,*a):return {}
-  def wait_for(self,*a,**kw):return Scene('map',{}, {'area':5})
+  def wait_for(self,*a,**kw):return Scene('map',{}, {'area':area})
  shop.scene=Runtime();batch.port.buy_relic=lambda q,oid:shop.purchase_once(q,oid,batch=batch)
- actual=shop.run(batch,1,50601,stacks=dict.fromkeys(MARKS,0),area=5,refresh_shop=True)
+ actual=shop.run(batch,1,area*10000+601,stacks=dict.fromkeys(MARKS,0),area=area,refresh_shop=True)
  assert log==['refresh']+['shop','confirmation','complete']*purchases+(['recheck'] if purchases==3 else [])
  assert actual['refresh_performed'] and actual['stacks']['会心']==expected and len(actual['purchases'])==purchases
  assert current['balance']==1700-400*purchases and actual['focus']==('会心' if current_stacks<15 else '加速')

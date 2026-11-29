@@ -299,6 +299,7 @@ class ShopRecognition(CustomRecognition):
                 return 'shop_relic_identity_conflict'
             item['catalog_id']=facts.id
             item['catalog_name']=facts.name
+            item['rarity']=facts.rarity
             item['identity_source']='static_icon'
             item['catalog_match']=dict(score=round(float(match.score),4),
                 rival=round(float(match.rival),4),margin=round(float(match.margin),4))
@@ -702,14 +703,28 @@ class MaaShop:
         priority=priority or strategy_value(strategy,'relic_mark_priority',())
         refresh_permitted=refresh_shop and area is not None and area>=strategy_value(strategy,'refresh_from_area',5)
         minimum_balance = strategy_value(strategy,'refresh_min_balance',0)
+        refresh_limit = strategy_value(strategy,'shop_refresh_limit',0)
+        minimum_rarity = strategy_value(strategy,'area3_shop_min_relic_rarity',0) if area == 3 else 0
+
+        def can_refresh():
+            return refresh_permitted and not refresh_unavailable and (not refresh_limit or cycle < refresh_limit)
+
+        def purchasable_relic(item):
+            if item['kind'] != 'relic' or not item['purchasable']:
+                return False
+            rarity = item.get('rarity')
+            return not minimum_rarity or (type(rarity) is int and rarity >= minimum_rarity)
+
         def exhausted(value):
             return (relic_cycle>=3 or value.get('stock_state')=='exhausted'
-                or len(value['items'])==3 and all(i['kind']=='role_imprint' for i in value['items']))
+                or len(value['items'])==3 and all(i['kind']=='role_imprint' for i in value['items'])
+                or minimum_rarity and value.get('stock_state')=='ready'
+                and not any(purchasable_relic(i) for i in value['items']))
         def ready(value):
-            if exhausted(value) and refresh_permitted:
+            if exhausted(value) and can_refresh():
                 if not value.get('refresh_known',True):return False
-                if not refresh_unavailable and value.get('refresh_allowed'):return True
-            return (any(i['kind']=='relic' and i['purchasable'] for i in value['items'])
+                if value.get('refresh_allowed'):return True
+            return (any(purchasable_relic(i) for i in value['items'])
                 or value.get('stock_state')!='unknown')
         try:
             current=None
@@ -722,9 +737,10 @@ class MaaShop:
                 items=[dict(i,relic=Relic(**i['relic'])) if i['kind']=='relic' else dict(i) for i in current['items']]
                 observed_stacks=calibrated_stacks(observed_stacks,items)
                 calibrated_marks.update(i['relic'].mark for i in items if i['kind']=='relic')
-                purchasable=any(i.get('purchasable') is True for i in items)
+                relics=[item for item in items if purchasable_relic(item)]
+                purchasable=bool(relics) or any(i['kind']=='role_imprint' and i.get('purchasable') is True for i in items)
                 refresh_price=refresh_quote(current)
-                refresh_ok = (not refresh_unavailable and refresh_permitted
+                refresh_ok = (can_refresh()
                     and _refresh_within_budget(current, refresh_price, minimum_balance))
                 if (exhausted(current) or (final_shop and not purchasable)) and refresh_ok:
                     result=self._refresh(batch,enter_id,block_id,current,cycle) or {}
@@ -736,8 +752,8 @@ class MaaShop:
                         refresh_unavailable=True
                         continue
                     cycle+=1;relic_cycle=0;refreshed=True;continue
-                selected=None if observed_stacks is None else shop_relic(observed_stacks,items,balance=current['balance'],buy=buy_relics,area=area,final_shop=final_shop,allow_area4=refresh_permitted,locked_focus=locked_focus,priority=priority,**policy)
-                if selected is None and any(i['kind']=='relic' and i['purchasable'] for i in items):
+                selected=None if observed_stacks is None else shop_relic(observed_stacks,relics,balance=current['balance'],buy=buy_relics,area=area,final_shop=final_shop,allow_area4=refresh_permitted,locked_focus=locked_focus,priority=priority,**policy)
+                if selected is None and relics:
                     raise BatchStopped('shop_relic_state_unknown')
                 if selected is None:
                     selected=min((i for i in items if i['kind']=='role_imprint' and i['purchasable']),key=lambda i:(i['choice_imprint'],i['slot']),default=None)
@@ -767,7 +783,7 @@ class MaaShop:
                 self.pending=(quote,batch)
                 if selected['kind']=='relic':
                     result=batch.purchase(enter_id,identifier,quote,readback=lambda clicked:self.purchase_readback(batch,quote,clicked))
-                    decision=choose_relic(observed_stacks,[i['relic'] for i in items if i['kind']=='relic' and i['purchasable']],locked_focus=locked_focus,area=area,priority=priority,**policy)
+                    decision=choose_relic(observed_stacks,[i['relic'] for i in relics],locked_focus=locked_focus,area=area,priority=priority,**policy)
                     if decision.phase!='baseline':locked_focus=decision.focus
                     relic_cycle+=1;observed_stacks[selected['relic'].mark]=min(30,observed_stacks[selected['relic'].mark]+selected['relic'].bonus)
                 else:

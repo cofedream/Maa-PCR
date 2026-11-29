@@ -276,7 +276,7 @@
           "sha256": "689293e2a9d7ca87d8fc19ba26b4f7939d4a628b4f19828ac6f50c2ceea41b9c"
         }
       ],
-      "local_sha256": "07e4e3a3f7cc243b83852f3ed48bd712a2cef755c2049d936bab7e9fff340ac5",
+      "local_sha256": "308899eb833efd6256f0836e0a7f5ad816f48aaf125b27e3919d8abf8bf2062f",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true,
       "upstream_updates": [
@@ -850,7 +850,7 @@
       "license": "CC-BY-NC-SA-4.0",
       "author": "wbero and project contributors; MAA PCR adaptation contributors",
       "upstream": [],
-      "local_sha256": "9ae4744f8fe280c36df8de11c55cf53b70ee650eea500f6bece5d9701b8f9b1d",
+      "local_sha256": "60b4ddf6da84e429c95f8fd3d9719e3047450baf2d9c6bb55459af69e9f2a8fd",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -8638,7 +8638,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/config.py",
-      "local_sha256": "9ae4744f8fe280c36df8de11c55cf53b70ee650eea500f6bece5d9701b8f9b1d",
+      "local_sha256": "60b4ddf6da84e429c95f8fd3d9719e3047450baf2d9c6bb55459af69e9f2a8fd",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -8824,7 +8824,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/shop_execution.py",
-      "local_sha256": "07e4e3a3f7cc243b83852f3ed48bd712a2cef755c2049d936bab7e9fff340ac5",
+      "local_sha256": "308899eb833efd6256f0836e0a7f5ad816f48aaf125b27e3919d8abf8bf2062f",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -9670,7 +9670,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthSettings.cs",
-      "local_sha256": "cea1785bb3860d0c07ca566637cdea753445b0190671a88e2c57fa89157aca4e",
+      "local_sha256": "6285b4e6f4670bc728019f1c36a843371bc151bb0abc6263dd75cbd8acdaff0f",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -9688,7 +9688,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthView.axaml",
-      "local_sha256": "3484d3f370f0d05b810e657aee44842c6b853e786d6036b20993a6a6bf10b377",
+      "local_sha256": "d7c5353b1062eed5ecc93b69f72715d232cbcfc0a189a52ec74f9c0600c47c5e",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
