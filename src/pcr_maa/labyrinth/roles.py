@@ -345,6 +345,13 @@ def strategy_value(strategy,key,default=None):
     return strategy.get(key,default) if isinstance(strategy,dict) else getattr(strategy,key,default)
 
 
+def combat_context(strategy, *, boss, extreme, defense, targets, encounter, effective_ids=()):
+    """Apply the player's damage-system preference to the observed encounter."""
+    prefer_single = extreme or (boss and strategy_value(strategy, 'prefer_pure_boss_damage_system', True))
+    return Context(defense=defense, targets=targets, encounter=encounter, boss=boss,
+                   prefer_single=bool(prefer_single), effective_ids=tuple(effective_ids))
+
+
 _STRATEGY_FIELDS=('scoring_overrides','personal_scores','player_weight','duplicate_role_penalty',
     'mixed_damage_penalty','effective_character_system_bonus','attribute_pairing_bonus_enabled')
 

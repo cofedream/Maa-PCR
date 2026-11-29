@@ -48,7 +48,7 @@ public sealed partial class PcrClanGuideView : UserControl
     private readonly Expander dailyDetails = new() { Header = "一天三刀目标" };
     private Button stopFetch = null!;
     private readonly StackPanel formalControls = new() { Spacing = 6, IsVisible = false };
-    private readonly TextBlock selectionSummary = Note("尚未选定作业。");
+    private readonly TextBlock selectionSummary = Note("尚未选择作业。");
     private readonly Expander sourceDetails = new() { Header = "作业原图与来源", IsExpanded = false };
     private PcrClanDailyExecutionDocument execution = new();
     private string? executionHash;
@@ -85,6 +85,12 @@ public sealed partial class PcrClanGuideView : UserControl
     private readonly TextBlock accountNote = Note("");
     public string StatusText => status.Text ?? "";
     public string ExecutionMode => executionLoaded ? execution.Mode : "unavailable";
+    public string StartHint => ExecutionMode switch
+    {
+        PcrClanDailyExecution.Simulation => "模拟当前队伍一局",
+        PcrClanDailyExecution.FormalDaily => "准备正式三刀，核对现场后另行确认普通挑战和补偿",
+        _ => "会战执行模式尚未确认"
+    };
     public int BattleSpeed => execution.BattleSpeed;
     public string ExecutionSummaryText => executionSummary.Text ?? "";
     public event EventHandler? ExecutionModeChanged;
@@ -129,6 +135,7 @@ public sealed partial class PcrClanGuideView : UserControl
         chooseWork.Children.Add(video);
         stopFetch = Button("停止获取", () => fetchCancel?.Cancel()); stopFetch.IsVisible = false;
         chooseWork.Children.Add(Buttons(Button("获取视频作业", async () => await FetchVideo()), Button("导入已获取的作业包", PickBundle), stopFetch));
+        chooseWork.Children.Add(CreateLocalCaptureControls());
         Avalonia.Automation.AutomationProperties.SetName(videoStatus, "视频作业获取状态");
         chooseWork.Children.Add(videoStatus);
         Avalonia.Automation.AutomationProperties.SetName(cacheNotice, "本地视频缓存提示");
@@ -144,7 +151,8 @@ public sealed partial class PcrClanGuideView : UserControl
         for (var index = 0; index < targetFields.Length; index++)
         {
             var (key, label) = targetFields[index]; var panel = new StackPanel { Spacing = 3 }; panel.Children.Add(Note(label));
-            var box = new TextBox(); Avalonia.Automation.AutomationProperties.SetName(box, label); fields.Add(key, box); panel.Children.Add(box); Watch(box);
+            var box = new TextBox(); Avalonia.Automation.AutomationProperties.SetName(box, label); fields.Add(key, box); panel.Children.Add(box);
+            Watch(box, targetChanged: key is "period" or "phase" or "boss");
             if (index < 6) { Grid.SetRow(panel, index / 3); Grid.SetColumn(panel, index % 3); target.Children.Add(panel); }
             else reference.Children.Add(panel);
         }
@@ -172,7 +180,8 @@ public sealed partial class PcrClanGuideView : UserControl
         guide.Children.Add(status);
         guide.Children.Add(new Expander { Header = "作业名称与参考伤害", Content = reference });
         dailyPlan = new PcrClanDailyPlanView(this.repository, PcrClanDailyPlan.PathFor(this.configDirectory), this.configDirectory,
-            this.statePath, Capture, () => HasCurrentConfirmation, LoadReviewed, LoadReviewedAsync);
+            this.statePath, Capture, () => HasCurrentConfirmation, LoadReviewed, LoadReviewedAsync, CaptureRecommendationContext)
+            { LoadTrial = LoadTrialReviewedAsync };
         var dailySection = new StackPanel { Spacing = 8 }; dailySection.Children.Add(dailyPlan); dailySection.Children.Add(formalControls);
         dailyDetails.Content = dailySection; guide.Children.Add(dailyDetails);
         Content = new ScrollViewer { Content = guide, Margin = new Thickness(16), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
@@ -219,14 +228,26 @@ public sealed partial class PcrClanGuideView : UserControl
     private void SetVideoStatus(string text) { videoStatus.Text = text; status.Text = text; }
     private void Guard(Action action, bool videoChoice = false)
     { try { action(); } catch (Exception ex) { document.ConfirmedFor = null; var message = "作业不可用，尚未确认：" + ex.Message; if (videoChoice) SetVideoStatus(message); else status.Text = message; } }
-    private void Watch(TextBox box) => box.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) Invalidate(); };
+    private void Watch(TextBox box, bool targetChanged = false) => box.PropertyChanged += (_, e) =>
+    {
+        if (e.Property != TextBox.TextProperty || displaying) return;
+        Invalidate();
+        if (targetChanged) UpdateCalibrationSummary();
+    };
     private void Invalidate()
     { if (displaying) return; CancelPendingLoad(); document.ConfirmedFor = null; execution.ConfirmedFor = null; UpdateSelectionSummary(); status.Text = "内容已修改，请对照原图后一次确认保存。"; }
     private void UpdateSelectionSummary()
     {
+        var roster = members.Select(m => m.Role.Text?.Trim()).Where(name => !string.IsNullOrEmpty(name)).ToArray();
+        if (string.IsNullOrEmpty(document.SelectedJobId) && roster.Length == 0 && fields.Values.All(field => string.IsNullOrWhiteSpace(field.Text)))
+        {
+            selectionSummary.Text = "尚未选择作业。";
+            return;
+        }
         string Value(string key) => fields[key].Text?.Trim() is { Length: > 0 } text ? text : "待填写";
         selectionSummary.Text = $"当前队伍：{Value("team_label")} · BOSS {Value("boss")} · {Value("phase")} 阶段 · {Value("period")}";
-        var roster = members.Select(m => m.Role.Text?.Trim()).Where(name => !string.IsNullOrEmpty(name)).ToArray();
+        if (document.Job["source"] is JObject source && IsLocalCapture(source))
+            selectionSummary.Text += Environment.NewLine + "作业来源：" + CaptureOrigin(source);
         if (roster.Length > 0) selectionSummary.Text += Environment.NewLine + string.Join(" / ", roster);
     }
     private static bool? State(ComboBox box) => box.SelectedIndex == 1 ? true : box.SelectedIndex == 2 ? false : null;
@@ -284,6 +305,15 @@ public sealed partial class PcrClanGuideView : UserControl
         job["switches"] = axis.Length == 0 && unparsedSwitches ? JValue.CreateNull() : timeline;
         return captured;
     }
+    private PcrClanGuideDocument CaptureRecommendationContext() => new()
+    {
+        BundlePath = document.BundlePath,
+        BundleSha256 = document.BundleSha256,
+        SelectedJobId = document.SelectedJobId,
+        SnapshotPath = document.SnapshotPath,
+        SnapshotSha256 = document.SnapshotSha256,
+        Job = new JObject { ["period"] = fields["period"].Text?.Trim() ?? "" }
+    };
     private string RoleName(JToken? token)
     { var id = token?.Type == JTokenType.Integer ? (int?)token : null; return id.HasValue ? catalog?.Units.FirstOrDefault(u => u.UnitId == id)?.ToString() ?? id.ToString()! : ""; }
     public void Display(PcrClanGuideDocument value)
@@ -319,11 +349,14 @@ public sealed partial class PcrClanGuideView : UserControl
             unparsedSwitches = job["switches"] is not JArray;
             switches.Text = job["switches"] is JArray timeline ? string.Join("\n", timeline.Select(step => $"{step["remaining_seconds"]} | {(step["auto"]?.Type == JTokenType.Boolean ? ((bool)step["auto"]! ? "开" : "关") : "不变")} | " + string.Join("；", (step["set_by_unit"] as JObject)?.Properties().Select(p => p.Name + "=" + (p.Value.Type == JTokenType.Boolean ? ((bool)p.Value ? "开" : "关") : "待确认")) ?? Array.Empty<string>()))) : "";
             timingStatus.Text = unparsedSwitches ? "原轴尚未解析；当前空白表示未知，不能执行。请补秒数轴，或明确写“无切换”。" : "已导入明确的操作轴；空白表示原作业没有战中切换。";
-            video.Text = (string?)job["source"]?["url"] ?? "";
+            var localCapture = IsLocalCapture(job["source"]);
+            video.Text = localCapture ? "" : (string?)job["source"]?["url"] ?? "";
+            fields["reference_damage"].IsReadOnly = localCapture;
             ReleaseImages();
             bitmap = data.Image; previewBitmap = data.Preview; data.Image = data.Preview = null;
             image.Source = bitmap; preview.Source = previewBitmap;
-            imageNote.Text = $"原图：P{job["source"]?["page"]} · {job["source"]?["at_seconds"]} 秒。请对照原图核对五人、星级和操作。练度、EX 和强化差异只作提示。";
+            imageNote.Text = localCapture ? DescribeCapture((JObject)job["source"]!) :
+                $"原图：P{job["source"]?["page"]} · {job["source"]?["at_seconds"]} 秒。请对照原图核对五人、星级和操作。练度、EX 和强化差异只作提示。";
             if (job["members"] is JArray candidateMembers && candidateMembers.Any(m => m["unit_id"]?.Type != JTokenType.Integer && m["proposal_unit_id"]?.Type == JTokenType.Integer))
                 imageNote.Text += "\n角色栏预填的是识别候选，请结合完整原图与局部放大核对形态；候选尚未确认。";
             if (job["warnings"] is JArray warnings && warnings.Count > 0) imageNote.Text += "\n" + string.Join("；", warnings.Values<string>());
@@ -336,18 +369,18 @@ public sealed partial class PcrClanGuideView : UserControl
     private void LoadBundle(string path, int? preferredPage)
     {
         var next = PcrClanGuide.Bundle(path);
-        var choices = ((JArray)next["pages"]!).Select(p => new Choice(p["page"]!.ToString(), $"P{p["page"]} · {p["label"]}")).ToArray();
+        var choices = PageChoices(next);
         var selected = preferredPage == null ? 0 : Array.FindIndex(choices, c => c.Value == preferredPage.Value.ToString(CultureInfo.InvariantCulture));
         if (selected < 0) throw new InvalidDataException("缓存中没有对应的分 P。");
         cacheNotice.Text = "";
         bundle = next;
         document.BundlePath = Path.GetFullPath(path); document.BundleSha256 = PcrClanGuide.Stamp(path)!; document.ConfirmedFor = null;
         displaying = true;
-        try { page.ItemsSource = choices; page.SelectedIndex = selected; }
+        try { page.ItemsSource = choices; page.IsVisible = !IsLocalCapture(next["source"]); page.SelectedIndex = choices.Length == 0 ? -1 : selected; }
         finally { displaying = false; }
         PopulatePackages();
         workSelection.IsExpanded = true;
-        SetVideoStatus(teams.SelectedItem is Choice ? "已载入视频作业，请选择分 P、套餐和队伍并核对。" : "当前分 P 未识别到作业，请选择其他分 P。");
+        ShowBundleStatus();
     }
     private void PopulatePackages(bool asynchronously = false)
     {
@@ -365,7 +398,7 @@ public sealed partial class PcrClanGuideView : UserControl
         var number = (page.SelectedItem as Choice)?.Value; var name = (package.SelectedItem as Choice)?.Value;
         var list = ((JArray)bundle["jobs"]!).OfType<JObject>().Where(j => j["source"]?["page"]?.ToString() == number && ((string?)j["package"] ?? "") == name).ToArray();
         displaying = true;
-        try { teams.ItemsSource = list.Select(j => new Choice((string)j["source"]!["job_id"]!, $"{j["team_label"] ?? "待核对队伍"} · BOSS {j["boss"]} · {j["source"]?["at_seconds"]} 秒")).ToArray(); teams.SelectedIndex = 0; }
+        try { teams.ItemsSource = list.Select(TeamChoice).ToArray(); teams.SelectedIndex = 0; }
         finally { displaying = false; }
         if (teams.SelectedItem is Choice selected) { if (asynchronously) _ = SelectJobAsync(selected.Value); else SelectJob(selected.Value); }
         else { Invalidate(); SetVideoStatus("当前分 P 或套餐未识别到作业，请选择其他项。"); }
@@ -389,12 +422,13 @@ public sealed partial class PcrClanGuideView : UserControl
         var before = displaying; displaying = true;
         try
         {
-            page.ItemsSource = ((JArray)bundle["pages"]!).Select(p => new Choice(p["page"]!.ToString(), $"P{p["page"]} · {p["label"]}")).ToArray();
+            page.ItemsSource = PageChoices(bundle);
+            page.IsVisible = !IsLocalCapture(bundle["source"]);
             page.SelectedItem = ((IEnumerable<Choice>)page.ItemsSource!).FirstOrDefault(c => c.Value == selectedPage);
             var jobs = ((JArray)bundle["jobs"]!).OfType<JObject>().Where(j => j["source"]?["page"]?.ToString() == selectedPage).ToArray();
             package.ItemsSource = jobs.Select(j => (string?)j["package"] ?? "").Distinct().Select(p => new Choice(p, p.Length == 0 ? "待核对套餐" : p)).ToArray();
             package.SelectedItem = ((IEnumerable<Choice>)package.ItemsSource!).FirstOrDefault(c => c.Value == selectedPackage);
-            teams.ItemsSource = jobs.Where(j => ((string?)j["package"] ?? "") == selectedPackage).Select(j => new Choice((string)j["source"]!["job_id"]!, $"{j["team_label"] ?? "待核对队伍"} · BOSS {j["boss"]} · {j["source"]?["at_seconds"]} 秒")).ToArray();
+            teams.ItemsSource = jobs.Where(j => ((string?)j["package"] ?? "") == selectedPackage).Select(TeamChoice).ToArray();
             teams.SelectedItem = ((IEnumerable<Choice>)teams.ItemsSource!).FirstOrDefault(c => c.Value == document.SelectedJobId);
         }
         finally { displaying = before; }
@@ -449,8 +483,13 @@ public sealed partial class PcrClanGuideView : UserControl
         var formal = execution.Mode == PcrClanDailyExecution.FormalDaily;
         var capability = formal ? "formal" : "simulation";
         var label = formal ? "正式三刀" : "模拟战";
-        var reason = calibration.Error ?? (!calibration.Supports(capability) ? "缺少对应页面校准和真实验收。" : null);
-        if (reason == null && calibration.OwnUnitsOnly)
+        var version = (string?)displaySnapshot?["content_version"];
+        var prefix = version == null ? "战斗校准" : $"战斗校准（内容版本 {version}）";
+        var reason = calibration.UnavailableReason(capability) ?? (!calibration.Supports(capability) ? "缺少对应页面校准。" : null);
+        string? simulationTarget = null;
+        if (reason == null && !formal)
+            (simulationTarget, reason) = calibration.CheckTarget("simulation", fields["period"].Text?.Trim(), fields["phase"].Text?.Trim(), Numeric(fields["boss"].Text), execution.BattleSpeed);
+        if (reason == null && !formal && calibration.OwnUnitsOnly)
         {
             try
             {
@@ -463,14 +502,19 @@ public sealed partial class PcrClanGuideView : UserControl
         if (reason == null && formal && execution.BattleSpeed != 2) reason = "旧正式配置需重新确认并保存为 2 倍速。";
         if (reason == null && !formal && execution.BattleSpeed != 1 && calibration.AutoBattleSpeeds?.Contains(execution.BattleSpeed) != true)
             reason = $"缺少 {execution.BattleSpeed} 倍速校准。";
-        calibrationSummary.Text = reason == null ? label + "：资料校验通过；开始前仍会核对实际页面。不代表当前阶段已通过正常 Start 全程验收。" : label + "不可用：" + reason;
+        calibrationSummary.Text = !executionLoaded ? prefix + "：待读取执行模式。"
+            : reason != null ? $"{prefix}：{label}不可用。{reason}"
+            : $"{prefix}：已登记{label}校准。{(simulationTarget == null ? "" : $"本队目标为 {simulationTarget}。")}{(calibration.OwnUnitsOnly ? "支持全自有队伍。" : "")}"
+                + (formal ? "预览正式三目标可分别核对每队。" : "开始前会核对所选队伍、操作和当前游戏页面。");
     }
     private void Persist(bool confirm)
     {
         if (!loaded || loading || dailyPlan.IsLoading) throw new InvalidOperationException("原作业未成功载入，禁止覆盖。请保留原文件并重开。");
         var value = Capture();
+        var reviewedCapture = confirm ? CreateReviewedCapture(value) : null;
         loadedHash = PcrClanGuide.Save(value, statePath, loadedHash, configDirectory, repository, DateTimeOffset.Now, confirm);
         document = value;
+        if (reviewedCapture != null) { bundle = reviewedCapture; SynchronizeSelection(); }
         if (confirm)
         {
             try { PcrClanGuide.SavePublicGuide(document, configDirectory, repository); }
@@ -533,15 +577,16 @@ public sealed partial class PcrClanGuideView : UserControl
         formalControls.IsVisible = executionLoaded && execution.Mode == PcrClanDailyExecution.FormalDaily;
         dailyDetails.IsExpanded = formalControls.IsVisible;
         executionSummary.Text = !executionLoaded ? "会战模式保存未完成，执行确认已取消；编辑内容保留，请重新打开后核对实际保存的模式。"
-            : execution.Mode == PcrClanDailyExecution.Simulation ? $"单次模拟，{execution.BattleSpeed} 倍速；保留继承，开场只校正不同的 SET／AUTO 和速度。已击败的 BOSS 仍可选择模拟战。"
-            : "正式三刀固定 2 倍速，保留继承并只校正开场差异。请在三刀目标中预览并核对保存；只有对应资料校验通过时才能开始。"
+            : execution.Mode == PcrClanDailyExecution.Simulation ? $"{StartHint}，{execution.BattleSpeed} 倍速。已击败的 BOSS 仍可选择模拟战。"
+            : $"{StartHint}。正式挑战固定 2 倍速，请先核对并保存三目标。"
                 + (execution.BattleSpeed != 2 ? " 旧 1 倍配置尚未重新确认。" : "");
         UpdateCalibrationSummary();
     }
     public void PreviewDaily()
     {
         var request = PcrClanDailyExecution.BuildPlan(PcrClanDailyPlan.PathFor(configDirectory), statePath, configDirectory, repository, DateTimeOffset.Now);
-        executionSummary.Text = string.Join(Environment.NewLine, ((JObject)request["slot_plans"]!).Properties().Select(p => $"第 {p.Name} 刀：{p.Value["period"]} · {p.Value["phase"]} · BOSS {p.Value["boss"]} · {p.Value["package"]} / {p.Value["team_label"]} · 作业 {p.Value["source"]?["job_id"]}"))
+        executionSummary.Text = StartHint + Environment.NewLine
+            + string.Join(Environment.NewLine, ((JObject)request["slot_plans"]!).Properties().Select(p => $"第 {p.Name} 刀：{p.Value["period"]} · {p.Value["phase"]} · BOSS {p.Value["boss"]} · {p.Value["package"]} / {p.Value["team_label"]} · 作业 {p.Value["source"]?["job_id"]}"))
             + Environment.NewLine + "实际次数、日界与补偿未知；开始时从游戏核对。本次只预览，不执行。";
         try { PcrClanDailyExecution.RequireCapabilities(request, repository); executionSummary.Text += Environment.NewLine + "三个目标均有正式校准；实际出刀仍需通过现场核对。"; }
         catch (InvalidOperationException ex) { executionSummary.Text += Environment.NewLine + ex.Message; }
@@ -582,7 +627,7 @@ public sealed partial class PcrClanGuideView : UserControl
             loadedHash = readHash; bundle = nextBundle; cacheNotice.Text = ""; Display(saved); SynchronizeSelection(); loaded = true;
         }
         catch { document.ConfirmedFor = null; status.Text = "当前模拟队读回失败，请重新打开核对；旧显示已取消确认。"; throw; }
-        status.Text = "已载入并保存本刀为当前模拟队；可见队伍、原文件和开始任务读取的队伍一致。一次开始仍只做一场模拟战。";
+        status.Text = "已载入本刀并保存为当前编辑队伍。";
     }
     public void Reload()
     {
@@ -597,7 +642,7 @@ public sealed partial class PcrClanGuideView : UserControl
                 bundle = PcrClanGuide.Bundle(value.BundlePath);
                 SynchronizeSelection();
             }
-            loaded = true; status.Text = HasCurrentConfirmation ? "已载入本队确认。开始前仍会核对实际账号、BOSS 和模拟战入口。" : "已载入草稿；请选作业、核对五人和操作后一次保存。";
+            loaded = true; status.Text = HasCurrentConfirmation ? "已载入本队保存的核对。" : "已载入草稿；请选作业、核对五人和操作后一次保存。";
             dailyPlan.Reload();
             executionLoaded = false;
             execution = PcrClanDailyExecution.Read(PcrClanDailyExecution.PathFor(configDirectory), out executionHash);
@@ -610,7 +655,7 @@ public sealed partial class PcrClanGuideView : UserControl
         try
         {
             var top = TopLevel.GetTopLevel(this); if (top == null) return;
-            var files = await top.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions { Title = "选择已获取的 bundle.json", AllowMultiple = false });
+            var files = await top.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions { Title = "选择本机作业包 JSON", AllowMultiple = false });
             if (files.Count == 1) await LoadBundleAsync(files[0].Path.LocalPath);
         }
         catch (Exception ex) { SetVideoStatus("导入未完成：" + ex.Message); }

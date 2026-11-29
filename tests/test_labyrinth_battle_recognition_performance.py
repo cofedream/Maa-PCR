@@ -56,7 +56,10 @@ def test_short_circuit_retains_all_classification_conflicts(name, battle_backgro
     assert actual['kind'] == full['kind']
     assert actual['payload']['global_scene_complete']
     assert {'LabySceneWord_DATE', 'LabySceneWord_DISCONNECT'} <= set(calls)
-    assert len(calls) < len(full_calls)
+    if name == 'move_confirmation':
+        assert calls == full_calls
+    else:
+        assert len(calls) < len(full_calls)
     if full['kind'] in ('battle_victory', 'boss_summary'):
         assert actual['payload']['controls']['next'] == full['payload']['controls']['next']
 

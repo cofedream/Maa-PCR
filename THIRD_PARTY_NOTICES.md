@@ -14,6 +14,14 @@ sources and notices accompany the package. See
 wheel hash, and original MaaDeps v3.0.2 notices and DLL matches. The table
 below describes the historical R39 candidate.
 
+The optional PCRCalculator v2.11.0 and PCR Labyrinth Decision System run as
+separate local programs. Their original license texts, pinned upstream sources
+and file checksums are in [licenses/local-services](licenses/local-services/SOURCES.json).
+PCRCalculator uses the MZQ Noncommercial and Source-Sharing License. The
+Labyrinth Decision System uses the GNU Affero General Public License v3.
+Maa-PCR supplies the corresponding local adapter code in its matching source
+package. The upstream programs and their data retain their own terms.
+
 | Component | Version and retained material |
 | --- | --- |
 | Modified MFAAvalonia and local GUI projects | GUI component 2.16.6; player release v0.1.0 / R39 is separate. GPL-3.0 GUI source and original notices accompany matching source. |

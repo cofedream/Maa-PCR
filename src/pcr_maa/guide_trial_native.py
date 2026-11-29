@@ -20,14 +20,14 @@ class NativeGuideTrial:
     def checkpoint(self):
         native._check_receipt(self.tasker)
 
-    def run(self, node, *, click=False, reset_hits=()):
+    def run(self, node, *, click=False, reset_hits=(), click_node=None):
         self.checkpoint()
         if self.progress_observation_only and node not in (
                 'GTChoose', 'GTFireMap', 'GTFireMapBack', 'GTDeepBack', 'GTOpenDeep', 'GTOpenFire', PROFILE_NODE,
                 'LabyClientHomeToAdventure', 'LabyClientOpenMainMenuOnce', 'LabyClientOpenProfileOnce',
                 'LabyClientProfileBackOnce', 'LabyClientMenuToAdventureOnce'):
             raise RuntimeError('guide_progress_navigation_scope_violation')
-        actions = (node,)
+        actions = (click_node or node,)
         starting = click and node == 'GTBattleStart'
         if starting:
             self.battle_start = 'unknown'

@@ -52,7 +52,8 @@ def test_daily_profile_has_only_read_operations_and_zero_challenges_is_valid(pro
 
 
 @pytest.mark.parametrize('page_name', ['lobby', 'target'])
-@pytest.mark.parametrize('text,expected', [('已达今天的上限', 900), ('已达今无的上限', 900), ('0/900', 0), ('900/900', 900), ('345 / 900', 345)])
+@pytest.mark.parametrize('text,expected', [('已达今天的上限', 900), ('已达今无的上限', 900),
+    ('己达今无的上限', 900), ('己达今天的上限', 900), ('0/900', 0), ('900/900', 900), ('345 / 900', 345)])
 def test_daily_cp_numeric_and_exact_limit_message_share_the_earned_semantics(profile, plan, page_name, text, expected):
     page, context, image, _ = reading(profile, plan, page_name, cp=text)
     actual = page.read(context, image, page_name)
@@ -62,7 +63,8 @@ def test_daily_cp_numeric_and_exact_limit_message_share_the_earned_semantics(pro
 
 @pytest.mark.parametrize('text', ['901/900', '1000/900', '900/', '/900', '已达今天的上', '今天的上限',
     '已达今日的上限', '已达今天的上限。', '其他文案', '已达今天的上限900',
-    '没达到今天的上限', '未达今天的上限', '未达今无的上限', '已达今无上限', '已达今无的上限900'])
+    '没达到今天的上限', '未达今天的上限', '未达今无的上限', '已达今无上限', '已达今无的上限900',
+    '己达今无的上', '己达今无的上限900', '己未达今无的上限'])
 def test_daily_cp_rejects_partial_different_or_out_of_range_text(profile, plan, text):
     page, context, image, _ = reading(profile, plan, 'lobby', cp=text)
     assert page.analyze(context, NS(image=image, custom_recognition_param='{"page":"lobby"}')) is None
@@ -197,7 +199,9 @@ def executable(profile):
     from pathlib import Path
     from pcr_maa import native
     index = json.loads((native.ROOT / 'assets/resource/clan-battle-calibrations/index.json').read_text(encoding='utf-8'))
-    shipped = json.loads((native.ROOT / index['entries'][0]['profile_path']).read_text(encoding='utf-8'))
+    october = next(entry for entry in index['entries']
+                   if entry['server'] == 'cn-bilibili' and entry['content_version'] == '202610141448')
+    shipped = json.loads((native.ROOT / october['profile_path']).read_text(encoding='utf-8'))
     inheritance = deepcopy(shipped['auto_battle']['inheritance'])
     for sample in inheritance['samples']:
         sample['path'] = str(native.ROOT / sample['path'])
@@ -927,7 +931,50 @@ def test_native_result_reward_is_dismissed_once_before_clear_result_and_return(n
     assert native_protocol.calls.count('CBDailyResultRewardConfirm') == 3
     for index,name in enumerate(native_protocol.calls):
         if name == 'CBDailyResultRewardConfirm':
-            assert native_protocol.calls[index+1] == 'CBAction_return_to_lobby'
+            assert native_protocol.calls[index+1] == 'CBDailyResultExit'
+
+
+def test_formal_return_handles_reward_that_appears_after_result_capture(executable, plan):
+    value = dialog_profile(executable, 'result_reward')
+    nodes = daily.require_daily_execution(value, plan)
+    late_reward = 'CBDailyLateResultRewardConfirm'
+    return_node = 'CBAction_return_to_lobby'
+    entry = nodes['CBDailyResultExit']
+    assert entry['action'] == 'DoNothing'
+    assert entry['next'] == [late_reward, return_node]
+    assert nodes[late_reward]['next'] == [return_node]
+    assert nodes[late_reward]['max_hit'] == 1
+    assert nodes[return_node]['next'] == []
+    assert nodes['CBDailyResultRewardConfirm']['next'] == []
+
+    hits = {f'CBDailyDialog_result_reward_{index}' for index in range(2)}
+    context = context_for(nodes, {}, hits)
+    image = np.zeros((720, 1280, 3), np.uint8)
+    fingerprint = dict(source_sha256='1'*64, calibration_sha256='2'*64,
+        owner_core_sha256='3'*64, authorization_generation='4'*32)
+    authority = dict(reserved_intent_id='a'*64,
+        preview=dict(kind='regular', **fingerprint),
+        authorization_generation=fingerprint['authorization_generation'])
+    pending = dict(intent_id='a'*64, action={'kind': 'regular'},
+        ready={'evidence': {'consumption_authorization': authority}})
+    port = NS(opening_binding=lambda **_: pending, battle_start='sent',
+        consumption_binding=lambda: fingerprint)
+    page = daily.ClanBattleDailyExecutionPage(value, plan, port)
+    reader = daily._DailyTeamReader(plan, value, page)
+    argv = NS(image=image, custom_recognition_param=json.dumps(nodes[late_reward]['custom_recognition_param']))
+
+    page.current = 'battle'
+    assert reader.analyze(context, argv) is None
+    page.current = 'result'
+    hits.clear()
+    assert reader.analyze(context, argv) is None
+    hits.update(f'CBDailyDialog_result_reward_{index}' for index in range(2))
+    authority['reserved_intent_id'] = 'b'*64
+    assert reader.analyze(context, argv) is None
+    authority['reserved_intent_id'] = pending['intent_id']
+    recognized = reader.analyze(context, argv)
+    assert recognized is not None and list(recognized.box) == value['daily']['execution']['result_reward']['target']
+    assert reader.analyze(context, argv) is None
 
 
 def test_unknown_result_reward_keeps_original_intent_without_new_start(native_protocol,daily_request,tmp_path):

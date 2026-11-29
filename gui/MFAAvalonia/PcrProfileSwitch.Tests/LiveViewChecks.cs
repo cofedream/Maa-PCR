@@ -10,7 +10,9 @@ using MaaFramework.Binding;
 using MaaFramework.Binding.Buffers;
 using MaaFramework.Binding.Custom;
 using MFAAvalonia.Extensions.MaaFW;
+using MFAAvalonia.Pcr;
 using MFAAvalonia.ViewModels.Pages;
+using Newtonsoft.Json.Linq;
 
 internal static class LiveViewChecks
 {
@@ -165,6 +167,7 @@ internal static class LiveViewChecks
             processor.ResetLiveViewScreencapJob();
             Check(fake.Inputs == 0, "preview_contract_executes_no_input");
             Check(fake.InactiveCalls == 1, "native_stop_invokes_one_separate_inactive_callback");
+            CheckSlowLinkMapping(processor, Check);
             Console.WriteLine($"PCR live view checks passed: {count}; real device inputs=0; synthetic stop inactive callbacks={fake.InactiveCalls}");
         }
         finally
@@ -174,6 +177,77 @@ internal static class LiveViewChecks
             PlatformControllerFactory.Create = previousFactory;
             processor.MaaTasker = null;
         }
+    }
+
+    private static void CheckSlowLinkMapping(MaaProcessor processor, Action<bool, string> check)
+    {
+        var owner = typeof(PcrAlphaOwner);
+        var current = owner.GetField("current", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var sessionType = owner.GetNestedType("Session", BindingFlags.NonPublic)!;
+        var configType = owner.GetNestedType("ValidatedConfig", BindingFlags.NonPublic)!;
+        var mappingType = sessionType.GetField("Mapping")!.FieldType;
+        var originalReader = owner.GetProperty(nameof(PcrAlphaOwner.OfflineDisplayReader))!.GetValue(null);
+        check(current.GetValue(null) == null, "slow_link_fixture_requires_idle_owner");
+        try
+        {
+            foreach (var mode in new[] { "same", "different", "changedAfterCapture", "badSize" })
+            {
+                using var fake = new PreviewController(mode == "badSize" ? 16 : 9);
+                using var control = new MaaCustomController(fake, LinkOption.None, CheckStatusOption.None);
+                var reads = 0;
+                var nextWatchRead = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                PcrAlphaOwner.OfflineDisplayReader = (what, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (reads == 4 && mode == "same") return nextWatchRead.Task.WaitAsync(token);
+                    reads++;
+                    var input = AlphaOwnerAsyncChecks.Input;
+                    if (mode == "different" || mode == "changedAfterCapture" && reads > 2)
+                        input = input.Replace("uniqueId=local:0", "uniqueId=local:1");
+                    check(fake.Captures == (reads <= 2 ? 0 : 1), "recheck_surrounds_new_frame_" + mode);
+                    return Task.FromResult(what == PcrDisplayRead.Activity ? AlphaOwnerAsyncChecks.Activity : input);
+                };
+                var config = Activator.CreateInstance(configType, """{"config":{"version":4,"controller":{"kind":"adb","app_package":"com.bilibili.priconne"}},"connection":{}}""")!;
+                var session = Activator.CreateInstance(sessionType, processor, new JObject(), config,
+                    new PcrStartConsent("", "gui-current-state", [], false, true), "raw-gzip")!;
+                void Set(string name, object value) => sessionType.GetField(name)!.SetValue(session, value);
+                Set("Controller", control);
+                Set("Mapping", Activator.CreateInstance(mappingType, 0, "0", "viewport_verified")!);
+                Set("MappingChecked", TimeSpan.FromSeconds(-16));
+                current.SetValue(null, session);
+                var cancel = (CancellationTokenSource)sessionType.GetField("Cancel")!.GetValue(session)!;
+                try
+                {
+                    check(control.LinkStart().Wait() == MaaJobStatus.Succeeded && control.SetOption_ScreenshotUseRawSize(true), "synthetic_link_" + mode);
+                    var verified = false;
+                    try { PcrAlphaOwner.VerifyRaw(processor, control); verified = true; }
+                    catch (InvalidOperationException) when (mode != "same") { }
+                    check(verified == (mode == "same") && (bool)sessionType.GetField("RawVerified")!.GetValue(session)! == verified,
+                        "only_unchanged_mapping_and_fresh_16x9_verified_" + mode);
+                    check(reads == (mode is "same" or "changedAfterCapture" ? 4 : 2)
+                        && fake.Captures == (mode == "different" ? 0 : 1) && fake.Inputs == 0, "bounded_read_count_" + mode);
+                    var before = reads;
+                    var retried = false;
+                    try { PcrAlphaOwner.VerifyRaw(processor, control); retried = true; } catch (InvalidOperationException) { }
+                    check(!retried && reads == before, "no_second_initial_verification_" + mode);
+                    if (verified)
+                    {
+                        Set("MappingChecked", TimeSpan.FromSeconds(-16));
+                        var allowed = false;
+                        try { PcrAlphaOwner.Require(processor); allowed = true; } catch (InvalidOperationException) { }
+                        check(!allowed && reads == before, "ordinary_work_cannot_renew_expired_mapping");
+                    }
+                }
+                finally
+                {
+                    cancel.Cancel();
+                    (sessionType.GetField("MappingWatch")!.GetValue(session) as Task)?.GetAwaiter().GetResult();
+                    current.SetValue(null, null);
+                    cancel.Dispose();
+                }
+            }
+        }
+        finally { owner.GetProperty(nameof(PcrAlphaOwner.OfflineDisplayReader))!.SetValue(null, originalReader); }
     }
 
     private sealed class HoldPreviewAction(PreviewController fixture) : IMaaCustomAction
@@ -187,7 +261,7 @@ internal static class LiveViewChecks
         }
     }
 
-    private sealed class PreviewController : IMaaCustomController
+    private sealed class PreviewController(int height = 16) : IMaaCustomController
     {
         private readonly IntPtr pixels = Marshal.AllocHGlobal(16 * 16 * 3);
         private readonly MaaImageBuffer image = new();
@@ -206,7 +280,7 @@ internal static class LiveViewChecks
             Entered.Set();
             if (!Hold.Wait(TimeSpan.FromSeconds(10)) || Fail) return false;
             for (var index = 0; index < 16 * 16 * 3; index++) Marshal.WriteByte(pixels, index, (byte)Captures);
-            return image.TrySetRawData(pixels, 16, 16, 16) && image.TryCopyTo(buffer);
+            return image.TrySetRawData(pixels, 16, height, 16) && image.TryCopyTo(buffer);
         }
         private bool Input() { Interlocked.Increment(ref Inputs); return false; }
         public bool StartApp(string intent) => Input();

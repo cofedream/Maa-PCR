@@ -14,7 +14,8 @@ from pcr_maa.clan_battle import plan_hash
 from pcr_maa.clan_battle_daily import POLICY
 from pcr_maa.preset_execution import Journal
 
-NOW = datetime.now(timezone.utc)
+# Keep synthetic snapshots fresh and leave room for elapsed time before the 21:00 UTC reset.
+NOW = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
 
 def bind(value):
@@ -23,7 +24,7 @@ def bind(value):
 
 
 @pytest.fixture
-def daily_request(tmp_path):
+def daily_request(tmp_path, request):
     image = tmp_path / 'synthetic-source.png'
     image.write_bytes(b'SYNTHETIC ONLY - never a game frame')
     snapshot = tmp_path / 'synthetic-snapshot.json'
@@ -32,10 +33,10 @@ def daily_request(tmp_path):
         ownership_complete=True, units=[dict(unit_id=slot * 100 + offset, battle_rarity=5)
             for slot in (1, 2, 3) for offset in range(1, 6)], unknown_fields=[])), encoding='utf-8')
     plans, materials = {}, {}
-    for slot in (1, 2, 3):
+    for slot, boss in enumerate(getattr(request, 'param', (1, 2, 3)), start=1):
         ids = [slot * 100 + offset for offset in range(1, 6)]
         job = dict(version=1, server='cn-bilibili', account_id='123456789', content_version='202610141431',
-            period='2026-10', phase='BC', round_min=1, round_max=10, boss=slot, boss_name='',
+            period='2026-10', phase='BC', round_min=1, round_max=10, boss=boss, boss_name='',
             package='合成套餐', team_label=f'合成队伍{slot}', unit_ids=ids, stars=[5]*5,
             auto=True, set_by_unit={str(uid): True for uid in ids}, switches=[], support_mode='none',
             support_unit_id=None, reference_damage=None,

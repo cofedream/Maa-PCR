@@ -105,6 +105,18 @@ public static class PcrGuideData
             Units = Rows(root["units"], 2000).Select(u => new PcrGuideUnit(Integer(u["unit_id"], 1), Text(u["name"], 100))).ToList() };
         ValidateCatalog(result); return result;
     }
+    internal static PcrGuideCatalog? RefreshCatalog(PcrGuideCatalog? existing, string repository)
+    {
+        const string name = "unit-catalog-cn-bilibili.json";
+        if (existing != null && (existing.ContentVersion.Length != 12 || !existing.ContentVersion.All(char.IsAsciiDigit)))
+            return existing;
+        var path = Path.Combine(repository, "assets", "guide", name);
+        if (!File.Exists(path)) return existing;
+        var shipped = Catalog(ReadLocal(path), name);
+        if (existing == null || string.CompareOrdinal(shipped.ContentVersion, existing.ContentVersion) > 0)
+            return shipped;
+        return existing;
+    }
     public static DateTimeOffset Observation(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || !(value.EndsWith("Z", StringComparison.Ordinal) || value.Length >= 6 && (value[^6] == '+' || value[^6] == '-') && value[^3] == ':')
@@ -154,17 +166,40 @@ public static class PcrGuideData
         foreach (var value in Rows(root["units"], 2000))
         {
             if (value is not JObject unit) throw new InvalidDataException("角色资料格式无效。");
-            Keys(unit, "unit_id", "name", "level", "rank", "rarity", "battle_rarity", "equipment_count", "limit_break", "skills", "unique_equipment", "ex_equipment");
+            Keys(unit, "unit_id", "name", "level", "rank", "rarity", "battle_rarity", "equipment_count", "equip_levels", "limit_break", "skills", "unique_equipment", "ex_equipment", "clan_ex_equipment");
             var uid = Integer(unit["unit_id"], 1);
             var role = catalog.Units.SingleOrDefault(u => u.UnitId == uid);
             if (!seen.Add(uid) || role == null || unit["name"] != null && Text(unit["name"], 100) != role.Name)
                 throw new InvalidDataException("账号角色编号重复或与静态表不符。");
             Number(unit["level"], 1); Number(unit["rank"], 1);
             Number(unit["rarity"], 1, 6); Number(unit["battle_rarity"], 1, 6); Number(unit["equipment_count"], 0, 6); Boolean(unit["limit_break"]);
+            if (unit["equip_levels"] != null)
+            {
+                var levels = Rows(unit["equip_levels"], 6);
+                if (levels.Count != 6) throw new InvalidDataException("普通装备应包含六个槽位。");
+                foreach (var level in levels) Number(level, -1, 5);
+                // An equipped slot can lack its enhancement level. Only -1 denotes an empty slot.
+                if (unit["equipment_count"]?.Type == JTokenType.Integer && (int)unit["equipment_count"]! != levels.Count(v => (int?)v != -1))
+                    throw new InvalidDataException("普通装备槽位与装备件数不一致。");
+            }
             if (unit["skills"]?.Type is not (null or JTokenType.Null))
             {
                 if (unit["skills"] is not JObject skills) throw new InvalidDataException("技能资料无效。");
                 Keys(skills, "ub", "s1", "s2", "ex"); foreach (var skill in skills.Properties()) Number(skill.Value);
+            }
+            if (unit["clan_ex_equipment"] != null)
+            {
+                var seenSlots = new HashSet<int>();
+                foreach (var item in Rows(unit["clan_ex_equipment"], 3))
+                {
+                    if (item is not JObject slot || slot["is_equipped"]?.Type != JTokenType.Boolean
+                        || !seenSlots.Add(Integer(slot["slot"], 1, 3)))
+                        throw new InvalidDataException("公会战 EX 装备槽位无效。");
+                    if (!(bool)slot["is_equipped"]!) { Keys(slot, "slot", "is_equipped"); continue; }
+                    Keys(slot, "slot", "is_equipped", "equipment_id", "enhancement_pt", "rank");
+                    _ = Integer(slot["equipment_id"], 1);
+                    Number(slot["enhancement_pt"], 0, 100_000_000); Number(slot["rank"], 0, 100);
+                }
             }
             foreach (var field in new[] { "unique_equipment", "ex_equipment" })
             {
@@ -195,7 +230,8 @@ public static class PcrGuideData
         if (root["account"]?.Type is not (null or JTokenType.Null))
         {
             if (root["account"] is not JObject progress) throw new InvalidDataException("账号强化格式无效。");
-            Keys(progress, "attribute_skill", "master_skill", "mapping_sha256", "attribute_levels", "unit_roles", "progress_mapping_sha256");
+            Keys(progress, "attribute_skill", "master_skill", "mapping_sha256", "attribute_levels", "unit_roles", "progress_mapping_sha256", "calculator_progress");
+            if (progress["calculator_progress"] != null) ValidateCalculatorProgress(progress["calculator_progress"]);
             if (progress["mapping_sha256"] != null && (Text(progress["mapping_sha256"], 64).Length != 64 || !Text(progress["mapping_sha256"]).All(Uri.IsHexDigit)))
                 throw new InvalidDataException("强化映射摘要无效。");
             foreach (var field in new[] { "attribute_skill", "master_skill" })
@@ -235,34 +271,64 @@ public static class PcrGuideData
                 }
             }
             if (progress["unit_roles"]?.Type is not (null or JTokenType.Null))
-            {
-                var seen = new HashSet<int>();
-                foreach (var row in Rows(progress["unit_roles"], 8))
-                {
-                    if (row is not JObject item) throw new InvalidDataException("职能强化格式无效。");
-                    Keys(item, "role_id", "slots");
-                    var id = Integer(item["role_id"], 1, 8);
-                    if (!seen.Add(id)) throw new InvalidDataException("职能编号重复。");
-                    var slots = new HashSet<int>();
-                    foreach (var entry in Rows(item["slots"], 4))
-                    {
-                        if (entry is not JObject slot) throw new InvalidDataException("职能槽位格式无效。");
-                        Keys(slot, "slot", "slot_level", "enhance_level");
-                        var number = Integer(slot["slot"], 1, 4);
-                        if (!slots.Add(number)) throw new InvalidDataException("职能槽位重复。");
-                        Number(slot["slot_level"], 0, 5); Number(slot["enhance_level"], 0, 5);
-                        if (slot["slot_level"]?.Type == JTokenType.Integer && slot["enhance_level"]?.Type == JTokenType.Integer)
-                        {
-                            var level = (int)slot["slot_level"]!; var enhance = (int)slot["enhance_level"]!;
-                            if ((level != 0 || enhance != 0) && rules["roles"]![id.ToString()]!["slots"]![number.ToString()]![level.ToString()] is not JArray)
-                                throw new InvalidDataException("职能等级组合无效。");
-                        }
-                    }
-                }
-            }
+                ValidateRoleSlots(progress["unit_roles"], rules);
             return rules;
         }
         return null;
+    }
+
+    private static void ValidateRoleSlots(JToken? rows, JObject? rules)
+    {
+        var seen = new HashSet<int>();
+        foreach (var row in Rows(rows, 8))
+        {
+            if (row is not JObject item) throw new InvalidDataException("职能强化格式无效。");
+            Keys(item, "role_id", "slots");
+            var id = Integer(item["role_id"], 1, 8);
+            if (!seen.Add(id)) throw new InvalidDataException("职能编号重复。");
+            var slots = new HashSet<int>();
+            foreach (var entry in Rows(item["slots"], 4))
+            {
+                if (entry is not JObject slot) throw new InvalidDataException("职能槽位格式无效。");
+                Keys(slot, "slot", "slot_level", "enhance_level");
+                var number = Integer(slot["slot"], 1, 4);
+                if (!slots.Add(number)) throw new InvalidDataException("职能槽位重复。");
+                Number(slot["slot_level"], 0, 5); Number(slot["enhance_level"], 0, 5);
+                if (rules != null && slot["slot_level"]?.Type == JTokenType.Integer && slot["enhance_level"]?.Type == JTokenType.Integer)
+                {
+                    var level = (int)slot["slot_level"]!; var enhance = (int)slot["enhance_level"]!;
+                    if ((level != 0 || enhance != 0) && rules["roles"]![id.ToString()]!["slots"]![number.ToString()]![level.ToString()] is not JArray)
+                        throw new InvalidDataException("职能等级组合无效。");
+                }
+            }
+        }
+    }
+
+    private static void ValidateCalculatorProgress(JToken? value)
+    {
+        if (value is not JObject progress) throw new InvalidDataException("计算器养成格式无效。");
+        Keys(progress, "attribute_nodes", "master_node", "attribute_points", "role_slots");
+        foreach (var (field, count, maxId, maxLevel) in new[] { ("attribute_nodes", 1000, 100_000_000, 5), ("attribute_points", 5, 5, 100_000_000) })
+        {
+            if (progress[field] == null) continue;
+            if (progress[field] is not JObject values || values.Count > count) throw new InvalidDataException("强化数据格式无效。");
+            foreach (var property in values.Properties())
+            {
+                if (!int.TryParse(property.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                    || id < 1 || id > maxId || property.Name != id.ToString(CultureInfo.InvariantCulture))
+                    throw new InvalidDataException("强化编号无效。");
+                _ = Integer(property.Value, 0, maxLevel);
+            }
+        }
+        if (progress["master_node"] != null)
+        {
+            if (progress["master_node"] is not JObject latest) throw new InvalidDataException("大师节点格式无效。");
+            Keys(latest, "id", "level");
+            var id = Integer(latest["id"]);
+            var level = Integer(latest["level"], 0, 5);
+            if (id == 0 && level != 0) throw new InvalidDataException("大师节点等级无效。");
+        }
+        if (progress["role_slots"] != null) ValidateRoleSlots(progress["role_slots"], null);
     }
 
     private static bool ProgressUnknown(JObject root, string path) => ((JArray)root["unknown_fields"]!).Values<string>()

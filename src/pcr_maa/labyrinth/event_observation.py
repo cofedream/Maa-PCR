@@ -112,8 +112,20 @@ class EventRecognition(CustomRecognition):
             if present<.35:return finish(None,dict(status='unknown',reason='event_button_absent',words=words,match=match),'event_button_absent')
             choices.append(dict(choice_id=int(choice['id']),slot=choice['slot']-1,box=box,label=choice['name'],button_confidence=present,enabled_confidence=enabled))
         self.stable=self.stable+1 if self.last==match['event_id'] else 1;self.last=match['event_id']
+        frame=hashlib.sha256(argv.image.tobytes()).hexdigest()
+        if match['text_trusted'] and self.stable>=2 and len(choices)==2:
+            from .screen_event_gold import attach_event_offer_ocr
+            def read_card(rect):
+                node='LabyEventWords'
+                item=context.run_recognition(node,argv.image,{node:{'roi':rect}})
+                detail=getattr(item,'raw_detail',None)
+                if getattr(item,'hit',False) and isinstance(detail,dict):
+                    return detail.get('filtered') or ()
+                return ()
+            attach_event_offer_ocr(choices,words,pixel_rect(layout['titleRoi']),
+                             [pixel_rect(roi) for roi in layout['optionTextRois']],frame,read_card)
         payload=dict(match,choices=choices,words=words,text=text,trusted=match['text_trusted'] and self.stable>=2,stable_frames=self.stable,same_frame=True,
-            frame_pixel_sha256=hashlib.sha256(argv.image.tobytes()).hexdigest(),source='maa',status='observed')
+            frame_pixel_sha256=frame,source='maa',status='observed')
         params=argv.custom_recognition_param
         if type(params) is str:params=json.loads(params or '{}')
         if type(params) is not dict:params={}

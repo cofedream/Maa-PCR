@@ -60,6 +60,24 @@ def test_authorized_batch_executes_once_with_original_before_and_appended_permis
         assert intent['ready']['evidence']['consumption_authorization']['preview']['actions'][intent['action']['slot']-1]['instance_id']==intent['action']['instance_id']
 
 
+@pytest.mark.parametrize('daily_request', [(1, 2, 1)], indirect=True)
+def test_two_distinct_regular_teams_can_attack_the_same_living_boss(tmp_path, daily_request):
+    port = ConsentSessionPort(daily_request)
+    result, _ = run(tmp_path, daily_request, port)
+    assert result['outcome'] == 'complete', result
+    assert result['regular_settled'] == 3 and result['remaining_count'] == 0
+    assert len(port.confirmations) == 1
+    assert [(i['action']['slot'], i['action']['boss']) for i in port.executions] == [(1, 1), (2, 2), (3, 1)]
+    first, _, third = port.executions
+    assert first['action']['instance_id'] == third['action']['instance_id']
+    assert first['intent_id'] != third['intent_id']
+    assert set(first['ready']['unit_ids']).isdisjoint(third['ready']['unit_ids'])
+    original = ledgers(tmp_path)[0].read_bytes()
+    again, _ = run(tmp_path, daily_request, port)
+    assert again['outcome'] == 'complete' and len(port.executions) == 3
+    assert ledgers(tmp_path)[0].read_bytes() == original
+
+
 def test_retained_path_does_not_accept_an_approval_for_a_different_instance(tmp_path,daily_request):
     port=ConsentSessionPort(daily_request);port.consent_fault='mutate_preview'
     result,_=run(tmp_path,daily_request,port)

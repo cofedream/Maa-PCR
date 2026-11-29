@@ -8,6 +8,30 @@ from .event_observation import NODE,NAME,EventRecognition,event_pipeline,event_r
 from .scene import MaaSceneRuntime,runtime_resource
 from .timing import Timings
 
+
+def choose_event_once(tasker, event_id, selected):
+    """Match the same event and its enabled button again on the click frame."""
+    nodes = {
+        'LabyEventSelectWord': dict(recognition='OCR', expected=r'^选择$', roi=list(selected.rect),
+                                    threshold=.8, action='DoNothing', next=[]),
+        'LabyEventSelectGuard': dict(recognition='Custom', custom_recognition=NAME,
+                                     custom_recognition_param=dict(event_id=event_id, slot=selected.slot),
+                                     roi=[0, 0, 1280, 720], action='DoNothing', next=[]),
+        'LabyEventSelectOnce': dict(recognition='And', all_of=['LabyEventSelectWord', 'LabyEventSelectGuard'],
+                                    action='Click', target=True, max_hit=1, next=[], timeout=3000,
+                                    pre_delay=0, post_delay=0),
+    }
+    if not tasker.resource.override_pipeline(nodes):
+        raise native.NativeInputNotSent(dict(input_execution='not_sent', pre_input_validation_failed=True,
+                                            reason='event_input_unknown'))
+    receipt = native.run(tasker, 'LabyEventSelectOnce', reset_hits=('LabyEventSelectOnce',))
+    done = next((n for n in receipt.get('nodes', [])
+                 if n.get('name') == 'LabyEventSelectOnce' and n.get('completed') is True), None)
+    if receipt.get('native_ok') is not True or done is None or done.get('action', {}).get('success') is not True:
+        raise BatchStopped('event_input_unknown')
+    return receipt
+
+
 class MaaEvent:
     def __init__(self,tasker,stamp,*,timings=None):
         self.tasker,self.stamp=tasker,stamp;self.timings=timings or Timings();self.attempted=set();self.blocked=False
@@ -71,13 +95,8 @@ class MaaEvent:
                 fields=dict(enter_id=enter_id,block_id=block_id,event_id=current['event_id'],choice_id=selected.choice_id,phase='event_choice_observed')
                 def send(oid):
                     batch.checkpoint()
-                    nodes={'LabyEventSelectWord':dict(recognition='OCR',expected=r'^选择$',roi=list(selected.rect),threshold=.8,action='DoNothing',next=[]),
-                        'LabyEventSelectGuard':dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=dict(event_id=current['event_id'],slot=selected.slot),roi=[0,0,1280,720],action='DoNothing',next=[]),
-                        'LabyEventSelectOnce':dict(recognition='And',all_of=['LabyEventSelectWord','LabyEventSelectGuard'],action='Click',target=True,max_hit=1,next=[],timeout=3000,pre_delay=0,post_delay=0)}
-                    if not self.tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='event_input_unknown'))
-                    with self.timings.measure('page_wait'):receipt=native.run(self.tasker,'LabyEventSelectOnce',reset_hits=('LabyEventSelectOnce',))
-                    done=next((n for n in receipt.get('nodes',[]) if n.get('name')=='LabyEventSelectOnce' and n.get('completed') is True),None)
-                    if receipt.get('native_ok') is not True or done is None or done.get('action',{}).get('success') is not True:raise BatchStopped('event_input_unknown')
+                    with self.timings.measure('page_wait'):
+                        receipt=choose_event_once(self.tasker,current['event_id'],selected)
                     return self.stamp(operation_id=oid,**fields,native=receipt,input_native=receipt,input_action_verified=True,source='maa')
                 sent.add(selected.choice_id)
                 clicked=batch.transaction('event_choose',fields,send)

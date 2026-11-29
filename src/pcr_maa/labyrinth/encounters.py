@@ -104,8 +104,10 @@ def guide_core(optimizer,ids,context):
         any(compatible(uid,t) for t in tanks))[:3]
 
 def boss_encounter(node):
+    return boss_quest_encounter(getattr(node,'area',None),getattr(node,'quest_id',None))
+
+def boss_quest_encounter(area,quest):
     from .routes import BOSSES
-    area,quest=getattr(node,'area',None),getattr(node,'quest_id',None)
     if area not in BOSSES or type(quest) is not int:return None
     ordinal=quest//100%100
     if quest//100000!=(7703 if area==3 else 7705) or not 1<=ordinal<=20:return None

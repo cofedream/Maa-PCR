@@ -1,0 +1,21 @@
+{
+  "file": "labyrinth-saren-dark-fork-20261128.png",
+  "source": "CN client, guild 3 difficulty 2, area 1, held-out map preview captured ten seconds after the training frame.",
+  "capture_time": "2026-11-28T17:39:05+08:00",
+  "capture_sha256": "36156477958fd5635edea0862abb9f3175cdd1b77f59c866c49413c3b0e9380e",
+  "normalized_frame_sha256": "2fdc4a65d092b88e3d3d9fc9cda3d3f91e4426bda4e393d2d56d5770c53276c9",
+  "frame_size": [
+    1280,
+    720
+  ],
+  "crop": [
+    540,
+    147,
+    535,
+    421
+  ],
+  "sha256": "718b5bd9ae5c57aaf0c7349f49de41d89958f36af7568b15edf92226fc898d3e",
+  "rgb_pixel_sha256": "a77f9112c013a0a6e5e0925e52287c54fcfbe9fd2bf1c732def6a7431f3d2ce7",
+  "description": "Saren standing on the occupied entrance platform. Two normal battle platforms and their bridges are dark.",
+  "rights": "Game artwork belongs to its respective rights holders. The crop contains no account or inventory panel."
+}

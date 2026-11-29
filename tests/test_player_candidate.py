@@ -173,7 +173,17 @@ def crt_build_inputs(tmp_path, monkeypatch):
     (app.parent/'fingerprints.json').write_text(json.dumps(fingerprints), encoding='utf-8')
     for name in ('scripts/pcr.py', 'scripts/validate-alpha-config.py',
                  'scripts/start-alpha-agent.py', 'scripts/start-alpha-owned-agent.py', 'scripts/player-maintenance.py',
+                 'scripts/start-labyrinth-owned-agent.py', 'scripts/read-guide-snapshot.py',
+                 'scripts/prepare-clan-guide.py', 'scripts/read-clan-trial-proofs.py',
+                 'scripts/install_labyrinth_decision.py',
                  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/REUSE.md',
+                 'docs/CLAN_CALCULATOR.md', 'docs/LABYRINTH_INTEGRATION.md',
+                 'docs/SOURCE_AND_LICENSES.md',
+                 'licenses/local-services/SOURCES.json', 'licenses/local-services/PCRCalculator-LICENSE.txt',
+                 'licenses/local-services/PCR_Labyrinth_Decision_System-LICENSE.txt',
+                 'assets/labyrinth/labyrinth-role-decision.json',
+                 'src/pcr_maa/clan_trial_proof.py', 'src/pcr_maa/clan_calculator.py',
+                 'src/pcr_maa/labyrinth/screen_run.py', 'src/pcr_maa/labyrinth/decision_client.py',
                  'docs/PLAYER_GUIDE.md', 'docs/OFFLINE_UPDATES.md', 'gui/MFAAvalonia/LICENSE',
                  'docs/licenses/synthetic.txt', 'src/pcr_maa/agent_entry.py', 'src/pcr_maa/player_maintenance.py',
                  'assets/resource/pipeline/alpha_entry.json',
@@ -370,6 +380,26 @@ def test_complete_crt_is_identical_in_both_process_directories(crt_build_inputs)
         assert 'runtime\\python\\python.exe' in launch
         assert 'player-maintenance.py' in launch and command + ' --player' in launch
         assert 'DisableDelayedExpansion' in launch
+
+
+def test_local_service_bridges_resources_and_terms_match_source(crt_build_inputs):
+    import hashlib
+    app, output, crt = crt_build_inputs
+    report = candidate.build(app, output, vc_redist=crt)
+    inventory = {row['path']: row['sha256'] for row in report['files']}
+    for name in ('scripts/read-clan-trial-proofs.py', 'scripts/prepare-clan-guide.py',
+                 'scripts/read-guide-snapshot.py', 'scripts/start-labyrinth-owned-agent.py',
+                 'scripts/install_labyrinth_decision.py',
+                 'src/pcr_maa/clan_trial_proof.py', 'src/pcr_maa/clan_calculator.py',
+                 'src/pcr_maa/labyrinth/screen_run.py', 'src/pcr_maa/labyrinth/decision_client.py',
+                 'assets/labyrinth/labyrinth-role-decision.json', 'docs/CLAN_CALCULATOR.md',
+                 'docs/LABYRINTH_INTEGRATION.md', 'docs/SOURCE_AND_LICENSES.md',
+                 'licenses/local-services/SOURCES.json',
+                 'licenses/local-services/PCRCalculator-LICENSE.txt',
+                 'licenses/local-services/PCR_Labyrinth_Decision_System-LICENSE.txt'):
+        expected = (candidate.ROOT/name).read_bytes()
+        assert (output/name).read_bytes() == expected
+        assert inventory[name] == hashlib.sha256(expected).hexdigest()
 
 
 def test_cli_forwards_explicit_crt_source(crt_build_inputs, monkeypatch, capsys):

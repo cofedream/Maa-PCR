@@ -28,7 +28,11 @@ def test_every_scoped_action_reads_its_existing_physical_control(action):
             elif name.startswith('LabySceneWord_'):anchor=name[len('LabySceneWord_'):]
             else:return None
             if anchor not in keys:return None
-            return NS(hit=True,reco_id=1,raw_detail={'filtered':[dict(box=[40,40,90,30],score=.99,text='test')]})
+            modal={'MOVE_TITLE':('移动目标确认',[554,181,172,27]),
+                   'MOVE_DESCRIPTION':('将移动到事件格子。',[505,385,252,23]),
+                   'MOVE_CANCEL':('取消',[465,481,56,27]),'MOVE_CONFIRM':('确认',[758,481,56,27])}
+            text,box=modal.get(anchor,('test',[40,40,90,30]))
+            return NS(hit=True,reco_id=1,raw_detail={'filtered':[dict(box=box,score=.99,text=text)]})
     observer=s.SceneRecognition()
     # Model optional legacy anchors without changing production assets.
     observer.specs.update({k:dict(rois=[[0,0,1280,720]]) for k in keys if k not in s._OCR and k not in observer.specs})

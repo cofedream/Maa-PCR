@@ -167,11 +167,61 @@ def test_reward_wait_uses_complete_identities_or_decreased_count(monkeypatch,bef
  assert len([e for e in batch.journal.events() if e['state']=='settled'])==1
 
 
+@pytest.mark.parametrize('remaining,transitions,expected',[
+    (2,[('map',1),('role_reward',2)],'role_reward'),
+    (1,[('character_animation',1),('map',11),('joined',11.5)],'joined'),
+    (1,[('character_animation',1),('map',11),('joined',15)],None),
+    (2,[('map',1),('map',12)],None),
+])
+def test_role_reward_waits_through_map_within_transition_timeout(monkeypatch,remaining,transitions,expected):
+ from pcr_maa import native
+ from pcr_maa.labyrinth import autoplay,scene
+ def observation(roles,count):
+  return dict(page='reward',remaining=count,cards=[dict(slot=i,character_id=role,
+      name=role,trusted=True,identity_source='maa_name') for i,role in enumerate(roles)])
+ before=observation('abc',remaining);following=observation('def',1)
+ characters=NS(read=lambda *a,**kw:(before,native_receipt()),probe=lambda *a,**kw:following)
+ optimizer=NS(profiles={role:object() for role in 'abcdef'},
+     choose_role=lambda *a,**kw:[dict(character_id='a')])
+ batch,stamp=harness();clock=[0.0];inputs=[]
+ transitions=iter(transitions)
+ def observe(*,timeout):
+  kind,clock[0]=next(transitions)
+  return Scene(kind,native_receipt(),dict(area=3) if kind=='map' else {})
+ def perform(value,action):
+  assert value.kind=='character_animation'
+  inputs.append(action);clock[0]=10
+  return native_receipt(action=True)
+ runtime=NS(tasker=NS(),stamp=stamp,observe=observe,perform=perform)
+ wait_for=scene.MaaSceneRuntime.wait_for
+ runtime.wait_for=lambda *a,**kw:wait_for(runtime,*a,**kw)
+ monkeypatch.setattr(scene,'MaaSceneRuntime',lambda *a,**kw:runtime)
+ monkeypatch.setattr(native,'active_now',lambda:clock[0])
+ monkeypatch.setattr(autoplay,'_poll_pause',lambda *a:None)
+ monkeypatch.setattr(rewards,'portrait_selection',lambda *a:nullcontext())
+ def select(*a,**kw):
+  inputs.append('select')
+  return dict(native_ok=True,nodes=[dict(name='LabyRoleRewardSelectOnce',completed=True,action={'success':True})])
+ monkeypatch.setattr(rewards.native,'run',select)
+ reward=rewards.MaaRoleReward(NS(),stamp,optimizer=optimizer,characters=characters)
+ if expected is None:
+  with pytest.raises(BatchStopped,match='^role_reward_readback_unknown$'):
+   reward.choose(batch,1,'batch1',(),defer_joined=True)
+  with pytest.raises(BatchStopped,match='^role_reward_already_attempted$'):
+   reward.choose(batch,1,'batch1',(),defer_joined=True)
+ else:
+  result=reward.choose(batch,1,'batch1',(),defer_joined=True)
+  assert result['following_scene'].kind==expected
+  assert result['roles_pending']==['a'] and result['selection_pending'] and not result['inventory_added']
+ assert inputs==(['select'] if remaining>1 else ['select','advance_character_animation'])
+ assert not any(e.get('result',{}).get('inventory_added') for e in batch.journal.events())
+
+
 def test_refresh_quote_and_result_are_separate_new_intents_unknown_never_repeats():
  batch,stamp=harness();shop=shops.MaaShop.__new__(shops.MaaShop);shop.stamp=stamp
  before=dict(balance=900,refresh_allowed=True,refresh_enabled=True,refresh_price=300,stock_state='exhausted',items=[],words={'Refresh':[word('用300更新')]})
  dialog=dict(state='refresh_confirmation',words={'DialogBody':[word('要消耗阿尔法金币×300更新商店')],'Confirm':[word('确认')]})
- calls=[];shop._probe_state=lambda *a:(dialog,{});shop._wait_state=lambda *a:(dict(state='shop',balance=600,items=[]),{})
+ calls=[];shop._probe_state=lambda *a:(dialog,{});shop._capture=lambda:(dict(state='shop',balance=600,items=[]),{})
  shop._input=lambda state,*a,**k:calls.append(state) or dict(native_ok=True)
  result=shop._refresh(batch,1,30601,before,0)
  assert result['refresh_verified'] and calls==['refresh','refresh_confirmation']
@@ -186,11 +236,17 @@ def test_refresh_quote_and_result_are_separate_new_intents_unknown_never_repeats
  assert calls==['refresh']
  assert [e['operation'] for e in batch.journal.events() if e['state']=='settled']==['shop_refresh_proposal']
 
-def test_unknown_currency_or_wrong_refresh_price_never_confirms():
+def test_unknown_currency_or_wrong_refresh_price_never_confirms(monkeypatch):
+ from pcr_maa.labyrinth import autoplay
+ clock=[100.]
+ monkeypatch.setattr(shops.native,'active_now',lambda:clock[0])
+ monkeypatch.setattr(autoplay,'_poll_pause',lambda *a:clock.__setitem__(0,shops.native.RUN_DEADLINE.get()))
  batch,stamp=harness();shop=shops.MaaShop.__new__(shops.MaaShop);shop.stamp=stamp;calls=[]
+ shop.tasker=NS()
  shop._input=lambda state,*a,**k:calls.append(state) or {}
  for body in ('消耗宝石×300更新商店','要消耗阿尔法金币×301更新商店'):
   shop._probe_state=lambda *a:(dict(state='refresh_confirmation',words={'DialogBody':[word(body)],'Confirm':[word('确认')]}),{})
+  shop._capture=shop._probe_state
   with pytest.raises(BatchStopped):shop._refresh(batch,1,30601,dict(balance=900,refresh_allowed=True,words={'Refresh':[word('用300更新')]}),0)
  assert calls==['refresh','refresh']
 
@@ -216,13 +272,13 @@ def test_imprint_actual_joined_is_read_and_shop_return_required(monkeypatch,choi
  shop.scene.wait_for=lambda *a,**kw:returned
  with pytest.raises(BatchStopped,match='shop_imprint_result_unknown'):shop._imprint_following(batch,1,'other',[],characters,selected)
 
-@pytest.mark.parametrize('current_stacks,expected,purchases',[(8,10,1),(30,30,1),(8,10,3)])
-def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkeypatch,current_stacks,expected,purchases):
- batch,stamp=harness(NS(refresh_from_area=5));shop=shops.MaaShop.__new__(shops.MaaShop)
+@pytest.mark.parametrize('current_stacks,expected,purchases,area',[(8,10,1,5),(30,30,1,5),(8,10,3,5),(8,10,1,3)])
+def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkeypatch,current_stacks,expected,purchases,area):
+ batch,stamp=harness(NS(refresh_from_area=area,area3_shop_min_relic_rarity=3));shop=shops.MaaShop.__new__(shops.MaaShop)
  shop.stamp=stamp;shop.blocked=False;shop.pending=None;shop.spent=set();shop.observer=NS();shop.timings=NS()
  stock=[dict(kind='role_imprint',slot=i,item_id=str(i),name='攻击型职能的随机印记',price=780,purchasable=True,choice_imprint=False,box=[233+i*384,320,100,40]) for i in range(3)]
  current=dict(state='shop',items=stock,balance=2000,refresh_allowed=True,words={'Refresh':[word('用300更新')]});phase=['shop'];selected=[None];log=[]
- relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
+ relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,rarity=3,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
  def capture():
   if phase[0]=='shop':return dict(current),{}
   title='confirmation' if phase[0]=='confirmation' else 'complete'
@@ -241,13 +297,16 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
     if purchases==3:
      current.update(stock_state='unknown',refresh_known=True,words={'Name0':[word('职能印记')]})
   return {}
- def wait_state(*args,accept=None):
-  if accept is not None:
-   assert not accept(current)
+ def wait_state(batch,expected,*,accept=None,reason=None):
+  value,receipt=capture()
+  assert value['state']==expected
+  if accept is not None and not accept(value):
+   assert expected=='shop' and reason is None
    log.append('recheck')
    current.update(stock_state='exhausted')
-   assert accept(current)
-  return capture()
+   value,receipt=capture()
+   assert accept(value)
+  return value,receipt
  shop._capture=capture;shop._wait_state=wait_state;shop._input=input_once;shop._refresh=refresh
  # Preserve the business state receipt rather than manufacturing Maa structure in this test.
  shop.purchase_readback=lambda b,q,c:stamp(operation_id=c['operation_id'],enter_id=q['enter_id'],item_id=q['item_id'],price=q['price'],inventory_added=True,native=capture()[0],input_native=c['input_native'])
@@ -256,9 +315,9 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
   observer=NS()
   def observe(self,**kwargs):return Scene('shop',{}, {})
   def perform(self,*a):return {}
-  def wait_for(self,*a,**kw):return Scene('map',{}, {'area':5})
+  def wait_for(self,*a,**kw):return Scene('map',{}, {'area':area})
  shop.scene=Runtime();batch.port.buy_relic=lambda q,oid:shop.purchase_once(q,oid,batch=batch)
- actual=shop.run(batch,1,50601,stacks=dict.fromkeys(MARKS,0),area=5,refresh_shop=True)
+ actual=shop.run(batch,1,area*10000+601,stacks=dict.fromkeys(MARKS,0),area=area,refresh_shop=True)
  assert log==['refresh']+['shop','confirmation','complete']*purchases+(['recheck'] if purchases==3 else [])
  assert actual['refresh_performed'] and actual['stacks']['会心']==expected and len(actual['purchases'])==purchases
  assert current['balance']==1700-400*purchases and actual['focus']==('会心' if current_stacks<15 else '加速')

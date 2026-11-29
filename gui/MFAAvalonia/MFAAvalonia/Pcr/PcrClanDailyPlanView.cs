@@ -16,6 +16,7 @@ public sealed class PcrClanDailyPlanView : UserControl
 {
     private readonly string repository, statePath, configDirectory, guideStatePath;
     private readonly Func<PcrClanGuideDocument> capture;
+    private readonly Func<PcrClanGuideDocument> recommendationContext;
     private readonly Func<bool> hasCurrentConfirmation;
     private readonly Action<PcrClanGuideDocument, string?>? loadCurrent;
     private readonly Func<PcrClanGuideDocument, string?, Func<bool>, Task>? loadCurrentAsync;
@@ -30,12 +31,26 @@ public sealed class PcrClanDailyPlanView : UserControl
     private readonly TextBlock[] slots = Enumerable.Range(1, 3).Select(_ => Note("")).ToArray();
     private readonly TextBlock warnings = Note("");
     private readonly TextBlock status = Note("");
+    private const string ThreeReviewed = "三队原件、账号与期次引用已核对，未发现主刀自有角色重复。实际出刀数与补偿仍未知。";
+    private readonly TextBlock candidateSummary = Note("");
+    private readonly ContentControl trialActions = new();
+    private readonly ComboBox lockSlot = new() { ItemsSource = new[] { "不锁定", "锁定第 1 刀", "锁定第 2 刀", "锁定第 3 刀" }, SelectedIndex = 0 };
+    private readonly Button recommend, saveCandidate;
+    private CancellationTokenSource? previewCancellation;
+    private int recommendationSaveVersion = -1;
+    internal PcrClanProofReader? ProofReader { get; init; }
+    internal Func<PcrClanGuideDocument, string?, Func<bool>, Task>? LoadTrial { get; init; }
+    private PcrClanDailyPlanDocument? candidate;
     public string StatusText => status.Text ?? "";
     public string[] SlotTexts => slots.Select(s => s.Text ?? "").ToArray();
     public PcrClanDailyPlanView(string repository, string statePath, string configDirectory, string guideStatePath, Func<PcrClanGuideDocument> capture, Func<bool> hasCurrentConfirmation, Action<PcrClanGuideDocument, string?>? loadCurrent = null, Func<PcrClanGuideDocument, string?, Func<bool>, Task>? loadCurrentAsync = null)
+        : this(repository, statePath, configDirectory, guideStatePath, capture, hasCurrentConfirmation, loadCurrent, loadCurrentAsync, capture) { }
+
+    internal PcrClanDailyPlanView(string repository, string statePath, string configDirectory, string guideStatePath, Func<PcrClanGuideDocument> capture, Func<bool> hasCurrentConfirmation, Action<PcrClanGuideDocument, string?>? loadCurrent, Func<PcrClanGuideDocument, string?, Func<bool>, Task>? loadCurrentAsync, Func<PcrClanGuideDocument> recommendationContext)
     {
         this.repository = Path.GetFullPath(repository); this.statePath = Path.GetFullPath(statePath); this.configDirectory = Path.GetFullPath(configDirectory);
         this.guideStatePath = Path.GetFullPath(guideStatePath); this.capture = capture; this.hasCurrentConfirmation = hasCurrentConfirmation; this.loadCurrent = loadCurrent; this.loadCurrentAsync = loadCurrentAsync;
+        this.recommendationContext = recommendationContext;
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(Note("这里保存三刀目标，不会开始战斗。单次模拟只执行当前队伍；正式三刀需切换执行模式，单独核对三目标，并通过随包校准与现场检查。"));
         for (var n = 1; n <= 3; n++)
@@ -48,9 +63,38 @@ public sealed class PcrClanDailyPlanView : UserControl
             controls.Children.Add(Button($"清除第 {n} 刀", () => _ = ClearSlotAsync(slot))); row.Children.Add(controls); panel.Children.Add(row);
         }
         panel.Children.Add(warnings);
+        var recommendations = new WrapPanel();
+        Avalonia.Automation.AutomationProperties.SetName(lockSlot, "配队时保留已有刀位");
+        recommendations.Children.Add(lockSlot);
+        recommend = Button("帮我配三刀", () => _ = PreviewRecommendationAsync(lockSlot.SelectedIndex > 0 ? lockSlot.SelectedIndex : null));
+        recommendations.Children.Add(recommend);
+        saveCandidate = Button("保存推荐草案", () => _ = SaveRecommendationAsync());
+        saveCandidate.IsEnabled = false;
+        recommendations.Children.Add(saveCandidate);
+        panel.Children.Add(recommendations);
+        panel.Children.Add(status);
+        panel.Children.Add(candidateSummary);
+        panel.Children.Add(trialActions);
+        var requirements = new Expander { Header = "当前作业的达标线与关键装备" };
+        requirements.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Expander.IsExpandedProperty || !requirements.IsExpanded) return;
+            var editor = (PcrClanRecommendationRequirementsView)(requirements.Content ??= new PcrClanRecommendationRequirementsView(
+                this.repository, this.configDirectory, this.guideStatePath, this.recommendationContext, CancelPendingLoad));
+            _ = editor.ReloadAsync();
+        };
+        panel.Children.Add(requirements);
+        var calculator = new Expander { Header = "待试队伍的本地计算器" };
+        calculator.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Expander.IsExpandedProperty && calculator.IsExpanded)
+                calculator.Content ??= PcrClanTrialCalculator.CreateSettingsView(this.repository, this.configDirectory, CancelPendingLoad);
+        };
+        panel.Children.Add(calculator);
+        lockSlot.SelectionChanged += (_, _) => CancelPendingLoad();
         var actions = new WrapPanel(); actions.Children.Add(Button("核对完整三刀预设", () => _ = ReviewThreeAsync())); actions.Children.Add(Button("重读三刀预设", () => _ = ReloadAsync())); panel.Children.Add(actions);
         panel.Children.Add(Note("补偿预设策略：游戏实际显示补偿可用，且同号 BOSS 已刷新时，才考虑继续同号 BOSS；同号目标尚未出现则保留。只有游戏实际确认 3 刀主刀均已结算后，才提醒仍有未用补偿。BOSS 死亡不等于已获得补偿，此处不生成出刀或补偿记录。"));
-        panel.Children.Add(status); Content = panel;
+        Content = panel;
     }
     private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
     private Button Button(string label, Action action)
@@ -73,32 +117,32 @@ public sealed class PcrClanDailyPlanView : UserControl
     }
     public void AssignCurrent(int slot)
     {
-        loadVersion++;
+        CancelPendingLoad();
         if (!hasCurrentConfirmation()) throw new InvalidOperationException("请先核对并保存当前五人和操作，再设定目标。");
         var value = Copy(); PcrClanDailyPlan.Assign(value, slot, capture(), guideStatePath, configDirectory, repository, DateTimeOffset.Now);
         Persist(value); status.Text = $"已保存第 {slot} 刀目标引用。未改变当前队伍与开始任务行为。";
     }
     public void ClearSlot(int slot)
-    { loadVersion++; var value = Copy(); PcrClanDailyPlan.Clear(value, slot); Persist(value); status.Text = $"已清除第 {slot} 刀预设，原队伍作业保留。"; }
+    { CancelPendingLoad(); var value = Copy(); PcrClanDailyPlan.Clear(value, slot); Persist(value); status.Text = $"已清除第 {slot} 刀预设，原队伍作业保留。"; }
     public void LoadSlot(int slot)
     {
-        loadVersion++;
+        CancelPendingLoad();
         if (!loaded || loadCurrent == null) throw new InvalidOperationException("当前预设尚不可载入，请重新读取。");
         if (PcrClanGuide.Stamp(statePath) != loadedHash) throw new IOException("三刀预设已被其他窗口修改，请重新读取；当前队伍未改变。");
         var value = PcrClanDailyPlan.Load(document, slot, guideStatePath, configDirectory, repository, DateTimeOffset.Now, out var guideHash);
         if (PcrClanGuide.Stamp(statePath) != loadedHash) throw new IOException("三刀预设在载入时发生变化；当前队伍未改变。");
         loadCurrent(value, guideHash);
-        status.Text = $"已载入第 {slot} 刀，并保存为当前模拟队。开始任务仍只模拟这一队一局，不连打三刀。";
+        status.Text = $"已载入第 {slot} 刀，并保存为当前队伍。";
     }
     public void ReviewThree()
     {
-        loadVersion++;
+        CancelPendingLoad();
         _ = PcrClanDailyPlan.Review(document, guideStatePath, configDirectory, repository, DateTimeOffset.Now, true); Refresh();
-        status.Text = "三队原件、账号与期次引用已核对，未发现主刀自有角色重复。实际出刀数与补偿仍未知，开始任务仍只模拟当前队伍一局。";
+        status.Text = ThreeReviewed;
     }
     public void Reload()
     {
-        loadVersion++;
+        CancelPendingLoad();
         loaded = false;
         try
         {
@@ -107,9 +151,11 @@ public sealed class PcrClanDailyPlanView : UserControl
         }
         catch (Exception ex) { status.Text = "载入失败，原文件未改：" + ex.Message; }
     }
-    public Task LoadSlotAsync(int slot)
+    public Task LoadSlotAsync(int slot) => LoadTeamAsync(slot, null);
+
+    private Task LoadTeamAsync(int slot, PcrClanTrialChoice? trial)
     {
-        var version = ++loadVersion; status.Text = "正在载入本刀…";
+        var version = BeginOperation(); status.Text = "正在载入本刀…";
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -117,8 +163,16 @@ public sealed class PcrClanDailyPlanView : UserControl
             try
             {
                 if (version != Volatile.Read(ref loadVersion)) return;
-                if (!loaded || loadCurrentAsync == null) throw new InvalidOperationException("当前预设尚不可载入，请重新读取。");
+                var apply = trial == null ? loadCurrentAsync : LoadTrial;
+                if (!loaded || apply == null) throw new InvalidOperationException("当前预设尚不可载入，请重新读取。");
                 var current = Copy(); var expected = loadedHash;
+                if (trial != null)
+                {
+                    var reference = trial.Reference;
+                    current = new();
+                    current.Slots.Add(new() { Slot = slot, BundlePath = reference.BundlePath, BundleSha256 = reference.BundleSha256,
+                        JobId = reference.JobId, ConfirmedFor = reference.ConfirmedFor, MaterialSha256 = reference.MaterialSha256 });
+                }
                 var result = await Task.Run(() =>
                 {
                     if (PcrClanGuide.Stamp(statePath) != expected) throw new IOException("三刀预设已被其他窗口修改，请重新读取；当前队伍未改变。");
@@ -127,8 +181,12 @@ public sealed class PcrClanDailyPlanView : UserControl
                     return (value, guideHash);
                 }).ConfigureAwait(false);
                 if (version != Volatile.Read(ref loadVersion)) return;
-                await Dispatcher.UIThread.InvokeAsync(() => loadCurrentAsync(result.value, result.guideHash, () => version == Volatile.Read(ref loadVersion)));
-                await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = $"已载入第 {slot} 刀，并保存为当前模拟队。开始任务仍只模拟这一队一局，不连打三刀。"; });
+                await Dispatcher.UIThread.InvokeAsync(() => apply(result.value, result.guideHash, () => version == Volatile.Read(ref loadVersion)));
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (version == loadVersion) status.Text = trial == null ? $"已载入第 {slot} 刀，并保存为当前队伍。"
+                        : $"已载入{trial.Label}。点击开始将按 {PcrClanDailyPlan.TrialBattleSpeed} 倍速进行一次免费模拟。";
+                });
             }
             catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = "未完成：" + ex.Message; }); }
             finally { loadGate.Release(); }
@@ -142,9 +200,13 @@ public sealed class PcrClanDailyPlanView : UserControl
     }
     public Task ClearSlotAsync(int slot) => ChangeAsync(value => PcrClanDailyPlan.Clear(value, slot), $"已清除第 {slot} 刀预设，原队伍作业保留。");
     private Task ChangeAsync(Action<PcrClanDailyPlanDocument> change, string message)
+        => CommitChangeAsync(change, message, false);
+
+    private Task CommitChangeAsync(Action<PcrClanDailyPlanDocument> change, string message, bool savingRecommendation)
     {
         if (!loaded) { status.Text = "原预设尚未成功载入，禁止覆盖。请保留原文件并重读。"; return Task.CompletedTask; }
-        var version = ++loadVersion; status.Text = "正在核对并保存三刀预设…";
+        var version = BeginOperation(); status.Text = "正在核对并保存三刀预设…";
+        if (savingRecommendation) recommendationSaveVersion = version;
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -156,8 +218,21 @@ public sealed class PcrClanDailyPlanView : UserControl
                 var state = await Dispatcher.UIThread.InvokeAsync(() => (value: Copy(), expected: loadedHash));
                 var result = await Task.Run(() =>
                 {
+                    var guideStamp = savingRecommendation ? PcrClanGuide.Stamp(guideStatePath) : null;
                     change(state.value);
-                    var stamp = PcrClanDailyPlan.Save(state.value, statePath, state.expected); committed = stamp; committedDocument = state.value;
+                    string stamp;
+                    if (savingRecommendation)
+                    {
+                        using var guard = new FileStream(guideStatePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                        if (PcrClanGuide.Stamp(guideStatePath) != guideStamp) throw new IOException("作业在核对期间已改变，请重新配队。");
+                        stamp = Dispatcher.UIThread.Invoke(() =>
+                        {
+                            if (version != loadVersion) throw new OperationCanceledException("配队条件已改变。");
+                            return PcrClanDailyPlan.Save(state.value, statePath, state.expected);
+                        });
+                    }
+                    else stamp = PcrClanDailyPlan.Save(state.value, statePath, state.expected);
+                    committed = stamp; committedDocument = state.value;
                     var review = PcrClanDailyPlan.Review(state.value, guideStatePath, configDirectory, repository, DateTimeOffset.Now);
                     return (state.value, stamp, review);
                 }).ConfigureAwait(false);
@@ -180,12 +255,50 @@ public sealed class PcrClanDailyPlanView : UserControl
             finally { loadGate.Release(); }
         }
     }
-    internal void CancelPendingLoad() => loadVersion++;
+    private int BeginOperation()
+    {
+        previewCancellation?.Cancel();
+        previewCancellation = null;
+        candidate = null;
+        candidateSummary.Text = "";
+        trialActions.Content = null;
+        recommend.IsEnabled = true;
+        saveCandidate.IsEnabled = false;
+        return ++loadVersion;
+    }
+    internal void CancelPendingLoad()
+    {
+        var hadRecommendation = !recommend.IsEnabled || !string.IsNullOrEmpty(candidateSummary.Text) || (recommendationSaveVersion == loadVersion && IsLoading);
+        BeginOperation();
+        if (hadRecommendation) status.Text = "配队条件已改变，请重新点击“帮我配三刀”。";
+    }
+    public Task PreviewRecommendationAsync(int? lockedSlot)
+    {
+        if (!recommend.IsEnabled) return pendingLoad;
+        if (!loaded) { status.Text = "请先点击“重读三刀预设”，再配队。"; return Task.CompletedTask; }
+        var guide = recommendationContext();
+        return ReadReviewAsync(true, false, guide, lockedSlot);
+    }
+    public Task SaveRecommendationAsync()
+    {
+        var proposed = candidate;
+        if (proposed == null) { status.Text = "请先点击“帮我配三刀”预览候选。"; return Task.CompletedTask; }
+        var selectedGuide = recommendationContext();
+        return CommitChangeAsync(value =>
+        {
+            PcrClanDailyPlan.ReviewRecommendation(proposed, selectedGuide, guideStatePath, configDirectory, repository, DateTimeOffset.Now, ProofReader);
+            value.Slots = proposed.Slots;
+        }, "已保存三刀推荐草案。正式挑战仍需单独核对和授权。", true);
+    }
     public Task ReloadAsync() => ReadReviewAsync(false, true);
     public Task ReviewThreeAsync() => ReadReviewAsync(true, false);
-    private Task ReadReviewAsync(bool requireThree, bool readFile)
+    private Task ReadReviewAsync(bool requireThree, bool readFile, PcrClanGuideDocument? guide = null, int? lockedSlot = null)
     {
-        var version = ++loadVersion; status.Text = "正在核对三刀预设…";
+        var version = BeginOperation();
+        var cancellation = guide == null ? null : new CancellationTokenSource();
+        previewCancellation = cancellation;
+        recommend.IsEnabled = guide == null;
+        status.Text = guide == null ? "正在核对三刀预设…" : "正在从本期已核对的作业中配队…";
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -198,20 +311,71 @@ public sealed class PcrClanDailyPlanView : UserControl
                 var result = await Task.Run(() =>
                 {
                     var value = readFile ? PcrClanDailyPlan.Read(statePath, out expected) : state.current;
-                    var review = PcrClanDailyPlan.Review(value, guideStatePath, configDirectory, repository, DateTimeOffset.Now, requireThree);
-                    return (value, review);
+                    PcrClanRecommendationPreview? preview = null;
+                    if (guide != null)
+                    {
+                        if (PcrClanGuide.Stamp(statePath) != expected) throw new IOException("三刀预设已变化，请重新读取。");
+                        preview = PcrClanDailyPlan.EvaluateRecommendation(value, guide, lockedSlot, guideStatePath, configDirectory,
+                            repository, DateTimeOffset.Now, ProofReader, cancellationToken: cancellation!.Token);
+                        value = preview.Plan;
+                    }
+                    var review = PcrClanDailyPlan.Review(value, guideStatePath, configDirectory, repository, DateTimeOffset.Now,
+                        requireThree && (preview == null || value.Slots.Count == 3));
+                    if (preview != null && PcrClanGuide.Stamp(statePath) != expected) throw new IOException("三刀预设在推荐期间已变化，请重新读取。");
+                    return (value, review, preview);
                 }).ConfigureAwait(false);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (version != loadVersion) return;
+                    if (result.preview != null)
+                    {
+                        recommend.IsEnabled = true;
+                        candidate = result.review.Complete ? result.value : null;
+                        saveCandidate.IsEnabled = candidate != null;
+                        candidateSummary.Text = (candidate == null ? "" : "推荐草案（待保存）" + Environment.NewLine) + result.preview.Details;
+                        if (LoadTrial != null && result.preview.Trials.Count > 0)
+                        {
+                            var choices = new ComboBox { ItemsSource = result.preview.Trials, SelectedIndex = 0, MaxWidth = 560 };
+                            Avalonia.Automation.AutomationProperties.SetName(choices, "待试作业");
+                            var actions = new WrapPanel();
+                            actions.Children.Add(choices);
+                            actions.Children.Add(Button("载入待试队伍", () =>
+                            {
+                                if (choices.SelectedItem is PcrClanTrialChoice choice) _ = LoadTeamAsync(1, choice);
+                            }));
+                            trialActions.Content = actions;
+                        }
+                        status.Text = result.preview.Summary + (candidate == null ? "" : "请核对后点“保存推荐草案”。出刀前会检查目标 BOSS 是否可挑战。");
+                        return;
+                    }
                     document = result.value; loadedHash = expected; loaded = true;
                     for (var index = 0; index < 3; index++) slots[index].Text = result.review.Slots[index];
                     warnings.Text = string.Join(Environment.NewLine, result.review.Warnings);
-                    status.Text = requireThree ? "三队原件、账号与期次引用已核对，未发现主刀自有角色重复。实际出刀数与补偿仍未知，开始任务仍只模拟当前队伍一局。" : $"已读取 {document.Slots.Count}/3 个目标。可先保存部分预设，凑齐后核对完整三刀。";
+                    status.Text = requireThree ? ThreeReviewed : $"已读取 {document.Slots.Count}/3 个目标。可先保存部分预设，凑齐后核对完整三刀。";
                 });
             }
-            catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) { if (readFile) loaded = false; status.Text = "载入失败，原文件未改：" + ex.Message; } }); }
-            finally { loadGate.Release(); }
+            catch (Exception ex)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (version != loadVersion) return;
+                    if (readFile) loaded = false;
+                    recommend.IsEnabled = true;
+                    status.Text = (guide == null ? "载入失败，原文件未改：" : "配队未完成：") + ex.Message;
+                });
+            }
+            finally
+            {
+                loadGate.Release();
+                if (cancellation != null)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (previewCancellation == cancellation) previewCancellation = null;
+                        cancellation.Dispose();
+                    });
+                }
+            }
         }
     }
 }

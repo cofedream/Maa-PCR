@@ -350,16 +350,20 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=8, playe
         add(source, Path('runtimes/win-x64/native')/source.name)
         add(source, Path('runtime/python')/source.name)
     tree(ROOT/'src/pcr_maa', 'src/pcr_maa', exclude=('__pycache__',))
-    for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py', 'player-maintenance.py'):
+    for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py',
+                 'player-maintenance.py', 'start-labyrinth-owned-agent.py', 'read-guide-snapshot.py',
+                 'prepare-clan-guide.py', 'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'):
         add(ROOT/'scripts'/name, 'scripts/'+name)
     # Private resources stay in a local-only candidate. Publication is a separate gate.
     tree(ROOT/'assets/resource', 'assets/resource', exclude=('__pycache__',))
+    tree(ROOT/'assets/labyrinth', 'assets/labyrinth', exclude=('__pycache__',))
     for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
         add(ROOT/name, name)
     tree(ROOT/'docs/licenses', 'licenses/project')
-    add(ROOT/'docs/REUSE.md', 'docs/REUSE.md')
+    tree(ROOT/'licenses/local-services', 'licenses/local-services')
+    for name in ('REUSE.md', 'OFFLINE_UPDATES.md', 'CLAN_CALCULATOR.md', 'LABYRINTH_INTEGRATION.md', 'SOURCE_AND_LICENSES.md'):
+        add(ROOT/'docs'/name, 'docs/'+name)
     add(ROOT/'docs/PLAYER_GUIDE.md', '使用说明.md')
-    add(ROOT/'docs/OFFLINE_UPDATES.md', 'docs/OFFLINE_UPDATES.md')
     add(ROOT/'gui/MFAAvalonia/LICENSE', 'licenses/MFAAvalonia-LICENSE.txt')
 
     python = Path(sys.base_prefix)

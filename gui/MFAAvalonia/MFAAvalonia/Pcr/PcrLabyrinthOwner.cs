@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Globalization;
@@ -29,12 +30,22 @@ internal static class PcrLabyrinthOwner
     private static Run? current;
     internal static bool IsActive => Volatile.Read(ref current) != null;
     internal static TimeSpan? StartupWait(string? stage) => stage switch {
-        "validating" or "dependencies"=>TimeSpan.FromSeconds(30),
+        "validating" or "dependencies" or "adapters" or "local_cache"=>TimeSpan.FromSeconds(30),
+        "ledger"=>TimeSpan.FromSeconds(120),
+        // The optional ADB probe has its own 30-second budget. Once the local
+        // setting is being changed, allow the bounded commands and readback to finish.
+        "animation_probe"=>TimeSpan.FromSeconds(45), "animation_apply"=>TimeSpan.FromSeconds(240),
         "resources" or "ocr_warmup" or "ocr_ready"=>TimeSpan.FromSeconds(120), "connecting"=>TimeSpan.FromSeconds(45),
         "authenticating"=>TimeSpan.FromSeconds(200),
         "recovering" or "retiring"=>TimeSpan.FromSeconds(120),
         "ready" or "opening" or "handoff" or "playing" or "cleared" or "moving" or "team" or "battle" or "shop" or "reward"
             =>Timeout.InfiniteTimeSpan, _=>null };
+    private static string? StartupLabel(string? stage) => stage switch {
+        "validating"=>"校验黎明界配置", "dependencies"=>"加载黎明界执行组件",
+        "ledger"=>"核对黎明界账本", "adapters"=>"加载路线与战斗组件",
+        "animation_probe"=>"检查角色加入动画设置", "animation_apply"=>"更新并核对角色加入动画设置",
+        "local_cache"=>"初始化本地数据库与诊断记录", "resources"=>"加载本地识别资源",
+        "connecting"=>"连接所选设备", "ocr_warmup"=>"首次预热文字识别", _=>null };
     internal static void Stop(TaskQueueViewModel vm) {
         lock (PcrProfileRunGate.StartGate) {
             if (current?.ViewModel != vm) return;
@@ -84,6 +95,13 @@ internal static class PcrLabyrinthOwner
         "network_or_protocol_failed" or "top_invalid"=>"旧局状态或网络请求未确认，本次没有开新局。请检查网络后再次开始核对。",
         "defeated"=>"已确认战败，本次批次结束。", "stopped"=>"已停止本次任务。",
         "account_mismatch"=>"协议账号与期望游戏玩家 ID 不一致，本次已停止。",
+        "screen_account_requires_logged_menu" or "screen_account_unverified"=>"请在所选设备上登录游戏，打开能看到玩家 ID 的菜单，再点「开始黎明界」。",
+        "screen_account_changed" or "screen_checkpoint_binding_changed"=>"当前玩家或设备与上次记录不符。请切回原账号和设备，核对游戏菜单里的玩家 ID 再继续。",
+        "screen_pending_readback_unknown"=>"上次操作的结果仍待核对。请保留游戏画面，核对落点、已加入的角色或商店余额，并导出本次诊断记录。",
+        "screen_observation_unknown"=>"仍无法识别当前画面。请等加载结束，查看游戏是否有弹窗；若画面稳定后仍无法继续，请导出诊断记录和现场截图。",
+        "screen_old_run_result_unknown" or "screen_clear_unknown"=>"上局结算尚待确认。请保留当前画面，核对结算页或黎明界入口的进度，并导出诊断记录。",
+        "screen_no_tickets"=>"黎明界通行证已用完。",
+        "screen_external_clear"=>"接手的黎明界进度已通关。画面未显示所属公会，已单独记录，本批公会目标次数保持原值。",
         "runtime_components_missing"=>"黎明界运行组件或依赖缺失，请核对完整候选包。",
         "runtime_resources_timeout"=>"本地识别资源加载超时，本次已停止。请核对完整程序包与本机资源占用。",
         "runtime_ocr_preparation_failed"=>"本地文字识别初始化未通过，本次未开始游戏任务。请导出黎明界诊断记录。",
@@ -104,6 +122,7 @@ internal static class PcrLabyrinthOwner
         "captcha_response_invalid" or "captcha_proof_invalid" or "captcha_request_invalid"=>"人工验证码数据或验证结果不完整，本次已停止。请重新开始验证；仍失败时导出本次日志。",
         "captcha_type_unsupported"=>"登录服务要求的验证码类型暂不支持，本次已停止。请导出本次日志反馈。",
         "game_session_readback_unknown"=>"游戏客户端页面未通过校验，本次已停止。请检查游戏是否仍在加载或有弹窗，并导出黎明界诊断记录。",
+        "role_reward_readback_unknown"=>"选人后未能确认角色奖励。若卡在动画，请在黎明界右上角「菜单 → 设定」将「角色加入动画」设为「不播放」，再试一次。",
         "sdk_login_timeout" or "protocol_login_timeout"=>"协议账号登录网络超时，本次已停止；不会自动重试。请检查网络后重新点击开始。",
         "complete"=>"已完成本次目标。",
         _=>"本次未确认完成，请查看独立黎明界运行记录。" };
@@ -129,7 +148,7 @@ internal static class PcrLabyrinthOwner
         "native_input_not_sent"=>"本次输入没有发出，已停止。",
         "shop_blocked" or "shop_readback_unknown"=>"商店页面未通过校验，本次已停止。",
         "scene_unhandled" or "scene_unknown"=>"出现了程序未处理的界面，本次已停止。请导出黎明界诊断记录。",
-        null or ""=>SettingsStatusFor(outcome),
+        null or "" or "screen_external_clear"=>SettingsStatusFor(outcome),
         _=>SettingsStatusFor(outcome)+$"（原因代码：{outcome}）" };
 
     // 实时日志面板一行；VM 会再带前缀写一份进共享日志，以便落盘与导出。
@@ -170,17 +189,11 @@ internal static class PcrLabyrinthOwner
                 var settings=vm.LabyrinthSettings;
                 settings.HideCredentials();
                 settings.Save();
-                var snapshot=settings.Snapshot();
-                if (!long.TryParse(settings.ExpectedPlayerId,NumberStyles.None,CultureInfo.InvariantCulture,out var accountId) || accountId<=0)
-                    throw new InvalidOperationException("请填写游戏玩家 ID（个人简介，非B站 UID），必须为正整数。");
                 if (vm.CurrentDevice is not AdbDeviceInfo device || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(device.AdbPath,device.AdbSerial,out var path,out var serial))
                     throw new InvalidOperationException("请先在设备栏选择有效的 ADB 目标。");
-                request=new JObject { ["version"]=1,["settings"]=snapshot,["account_id"]=accountId,["server"]=settings.Server,
-                    ["keep_old_run"]=settings.KeepOldRun,
-                    ["webgpu"]=Instances.PerformanceUserControlModel.UseWebGpu,
-                    ["cpu_only"]=!Instances.PerformanceUserControlModel.UseWebGpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU },
-                    ["connection"]=new JObject { ["adb_path"]=path,["serial"]=serial },
-                    ["credentials"]=new JObject { ["username"]=settings.Username,["password"]=settings.Password } };
+                bool webgpu=Instances.PerformanceUserControlModel.UseWebGpu;
+                request=settings.BuildStartRequest(path,serial,webgpu,
+                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU });
                 current=run=new Run(vm);
                 settings.IsPaused=false;
                 settings.PausePending=false;
@@ -196,12 +209,24 @@ internal static class PcrLabyrinthOwner
             }
         }
         var released=false;
+        var screenMode=(string?)request["access_mode"]=="screen";
+        Trace(vm,screenMode ? "本次按游戏画面运行免协议常规局。" : "本次使用账号协议读取黎明界资料。");
         var cancelled=false;
+        var startupTimedOut=false;
         var finished=false;
         var terminalOutcome="stopped";
         using var timeout=new CancellationTokenSource(TimeSpan.FromHours(24));
         using var startup=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(run.Cancel.Token,timeout.Token,startup.Token);
+        string? timedStage="validating";
+        var stageClock=Stopwatch.StartNew();
+        void TrackStartup(string? stage) {
+            if (stage==timedStage) return;
+            if (StartupLabel(timedStage) is { } previous)
+                Trace(vm,$"{previous}耗时 {stageClock.Elapsed.TotalSeconds:F1} 秒。");
+            timedStage=StartupLabel(stage) is null ? null : stage;
+            stageClock.Restart();
+        }
         try {
             var root=PcrAlphaOwner.Repository;
             PcrRuntimePaths.RequireUpdateComplete(AppContext.BaseDirectory,root);
@@ -222,14 +247,16 @@ internal static class PcrLabyrinthOwner
             var lastLogged=string.Empty;
             var resumeProgress=string.Empty;
             string? lastStage="validating";
-            bool CanRetryCpu() => request.ContainsKey("credentials") && !request.Value<bool>("cpu_only")
+            bool CanRetryCpu() => (request.ContainsKey("credentials") || (string?)request["access_mode"]=="screen") && !request.Value<bool>("cpu_only")
                 && !vm.LabyrinthSettings.IsPaused && !vm.LabyrinthSettings.PausePending;
             async Task RetryCpuAsync(string reason) {
+                vm.IsLabyrinthDeviceConnected=false;
                 await Task.Run(worker.Dispose);
                 cancel.Token.ThrowIfCancellationRequested();
                 request["cpu_only"]=true;
                 request["webgpu"]=false;
                 lastStage="validating";
+                TrackStartup(lastStage);
                 startup.CancelAfter(StartupWait(lastStage)!.Value);
                 vm.LabyrinthSettings.Progress=reason+"，本次改用 CPU 重试。";
                 Trace(vm,vm.LabyrinthSettings.Progress);
@@ -267,11 +294,13 @@ internal static class PcrLabyrinthOwner
                     if (value.Properties().Count()!=2 || state is not ("paused" or "running"))
                         throw new InvalidOperationException("黎明界暂停状态无效，本次任务已停止。");
                     if (state=="paused") {
+                        stageClock.Stop();
                         resumeProgress=vm.LabyrinthSettings.Progress;
                         vm.LabyrinthSettings.IsPaused=true;
                         vm.LabyrinthSettings.Progress="已暂停，当前操作已完成记账。";
                         startup.CancelAfter(Timeout.InfiniteTimeSpan);
                     } else {
+                        stageClock.Start();
                         vm.LabyrinthSettings.IsPaused=false;
                         vm.LabyrinthSettings.Progress=resumeProgress;
                         startup.CancelAfter(StartupWait(lastStage) ?? TimeSpan.FromSeconds(30));
@@ -299,7 +328,12 @@ internal static class PcrLabyrinthOwner
                     // embedded window is unavailable fall back to the default browser.
                     var inApp=await PcrCaptchaHost.OpenAsync(captcha!.Url);
                     cancel.Token.ThrowIfCancellationRequested();
-                    if (!inApp) captcha.OpenPage(UrlUtilities.OpenUrl);
+                    if (!inApp) {
+                        // The overlay keeps the one-use page available through its
+                        // player-clicked copy/open buttons; only browsers that fail to
+                        // start should not stop the wait.
+                        try { captcha.OpenPage(UrlUtilities.OpenUrl); } catch { }
+                    }
                     // Retain the 300-second human wait plus the bounded remaining login requests.
                     startup.CancelAfter(TimeSpan.FromSeconds(600));
                     vm.LabyrinthSettings.Progress=inApp
@@ -311,25 +345,28 @@ internal static class PcrLabyrinthOwner
                 }
                 if (kind=="progress") {
                     var stage=(string?)value["stage"];
+                    TrackStartup(stage);
                     lastStage=stage;
+                    // The worker starts OCR warmup only after the ADB controller is connected and bound.
+                    if (stage=="ocr_warmup") vm.IsLabyrinthDeviceConnected=true;
                     // Only a pre-login warmup crash may replay this request.
-                    if (stage is not ("validating" or "dependencies" or "resources" or "connecting" or "ocr_warmup"))
+                    if (StartupLabel(stage) is null)
                         request.Remove("credentials");
                     if (StartupWait(stage) is { } wait) startup.CancelAfter(wait);
                     vm.LabyrinthSettings.Progress=stage switch {
-                        "validating"=>"正在校验黎明界配置…", "dependencies"=>"正在加载黎明界执行组件…",
-                        "resources"=>"正在加载本地识别资源…", "connecting"=>"正在连接所选设备…",
                         "ocr_warmup"=>$"正在首次预热文字识别（{InferenceMode(request)}）…",
                         "ocr_ready"=>"首次文字识别预热完成。",
                         "authenticating"=>"正在登录协议账号并核对游戏玩家 ID…",
                         "recovering"=>"正在核对上次停止后的旧局状态…",
                         "retiring"=>"正在放弃旧局，确认结束后开始新局…",
-                        "ready"=>"协议账号核对完成，正在准备本次任务…",
+                        "ready"=>screenMode ? "已从游戏画面核对玩家 ID，正在准备本次任务…" : "协议账号核对完成，正在准备本次任务…",
                         "opening"=>"正在读取和筛选新开局…", "handoff"=>"正在恢复客户端并核对账号、地图…",
                         "playing"=>"正在执行黎明界路线…", "cleared"=>"已确认本局通关。",
                         "moving"=>"正在移动到路线目标…", "team"=>"正在选择并核对队伍…",
                         "battle"=>"正在战斗并等待结果…", "shop"=>"正在处理商店…",
-                        "reward"=>"正在选择奖励…", _=>"正在校验运行状态…" };
+                        "reward"=>"正在选择奖励…",
+                        _ when StartupLabel(stage) is { } label=>$"正在{label}…",
+                        _=>"正在校验运行状态…" };
                     vm.LabyrinthSettings.Progress+=ProgressCount(value,request);
                     // One line per visible change keeps the panel readable.
                     if (vm.LabyrinthSettings.Progress!=lastLogged) {
@@ -348,27 +385,31 @@ internal static class PcrLabyrinthOwner
                     }
                     terminalOutcome=outcome ?? "unknown";
                     finished=!string.IsNullOrWhiteSpace(outcome) && outcome!="stopped";
-                    vm.LabyrinthSettings.Progress=outcome=="complete" ? "目标次数已全部完成。" : "本次任务已停止。";
+                    vm.LabyrinthSettings.Progress=outcome switch {
+                        "complete"=>"目标次数已全部完成。",
+                        "screen_external_clear"=>"已完成接手的这一局。",
+                        _=>"本次任务已停止。" };
                     vm.LabyrinthSettings.Status=SettingsStatusFor(outcome);
                     // 固定运行栏与日志复用同一原因；设置卡片保持原内容。
                     lastLogged=vm.LabyrinthSettings.Progress+ProgressCount(value,request);
                     vm.LabyrinthSettings.Progress=lastLogged;
                     Trace(vm,lastLogged);
                     var reason=StatusFor(outcome);
-                    if (outcome!="complete") vm.ShowPcrStartError(feedbackRun,reason);
-                    else Trace(vm,reason);
+                    if (outcome is "complete" or "screen_external_clear") Trace(vm,reason);
+                    else vm.ShowPcrStartError(feedbackRun,reason);
                     break; // Terminal receipt; the owned Job closes descendant pipes in finally.
                 }
             }
         } catch (OperationCanceledException) {
+            TrackStartup(null);
             cancelled=true;
             vm.PcrCleanupPending=true;
-            var timedOut=startup.IsCancellationRequested && !run.Cancel.IsCancellationRequested;
+            startupTimedOut=startup.IsCancellationRequested && !run.Cancel.IsCancellationRequested;
             var waiting=vm.LabyrinthSettings.Progress.TrimEnd('…');
             vm.LabyrinthSettings.Progress="已请求停止；正在回收执行组件…";
             Trace(vm,vm.LabyrinthSettings.Progress);
-            vm.LabyrinthSettings.Status=timedOut ? waiting+"等待超时，本次已停止。" : "已停止本次任务。";
-            if (timedOut) vm.ShowPcrStartError(feedbackRun,vm.LabyrinthSettings.Status);
+            vm.LabyrinthSettings.Status=startupTimedOut ? waiting+"等待超时，本次已停止。" : "已停止本次任务。";
+            if (startupTimedOut) vm.ShowPcrStartError(feedbackRun,vm.LabyrinthSettings.Status);
             else Trace(vm,vm.LabyrinthSettings.Status);
             if (run.Child is { Exited: false }) {
                 try {
@@ -390,7 +431,9 @@ internal static class PcrLabyrinthOwner
             vm.ShowPcrStartError(feedbackRun,vm.LabyrinthSettings.Status);
         } finally {
             try {
+            TrackStartup(null);
             PcrCaptchaHost.Hide();
+            vm.IsLabyrinthDeviceConnected=false;
             vm.PcrCleanupPending=true;
             Trace(vm,"任务已结束，正在释放执行资源…");
             request.Remove("credentials");
@@ -415,7 +458,8 @@ internal static class PcrLabyrinthOwner
             }
             vm.Processor.AddLog(vm.LabyrinthSettings.Status,(IBrush?)null);
             vm.PcrCleanupPending=false;
-            vm.FinishPlayerLog(released ? cancelled ? "stopped" : terminalOutcome : "cleanup_unconfirmed");
+            vm.FinishPlayerLog(!released ? "cleanup_unconfirmed" : startupTimedOut ? "startup_timeout"
+                : cancelled ? "stopped" : terminalOutcome);
             } finally { run.Completion.TrySetResult(); }
         }
         if (released && finished && !cancelled)

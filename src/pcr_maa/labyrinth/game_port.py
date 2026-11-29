@@ -11,7 +11,7 @@ from .. import native, player_log
 from .batch import BatchStopped
 from .config import valid_guild_id
 from .game_session import MaaGameSession, game_session_pipeline, _root, _box
-from .launch_command import launch_accepted, launch_command, launch_component
+from .launch_command import launch_accepted, launch_command, launch_component, resolve_launcher_command
 from .opening import MaaOpening
 from .session import resume_home_pipeline
 from .interruptions import date_changed_pipeline
@@ -39,11 +39,14 @@ def game_port_pipeline(*,single_joined='LabyPortraitJoined1Observed'):
 
 
 class MaaGamePort:
-    def __init__(self,tasker,stamp,*,server='cn-bilibili',stopped=lambda:False):
+    def __init__(self,tasker,stamp,*,server='cn-bilibili',stopped=lambda:False,animation_setting=None):
         if not callable(stamp):raise ValueError('owner_stamp_required')
         self.tasker,self.stamp=tasker,stamp
         self.session=None;self.opening=None;self.used=set();self.restarted=set();self.blocked=False
         self.runtime=None;self.runner=None;self.component=None
+        # Result of the local-pref/root attempt (animation_setting status).  The
+        # in-run UI fallback only runs when that could not confirm "不播放".
+        self.animation_setting_status=animation_setting
         self._restore_result=self._restore_snapshot=self._restore_batch=self._restore_facts=None
         self.server=get_server(server);self.stopped=stopped;self._hard_closed=None
 
@@ -174,7 +177,7 @@ class MaaGamePort:
         from .app_version import controller_shell
         try:
             output=controller_shell(self.tasker.controller,
-                'cmd package resolve-activity --brief '+self.server.package,stopped=self.stopped)
+                resolve_launcher_command(self.server.package),stopped=self.stopped)
         except BatchStopped:raise
         except Exception as error:
             raise BatchStopped('game_port_launch_component_unknown') from error
@@ -209,8 +212,10 @@ class MaaGamePort:
         nodes.update({
             'LabyGamePortStopClientOnce':dict(recognition='DirectHit',action='StopApp',
                 package=self.server.package,max_hit=1,next=[],pre_delay=0,post_delay=0),
+            # Android's `am start -S` gives force-stop 250 ms before starting.
+            # Keep the same interval with our separately journaled stop action.
             'LabyGamePortStartClientOnce':dict(recognition='DirectHit',action='Shell',
-                cmd=command,shell_timeout=20000,max_hit=1,next=[],pre_delay=0,post_delay=0),
+                cmd=command,shell_timeout=20000,max_hit=1,next=[],pre_delay=250,post_delay=0),
         })
         if not self.tasker.resource.override_pipeline(nodes):
             raise BatchStopped('game_port_restart_unavailable')
@@ -368,6 +373,7 @@ class MaaGamePort:
         self.runner=AutoplayRunner(self.tasker,self.stamp,runtime=self.runtime)
         self.runner.enter_id=route.enter_id
         self.runner.creation_operation_id=self._restore_result['creation_operation_id']
+        self.runner.animation_setting_status=self.animation_setting_status
         try:
             return self.runner.play(route,batch,opening=self.opening,roles=self._restore_result['roles_joined'])
         except BaseException:

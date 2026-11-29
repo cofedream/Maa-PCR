@@ -26,6 +26,7 @@ public sealed class PcrClanGuideDocument
 }
 public sealed class PcrClanGuideSavedJob
 {
+    public string? BundlePath { get; set; }
     public JObject Job { get; set; } = new();
     public string SnapshotPath { get; set; } = "";
     public string SnapshotSha256 { get; set; } = "";
@@ -150,12 +151,57 @@ public static class PcrClanGuide
     }
     internal static JObject ValidateBundle(JObject root)
     {
-        if ((int?)root["version"] != 1 || root["source"] is not JObject || root["pages"] is not JArray pages || pages.Count is < 1 or > 100
-            || root["jobs"] is not JArray jobs || jobs.Count is < 1 or > 500 || jobs.Any(x => x is not JObject))
+        if ((int?)root["version"] != 1 || root["source"] is not JObject origin ||
+            root["jobs"] is not JArray jobs || jobs.Count is < 1 or > 500 || jobs.Any(x => x is not JObject))
+            throw new InvalidDataException("作业包无效或未找到阵容。");
+        var capture = origin.Property("kind") != null;
+        if (capture)
+        {
+            var kind = Text(origin["kind"], "原件类型");
+            if (kind is not ("web_capture" or "game_capture") ||
+                jobs.Any(job => job["source"] is not JObject source || !JToken.DeepEquals(origin["kind"], source["kind"])))
+                throw new InvalidDataException("作业包与阵容的原件类型不一致。");
+            foreach (var job in jobs.OfType<JObject>())
+            {
+                var source = (JObject)job["source"]!;
+                ValidateCaptureSource(source);
+                if (!JToken.DeepEquals(job["reference_damage"], source["reference_damage"]))
+                    throw new InvalidDataException("作业参考伤害与原件不符。");
+            }
+        }
+        else if (root["pages"] is not JArray pages || pages.Count is < 1 or > 100 ||
+                 jobs.Any(job => job["source"] is JObject source && source.Property("kind") != null))
             throw new InvalidDataException("视频作业包无效或未找到阵容页。");
         var ids = jobs.Select(x => Text(x["source"]?["job_id"], "作业标识")).ToArray();
-        if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Length) throw new InvalidDataException("视频作业标识重复。");
+        if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Length) throw new InvalidDataException("作业标识重复。");
         return root;
+    }
+    internal static void ValidateCaptureSource(JObject source)
+    {
+        var kind = Text(source["kind"], "原件类型");
+        var fields = new HashSet<string>(StringComparer.Ordinal)
+            { "kind", "region", "job_id", "image_path", "image_sha256", "reference_damage", "settings_origin" };
+        if (kind == "web_capture") fields.Add("url");
+        if (kind is not ("web_capture" or "game_capture") || !fields.SetEquals(source.Properties().Select(p => p.Name)))
+            throw new InvalidDataException("截图作业来源字段不完整或与原件类型不符。");
+        if (Text(source["region"], "来源服务器") is not ("CN" or "JP" or "TW") ||
+            Text(source["settings_origin"], "开场设置出处") is not ("author" or "player_trial"))
+            throw new InvalidDataException("请注明原件服务器及开场设置出处。");
+        _ = Text(source["job_id"], "作业标识");
+        var image = Local(Text(source["image_path"], "原图路径", max: 2048));
+        if (!string.Equals(Path.GetExtension(image), ".png", StringComparison.OrdinalIgnoreCase) ||
+            !Regex.IsMatch(Text(source["image_sha256"], "原图摘要"), @"\A[0-9a-f]{64}\z"))
+            throw new InvalidDataException("原图需要本机 PNG 文件和匹配的 SHA-256 摘要。");
+        if (source["reference_damage"]!.Type != JTokenType.Null)
+            _ = LongNumber(source["reference_damage"], "原件参考伤害", 1, long.MaxValue);
+        if (kind == "web_capture")
+        {
+            var url = Text(source["url"], "作者网页", max: 2000);
+            if (url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || url.Contains('\\') ||
+                !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+                uri.Host.Length == 0 || uri.UserInfo.Length != 0)
+                throw new InvalidDataException("请填写原作者的完整 HTTPS 网页地址。");
+        }
     }
     public static void Select(PcrClanGuideDocument document, string bundlePath, string jobId)
     {
@@ -219,6 +265,46 @@ public static class PcrClanGuide
         if (now - at > TimeSpan.FromHours(24)) throw new InvalidDataException("账号缓存已超过 24 小时，请在空闲时通过原账号模块刷新。");
         return value;
     }
+    internal sealed class AccountStars
+    {
+        private readonly Dictionary<int, JObject> units;
+        private readonly string[] unknown;
+        private readonly IReadOnlyDictionary<int, string>? names;
+
+        internal AccountStars(JObject snapshot, IReadOnlyDictionary<int, string>? names = null)
+        {
+            units = ((JArray)snapshot["units"]!).OfType<JObject>().ToDictionary(unit => (int)unit["unit_id"]!);
+            unknown = ((JArray)snapshot["unknown_fields"]!).Values<string>().OfType<string>().ToArray();
+            this.names = names;
+        }
+
+        internal string? Difference(JObject job, bool useAccountForUnspecified = false)
+        {
+            var ids = (JArray)job["unit_ids"]!;
+            if (job["stars"] is not JArray expected || expected.Count != ids.Count)
+                return "请核对五人的战斗星级。";
+            for (var index = 0; index < ids.Count; index++)
+            {
+                var id = (int)ids[index];
+                units.TryGetValue(id, out var unit);
+                var role = names?.GetValueOrDefault(id) ?? (string?)unit?["name"] ?? id.ToString(CultureInfo.InvariantCulture);
+                var key = $"units.{id}.battle_rarity";
+                if (unit?["battle_rarity"] is not JToken actual || actual.Type != JTokenType.Integer
+                    || (int)actual is < 1 or > 6 || unknown.Any(field => key == field || key.StartsWith(field + ".", StringComparison.Ordinal)))
+                    return $"{role}：账号资料缺少出战星级。[clan_battle_account_stars_unknown]";
+                if (useAccountForUnspecified && expected[index].Type == JTokenType.Null) continue;
+                if (!JToken.DeepEquals(actual, expected[index]))
+                    return $"{role}：作业要求 {expected[index]} 星，账号当前出战 {actual} 星。请先在游戏调整后重新同步。[clan_battle_account_stars_mismatch]";
+            }
+            return null;
+        }
+    }
+
+    internal static void RequireAccountStars(JObject plan, JObject snapshot)
+    {
+        if (new AccountStars(snapshot).Difference(plan) is { } reason) throw new InvalidOperationException(reason);
+    }
+
     internal static int? SupportRequirement(JObject job, JObject snapshot)
     {
         var mode = (string?)job["support_mode"];
@@ -245,6 +331,20 @@ public static class PcrClanGuide
         if (mode == "qsjs" && absent.Length == 1) return absent[0];
         throw new InvalidDataException("本队缺少的角色超出所选支援方式，不能替换其他角色。");
     }
+    private static void ValidateVideoSource(JObject source)
+    {
+        var url = Text(source["url"], "视频链接", max: 2000);
+        var bvid = Text(source["bvid"], "BV 编号");
+        if (!Regex.IsMatch(bvid, "^BV[0-9A-Za-z]{10}$") || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != "www.bilibili.com"
+            || uri.UserInfo != "" || uri.AbsolutePath.TrimEnd('/') != "/video/" + bvid) throw new InvalidDataException("视频来源必须对应原 B 站 HTTPS 链接。");
+        var sourcePage = Number(source["page"], "分 P", 1, 100);
+        var queryPages = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2))
+            .Where(pair => Uri.UnescapeDataString(pair[0]) == "p").Select(pair => pair.Length == 2 ? Uri.UnescapeDataString(pair[1]) : "").ToArray();
+        if (queryPages.Length > 1 || queryPages.Length == 0 && sourcePage != 1 || queryPages.Length == 1 && queryPages[0] != sourcePage.ToString(CultureInfo.InvariantCulture))
+            throw new InvalidDataException("视频链接与作业分 P 不一致。");
+        _ = LongNumber(source["cid"], "视频分集", 1, long.MaxValue);
+        _ = Number(source["at_seconds"], "原图时间", 0, 86400); _ = Text(source["job_id"], "作业标识");
+    }
     public static JObject BuildPlan(PcrClanGuideDocument document, string configDirectory, string repository, DateTimeOffset now)
     {
         var inputs = new PlanInputs();
@@ -259,18 +359,19 @@ public static class PcrClanGuide
             ?? throw new InvalidDataException("所选作业已不存在。");
         var job = document.Job;
         if (job["source"] is not JObject source || !JToken.DeepEquals(source, original["source"])) throw new InvalidDataException("作业来源与所选原件不符。");
-        var url = Text(source["url"], "视频链接", max: 2000);
-        var bvid = Text(source["bvid"], "BV 编号");
-        if (!Regex.IsMatch(bvid, "^BV[0-9A-Za-z]{10}$") || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != "www.bilibili.com"
-            || uri.UserInfo != "" || uri.AbsolutePath.TrimEnd('/') != "/video/" + bvid) throw new InvalidDataException("视频来源必须对应原 B 站 HTTPS 链接。");
-        var sourcePage = Number(source["page"], "分 P", 1, 100);
-        var queryPages = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2))
-            .Where(pair => Uri.UnescapeDataString(pair[0]) == "p").Select(pair => pair.Length == 2 ? Uri.UnescapeDataString(pair[1]) : "").ToArray();
-        if (queryPages.Length > 1 || queryPages.Length == 0 && sourcePage != 1 || queryPages.Length == 1 && queryPages[0] != sourcePage.ToString(CultureInfo.InvariantCulture))
-            throw new InvalidDataException("视频链接与作业分 P 不一致。");
-        _ = LongNumber(source["cid"], "视频分集", 1, long.MaxValue);
-        _ = Number(source["at_seconds"], "原图时间", 0, 86400); _ = Text(source["job_id"], "作业标识");
         var image = Local(Text(source["image_path"], "原图路径", max: 2048));
+        if (source.Property("kind") == null) ValidateVideoSource(source);
+        else
+        {
+            var bytes = inputs.Read(image);
+            if (bytes.Length < 8 || !bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+                throw new InvalidDataException("截图原件不是有效的 PNG 文件。");
+            var locked = new[] { "period", "phase", "round_min", "round_max", "boss", "reference_damage", "unit_ids", "stars" };
+            var opening = (string?)source["settings_origin"] == "author"
+                ? new[] { "auto", "set_by_unit", "switches" } : Array.Empty<string>();
+            if (locked.Concat(opening).Any(key => !JToken.DeepEquals(job[key], original[key])))
+                throw new InvalidDataException("队伍、参考伤害或作者开场设置与原件不符，请重新对图核对。");
+        }
         if (inputs.Stamp(image) != Text(source["image_sha256"], "原图摘要")) throw new InvalidDataException("阵容原图已改变，请重新载入核对。");
         var snapshot = Snapshot(document, configDirectory, repository, now, inputs, out var catalog);
         if (!Regex.IsMatch((string)snapshot["content_version"]!, @"\A[0-9]{12}\z")) throw new InvalidDataException("执行所需的内容版本必须为 12 位数字，请载入对应原静态表与账号缓存。");
@@ -344,7 +445,7 @@ public static class PcrClanGuide
         using var gate = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         if (Stamp(path) != expectedHash) throw new IOException("作业已被其他窗口修改，请重开后核对；原文件未覆盖。");
         if (!string.IsNullOrEmpty(document.SelectedJobId) && document.BundleSha256.Length == 64)
-            document.SavedJobs[document.BundleSha256 + ":" + document.SelectedJobId] = new() { Job = Material(document.Job), ConfirmedFor = document.ConfirmedFor, SnapshotPath = document.SnapshotPath, SnapshotSha256 = document.SnapshotSha256 };
+            document.SavedJobs[document.BundleSha256 + ":" + document.SelectedJobId] = new() { BundlePath = document.BundlePath, Job = Material(document.Job), ConfirmedFor = document.ConfirmedFor, SnapshotPath = document.SnapshotPath, SnapshotSha256 = document.SnapshotSha256 };
         var saved = JObject.FromObject(document); saved["Job"] = Material(document.Job);
         var json = saved.ToString(Formatting.Indented); JsonHelper.SaveJsonTextAtomicallyOrThrow(path, json);
         return Hash(Encoding.UTF8.GetBytes(json));
@@ -354,8 +455,10 @@ public static class PcrClanGuide
         var header = ReadJson(document.SnapshotPath);
         var catalog = Catalog(configDirectory, repository, (string)header["content_version"]!);
         var job = document.Job;
-        var input = new PcrGuideInput { Title = $"{job["package"]} · {job["team_label"]}", SourceUrl = (string?)job["source"]?["url"] ?? "",
-            GuideServer = "国服 B 站", GuideStage = $"公会战 {job["period"]} {job["phase"]} BOSS {job["boss"]}", Material = Material(job).ToString(Formatting.Indented), Catalog = catalog };
+        var source = (JObject)job["source"]!;
+        var guideServer = (string?)source["region"] switch { "JP" => "日服", "TW" => "台服", "CN" => "国服", _ => "国服 B 站" };
+        var input = new PcrGuideInput { Title = $"{job["package"]} · {job["team_label"]}", SourceUrl = (string?)source["url"] ?? "",
+            GuideServer = guideServer, GuideStage = $"公会战 {job["period"]} {job["phase"]} BOSS {job["boss"]}", Material = Material(job).ToString(Formatting.Indented), Catalog = catalog };
         foreach (var id in ((JArray)job["unit_ids"]!).Values<int>())
             input.Conditions.Add(new PcrGuideCondition { UnitId = id, Character = catalog.Units.Single(u => u.UnitId == id).Name, Form = "编号 " + id, Field = "持有", Expected = "是" });
         var library = new PcrGuideLibrary(Path.Combine(configDirectory, "guide-library")); library.Reload();

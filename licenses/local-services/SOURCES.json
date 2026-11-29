@@ -1,0 +1,15 @@
+{
+  "PCRCalculator": {
+    "source": "https://github.com/cc004/PCRCalculator/tree/c7ffab0db7106ed55a008ed63a9acd60bd8c392a",
+    "release": "https://github.com/cc004/PCRCalculator/releases/tag/v2.11.0",
+    "release_archive_sha256": "42bf8558909eb6e14b4ba5c4c1ff484a9e00c27ce1934b4d8ff1c947a6975e6b",
+    "license_file": "PCRCalculator-LICENSE.txt",
+    "license_sha256": "8bdf390bb5274189cacb424ae97e88ee83bc8d74f5b819de2d5f6b99dc172d89"
+  },
+  "PCR_Labyrinth_Decision_System": {
+    "source": "https://github.com/Lanly109/PCR_Labyrinth_Decision_System/tree/3e6c31121b79d78ada5a68dd269254df30c1efce",
+    "protocol_version": 1,
+    "license_file": "PCR_Labyrinth_Decision_System-LICENSE.txt",
+    "license_sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+  }
+}

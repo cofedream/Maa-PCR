@@ -26,6 +26,7 @@ if (args.Length != 3 && !(args.Length == 4 && args[3] is "--guide-only" or "--gu
 AppBuilder.Configure<Application>().UsePlatformDetect().SetupWithoutStarting();
 Application.Current!.Styles.Add(new Avalonia.Themes.Fluent.FluentTheme());
 Application.Current!.Styles.Add(new SukiUI.SukiTheme());
+if (args.Length == 3 || args[3] == "--clan-daily-only") ClanTrialCalculatorChecks.Run(args[0], args[1]);
 CaptchaOverlayChecks.Run();
 LabyrinthBossFilterChecks.Run(args[0]);
 // The fourth fixed profile owns only saved data; check it before the interactive fixtures.
@@ -42,7 +43,7 @@ if (args.Length == 4 && args[3] == "--clan-workflow-window") { ClanWorkflowCheck
 if (args.Length == 4 && args[3] == "--clan-daily-only") { ClanDailyPlanChecks.Run(args[0], args[1]); return 0; }
 if (args.Length == 4 && args[3] == "--profile-registration-only") { AgentProfileRegistrationChecks.Run(args[1]); return 0; }
 if (args.Length == 4 && args[3] == "--agent-shutdown-only") { AgentShutdownChecks.Run(args); return 0; }
-if (args.Length == 4 && args[3] == "--channel-config-only") { ChannelConfigChecks.Run(args[1]); return 0; }
+if (args.Length == 4 && args[3] == "--channel-config-only") { ChannelConfigChecks.Run(args[1], args[0]); return 0; }
 if (args.Length == 4 && args[3] == "--window-lifecycle-only") { PcrWindowLifecycleChecks.Run(); return 0; }
 if (args.Length == 4 && args[3] == "--runbar-only") { RunBarStateChecks.Run(); return 0; }
 if (args.Length == 4 && args[3] == "--clan-performance-only") { ClanGuidePerformanceChecks.Run(args[0], args[2], args[1]); return 0; }
@@ -57,7 +58,7 @@ if (args.Length == 4 && args[3] == "--clan-only") return 0;
 GuideReviewChecks.Run(args[1]);
 GuideDataChecks.Run(args[0], args[1]);
 GuideDraftChecks.Run(args[1]);
-GuideAccountChecks.Run(args[1]);
+GuideAccountChecks.Run(args[0], args[1]);
 GuideOpeningChecks.Run(args[0], args[1]);
 GuideMinimumChecks.Run(args[1]);
 GuideSourceChecks.Run(args[0], args[1]);
@@ -192,7 +193,7 @@ try
     Require(ReferenceEquals(viewModel.ActiveTab, labyrinth) && labyrinth.IsActive && !agent.IsActive, "normal_selection_can_return_from_agent");
     Require(PcrAlphaOwner.ControllerCreations == 0 && PcrAlphaOwner.AgentCreations == 0 && PcrAlphaOwner.Grants == 0 && PcrAlphaOwner.SessionCreations == 0, "no_device_or_run_created");
     if (!guideOwnerOnly) {
-        ChannelConfigChecks.Run(args.Length > 1 ? args[1] : System.IO.Path.GetTempPath());
+        ChannelConfigChecks.Run(args[1], args[0]);
         LogExportChecks.Run(args[1]);
     }
     AlphaOwnerChecks.Run();

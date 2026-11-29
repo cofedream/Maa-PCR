@@ -267,14 +267,18 @@ class _InputEvidence:
             return result
 
 
-def require_native_input(receipt, action_nodes):
+def require_native_input(receipt, action_nodes, *, proof_entry=None):
     """Require all intended actions, or distinguish proven rejection from unknown."""
     from .result_checkpoint import action_completed
     if action_nodes and all(action_completed(receipt, name) for name in action_nodes):
         return receipt
     proof = receipt.get('native_evidence') or {}
+    bound = (proof_entry is None or
+             (proof.get('entry') == proof_entry and type(receipt.get('task_id')) is int
+              and receipt['task_id'] > 0 and type(proof.get('task_id')) is int
+              and isinstance(receipt.get('nodes'), list)))
     if (receipt.get('tasker_inited') is True and proof.get('source') == 'native_task_events' and proof.get('complete') is True
-            and proof.get('task_id') == receipt.get('task_id') and proof.get('started') is True
+            and bound and proof.get('task_id') == receipt.get('task_id') and proof.get('started') is True
             and proof.get('finished') is True and proof.get('recognition_failed') is True
             and proof.get('action_started') is False
             and all(n.get('action') is None or n['action'].get('name') in proof.get('non_input_actions', ())
@@ -286,7 +290,7 @@ def require_native_input(receipt, action_nodes):
     raise error
 
 
-def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
+def run(tasker, entry, *, reset_hits=(), require_input=False, tolerate_failure=False):
     control = RUN_CONTROL.get()
     if control is not None:
         control.before_dispatch(tasker, entry)
@@ -312,11 +316,11 @@ def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
         # proof is available here; do not attach sinks to borrowed/RPC proxies.
         from . import player_log
         player_log.observe(receipt, entry)
-        return receipt
+        return require_native_input(receipt, (entry,), proof_entry=entry) if require_input else receipt
     if tasker_blocked(tasker):
         raise RuntimeError('Native tasker stopped or blocked; outcome unknown, no retry')
     if active_now() >= RUN_DEADLINE.get():
-        if reset_hits and hasattr(tasker, '_labyrinth_input_evidence'):
+        if not require_input and reset_hits and hasattr(tasker, '_labyrinth_input_evidence'):
             raise NativeInputNotSent(dict(input_execution='not_sent',
                 pre_input_validation_failed=True, reason='native_deadline_before_dispatch'))
         error = RuntimeError('Inspection deadline exceeded before task input')
@@ -332,7 +336,9 @@ def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
         deadline = min(active_now() + 90, RUN_DEADLINE.get())
         while not job.done:
             if active_now() >= deadline:
-                raise RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+                error = RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+                error.native_task = (entry, job.job_id)
+                raise error
             time.sleep(JOB_POLL_SECONDS)
         detail = job.get()
         receipt = _receipt(detail, native_ok=job.succeeded, tasker_inited=tasker.inited,
@@ -352,6 +358,10 @@ def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
     from . import player_log
     receipt['native_evidence'] = proof.receipt_proof(receipt['task_id'])
     player_log.observe(receipt, entry, getattr(diagnostics, 'pending', ()))
+    if require_input:
+        # A timing collector on the same owner also observes failed recognitions.
+        # Only the paired task and context events above can clear a screen intent.
+        return require_native_input(receipt, (entry,), proof_entry=entry)
     proof=getattr(tasker,'_labyrinth_input_evidence',{}).get(job.job_id)
     if (reset_hits and type(proof) is dict
             and proof.get('entry')==entry and proof.get('started') is True
@@ -372,15 +382,32 @@ def _check_receipt(tasker, *, deadline=True):
         raise RuntimeError('Receipt owner stopped or blocked; outcome unknown, no retry')
 
 
+def _checked_sdk_nodes(tasker, detail, check):
+    # The SDK path still reads the completed job's IDs under the same Owner.
+    for node_id in detail.node_id_list:
+        if type(node_id) is not int or node_id <= 0:
+            raise RuntimeError('Invalid native node identity; no retry')
+        check()
+        node = tasker.get_node_detail(node_id)
+        check()
+        if node is None or node.node_id != node_id:
+            raise RuntimeError('Missing native node detail; no retry')
+        yield node
+    check()
+
+
 def _receipt(detail, *, native_ok, tasker_inited, task_id, tasker=None, check=None):
-    # Failed tasks keep the full SDK evidence path; only successful receipts
-    # omit Python image decoding. FailureDiagnostics still fetches original frames.
-    if native_ok and type(detail) is TaskDetail and type(tasker) is Tasker:
+    nodes = None
+    checked = native_ok and type(detail) is TaskDetail and type(tasker) is Tasker
+    if checked:
         from .recognition_metadata import read_receipt_nodes
         nodes = read_receipt_nodes(tasker, detail, check=check)
-    else:
+    if nodes is None:
+        # Unverifiable installation metadata disables the optimization before
+        # reading. This uses the same job's SDK details without another dispatch.
+        sdk_nodes = _checked_sdk_nodes(tasker, detail, check) if checked else (detail.nodes if detail else [])
         nodes = []
-        for node in detail.nodes if detail else []:
+        for node in sdk_nodes:
             nodes.append({"name": node.name, "completed": node.completed,
                           "action": {"name": node.action.name, "success": node.action.success,
                                      "raw": node.action.raw_detail} if node.action else None,

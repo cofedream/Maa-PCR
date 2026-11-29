@@ -69,15 +69,22 @@ def relic_focus(stacks,*,locked_focus=None,priority=(),debuff_pivot_minimum=12,d
     preferred=next((m for m in priority if m in unfinished),None)
     return ('弱体' if pivot else retained or preferred or highest or '弱体'),pivot
 
-def choose_relic(stacks,candidates,*,locked_focus=None,area=None,priority=(),baseline_last_area=3,baseline_target=4,debuff_pivot_minimum=12,debuff_pivot_tolerance=2):
+def choose_relic(stacks,candidates,*,locked_focus=None,area=None,priority=(),baseline_last_area=3,baseline_target=4,debuff_pivot_minimum=12,debuff_pivot_tolerance=2,visible_only=False):
     if any(type(v) is not int or v<0 for v in stacks.values()) or set(stacks)-set(MARKS):
         raise ValueError('invalid_relic_stacks')
     if len(set(priority))!=len(priority) or set(priority)-set(MARKS): raise ValueError('invalid_relic_priority')
-    stacks={m:stacks.get(m,0) for m in MARKS}
     recognized=[c for c in candidates if c.recognized and c.mark in MARKS]
     if not recognized: return None
-    deficits={m:max(0,baseline_target-stacks[m]) for m in MARKS[:3]}
-    focus,pivot=relic_focus(stacks,locked_focus=locked_focus,priority=priority,debuff_pivot_minimum=debuff_pivot_minimum,debuff_pivot_tolerance=debuff_pivot_tolerance)
+    if visible_only:
+        # The current count of each offered mark is printed on the card. A focus or
+        # debuff pivot that depends on an unseen mark earns no points in this mode.
+        if any(c.mark not in stacks for c in recognized):
+            return None
+        focus,pivot=None,False
+    else:
+        stacks={m:stacks.get(m,0) for m in MARKS}
+        focus,pivot=relic_focus(stacks,locked_focus=locked_focus,priority=priority,debuff_pivot_minimum=debuff_pivot_minimum,debuff_pivot_tolerance=debuff_pivot_tolerance)
+    deficits={m:max(0,baseline_target-stacks[m]) for m in MARKS[:3] if m in stacks}
     capstones=[c for c in recognized if stacks[c.mark]<15 and stacks[c.mark]+c.bonus>=15]
     immediate=max(capstones,key=lambda c:(c.mark=='弱体',stacks[c.mark],c.bonus),default=None)
     early=area is not None and 1<=area<=baseline_last_area
@@ -92,7 +99,7 @@ def choose_relic(stacks,candidates,*,locked_focus=None,area=None,priority=(),bas
     choice=immediate or max(recognized,key=lambda c:(score(c),c.bonus))
     effective=immediate.mark if immediate else choice.mark if choice.mark!=focus and any(c.mark==focus for c in recognized) else focus
     phase='baseline' if early and immediate is None and deficits.get(choice.mark,0)>0 else 'debuff15' if effective=='弱体' and (pivot or immediate and immediate.mark=='弱体') else 'capstone15'
-    return RelicChoice(choice,effective,phase)
+    return RelicChoice(choice,effective or choice.mark,phase)
 
 def shop_relic(stacks,items,*,balance,buy=True,area=None,final_shop=False,allow_area4=False,locked_focus=None,priority=(),**policy):
     if type(balance) is not int or balance<0: return None

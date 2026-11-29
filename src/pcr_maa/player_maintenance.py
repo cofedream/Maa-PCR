@@ -1,5 +1,6 @@
 """Local manifest updates and small, explicit diagnostics; never execute game work."""
 import argparse
+from email.parser import BytesHeaderParser
 import hashlib
 import json
 import os
@@ -19,7 +20,8 @@ PRIVATE_ROOTS = {'.runtime', '.venv', '.git', 'config', 'logs', 'backup', 'debug
     'temp', 'native-log', 'pcr-alpha-v1', '.pcr-alpha-v1', 'resource', '__pycache__'}
 PRIVATE_PARTS = {'.runtime', '.venv', '.git', 'pcr-alpha-v1', '.pcr-alpha-v1',
     'ledger', 'ledgers', 'evidence', 'screenshot', 'screenshots'}
-MODULES = ('schedule_onekey', 'event', 'abyss', 'deep', 'rewards', 'very_hard', 'hard', 'normal')
+MODULES = ('schedule_onekey', 'event', 'abyss', 'deep', 'rewards', 'very_hard', 'hard', 'normal',
+           'sanctum_survey', 'temple_survey', 'tower_cloister')
 RUN_ID = re.compile(r'run-[0-9a-f]{32}')
 MAX_JSON = 16 * 1024 * 1024
 MAX_PAYLOAD = 4 * 1024 * 1024 * 1024
@@ -42,10 +44,16 @@ def _plain(path, *, directory=False):
 
 def _root(path):
     path = Path(os.path.abspath(path))
-    _require(not str(path).startswith(('\\\\', '//')) and path.resolve() == path, 'unsafe_root')
-    for node in (path, *path.parents):
+    _require(not str(path).startswith(('\\\\', '//')), 'unsafe_root')
+    for node in (*reversed(path.parents), path):
         _plain(node, directory=True)
-    return path
+    resolved = path.resolve(strict=True)
+    if os.name == 'nt' and resolved != path:
+        # Only accept a spelling change that Windows confirms is an 8.3 alias.
+        from _winapi import GetLongPathName
+        path = Path(GetLongPathName(str(path)))
+    _require(resolved == path, 'unsafe_root')
+    return resolved
 
 
 def _name(name):
@@ -135,6 +143,49 @@ def _version(manifest, *, legacy=False):
     return update
 
 
+def _maafw_metadata_version(path):
+    headers = BytesHeaderParser().parsebytes(path.read_bytes())
+    names = headers.get_all('Name', [])
+    versions = headers.get_all('Version', [])
+    if [str(name).casefold() for name in names] == ['maafw'] and len(versions) == 1:
+        return str(versions[0]).removeprefix('v')
+    return None
+
+
+def repair_legacy_maafw_metadata(player):
+    """Quarantine the unowned 5.13.0 record beside the verified 5.16.1 runtime."""
+    site = 'runtime/python/Lib/site-packages/'
+    legacy_name = site + 'maafw-5.13.0.dist-info/METADATA'
+    current_name = site + 'maafw-5.16.1.dist-info/METADATA'
+    dll_name = site + 'maa/bin/MaaFramework.dll'
+    try:
+        player = _root(player)
+        legacy = _path(player, legacy_name, optional=True)
+        if not legacy.exists() or _plain(legacy).st_size > 64 * 1024:
+            return False
+        marker = _path(player, '.runtime/player-maintenance/update-in-progress.json', optional=True)
+        if marker.exists():
+            return False
+        manifest = _read_json(_path(player, MANIFEST))
+        _version(manifest)
+        rows = _rows(manifest)
+        if (manifest['layout'] != 'portable-offline-validation'
+                or any(name.casefold() == legacy_name.casefold() for name in rows)
+                or not {current_name, dll_name}.issubset(rows)):
+            return False
+        _verify(player, {name: rows[name] for name in (current_name, dll_name)})
+        if (_maafw_metadata_version(_path(player, current_name)) != '5.16.1'
+                or _maafw_metadata_version(legacy) != '5.13.0'):
+            return False
+        backup = f'.runtime/player-maintenance/maafw-5.13.0-METADATA-{uuid4().hex}.bak'
+        destination = _path(player, backup, optional=True)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(_path(player, legacy_name), _path(player, backup, optional=True))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _accepted_promotion(old_version, new):
     new_version = _version(new)
     old_candidate = re.fullmatch(
@@ -221,12 +272,12 @@ def _verify(root, rows):
     for name, row in rows.items():
         try:
             path = _path(root, name)
+            _require(path.stat().st_size == row['size'] and _sha(path) == row['sha256'],
+                     'payload_hash_mismatch')
         except ValueError as error:
-            if str(error) == 'payload_missing':
-                error.add_note(str(root / name))
+            if str(error) in ('payload_missing', 'payload_hash_mismatch'):
+                error.add_note(name)
             raise
-        _require(path.stat().st_size == row['size'] and _sha(path) == row['sha256'],
-                 'payload_hash_mismatch')
 
 
 def _save(path, value, *, durable=False):
@@ -467,6 +518,7 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
             'rollback_conflicts': conflicts, 'private_state_written': False})
         raise RuntimeError('update_rollback_incomplete' if conflicts else 'update_failed_rolled_back') from error
     marker.unlink()
+    repair_legacy_maafw_metadata(player)
     # Cleanup cannot undo a verified update; preserve changed or busy staging.
     directories = {staged}
     for name, row in {**stage_rows, MANIFEST: {
@@ -577,6 +629,19 @@ def _error_code(value):
     return match.group() if match else 'business_error_details_retained_locally'
 
 
+def _diagnostic_run_report(path):
+    final = path.with_name('control-final.json')
+    if final.exists() or _plain(path).st_size > MAX_JSON or path.with_name('control.lock').exists():
+        from .supported_daily import _control_lock, _read_control
+        # Older diagnostics can still describe incomplete reports without full
+        # business validation. Close the Windows handle before the writer resumes.
+        with _control_lock(path.parent, existing_only=True):
+            if not final.exists() and _plain(path).st_size <= MAX_JSON:
+                return _read_json(path)
+        return _read_control(path.parent)
+    return _read_json(path)
+
+
 def export_diagnostics(player, repository=None, *, run_id=None, output=None):
     """Export a whitelist summary; no recursive runtime read, ledger or images."""
     player = _root(player)
@@ -595,7 +660,7 @@ def export_diagnostics(player, repository=None, *, run_id=None, output=None):
     report_root = repository / '.runtime/supported-daily-work'
     if run_id is not None:
         _require(type(run_id) is str and RUN_ID.fullmatch(run_id) is not None, 'invalid_run_id')
-        report = _read_json(_path(repository, '.runtime/supported-daily-work/' + run_id + '/report.json'))
+        report = _diagnostic_run_report(_path(repository, '.runtime/supported-daily-work/' + run_id + '/report.json'))
         _require(report.get('run_id') == run_id, 'report_run_mismatch')
     else:
         entry_root = repository / '.runtime/alpha-agent'
@@ -610,7 +675,7 @@ def export_diagnostics(player, repository=None, *, run_id=None, output=None):
                     path = Path(reference).absolute()
                     if path.parent.parent == report_root and path.name == 'report.json' and RUN_ID.fullmatch(path.parent.name):
                         if path.is_file():
-                            report = _read_json(_path(repository, path.relative_to(repository).as_posix()))
+                            report = _diagnostic_run_report(_path(repository, path.relative_to(repository).as_posix()))
                             _require(report.get('run_id') == path.parent.name, 'report_run_mismatch')
         if not entry and report_root.exists():
             _root(report_root)
@@ -618,14 +683,14 @@ def export_diagnostics(player, repository=None, *, run_id=None, output=None):
                 if RUN_ID.fullmatch(path.parent.name)]
             if candidates:
                 path = max(candidates, key=lambda item: _plain(item).st_mtime_ns)
-                report = _read_json(_path(repository, path.relative_to(repository).as_posix()))
+                report = _diagnostic_run_report(_path(repository, path.relative_to(repository).as_posix()))
                 _require(report.get('run_id') == path.parent.name, 'report_run_mismatch')
     combination = entry.get('combination', {})
     selected = report.get('selected_modules', combination.get('selected_modules', []))
     _require(type(selected) is list and all(name in MODULES for name in selected), 'invalid_report_selection')
     steps = []
     for step in report.get('steps', []):
-        _require(type(step) is dict and step.get('name') in (*MODULES, 'rewards_final'), 'invalid_report_step')
+        _require(type(step) is dict and step.get('name') in (*MODULES, 'event_current', 'event_revival', 'rewards_final'), 'invalid_report_step')
         result = step.get('result') if type(step.get('result')) is dict else {}
         state = step.get('status')
         _require(type(state) is str and re.fullmatch('[a-z_]{1,64}', state), 'invalid_report_state')

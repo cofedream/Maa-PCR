@@ -179,6 +179,34 @@ internal static class GuideDataChecks
         Require(Value(unknownEquipment,"装备件数")=="" && Value(unknownEquipment,"突破")=="", "unknown_equipment_overrides_values");
         Reject(()=>Import(s=>s["units"]![0]!["equipment_count"]=7,EquipmentInput()),"equipment_count_bound");
         Reject(()=>Import(s=>s["units"]![0]!["equipment_count"]=true,EquipmentInput()),"equipment_count_boolean");
+        void MeasuredGear(JObject s)
+        {
+            s["units"]![0]!["equipment_count"]=3;
+            s["units"]![0]!["equip_levels"]=JArray.Parse("[-1,null,0,-1,5,-1]");
+        }
+        JObject ValidateSnapshot(Action<JObject> change)
+        {
+            var snapshot = Snapshot();
+            snapshot["observed_at"] = now.AddSeconds(-1).ToString("O");
+            change(snapshot);
+            return PcrGuideData.AccountSnapshot(Bytes(snapshot), Input().Catalog!, "123456789", now);
+        }
+        var measured = ValidateSnapshot(MeasuredGear);
+        Require(Value(PcrGuideData.Import(EquipmentInput(), Bytes(measured), "synthetic-snapshot.json", now), "装备件数") == "3", "gear_slots_keep_unknown_enhancement");
+        Reject(()=>ValidateSnapshot(s=>{ MeasuredGear(s); s["units"]![0]!["equipment_count"]=2; }), "gear_slot_count_mismatch");
+        Reject(()=>ValidateSnapshot(s=>{ MeasuredGear(s); s["units"]![0]!["equip_levels"]![1]=true; }), "gear_slot_level_boolean");
+        _ = ValidateSnapshot(s=>s["units"]![0]!["clan_ex_equipment"]=JArray.Parse("""[{"slot":1,"is_equipped":true,"equipment_id":4203301,"enhancement_pt":1000,"rank":2},{"slot":3,"is_equipped":false}]"""));
+        Reject(()=>ValidateSnapshot(s=>s["units"]![0]!["clan_ex_equipment"]=JArray.Parse("""[{"slot":2,"is_equipped":false,"equipment_id":4203301}]""")), "clan_ex_empty_with_id");
+        Reject(()=>ValidateSnapshot(s=>s["units"]![0]!["clan_ex_equipment"]=JArray.Parse("""[{"slot":2,"is_equipped":true,"equipment_id":4203301,"serial_id":1}]""")), "clan_ex_no_inventory_serial");
+        void CalculatorProgress(JObject s)
+        {
+            s["account"] = JObject.Parse("""{"calculator_progress":{"attribute_nodes":{"443":2},"master_node":{"id":75,"level":1},"attribute_points":{"3":400},"role_slots":[{"role_id":1,"slots":[{"slot":1,"slot_level":null,"enhance_level":2}]}]}}""");
+        }
+        _ = Import(CalculatorProgress);
+        Reject(()=>Import(s=>{ CalculatorProgress(s); s["account"]!["calculator_progress"]!["attribute_nodes"]!["0443"]=1; }), "calculator_node_id_canonical");
+        Reject(()=>Import(s=>{ CalculatorProgress(s); s["account"]!["calculator_progress"]!["attribute_nodes"]!["443"]=true; }), "calculator_node_level_integer");
+        Reject(()=>Import(s=>{ CalculatorProgress(s); s["account"]!["calculator_progress"]!["master_node"]!["id"]=0; }), "calculator_master_missing_node");
+        Reject(()=>Import(s=>{ CalculatorProgress(s); s["account"]!["calculator_progress"]!["raw"]="ignored"; }), "calculator_private_field_rejected");
         Reject(()=>Import(s=>s["units"]![0]!["limit_break"]=1,EquipmentInput()),"breakthrough_requires_boolean");
         PcrGuideInput ProgressInput()
         {

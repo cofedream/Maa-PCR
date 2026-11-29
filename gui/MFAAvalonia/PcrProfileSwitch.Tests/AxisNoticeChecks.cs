@@ -36,7 +36,7 @@ internal static class AxisNoticeChecks
         var directoryPath = store.GetProperty("DirectoryPath", Hidden)!;
         var runId = store.GetProperty("RunId", Hidden)!;
         var root = Path.Combine(Path.GetFullPath(directory), "axis-notice", Guid.NewGuid().ToString("N"));
-        var log = begin.Invoke(null, new object?[] { root, "axis" })!;
+        var log = begin.Invoke(null, new object?[] { root, "axis", "task" })!;
         var id = (string)runId.GetValue(log)!;
         var eventsPath = Path.Combine((string)directoryPath.GetValue(log)!, "events.log");
         var toasts = new List<(string Level, string Text)>();
