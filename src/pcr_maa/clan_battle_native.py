@@ -1248,18 +1248,16 @@ class NativeClanBattle(NativeGuideTrial):
     def _annotate_unsent_start(self, receipt):
         receipt['clan_battle_phase'] = 'simulation_start'
 
-    def _dispatch_clan_node(self, node, *, click, starting):
+    def _dispatch_clan_node(self, node, *, click, starting, **run_options):
         if starting:
             self.started, self.battle_start = True, 'unknown'
         capture = getattr(self, '_opening_capture', None)
         if capture is not None:
             capture.mark('dispatch', node, self.battle_start)
         try:
-            reset_hits = self._start_reset_hits() if starting else ()
-            if reset_hits:
-                result = super().run(node, click=click, reset_hits=reset_hits)
-            else:
-                result = super().run(node, click=click)
+            if starting and (reset_hits := self._start_reset_hits()):
+                run_options['reset_hits'] = reset_hits
+            result = super().run(node, click=click, **run_options)
         except Exception as exc:
             self.invalidate_account_binding()
             if isinstance(exc, ClanDisconnected):

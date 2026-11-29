@@ -453,6 +453,16 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
                 on_error=['LabyDisconnect6002Observed'])
             if click:
                 nodes[node]['max_hit'] = 1
+    if 'result_reward' in execution:
+        # The reward can cover the result after damage was read. Select the
+        # guarded dismissal or the guarded return in the same pipeline.
+        nodes['CBDailyLateResultRewardConfirm'] = dict(nodes['CBDailyResultRewardConfirm'],
+            custom_recognition_param=dict(mode='late_result_reward_confirm'),
+            next=['CBAction_return_to_lobby'], timeout=20000)
+        nodes['CBDailyResultExit'] = dict(recognition='DirectHit', action='DoNothing',
+            next=['CBDailyLateResultRewardConfirm', 'CBAction_return_to_lobby'],
+            timeout=1000, rate_limit=1, pre_delay=0, post_delay=0,
+            on_error=['LabyDisconnect6002Observed'])
     actions = execution['actions']
     if type(actions) is not dict or set(actions) != set(action_pages):
         raise ValueError('clan_battle_daily_execution_actions_missing')
@@ -840,7 +850,9 @@ class _DailyTeamReader(ClanBattleCharacters):
         try:
             params = json.loads(argv.custom_recognition_param)
             context = same_frame_context(context, argv.image)
-            if params in ({'mode': 'formal_start_confirmation'}, {'mode': 'result_reward_observed'}, {'mode': 'result_reward_confirm'}):
+            if set(params) == {'mode'} and params['mode'] in (
+                    'formal_start_confirmation', 'result_reward_observed', 'result_reward_confirm',
+                    'late_result_reward_confirm'):
                 if context.tasker.stopping or argv.image is None or argv.image.shape != (720, 1280, 3):
                     return None
                 mode = params['mode']
@@ -851,8 +863,9 @@ class _DailyTeamReader(ClanBattleCharacters):
                 spec = self.calibration['daily']['execution'].get(name)
                 if spec is None or not all(self.page.hit(context, argv.image, f'CBDailyDialog_{name}_{i}') for i in range(count)):
                     return None
+                reward_source = 'result' if mode == 'late_result_reward_confirm' else 'battle'
                 if (pending['action']['kind'] not in ('regular', 'carryover') or self.page.hit(context, argv.image, 'LabyDisconnect6002Observed')
-                        or not start_confirmation and (port.battle_start != 'sent' or self.page.current != 'battle')):
+                        or not start_confirmation and (port.battle_start != 'sent' or self.page.current != reward_source)):
                     return None
                 authorization = pending['ready']['evidence'].get('consumption_authorization')
                 if (type(authorization) is not dict or authorization.get('reserved_intent_id') != pending['intent_id']
@@ -1042,6 +1055,11 @@ class NativeClanDailyAdapter(NativeClanBattle):
         starting = click and node == 'CBStart'
         if starting and (self.started or self.pending is None):
             raise RuntimeError('clan_battle_daily_start_not_reserved')
+        if click and node == 'CBDailyResultExit':
+            receipt = self._dispatch_clan_node(node, click=True, starting=False,
+                click_node='CBAction_return_to_lobby', reset_hits=('CBDailyLateResultRewardConfirm',))
+            self.page.expected = 'lobby'
+            return receipt
         receipt = self._dispatch_clan_node(node, click=click, starting=starting)
         if click:
             action = node.removeprefix('CBAction_') if node.startswith('CBAction_') else (
@@ -1583,7 +1601,8 @@ class NativeClanDailyAdapter(NativeClanBattle):
             raise RuntimeError('clan_battle_opening_not_verified')
         settings = self.configure_opening(job, start)
         result_pages = ['CBPage_result']
-        if 'result_reward' in self.calibration.get('daily', {}).get('execution', {}):
+        reward_configured = 'result_reward' in self.calibration.get('daily', {}).get('execution', {})
+        if reward_configured:
             result_pages.append('CBDailyResultRewardObserved')
         if self.wait(result_pages, seconds=360) == 'CBDailyResultRewardObserved':
             self.run('CBDailyResultRewardConfirm', click=True)
@@ -1596,7 +1615,8 @@ class NativeClanDailyAdapter(NativeClanBattle):
         # Preserve known damage before any return/navigation, even if consumption remains unresolved.
         _atomic_json(self.directory / ('result-' + intent['intent_id'] + '.json'), dict(intent_id=intent['intent_id'],
             damage=result['damage'], result_evidence=result_receipt, settings_evidence=settings, start=start))
-        self.run('CBAction_return_to_lobby', click=True)
+        exit_node = 'CBDailyResultExit' if reward_configured else 'CBAction_return_to_lobby'
+        self.run(exit_node, click=True)
         self.wait(['CBPage_lobby'], seconds=15)
         binding = {key: intent[key] for key in BINDING_KEYS}
         after = self.observe(binding, result_intent=intent)
