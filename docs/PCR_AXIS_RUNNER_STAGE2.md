@@ -1,6 +1,6 @@
 # 打轴器第二期：战斗内轴执行
 
-> 状态：**执行模型已修订（2026-11-22）并完成实机验收（2026-11-22 晚～11-23 凌晨，dev 1x／dev 2x／GUI Owner 2x 各一次完整轴 + 一次失败暂停/弹窗验证）**。第一期“开局链路”已完成并实机验收（提交 `ec25767`、`a5ba8ec`、`5e2ae99`）：挑战 → 编队按保存五人重建 → 战斗开始 → 暂停菜单设置开局 SET／倍速／AUTO 并读回 → 返回战斗后复核。本期在返回战斗之后，按轴表逐步执行真正的“打轴”。实现见 `src/pcr_maa/axis_runner_native.py`、`src/pcr_maa/axis_calibration.py`、`src/pcr_maa/supported_daily.py`，校准见 `assets/resource/axis-calibrations/cn-bilibili-20261121/`。
+> 状态：**执行模型已修订（2026-11-22）并完成实机验收（2026-11-22 晚～11-23 凌晨，dev 1x／dev 2x／GUI Owner 2x 各一次完整轴 + 一次失败暂停/弹窗验证）**。第一期“开局链路”已完成并实机验收（提交 `ec25767`、`a5ba8ec`、`5e2ae99`）：挑战 → 编队按保存五人重建 → 战斗开始 → 暂停菜单设置开局 SET／倍速／AUTO 并读回 → 返回战斗后复核。本期在返回战斗之后，按轴表逐步执行真正的“打轴”。实现见 `src/pcr_maa/axis_runner.py`、`src/pcr_maa/axis_runner_native.py`、`src/pcr_maa/axis_calibration.py`；面向玩家的摘要文案在 `src/pcr_maa/axis_report.py`（2026-11-29 从 `supported_daily.py` 迁出），校准见 `assets/resource/axis-calibrations/cn-bilibili-20261121/`。
 >
 > **重要的理解更正**：早期文档把执行模型写成“到记录秒点按该号位 UB 卡片，再确认 TP 槽清零”，这是错误的。打轴器**从不点按 UB 卡片**；轴行记录的是“该秒哪个角色的 UB 会发动”和“该步之后应达到的 SET／AUTO 状态”，由游戏自己按 SET／AUTO 规则释放 UB。正确的游戏机制与执行模型见下面“执行模型修订（2026-11-22）”。旧实机记录按“旧实现（点按卡片）记录”保留在本页末尾，仅作历史证据。
 

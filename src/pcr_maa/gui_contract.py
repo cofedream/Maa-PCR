@@ -51,4 +51,9 @@ def result_text(report):
         return '\n'.join(['本次执行已停止；未确认的结果不能视为成功。', message,
             '请核对所选设备和游戏当前状态并保留本次日志；结果未确认时不要直接重跑、删账或换日，请交维护端核查。',
             reason])
+    if report.get('selected_modules') == ['axis_runner']:
+        # The axis runner owns its execution and its player-facing words; this
+        # module only routes the saved report to the right renderer.
+        from .axis_report import summary as axis_summary
+        return axis_summary(report, player=True)
     return supported_daily.summary(report, player=True)
