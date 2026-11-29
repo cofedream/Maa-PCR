@@ -192,9 +192,12 @@ public sealed partial class PcrClanGuideView
         return QueueDisplay(() =>
         {
             var inputs = new PcrClanGuide.PlanInputs(); var next = PcrClanGuide.ValidateBundle(inputs.Json(path));
-            var pages = (JArray)next["pages"]!;
-            chosenPage = preferredPage?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? pages[0]["page"]!.ToString();
-            if (!pages.Any(page => page["page"]!.ToString() == chosenPage)) throw new InvalidDataException("缓存中没有对应的分 P。");
+            if (!IsLocalCapture(next["source"]))
+            {
+                var pages = (JArray)next["pages"]!;
+                chosenPage = preferredPage?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? pages[0]["page"]!.ToString();
+                if (!pages.Any(page => page["page"]!.ToString() == chosenPage)) throw new InvalidDataException("缓存中没有对应的分 P。");
+            }
             value.BundlePath = Path.GetFullPath(path); value.BundleSha256 = inputs.Stamp(path); value.ConfirmedFor = null;
             var first = ((JArray)next["jobs"]!).OfType<JObject>().FirstOrDefault(job => job["source"]?["page"]?.ToString() == chosenPage);
             if (first != null) PcrClanGuide.Select(value, path, (string)first["source"]!["job_id"]!, inputs);
@@ -206,12 +209,12 @@ public sealed partial class PcrClanGuideView
             else
             {
                 displaying = true;
-                try { page.ItemsSource = ((JArray)bundle!["pages"]!).Select(row => new Choice(row["page"]!.ToString(), $"P{row["page"]} · {row["label"]}")).ToArray(); page.SelectedItem = ((System.Collections.Generic.IEnumerable<Choice>)page.ItemsSource!).First(choice => choice.Value == chosenPage); }
+                try { page.IsVisible = true; page.ItemsSource = PageChoices(bundle!); page.SelectedItem = ((System.Collections.Generic.IEnumerable<Choice>)page.ItemsSource!).First(choice => choice.Value == chosenPage); }
                 finally { displaying = false; }
                 PopulatePackages(true);
             }
             workSelection.IsExpanded = true;
-            SetVideoStatus(teams.SelectedItem is Choice ? "已载入视频作业，请选择分 P、套餐和队伍并核对。" : "当前分 P 未识别到作业，请选择其他分 P。");
+            ShowBundleStatus();
         }, "正在读取作业包…");
     }
     public Task ReloadAsync()
@@ -301,10 +304,12 @@ public sealed partial class PcrClanGuideView
         async Task Complete()
         {
             string? saved = null, warning = null;
+            JObject? reviewedCapture = null;
             try
             {
                 await Task.Run(() =>
                 {
+                    if (confirm) reviewedCapture = CreateReviewedCapture(value);
                     saved = PcrClanGuide.Save(value, statePath, expected, configDirectory, repository, DateTimeOffset.Now, confirm);
                     if (confirm) { try { PcrClanGuide.SavePublicGuide(value, configDirectory, repository); } catch (Exception ex) { warning = ex.Message; } }
                 }).ConfigureAwait(false);
@@ -313,6 +318,7 @@ public sealed partial class PcrClanGuideView
                     loadedHash = saved;
                     if (version != loadVersion) return;
                     document = value;
+                    if (reviewedCapture != null) { bundle = reviewedCapture; SynchronizeSelection(); }
                     status.Text = warning != null ? "本队已确认保存；公共攻略库未保存：" + warning : !confirm ? "草稿已保存，尚未确认执行。"
                         : executionLoaded && execution.Mode == PcrClanDailyExecution.Simulation ? "已核对并保存。点击开始任务执行一场模拟；缺少对应校准时会停止。"
                         : "本队已核对并保存。正式三刀还需单独核对并保存完整三目标。";
@@ -323,6 +329,39 @@ public sealed partial class PcrClanGuideView
         }
     }
     public Task LoadDailySlotAsync(int slot) => dailyPlan.LoadSlotAsync(slot);
+    internal async Task LoadTrialReviewedAsync(PcrClanGuideDocument value, string? expectedHash, Func<bool> isCurrent)
+    {
+        if (!isCurrent()) return;
+        if (loading || !loaded || !executionLoaded || expectedHash != loadedHash)
+            throw new InvalidOperationException("当前队伍或执行模式还需重新读取，暂不能载入待试队伍。");
+        var path = PcrClanDailyExecution.PathFor(configDirectory);
+        var desired = new PcrClanDailyExecutionDocument { Mode = PcrClanDailyExecution.Simulation, BattleSpeed = PcrClanDailyPlan.TrialBattleSpeed };
+        try
+        {
+            // Select simulation before replacing the team so an interrupted trial load cannot arm the old formal preset.
+            if (execution.Mode != desired.Mode || execution.BattleSpeed != desired.BattleSpeed || execution.ConfirmedFor != null)
+                executionHash = PcrClanDailyExecution.Save(desired, path, executionHash, ReadSavedModeStamp);
+            var active = PcrClanDailyExecution.Read(path, out var stamp);
+            if (stamp != executionHash || active.Mode != desired.Mode || active.BattleSpeed != desired.BattleSpeed || active.ConfirmedFor != null)
+                throw new IOException("待试队伍的单次模拟模式或倍速已变化，请重新打开核对。");
+            execution = active;
+            SetExecutionDisplay();
+            ExecutionModeChanged?.Invoke(this, EventArgs.Empty);
+            await LoadReviewedAsync(value, expectedHash, isCurrent);
+            if (!isCurrent()) return;
+            if (PcrClanGuide.Stamp(path) != stamp || document.SelectedJobId != value.SelectedJobId || document.ConfirmedFor != value.ConfirmedFor)
+                throw new IOException("待试队伍、操作或模拟设置已改变，请重新打开核对。");
+            status.Text = $"已载入待试队伍。点击开始将按 {desired.BattleSpeed} 倍速进行一次免费模拟。";
+        }
+        catch
+        {
+            executionLoaded = false;
+            SetExecutionDisplay();
+            throw;
+        }
+        finally { ExecutionModeChanged?.Invoke(this, EventArgs.Empty); }
+    }
+
     private Task LoadReviewedAsync(PcrClanGuideDocument value, string? expectedHash, Func<bool> isCurrent)
     {
         if (!loaded || loadedHash != expectedHash) throw new IOException("原作业已被其他窗口修改，请重开后载入；当前队伍未改变。");

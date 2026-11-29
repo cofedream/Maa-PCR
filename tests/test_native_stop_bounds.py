@@ -237,6 +237,43 @@ def test_intended_input_returns_receipt():
     assert native.require_native_input(receipt, ('ConsumerClick',)) is receipt
 
 
+@pytest.mark.parametrize('source', ['rejected', 'missing', 'partial', 'click_started', 'other_entry', 'other_task'])
+def test_screen_guard_uses_paired_events_even_with_a_timing_collector(source):
+    raw = list(events(action=('OtherClick', 'Click') if source == 'click_started' else None,
+                      finish=source != 'partial'))
+    if source == 'other_entry':
+        raw = [(msg, dict(detail, entry='PriorGuard') if 'entry' in detail else detail) for msg, detail in raw]
+    if source == 'other_task':
+        raw = [(msg, dict(detail, task_id=32)) for msg, detail in raw]
+    tasker = Tasker(job=Job(succeeded=False, detail=SimpleNamespace(nodes=[])),
+                    events=() if source == 'missing' else raw)
+    # This independently maintained legacy counter says "no input" in every
+    # case, including when the correlated SDK callbacks recorded a click.
+    tasker._labyrinth_input_evidence = {41: dict(entry='Consumer', started=True, finished=True,
+        failed=True, recognition_failed=True, action_started=False)}
+    with pytest.raises(RuntimeError) as caught:
+        native.run(tasker, 'Consumer', reset_hits=('Consumer',), require_input=True)
+    assert tasker.posts == ['Consumer']
+    receipt = caught.value.receipt
+    assert receipt['native_evidence']['source'] == 'native_task_events'
+    if source == 'rejected':
+        assert isinstance(caught.value, native.NativeInputNotSent)
+        assert receipt['input_execution'] == 'not_sent' and receipt['native_evidence']['task_id'] == 41
+    else:
+        assert not isinstance(caught.value, native.NativeInputNotSent)
+        assert 'input_execution' not in receipt
+
+
+def test_legacy_timing_result_is_preserved_for_callers_that_do_not_opt_in():
+    tasker = Tasker(job=Job(succeeded=False, detail=SimpleNamespace(nodes=[])))
+    legacy = dict(entry='Consumer', started=True, finished=True, failed=True,
+                  recognition_failed=True, action_started=False)
+    tasker._labyrinth_input_evidence = {41: legacy}
+    with pytest.raises(native.NativeInputNotSent) as caught:
+        native.run(tasker, 'Consumer', reset_hits=('Consumer',))
+    assert caught.value.receipt['native_evidence'] == legacy
+
+
 def test_sdk_task_and_guard_stop_proof(tmp_path):
     # A native SavedImages controller verifies notification details, offline only.
     import json

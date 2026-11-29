@@ -47,6 +47,24 @@ def _json(data):
     return json.loads(data, object_pairs_hook=unique)
 
 
+def _verify_capture_bundle(bundle, original, material):
+    header = bundle.get('source')
+    kind = header.get('kind') if isinstance(header, dict) else None
+    source = material['source']
+    if 'kind' not in source and kind not in ('web_capture', 'game_capture'):
+        return
+    if (kind != source.get('kind') or not _integer(bundle.get('version'), 1, 1)
+            or any(type(row) is not dict or type(row.get('source')) is not dict
+                   or row['source'].get('kind') != kind for row in bundle['jobs'])):
+        raise ValueError('daily_capture_bundle_invalid')
+    # Use raw material here: the confirmed plan can fill unspecified stars from the roster.
+    fields = ['period', 'phase', 'round_min', 'round_max', 'boss', 'unit_ids', 'stars', 'reference_damage', 'source']
+    if source['settings_origin'] == 'author':
+        fields.extend(('auto', 'set_by_unit', 'switches'))
+    if any(field not in original or _hash(original[field]) != _hash(material[field]) for field in fields):
+        raise ValueError('daily_capture_material_changed')
+
+
 def validate_daily_request(value, *, snapshot_at=None):
     """Validate three original reviewed jobs, including their raw material hashes."""
     _object(value, {'version', 'daily_plan', 'slot_plans', 'slot_materials', 'confirmed_for'}, 'daily_request_invalid')
@@ -95,8 +113,9 @@ def validate_daily_request(value, *, snapshot_at=None):
             raise ValueError('daily_bundle_invalid')
         originals = [row for row in bundle['jobs'] if type(row) is dict
             and type(row.get('source')) is dict and row['source'].get('job_id') == ref['job_id']]
-        if len(originals) != 1 or originals[0]['source'] != job['source']:
+        if len(originals) != 1 or _hash(originals[0]['source']) != _hash(job['source']):
             raise ValueError('daily_bundle_source_changed')
+        _verify_capture_bundle(bundle, originals[0], material)
         bound = _identity(job)
         if identity is not None and identity != bound:
             raise ValueError('daily_plan_identity_mismatch')
@@ -921,6 +940,54 @@ def execute_batch(port, journal, request, *, now=None, explicit_start=False):
             report['disconnect_recovery'] = deepcopy(recovered)
 
 
+def _capture_damage_floor(plan, ref):
+    reference = plan['source']['reference_damage']
+    if reference is not None:
+        return (7 * reference + 9) // 10
+
+    # The selected GUI snapshot lives at config/guide-accounts/server/account/version.json.
+    snapshot = Path(plan['snapshot']['path'])
+    if (snapshot.parent.name != plan['account_id'] or snapshot.parent.parent.name != plan['server']
+            or snapshot.parent.parent.parent.name != 'guide-accounts'):
+        raise ValueError(f"第 {ref['slot']} 刀缺少与本号绑定的最低伤害设置。")
+    binding = dict(server=plan['server'], account_id=plan['account_id'], bundle_sha256=ref['bundle_sha256'],
+                   job_id=ref['job_id'], material_sha256=ref['material_sha256'])
+    # Match PcrClanRecommendationRequirements.PathFor (compact, insertion-order Newtonsoft JSON).
+    key = json.dumps(binding, ensure_ascii=False, separators=(',', ':'))
+    for escape in ('\u0085', '\u2028', '\u2029'):
+        key = key.replace(escape, f'\\u{ord(escape):04x}')
+    name = hashlib.sha256(key.encode('utf-8')).hexdigest() + '.json'
+    note_path = snapshot.parents[3] / 'clan-battle-recommendation-notes' / name
+    try:
+        with note_path.open('rb') as handle:
+            raw = handle.read(65537)
+        note = _json(raw) if len(raw) <= 65536 else None
+    except (ValueError, OSError):
+        note = None
+    if (type(note) is not dict or set(note) != {'version', 'binding', 'minimum_damage', 'equipment'}
+            or type(note['version']) is not int or note['version'] != 1 or note['binding'] != binding
+            or not _integer(note['minimum_damage'], 1, 2**63 - 1)):
+        raise ValueError(f"第 {ref['slot']} 刀的外服作业没有作者参考伤害，请先在本号作业中填写最低伤害。")
+    return note['minimum_damage']
+
+
+def _require_foreign_capture_trials(request, repository):
+    plans = {key: job for key, job in request['slot_plans'].items()
+             if job['source'].get('kind') in ('web_capture', 'game_capture') and job['source']['region'] != 'CN'}
+    if not plans:
+        return
+    from .clan_trial_proof import read_trials
+    floors = {str(ref['slot']): _capture_damage_floor(plans[str(ref['slot'])], ref)
+              for ref in request['daily_plan']['slots'] if str(ref['slot']) in plans}
+    proofs = read_trials(repository, plans, battle_speed=2)
+    for slot, floor in floors.items():
+        proof = proofs.get(slot)
+        if proof is None:
+            raise ValueError(f"第 {slot} 刀的外服作业尚无本号本期的 2 倍速实测记录，请先进行免费模拟。")
+        if proof['damage'] < floor:
+            raise ValueError(f"第 {slot} 刀的外服作业本号实测伤害 {proof['damage']:,}，低于正式出刀要求 {floor:,}。")
+
+
 def run_owned(tasker, config, directory, *, consumption_consent=None, owner_core_sha256=None):
     """Check the same bundled capability as the GUI before native daily work."""
     from .supported_daily import _atomic_json
@@ -928,6 +995,7 @@ def run_owned(tasker, config, directory, *, consumption_consent=None, owner_core
     from .native import ROOT
     request = validate_daily_request(config.get(OPERATION))
     try:
+        _require_foreign_capture_trials(request, ROOT)
         calibrations = {}
         for job in request['slot_plans'].values():
             calibration = load_calibration(job, capability='formal')

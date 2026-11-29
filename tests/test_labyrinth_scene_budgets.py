@@ -374,7 +374,11 @@ def test_shop_scope_retains_modal_and_interruption_classification(kind):
     assert actual['kind'] == expected['kind']
     assert actual['payload']['same_frame'] and not actual['payload']['clear_verified']
     assert 'LabySceneWord_DATE' in scoped.calls and 'LabySceneWord_DISCONNECT' in scoped.calls
-    assert len(scoped.calls) < len(full.calls)
+    if kind == 'move_confirmation':
+        # Its verified title short-circuits both paths before page-specific probing.
+        assert scoped.calls == full.calls
+    else:
+        assert len(scoped.calls) < len(full.calls)
 
 
 def test_native_delayed_callback_uses_actual_default_budget(tmp_path, monkeypatch):

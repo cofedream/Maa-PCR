@@ -1,0 +1,295 @@
+MZQ Noncommercial and Source-Sharing License
+Version: 1.0
+Release date: 2026-11-14
+
+This License permits noncommercial study, research, use, modification, and
+redistribution of MZQ, subject to the source-sharing obligations below.
+Commercial use requires separate written authorization. This is an independent,
+custom license, not an additional term of the GNU AGPL.
+
+1. Scope and Existing Rights
+
+1.1. "Software" or "MZQ" means the original programs, accompanying documentation,
+     and modified versions in this repository that the relevant copyright
+     holders are authorized to license and expressly license under this License.
+     This includes the client, server, calculation logic, and tools to the
+     extent that they meet those conditions. Copyright in each part remains
+     with its respective rights holders.
+
+1.2. Third-party code, dependencies, engines, models, fonts, images, audio,
+     game assets, data, and other material with separate licensing notices
+     remain subject to their own licenses or authorization terms. This License
+     grants no third-party rights that the Licensor lacks authority to grant
+     and does not replace third-party copyright notices or licenses that must
+     be retained.
+
+1.3. Recipients of versions previously and lawfully obtained under the GNU AGPL
+     or another license may continue to exercise their rights under that
+     license. This License does not retroactively revoke those grants.
+     Replacing this file does not relicense code owned by others who have not
+     agreed to the change. If applicable third-party licenses and this License
+     cannot both be satisfied, the necessary additional authorization must be
+     obtained first. This License alone does not permit use or distribution
+     of an incompatibly licensed combination.
+
+1.4. "Licensor" means a copyright holder authorized to grant the relevant
+     rights under this License. "You" means the individual or organization
+     accepting this License. A distributor cannot change licensing terms on
+     behalf of other rights holders without their authorization.
+
+2. License Grant and Acceptance
+
+2.1. Subject to Your compliance with this License, the Licensor grants You a
+     nonexclusive, worldwide, royalty-free copyright license, solely for
+     noncommercial purposes, to copy, run, study, and modify the Software;
+     create modified versions; distribute source or executable versions; and
+     use the Software to provide noncommercial services. Permitted purposes
+     include personal study, research experiments, hobby projects, and
+     noncommercial further development.
+     This grant lasts for the term of the relevant copyright and cannot be
+     unilaterally revoked while You continue to comply with this License.
+
+2.2. Before relying on this License for permission to copy, modify, distribute,
+     or deploy the Software, You must read and accept its conditions, including
+     the source-sharing obligations. If You do not accept them, You may not
+     rely on this License to perform acts requiring such permission. Merely
+     reading this file does not constitute acceptance. This License does not
+     limit rights available under applicable law without permission.
+
+2.3. All rights not expressly granted are reserved. The Licensor has no
+     obligation to provide technical support, updates, maintenance, resource
+     downloads, or hosting services.
+
+3. Noncommercial Restriction and Separate Authorization
+
+3.1. "Noncommercial" means use that is not intended to obtain direct or
+     indirect commercial benefit, monetary compensation, or business advantage.
+     Whether an activity is free of charge, or conducted by an individual or
+     an organization, does not by itself determine whether it is noncommercial.
+
+3.2. Without separate written authorization from the relevant rights holders,
+     commercial use of the Software or its modified versions is prohibited.
+     Commercial use of the Software through an API-Only Independent Project
+     is also prohibited. Examples include, without limitation:
+     (a) selling or renting the Software, or selling access to it or its
+         functionality;
+     (b) providing paid calculations, subscriptions, memberships, paid group
+         features, or other paid services;
+     (c) monetizing related functionality or services through advertising,
+         commercial promotion, or customer acquisition;
+     (d) using the Software in for-profit products, business operations, or
+         internal business support; and
+     (e) receiving consideration tied to features, access rights, service
+         quotas, or priority service, whether described as sponsorship,
+         donations, points, or otherwise.
+
+3.3. A voluntary donation is not commercial use merely because it is a
+     donation, provided that it is not tied to features, access rights,
+     service quotas, or priority service, involves no commercial promotion,
+     and is not intended for profit. Donations must not be used to evade
+     Section 3.2.
+
+3.4. Commercial use, or an exemption from or adjustment to source-sharing
+     obligations, requires separate written authorization from a Licensor
+     authorized to grant the relevant rights. Its permitted purposes,
+     duration, and other conditions are governed by that written agreement.
+     Obligations not expressly waived remain in effect. A Licensor may make
+     such arrangements only for rights that the Licensor is authorized to grant.
+
+4. Corresponding Source
+
+4.1. "Corresponding Source" means the human-readable, editable source files
+     corresponding to the relevant modified version or version of the service
+     actually provided, together with the project files, dependency lists,
+     interface definitions, build scripts, deployment scripts, and example
+     configurations necessary to build, install, run, and modify it.
+     Executables, obfuscated code, decompiled output, screenshots, or change
+     descriptions alone do not constitute Corresponding Source.
+
+4.2. Corresponding Source need not include unmodified general-purpose
+     development tools, system libraries, or general-purpose third-party
+     dependencies lawfully obtainable under their own licenses. Necessary
+     names, versions, and acquisition instructions must be provided.
+     This exclusion must not be used to withhold necessary code that You
+     authored, modified, or customized specifically for the relevant version.
+
+4.3. Passwords, private keys, access tokens, users' personal information,
+     actual business data, and third-party resources that You have no right
+     to redistribute may be excluded. Provide example configurations, format
+     descriptions, and lawful acquisition instructions in their place so
+     recipients can build and run the corresponding version after obtaining
+     the necessary lawful dependencies and resources themselves. This
+     exclusion must not be used to conceal program logic that must be provided.
+
+5. Public Source for Modifications to the Software
+
+5.1. You must make the complete Corresponding Source for every modification
+     You make to the Software publicly available. This obligation does not
+     depend on distribution, release of executables, provision of services
+     to others, or actual profit. It also applies to modifications used only
+     locally or internally within an organization, and to modifications that
+     are never distributed. Modifications include additions, deletions, and
+     changes to code covered by this License, and modified versions formed
+     by integrating that code into other programs.
+
+5.2. The publication obligation arises when You make a modification. You must
+     promptly publish its source through a public code repository or another
+     stable download location. If You run, distribute, or deploy the modified
+     version first, publication must occur no later than that first act.
+     Work in development, experimental work, and unreleased work are not
+     exempt. You may fulfill the obligation for ongoing development through
+     a public development branch.
+
+5.3. Public source must be available free of charge, without requiring
+     individual approval, a service purchase, a nondisclosure agreement, or
+     membership in a private group. Identify the version on which the work
+     is based, the modifier, and the changes, and provide a version identifier
+     or commit history that identifies the corresponding version. The public
+     location must remain accessible. If it changes, provide a replacement;
+     briefly publishing and then withdrawing source does not satisfy this
+     obligation.
+
+5.4. The Software and modified versions covered by this License must remain
+     under this License so that recipients may use, study, modify, and
+     redistribute them on the same terms. You must not add restrictions
+     prohibiting public source disclosure, noncommercial modification, or
+     redistribution permitted by this License. This clause does not change
+     third-party licenses or require the Licensor to merge Your modifications.
+
+6. Projects Developed Independently Using Only an API
+
+6.1. An "API-Only Independent Project" is an independently developed program
+     that does not copy or incorporate protected implementation code from
+     the Software and uses its functionality solely through HTTP, RPC, or
+     another interprocess interface. Interface communication alone does not
+     automatically make a project a modified version of the Software.
+     Parts that copy the Software's implementation code, or link or embed
+     the Software as a library within the same program, do not qualify for
+     this exception and must comply with Section 5 according to their content.
+
+6.2. An API-Only Independent Project need not publish its own source to the
+     general public. If it is used only by You personally and does not provide
+     services to others, this License does not require You to provide its
+     source to anyone else.
+
+6.3. If You use an API-Only Independent Project to provide services to others
+     based on the Software's functionality, You must provide Corresponding
+     Source free of charge to the users who actually use those services,
+     whether or not fees are charged or registration is open to the public.
+     Providing functionality through websites, applications, bots, proxy APIs,
+     or other intermediary layers does not remove this obligation. Actual
+     users include end users who use the relevant functionality through such
+     intermediaries, not merely callers who directly hold MZQ API credentials.
+
+6.4. That Corresponding Source includes the frontend, backend, business logic,
+     integration code, and files described in Section 4 that form the API-Only
+     Independent Project and are necessary to provide the relevant service.
+     Source for other independent systems unrelated to that project and
+     service need not be provided. You must not exclude necessary code of
+     Your own by splitting modules or adding proxy layers.
+
+6.5. Prominently explain how to obtain source in the service interface, help
+     pages, or API documentation. Provide a download location or a usable
+     request channel for source matching the service version actually provided.
+     You may verify that a requester is an actual user, but must not impose
+     payment, confidentiality, waiver of statutory rights, or similar
+     conditions, or unreasonably refuse or delay access. A source repository
+     or download restricted to actual users is sufficient; public access is
+     not required. Public publication also satisfies this obligation.
+
+6.6. Keep Corresponding Source available throughout operation of the service
+     and retain source for versions previously provided to users. Upon
+     discontinuing the service, notify existing users how to obtain source
+     and continue providing those users with Corresponding Source for the
+     relevant versions for at least three years after discontinuation.
+
+6.7. Code of Your own in an API-Only Independent Project need not be licensed
+     entirely under this License and may use separate licensing terms.
+     Those terms must allow actual users to obtain, retain, and study the
+     source free of charge and to modify it for personal noncommercial use.
+     This clause does not require a grant of permission to redistribute that
+     independent code to the public. Third-party code remains subject to its
+     own licenses. The Software and any modifications to it remain subject
+     to Section 5 and must not be placed in an independent project to reduce
+     their public-source obligations.
+
+6.8. This section changes only who must receive an independent project's
+     source. It does not waive the commercial restrictions in Section 3.
+     Receiving source for an independent project does not grant permission
+     to use MZQ commercially.
+
+6.9. If You deploy the Software and provide API access to third parties,
+     Your access terms must expressly include the noncommercial and user
+     source-delivery obligations in this section. Require callers to accept
+     them explicitly before access and provide them with this License.
+     For independent developers who receive no copy of the Software and only
+     call a remote API, these obligations must be implemented through access
+     agreements they accept. This License does not assert that API
+     communication alone automatically confers copyright in, or access to
+     source for, their independent projects.
+
+7. Distribution, Attribution, and Modification Notices
+
+7.1. When distributing source, executables, or modified versions of the
+     Software, include this License, retain applicable copyright, attribution,
+     third-party license, and disclaimer notices, and explain how to obtain
+     source. When distributing executables, also provide Corresponding Source
+     or a free, stable location from which the complete Corresponding Source
+     for that version can be obtained directly.
+
+7.2. Clearly identify modified versions as modified and identify the modifier.
+     Do not misrepresent a modified version as an official, unmodified release
+     or imply that the original authors endorse, warrant, or support that
+     version or any service You provide.
+
+7.3. This License grants no trademark, logo, or other branding rights.
+     Reasonable references identifying the source are not prohibited by this
+     clause, but must not misleadingly imply official affiliation or endorsement.
+
+8. Breach, Termination, and Cure
+
+8.1. If You act outside the scope of permission or violate a condition of
+     this License, the relevant rights granted to You under this License
+     terminate automatically. You must stop unauthorized use, distribution,
+     and services, and take reasonable steps to correct the breach, including
+     supplying source that should have been published or provided to users.
+
+8.2. For a first violation, the relevant license is automatically reinstated
+     if, within thirty calendar days after receiving notice from the Licensor,
+     You fully cure the violation and take reasonable steps to remedy its
+     past effects. In other cases, written reinstatement from the relevant
+     Licensor is required. Reinstatement does not retroactively authorize
+     past commercial use or automatically release liabilities already incurred.
+
+8.3. Termination does not release source-delivery, attribution, or other
+     obligations incurred before termination. It does not affect the rights
+     of third parties who lawfully received the Software and continue to
+     comply with the applicable license.
+
+9. Disclaimer and Limitation of Liability
+
+To the maximum extent permitted by applicable law, the Software is provided
+"AS IS", without express or implied warranties, including warranties of
+merchantability, fitness for a particular purpose, noninfringement, accuracy
+of calculations, availability, or data integrity. You bear the risks of using,
+modifying, and deploying the Software. Except as required by law or agreed
+in writing, the Licensor and contributors are not liable for loss, damage,
+or other liability arising from the Software or its use.
+
+10. Interpretation and Versions
+
+10.1. This License does not restrict rights granted by applicable law that
+      cannot be waived by contract. If a provision is held invalid or
+      unenforceable, the remaining provisions continue to apply to the extent
+      permitted by law. Invalidity does not imply permission for commercial
+      use or an exemption from source-sharing obligations.
+
+10.2. The English text in this file is authoritative. If a README, release
+      note, or other licensing summary conflicts with this file, this file
+      controls for the material licensed under it.
+
+10.3. Future revisions of this License do not automatically replace the terms
+      of existing grants or retroactively revoke rights previously and
+      lawfully obtained. Unless the relevant rights holders expressly
+      authorize otherwise, this License must not be interpreted as allowing
+      a change to any later version or a different license.

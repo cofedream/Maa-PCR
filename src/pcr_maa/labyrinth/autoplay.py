@@ -19,7 +19,7 @@ from maa.custom_recognition import CustomRecognition
 from .. import native
 from .batch import BatchStopped
 from .routes import Route
-from .roles import Context
+from .roles import Context, combat_context
 from .scene import CHALLENGE_PAGES, Scene, OBSERVATION_TIMEOUT_SECONDS
 
 _TARGET = 'LabyAutoplayTarget'
@@ -788,13 +788,13 @@ class MaaRunActions:
     def _context(self,node=None,*,combat=False):
         defense=self.stacks.get('守备')
         if type(defense) is not int or defense<0:raise BatchStopped('relic_stack_unknown')
-        boss=bool(combat and node.block_type==8)
-        return Context(defense=defense,boss=boss,
-            prefer_single=bool(combat and (boss and self.batch.settings.strategy.prefer_pure_boss_damage_system
-                or node.block_type==3 or getattr(self,'combat_kind',None)=='ex_challenge')),
-            targets=(getattr(self,'encounter_targets',getattr(self.encounter,'targets',1))
-                if combat or (node is not None and node.block_type==5) else 1),
-            effective_ids=tuple(self.effective_ids) if combat else (),encounter=self.encounter if combat else None)
+        targets=(getattr(self,'encounter_targets',getattr(self.encounter,'targets',1))
+                 if combat or (node is not None and node.block_type==5) else 1)
+        if combat:
+            return combat_context(getattr(self.batch.settings,'strategy',None), boss=node.block_type==8,
+                extreme=node.block_type==3 or getattr(self,'combat_kind',None)=='ex_challenge',
+                defense=defense, targets=targets, encounter=self.encounter, effective_ids=self.effective_ids)
+        return Context(defense=defense,targets=targets)
 
     def choose_reward(self,kind,route,node,reward_id):
         if kind=='link_reward':

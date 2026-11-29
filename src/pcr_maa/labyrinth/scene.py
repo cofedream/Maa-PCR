@@ -7,7 +7,7 @@ route reachability, a fresh run or a completed run by itself.
 """
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib,json,math,re,time
+import hashlib,json,math,re,time,unicodedata
 from maa.custom_recognition import CustomRecognition
 from .. import native, player_log
 from ..frame_recognition import same_frame_context
@@ -50,7 +50,11 @@ _OCR={
  'CHEST_ANIMATION':(r'^获得宝箱$',[430,25,420,120]),
  'END':(r'^结束$',[620,600,290,115]),
  'MOVE_TITLE':(r'^移动目标确认$',[490,170,320,55]),
- 'MOVE_DESCRIPTION':(r'^将移动到(?:战斗格子[（(](?:普通|极限|极难|BOSS)[）)]|(?:(?:普通|极限|极难|BOSS)战斗|BOSS|首领战|事件|商店|连结印记|连接印记|迷宫遗物|遗物)格子)[。.]?$',[430,365,450,80]),
+ # The native detector may split the destination into adjacent boxes or join
+ # its second line “确定吗？”. Parse the whole sentence after reading this ROI.
+ 'MOVE_DESCRIPTION':(r'.+',[430,375,450,62]),
+ 'MOVE_CANCEL':(r'^取消$',[375,460,245,70]),
+ 'MOVE_CONFIRM':(r'^确认$',[670,460,250,70]),
  'CONFIRM':(r'^确认$',[340,380,700,280]),
  'CANCEL':(r'^取消$',[240,420,400,200]),
  'BOSS':(r'(?i)^.*(?:BOSS|首领战格子).*$',[0,0,750,170]),
@@ -61,7 +65,8 @@ _OCR={
  'TEAM_TITLE':(r'^队伍编组$',[450,20,380,75]),
  'MEMBERS_WORD':(r'^当前的成员$',[60,495,225,50]),
  'START_WORD':(r'^战斗开始$',[1035,565,205,90]),
- 'BOSS_MEMBER':(r'^[·◆◇]?队伍[1-3]$',[60,495,225,50]),
+ # Start at the text, past the blue diamond which OCR can read as '?'.
+ 'BOSS_MEMBER':(r'^[·◆◇]?队伍[1-3]$',[81,495,204,50]),
  'BOSS_TAB1':(r'^队伍1$',[65,100,130,43]),
  'BOSS_TAB2':(r'^队伍2$',[223,100,130,43]),
  'BOSS_TAB3':(r'^队伍3$',[381,100,130,43]),
@@ -108,7 +113,7 @@ _RULES={
  'character_animation':(('CHARACTER_ENTRANCE_PLATE',),),
  'team':(('BATTLE_TEAM_HEADER','BATTLE_TEAM_CURRENT_MEMBERS_SUMMARY','BATTLE_TEAM_START_BUTTON','BATTLE_TEAM_CANCEL_BUTTON','BATTLE_TEAM_FILTER_BAR'),('TEAM_TITLE','MEMBERS_WORD','START_WORD'),('TEAM_TITLE','BOSS_MEMBER','BOSS_TAB1','BOSS_TAB2','BOSS_TAB3')),
  'battle':(('BATTLE_IN_PROGRESS_MENU_BUTTON',),),
- 'move_confirmation':(('MOVE_TITLE','MOVE_DESCRIPTION','CONFIRM','CANCEL'),),
+ 'move_confirmation':(('MOVE_TITLE','MOVE_DESCRIPTION','MOVE_CANCEL','MOVE_CONFIRM'),),
  'normal_challenge':(('BATTLE_CHALLENGE_BUTTON','NORMAL'),('BATTLE_CHALLENGE_BUTTON','BATTLE_CHALLENGE_SUFFIX_NORMAL')),
  'ex_challenge':(('BATTLE_CHALLENGE_BUTTON','EXTREME'),('BATTLE_CHALLENGE_BUTTON','BATTLE_CHALLENGE_SUFFIX_EXTREME')),
  'boss_challenge':(('BATTLE_CHALLENGE_BUTTON','BOSS'),),
@@ -123,6 +128,7 @@ _RULES={
 CHALLENGE_PAGES = frozenset(('normal_challenge', 'ex_challenge', 'boss_challenge'))
 
 _ACTIONS={
+ 'inventory_roles_open':(frozenset(('map',)),'NODE_CHARACTERS_STANDARD'),
  'advance_character_animation':(frozenset(('character_animation','event_animation','unknown')),'EVENT_ANIMATION_SKIP'),
  'advance_final_unknown':(frozenset(('unknown',)),'advance'),
  'retry_battle':(frozenset(('battle_defeat',)),'RETRY'),
@@ -130,7 +136,7 @@ _ACTIONS={
  'advance_final_animation':(frozenset(('clear_congratulations','clear_reward_animation','clear_chest_animation')),'advance'),
  'challenge':(CHALLENGE_PAGES,'BATTLE_CHALLENGE_BUTTON'),
  'start_battle':(frozenset(('team',)),'START_WORD'),
- 'confirm_move':(frozenset(('move_confirmation',)),'CONFIRM'),
+ 'confirm_move':(frozenset(('move_confirmation',)),'MOVE_CONFIRM'),
  'close_reward':(frozenset(('item_reward','joined','shop_complete','chest')),'close'),
  'leave_shop':(frozenset(('shop',)),'SHOP_CLOSE'),
  'confirm_shop_exit':(frozenset(('shop_exit_confirmation',)),'SHOP_EXIT_CONFIRM_BUTTON'),
@@ -186,17 +192,98 @@ def _primitive(detail,key):
     if not _box(box) or not _score(score):return None
     return dict(anchor=key,box=list(box),score=score,text=word.get('text'),native=raw,reco_id=detail.reco_id)
 
+_MOVE_KINDS={'普通':2,'极限':3,'极难':3,'EX':3,'BOSS':8,'首领':8,'首领战':8,
+             '事件':5,'商店':7,'连结印记':4,'连接印记':4,'迷宫遗物':6,'遗物':6}
+
+def _move_type(text):
+    if not isinstance(text,str):
+        return None
+    clean=''.join(unicodedata.normalize('NFKC',text).split()).upper()
+    line=re.fullmatch(r'将移动到(.+?)[。.！!]?(?:确定吗[?]?)?',clean)
+    if not line:
+        return None
+    destination=line[1]
+    battle=r'(普通|极限|极难|EX|BOSS|首领|首领战)'
+    match=(re.fullmatch(r'战斗格子\('+battle+r'\)',destination)
+           or re.fullmatch(r'战斗格子'+battle,destination)
+           or re.fullmatch(battle+r'战斗格子',destination))
+    if match:
+        return _MOVE_KINDS[match[1]]
+    return _MOVE_KINDS.get(destination.removesuffix('格子')) if destination.endswith('格子') else None
+
+def _inside(box,roi):
+    if not _box(box):
+        return False
+    x,y,w,h=box
+    a,b,c,d=roi
+    return a<=x and b<=y and x+w<=a+c and y+h<=b+d
+
+def _move_description(detail):
+    if detail is None or detail.hit is not True:
+        return None
+    raw=detail.raw_detail
+    if isinstance(raw,str):
+        try:raw=json.loads(raw)
+        except ValueError:return None
+    words=raw.get('filtered') if isinstance(raw,dict) else None
+    if not isinstance(words,list) or not 1<=len(words)<=12:
+        return None
+    roi=_OCR['MOVE_DESCRIPTION'][1]
+    if any(not isinstance(w,dict) or not _inside(w.get('box'),roi)
+           or not isinstance(w.get('text'),str) or not _score(w.get('score'))
+           or w['score']<.8 for w in words):
+        return None
+    lines=[]
+    for word in sorted(words,key=lambda w:w['box'][1]+w['box'][3]/2):
+        center=word['box'][1]+word['box'][3]/2
+        if not lines or center-lines[-1][0]>10:
+            lines.append((center,[]))
+        lines[-1][1].append(word)
+    text=''.join(w['text'] for _,line in lines for w in sorted(line,key=lambda w:w['box'][0]))
+    if _move_type(text) is None:
+        return None
+    x=min(w['box'][0] for w in words);y=min(w['box'][1] for w in words)
+    right=max(w['box'][0]+w['box'][2] for w in words);bottom=max(w['box'][1]+w['box'][3] for w in words)
+    return dict(anchor='MOVE_DESCRIPTION',text=text,box=[x,y,right-x,bottom-y],
+                score=min(w['score'] for w in words),native=raw,reco_id=detail.reco_id)
+
+def _move_label(anchors,key,label):
+    word=anchors.get(key,{})
+    return (word.get('text')==label and _inside(word.get('box'),_OCR[key][1])
+            and _score(word.get('score')) and word['score']>=.8)
+
+def _move_buttons_lit(image):
+    # Sample the faces beside the two text labels. A dimmed or disabled
+    # overlay can leave OCR perfectly readable while it cannot accept input.
+    left=image[481:510:3,391:454:3,:3].astype('int16')
+    right=image[481:510:3,675:741:3,:3].astype('int16')
+    b,g,r=right[:,:,0],right[:,:,1],right[:,:,2]
+    return (float((left.min(axis=2)>=175).mean())>=.6
+            and float(((b>=145)&(b-r>=35)&(g-r>=12)).mean())>=.6)
+
+_MODAL_PRIORITY=(
+    'final_clear','battle_defeat','shop_confirmation','shop_complete','shop_exit_confirmation',
+    'move_confirmation','joined','item_reward','chest','free_role_reward','clear_character_summary',
+    'clear_congratulations','clear_reward_animation','clear_chest_animation','boss_summary',
+)
+_THROUGH_JOINED=_MODAL_PRIORITY[:_MODAL_PRIORITY.index('joined')+1]
+
+
 def classify_scene(anchors):
     scores={k:v['score'] for k,v in anchors.items()}
     if scores.get('DATE',0)>=.8:return 'date_changed',.8
     if scores.get('DISCONNECT',0)>=.8:return 'disconnected',.8
     if scores.get('DATA_CONNECTION',0)>=.8:return 'connecting',scores['DATA_CONNECTION']
+    # A partially read modal still covers the map. Keeping its identity stops
+    # map inputs while the unread target or button is observed again.
+    if _move_label(anchors,'MOVE_TITLE','移动目标确认'):
+        return 'move_confirmation',scores['MOVE_TITLE']
     ranked=[]
     for kind,alternatives in _RULES.items():
         score=max(min(scores.get(key,0) for key in terms) for terms in alternatives)
         if score>=.70:ranked.append((score,kind))
     # Dedicated modal / terminal evidence overrides its visible background.
-    for kind in ('final_clear','battle_defeat','shop_confirmation','shop_complete','shop_exit_confirmation','move_confirmation','joined','item_reward','chest','free_role_reward','clear_character_summary','clear_congratulations','clear_reward_animation','clear_chest_animation','boss_summary'):
+    for kind in _MODAL_PRIORITY:
         match=next((r for r in ranked if r[1]==kind),None)
         if match:return kind,match[0]
     ranked.sort(reverse=True)
@@ -322,12 +409,30 @@ class SceneRecognition(CustomRecognition):
                 matches=[v for v in matches if v is not None]
                 if matches:anchors[key]=max(matches,key=lambda v:v['score'])
             if key in _OCR and not (battle_words_absent and key in _BATTLE_WORDS):
-                word=_primitive(context.run_recognition('LabySceneWord_'+key,argv.image),key)
+                evidence=context.run_recognition('LabySceneWord_'+key,argv.image)
+                word=_move_description(evidence) if key=='MOVE_DESCRIPTION' else _primitive(evidence,key)
                 if word is not None:anchors[key]=word
             return anchors.get(key)
+        def scan_pages(pages):
+            for page in pages:
+                for terms in _RULES[page]:
+                    for key in terms:
+                        found=read(key)
+                        if found is None or found['score']<.70:break
         connection=_primitive(context.run_recognition('HomeDataConnection',argv.image),'DATA_CONNECTION')
         scanned.add('DATA_CONNECTION')
-        if (connection is None or connection['score']<.8) and (scope is None or
+        move_modal=False
+        if connection is None or connection['score']<.8:
+            read('MOVE_TITLE')
+            move_modal=_move_label(anchors,'MOVE_TITLE','移动目标确认')
+        idle_home=None
+        if (guard.get('expect_idle_home') is True and scope is not None and set(scope)==set(_RULES)
+                and not move_modal and (connection is None or connection['score']<.8)):
+            read('DATE');read('DISCONNECT')
+            if 'DATE' not in anchors and 'DISCONNECT' not in anchors:
+                from .screen_entry import settlement_home
+                idle_home=settlement_home(context,argv.image,read)
+        if idle_home is None and not move_modal and (connection is None or connection['score']<.8) and (scope is None or
                 'battle_defeat' in scope and ('battle_victory' in scope or 'boss_summary' in scope)):
             probe=context.run_recognition('LabySceneBattleWords',argv.image)
             raw=getattr(probe,'raw_detail',None)
@@ -338,23 +443,27 @@ class SceneRecognition(CustomRecognition):
                 and 'best' in raw and raw['best'] is None
                 and all(type(word) is dict and type(word.get('text')) is str
                     and _box(word.get('box')) and _score(word.get('score')) for word in raw['all']))
+        joined_proven=False
         if connection is not None and connection['score']>=.8:
             anchors['DATA_CONNECTION']=connection
             read('DATE');read('DISCONNECT')
+        elif move_modal:
+            for key in ('DATE','DISCONNECT','MOVE_DESCRIPTION','MOVE_CANCEL','MOVE_CONFIRM'):
+                read(key)
         elif scope is None:
             for key in self.specs:read(key)
             for key in _OCR:
                 if key not in ('REVIVE_NEXT','DAMAGE_REPORT'):read(key)
         else:
             read('DATE');read('DISCONNECT')
-            for page in scope:
-                for terms in _RULES[page]:
-                    # The existing And rule is false as soon as one required anchor misses.
-                    # Keep every alternative and original native threshold/ROI; no pixel gate.
-                    for key in terms:
-                        found=read(key)
-                        if found is None or found['score']<.70:break
-            if 'link_reward' in scope or 'relic_reward' in scope:read('LINK_CHOICE_CARD_SIGNATURE')
+            if guard.get('expect_joined') is True and set(scope)==set(_RULES):
+                # A joined modal outranks every unscanned page once its higher
+                # priority competitors are excluded on this frame.
+                scan_pages(_THROUGH_JOINED)
+                joined_proven=classify_scene(anchors)[0]=='joined'
+            if not joined_proven and idle_home is None:
+                scan_pages(scope)
+                if 'link_reward' in scope or 'relic_reward' in scope:read('LINK_CHOICE_CARD_SIGNATURE')
         if type(guard.get('control_anchor')) is str:read(guard['control_anchor'])
         kind,score=classify_scene(anchors)
         if scope is not None and kind=='map':read('AREA')
@@ -373,9 +482,13 @@ class SceneRecognition(CustomRecognition):
             frame_pixel_sha256=hashlib.sha256(argv.image.tobytes()).hexdigest(),same_frame=True,
             source='maa',complete_map=False,clear_verified=False,
             probe_kinds=scope if scope is not None else sorted(_RULES),scanned_anchor_keys=sorted(scanned),
-            global_scene_complete=scope is None or set(scope)==set(_RULES),
-            recognition_scope='full_scene' if scope is None else 'owned_transition',
+            global_scene_complete=not joined_proven and idle_home is None and (scope is None or set(scope)==set(_RULES)),
+            recognition_scope='joined_modal' if joined_proven else ('full_scene' if scope is None else 'owned_transition'),
             score_method='Maa TemplateMatch method 5 NCC / OCR; not probability')
+        if idle_home is not None:
+            payload.update(recognition_scope='settlement_idle_home',settlement_home=idle_home)
+        elif guard.get('expect_idle_home') is True and kind in ('home','unknown'):
+            payload['check_home_foreground']=True
         if event is not None:payload['event']=event
         if kind=='battle_defeat':
             read('DAMAGE_REPORT');read('REVIVE_NEXT')
@@ -386,11 +499,12 @@ class SceneRecognition(CustomRecognition):
             payload['team_mode']='boss';payload['member_label']=anchors['BOSS_MEMBER']['text'].lstrip('·◆◇');payload['member_label_raw']=anchors['BOSS_MEMBER']['text']
         if 'AREA' in anchors and re.fullmatch('[1-5]',anchors['AREA'].get('text','')):payload['area']=int(anchors['AREA']['text'])
         if kind=='move_confirmation':
-            text=anchors['MOVE_DESCRIPTION'].get('text','')
-            payload['node_type_text']=text
-            types={'普通':2,'极限':3,'极难':3,'BOSS':8,'首领':8,'事件':5,'商店':7,'连结':4,'连接':4,'印记':4,'迷宫遗物':6,'遗物':6}
-            hits={v for k,v in types.items() if k in text}
-            payload['node_type']=next(iter(hits)) if len(hits)==1 else None
+            text=anchors.get('MOVE_DESCRIPTION',{}).get('text')
+            node_type=_move_type(text)
+            verified=(move_modal and node_type is not None
+                      and _move_label(anchors,'MOVE_CANCEL','取消') and _move_label(anchors,'MOVE_CONFIRM','确认')
+                      and _move_buttons_lit(argv.image))
+            payload.update(node_type_text=text,move_target_verified=verified,node_type=node_type if verified else None)
         detail=dict(kind=kind,payload=payload)
         if guard.get('control_logical') is not None:
             actual=payload['controls'].get(guard['control_logical'])
@@ -399,6 +513,7 @@ class SceneRecognition(CustomRecognition):
                 ('BATTLE_IN_PROGRESS_MENU_BUTTON','BATTLE_RESULT_BOSS_SUMMARY_NEXT_BUTTON','BATTLE_RESULT_NEXT_BUTTON')):
             return self.AnalyzeResult(None,detail)
         if guard.get('node_type') is not None and payload.get('node_type')!=guard['node_type']:return self.AnalyzeResult(None,detail)
+        if guard.get('move_target_verified') and payload.get('move_target_verified') is not True:return self.AnalyzeResult(None,detail)
         if guard.get('kind') and kind!=guard['kind']:return self.AnalyzeResult(None,detail)
         return self.AnalyzeResult([0,0,1280,720],detail)
 
@@ -428,7 +543,7 @@ def scene_readback(receipt):
     if kind not in _RULES and kind not in ('unknown','connecting','date_changed','disconnected'):raise BatchStopped('scene_unknown')
     return Scene(kind,receipt,payload)
 
-def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None):
+def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False):
     _checkpoint(tasker,stopped)
     if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=90:raise ValueError('scene_timeout_invalid')
     timings=timings or Timings()
@@ -438,7 +553,10 @@ def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT
         if scope is not None:
             previous=dict(resource.get_node_data(NODE))
             recognition=previous['recognition']
-            scoped=dict(previous,recognition=dict(recognition,param=dict(recognition['param'],custom_recognition_param=dict(probe_kinds=scope))))
+            params=dict(probe_kinds=scope)
+            if expect_joined:params['expect_joined']=True
+            if expect_idle_home:params['expect_idle_home']=True
+            scoped=dict(previous,recognition=dict(recognition,param=dict(recognition['param'],custom_recognition_param=params)))
             if not resource.override_pipeline({NODE:scoped}):raise BatchStopped('scene_probe_install_failed')
         with timings.measure('page_wait'):receipt=native.run(tasker,NODE)
         _checkpoint(tasker,stopped);return scene_readback(receipt)
@@ -469,6 +587,10 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
         return receipt
     if action=='advance_revived_battle' and scene.payload.get('battle_failure_layout')!='two_button':
         raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='battle_failure_layout_unknown'))
+    if action=='confirm_move' and (scene.payload.get('move_target_verified') is not True
+            or scene.payload.get('same_frame') is not True or type(scene.payload.get('node_type')) is not int
+            or scene.payload['node_type'] not in _MOVE_KINDS.values()):
+        raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='move_target_unknown'))
     control=scene.payload.get('controls',{}).get(_ACTIONS[action][1])
     if type(control) is not dict or not _box(control.get('box')) or not _score(control.get('score')):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_control_unknown'))
     box=control['box'];key=control['anchor'];nodes={};guard_kind=scene.kind;click_offset=None
@@ -504,7 +626,7 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
             any_of=[f'LabySceneTemplate_{key}_{i}' for i in range(len(spec['rois']))],
             action='DoNothing',next=[])
         click_offset=_click_target_offset(spec['template'])
-    nodes['LabySceneActionGuard']=dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=dict(kind=guard_kind,control_logical=_ACTIONS[action][1],control_anchor=key,**({'battle_failure_layout':'two_button'} if action=='advance_revived_battle' else {}),**({'probe_kinds':scene.payload['probe_kinds']} if scene.payload.get('probe_kinds') is not None else {}),**({'node_type':scene.payload['node_type']} if action=='confirm_move' and scene.payload.get('node_type') is not None else {})),roi=[0,0,1280,720],action='DoNothing',next=[])
+    nodes['LabySceneActionGuard']=dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=dict(kind=guard_kind,control_logical=_ACTIONS[action][1],control_anchor=key,**({'battle_failure_layout':'two_button'} if action=='advance_revived_battle' else {}),**({'probe_kinds':scene.payload['probe_kinds']} if scene.payload.get('probe_kinds') is not None else {}),**({'node_type':scene.payload['node_type'],'move_target_verified':True} if action=='confirm_move' else {})),roi=[0,0,1280,720],action='DoNothing',next=[])
     target=([640,360,1,1] if action=='advance_character_animation' else [640,360,1,1] if action=='advance_final_animation'
             and scene.kind!='clear_reward_animation' else [640,645,1,1] if action=='advance_final_animation' else True)
     nodes['LabySceneActionOnce']=dict(recognition='And',all_of=['LabySceneActionControl','LabySceneActionGuard'],action='Click',target=target,
@@ -554,7 +676,10 @@ class MaaSceneRuntime:
     def __init__(self,tasker,stamp=None,*,timings=None,stopped=None):
         self.tasker=tasker;self.stamp=stamp;self.timings=timings or Timings();self.stopped=stopped
         self.observer=install_scene(runtime_resource(tasker),stopped=stopped)
-    def observe(self,*,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None):return observe_scene(self.tasker,stopped=self.stopped,timings=self.timings,timeout=timeout,probe_kinds=probe_kinds if probe_kinds is not None else getattr(self,'_scene_probe_kinds',None))
+    def observe(self,*,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False):
+        scope=probe_kinds if probe_kinds is not None else getattr(self,'_scene_probe_kinds',None)
+        return observe_scene(self.tasker,stopped=self.stopped,timings=self.timings,timeout=timeout,
+                             probe_kinds=scope,expect_joined=expect_joined,expect_idle_home=expect_idle_home)
     def perform(self,scene,action,*,target=None):return perform_scene_action(self.tasker,scene,action,stopped=self.stopped,timings=self.timings,target=target)
     def wait_for(self,batch,allowed,*,source=None,accept=None,timeout=30,reason='scene_readback_unknown',
                  acquisition_fields=None,final_fields=None,confirm_team_entry=False):

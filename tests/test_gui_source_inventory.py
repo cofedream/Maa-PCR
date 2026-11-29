@@ -101,6 +101,28 @@ def test_inventory_selects_every_file_a_gui_project_references(listed):
         'files consumed by the GUI projects are missing from docs/gui-source-files.json')
 
 
+def test_inventory_includes_the_clan_and_screen_mode_adapters(listed):
+    paths = {
+        path.relative_to(ROOT).as_posix()
+        for pattern in (
+            'src/pcr_maa/clan_calculator*.py', 'src/pcr_maa/clan*trial*.py',
+            'src/pcr_maa/labyrinth/screen_*.py', 'src/pcr_maa/labyrinth/decision_*.py',
+        )
+        for path in ROOT.glob(pattern)
+    }
+    index = ROOT / "assets/resource/clan-battle-calibrations/index.json"
+    paths.update(row["profile_path"] for row in json.loads(index.read_bytes())["entries"])
+    assert paths <= listed.keys()
+
+
+def test_home_icon_source_notice_and_personal_paths():
+    check = _builder()._findings
+    name = "docs/SOURCE_AND_LICENSES.md"
+    assert check(name, b"See assets/resource/image/anchors/home/icons/SOURCE_NOTICE.json") == []
+    for path in ("/" + "/".join(("home", "private-user", "source")), "/".join(("C:", "Users", "private-user"))):
+        assert any(result["category"] == "personal_path" for result in check(name, path.encode()))
+
+
 def test_the_companion_builder_accepts_every_listed_path(inventory):
     builder = _builder()
     rejected = []

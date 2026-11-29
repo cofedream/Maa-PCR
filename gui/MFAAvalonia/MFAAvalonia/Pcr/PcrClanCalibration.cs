@@ -376,6 +376,10 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
             if (daily.ContainsKey("execution"))
             {
                 if (daily["execution"] is not JObject execution) throw new InvalidDataException("正式执行校准缺失。[clan_battle_daily_execution_calibration_missing]");
+                if (execution.TryGetValue("nameplate_detection_roi", out var nameplateArea)
+                    && (!ContainsRoi(nameplateArea, daily.SelectToken("pages.target.fields.boss"))
+                        || !ContainsRoi(nameplateArea, execution.SelectToken("pages.boss_detail.fields.boss"))))
+                    throw new InvalidDataException("正式挑战的铭牌识别区域无效。[clan_battle_daily_nameplate_detection_roi_invalid]");
                 sections.Add(execution);
                 if (execution.ContainsKey("opening"))
                 {
@@ -421,7 +425,7 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
             var executionKeys = new[] { "pages", "actions", "carry_slots", "boss_slots", "formation_owner", "formation_mode", "speed_one", "opening", "samples" };
             var optional = new[] { "start_confirmation", "carry_start_confirmation", "result_reward" }.Where(execution.ContainsKey).ToArray();
             if (!Keys(execution, executionKeys.Concat(personal ? new[] { "used_units" } : Array.Empty<string>())
-                .Concat(execution.ContainsKey("carry_selection") ? new[] { "carry_selection" } : Array.Empty<string>()).Concat(optional).ToArray()))
+                .Concat(new[] { "carry_selection", "nameplate_detection_roi" }.Where(execution.ContainsKey)).Concat(optional).ToArray()))
                 throw new InvalidDataException("正式执行校准字段不完整。[clan_battle_daily_execution_calibration_missing]");
             if (execution["pages"] is not JObject recordPages || execution["actions"] is not JObject recordActions
                 || execution["samples"] is not JArray recordSamples
@@ -596,6 +600,10 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
         && (long)roi[0] is >= 0 and < 1280 && (long)roi[1] is >= 0 and < 720
         && (long)roi[2] is > 0 and <= 1280 && (long)roi[3] is > 0 and <= 720
         && (long)roi[0] + (long)roi[2] <= 1280 && (long)roi[1] + (long)roi[3] <= 720;
+    private static bool ContainsRoi(JToken? area, JToken? field) => area is JArray outer && field is JArray inner
+        && Roi(outer) && Roi(inner) && (int)inner[0] >= (int)outer[0] && (int)inner[1] >= (int)outer[1]
+        && (int)inner[0] + (int)inner[2] <= (int)outer[0] + (int)outer[2]
+        && (int)inner[1] + (int)inner[3] <= (int)outer[1] + (int)outer[3];
     private static bool OpeningNode(JToken? value) => value is JObject node && Roi(node["roi"])
         && ((string?)node["recognition"] == "TemplateMatch" || (string?)node["recognition"] == "OCR"
             && node["expected"]?.Type == JTokenType.String && ((string)node["expected"]!).StartsWith('^') && ((string)node["expected"]!).EndsWith('$'));

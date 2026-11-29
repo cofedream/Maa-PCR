@@ -20,6 +20,7 @@ internal static class ClanRecommendationRosterChecks
         var planPath = PcrClanDailyPlan.PathFor(config);
         var accounts = new PcrGuideAccountStore(config);
         var guide = new PcrClanGuideDocument();
+        var trials = new ClanTrialReceiptFixture();
         void UseSnapshot(JObject data)
         {
             var account = data["account_id"]!.ToString();
@@ -32,18 +33,21 @@ internal static class ClanRecommendationRosterChecks
         {
             PcrClanGuide.Select(guide, bundlePath, id);
             PcrClanGuide.Save(guide, guidePath, PcrClanGuide.Stamp(guidePath), config, repository, now, true);
+            trials.Record(PcrClanGuide.BuildPlan(guide, config, repository, now), 2_240_000_000L);
         }
         var jobs = new[] { "one", "two", "three", "other-account" };
         UseSnapshot(snapshot);
         foreach (var id in jobs) Confirm(id);
         var originalPath = guide.SnapshotPath;
         var originalHash = guide.SnapshotSha256;
-        var view = new PcrClanDailyPlanView(repository, planPath, config, guidePath, () => guide, () => true);
+        var view = new PcrClanDailyPlanView(repository, planPath, config, guidePath, () => guide, () => true)
+            { ProofReader = trials.Read };
         view.Reload();
         var buttons = view.GetLogicalDescendants().OfType<Button>().ToArray();
         var preview = buttons.Single(b => Equals(b.Content, "帮我配三刀"));
         var save = buttons.Single(b => Equals(b.Content, "保存推荐草案"));
-        var lockSlot = view.GetLogicalDescendants().OfType<ComboBox>().Single();
+        var lockSlot = view.GetLogicalDescendants().OfType<ComboBox>().Single(box =>
+            Avalonia.Automation.AutomationProperties.GetName(box) == "配队时保留已有刀位");
         void Click(Button button) => ClanRecommendationViewChecks.Click(view, button);
         void Check(bool passed, string message)
         {
@@ -51,7 +55,7 @@ internal static class ClanRecommendationRosterChecks
         }
         void CheckStarReason(string message)
         {
-            var reason = view.StatusText.Replace(" ", "");
+            var reason = ClanRecommendationViewChecks.Text(view).Replace(" ", "");
             Check(!save.IsEnabled && reason.Contains(catalog.Units[0].Name)
                 && reason.Contains("5星") && reason.Contains("4星"), message);
         }
@@ -76,9 +80,7 @@ internal static class ClanRecommendationRosterChecks
         Check(!File.Exists(planPath), "刷新账号后保存旧推荐不能使用历史快照。");
         foreach (var id in jobs) Confirm(id);
         Click(preview);
-        var previewText = view.GetLogicalDescendants().OfType<TextBlock>()
-            .Single(block => block.IsVisible && block.Text?.StartsWith("推荐草案（待保存）", StringComparison.Ordinal) == true)
-            .Text!.Replace(" ", "");
+        var previewText = ClanRecommendationViewChecks.Text(view).Replace(" ", "");
         Check(save.IsEnabled && previewText.Contains(catalog.Units[0].Name) && previewText.Contains("5星") && previewText.Contains("4星"),
             "找到替代队时，待保存的预览仍须显示排除角色和两边星级。");
         Click(save);
@@ -128,10 +130,24 @@ internal static class ClanRecommendationRosterChecks
         guide.Job["stars"]![0] = JValue.CreateNull();
         PcrClanGuide.Save(guide, guidePath, PcrClanGuide.Stamp(guidePath), config, repository, now, true);
         var accountStars = PcrClanGuide.BuildPlan(guide, config, repository, now);
+        trials.Record(accountStars, 2_240_000_000L);
         Check((int)accountStars["stars"]![0]! == 4, "星级留空应采用当前四星。");
         Click(preview);
         Click(save);
         Check(PcrClanDailyPlan.Read(planPath, out _).Slots.Select(s => s.JobId).ToHashSet().SetEquals(jobs.Take(3)),
             "重新核对后应能保存仅包含本号满足条件的三队。");
+
+        var oneMissing = (JObject)snapshot.DeepClone();
+        oneMissing["observed_at"] = now.ToString("O");
+        ((JArray)oneMissing["units"]!).RemoveAt(19);
+        UseSnapshot(oneMissing);
+        PcrClanGuide.Select(guide, bundlePath, "other-account");
+        guide.Job["support_mode"] = "qsjs";
+        PcrClanGuide.Save(guide, guidePath, PcrClanGuide.Stamp(guidePath), config, repository, now, true);
+        var before = PcrClanGuide.Stamp(planPath);
+        Click(preview);
+        Check(!save.IsEnabled && ClanRecommendationViewChecks.Text(view).Contains("0/3")
+            && ClanRecommendationViewChecks.Text(view).Contains(catalog.Units[19].Name) && PcrClanGuide.Stamp(planPath) == before,
+            "账号缺少自有角色时，应显示角色和可做的下一步，并保留原预设。");
     }
 }

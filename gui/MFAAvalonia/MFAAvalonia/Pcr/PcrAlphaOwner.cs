@@ -691,17 +691,27 @@ public static partial class PcrAlphaOwner
         }
     }
 
+    private static Session RequireCurrentOwnerLocked(MaaProcessor processor)
+    {
+        var s = current;
+        if (s == null || s.Processor != processor || s.Revoked || s.Cancel.IsCancellationRequested || s.Watch.Elapsed.TotalSeconds >= s.MaxSeconds)
+            throw new InvalidOperationException("Explicit current Start required");
+        if (s.PreparationOnly || s.Preparing || !s.IsOffline && s.Mapping == null)
+            PcrMuMuDisplay.RequireProductionQualification();
+        return s;
+    }
+
+    private static bool MappingExpired(Session s) =>
+        s.Mapping != null && (s.Watch.Elapsed - s.MappingChecked).TotalSeconds > 15;
+
     public static void Require(MaaProcessor processor)
     {
         lock (Gate)
         {
-            if (current == null || current.Processor != processor || current.Revoked || current.Watch.Elapsed.TotalSeconds >= current.MaxSeconds)
-                throw new InvalidOperationException("Explicit current Start required");
-            if (current.PreparationOnly || current.Preparing || !current.IsOffline && current.Mapping == null)
-                PcrMuMuDisplay.RequireProductionQualification();
-            if (current.Mapping != null && (current.Watch.Elapsed - current.MappingChecked).TotalSeconds > 15)
+            var s = RequireCurrentOwnerLocked(processor);
+            if (MappingExpired(s))
                 throw new InvalidOperationException("Session mapping expired");
-            if (current.RawVerified && current.Controller?.IsConnected != true)
+            if (s.RawVerified && s.Controller?.IsConnected != true)
                 throw new InvalidOperationException("Session disconnected; no reconnect");
         }
     }
@@ -871,9 +881,24 @@ public static partial class PcrAlphaOwner
     }
     public static void VerifyRaw(MaaProcessor processor, MaaController controller)
     {
-        Require(processor);
-        var s = current!;
-        if (s.Controller != controller || s.RawVerified) throw new InvalidOperationException("Raw controller mismatch or old frame");
+        Session s;
+        bool refresh;
+        lock (Gate)
+        {
+            s = RequireCurrentOwnerLocked(processor);
+            if (!ReferenceEquals(s.Controller, controller) || !controller.IsConnected || s.RawVerificationAttempted || s.RawVerified)
+                throw new InvalidOperationException("Raw controller mismatch or old frame");
+            s.RawVerificationAttempted = true;
+            refresh = MappingExpired(s);
+        }
+        // LinkStart can outlast the original mapping. Renew only against the original bound target.
+        if (refresh) CheckMappingAsync(s).GetAwaiter().GetResult();
+        lock (Gate)
+        {
+            Require(processor);
+            if (current != s || !ReferenceEquals(s.Controller, controller) || !controller.IsConnected)
+                throw new InvalidOperationException("Fresh frame session revoked");
+        }
         // Explicit successful capture, never accept GetImage's cached fallback.
         if (controller.Screencap().Wait() != MaaJobStatus.Succeeded || !controller.IsConnected)
             throw new InvalidOperationException("Fresh screenshot failed/disconnected");
@@ -886,7 +911,8 @@ public static partial class PcrAlphaOwner
         lock (Gate)
         {
             Require(processor);
-            if (current != s || !controller.IsConnected) throw new InvalidOperationException("Fresh frame session revoked");
+            if (current != s || !ReferenceEquals(s.Controller, controller) || !controller.IsConnected)
+                throw new InvalidOperationException("Fresh frame session revoked");
             s.RawVerified = true;
             s.CapturePerformance?.Write();
             if (s.Mapping != null) s.MappingWatch = Task.Run(() => WatchMappingAsync(s));

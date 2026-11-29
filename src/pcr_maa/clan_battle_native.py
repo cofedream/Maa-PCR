@@ -12,6 +12,7 @@ from maa.custom_recognition import CustomRecognition
 from copy import deepcopy
 
 from . import native
+from .clan_trial_target_health import HEALTH_PATTERN, observe_target_health, target_health_roi
 from .frame_recognition import same_frame_context
 from .guide_trial_native import NativeGuideTrial
 from .clan_battle_recovery import ClanDisconnected, observe_disconnect_after_failure, recover_disconnect
@@ -642,6 +643,10 @@ def calibration_pipeline(calibration, plan, *, capability='simulation'):
         nodes = {}
     elif modern:
         nodes.update(simulation_navigation_pipeline(calibration))
+        health_roi = target_health_roi(calibration)
+        if health_roi:
+            nodes['CBField_simulation_target_health'] = dict(
+                _node({'roi': health_roi}, expected=HEALTH_PATTERN), only_rec=True)
     actions = calibration.get('actions')
     if type(actions) is not dict or set(actions) != set(action_pages):
         raise ValueError('clan_battle_calibration_actions_missing')
@@ -731,6 +736,9 @@ def calibration_pipeline(calibration, plan, *, capability='simulation'):
         if click:
             nodes[name]['max_hit'] = 1
     nodes['CBSettingsConfirmed']['on_error'] = ['LabyDisconnect6002Observed']
+    if modern:
+        nodes['CBFormationList'] = dict(nodes['CBReadTeam'],
+            custom_recognition_param=dict(mode='formation_list'), on_error=['LabyDisconnect6002Observed'])
     if simulation:
         nodes.update(auto_battle_pipeline(calibration, plan))
         if calibration.get('auto_battle') and not plan['switches']:
@@ -1091,6 +1099,10 @@ class ClanBattlePage(ClanPageFields, CustomRecognition):
             if params.get('require_full_simulation') and detail.get('live_state') not in ('off', 'absent'):
                 return None
             target = self.action(context, argv.image, params['action'], observe_only=observed) if 'action' in params else [0, 0, 1, 1]
+            if self.modern and params.get('action') == 'open_formation':
+                health = observe_target_health(self, context, argv.image)
+                if health is not None:
+                    detail['health_observation'] = health
             if context.tasker.stopping:
                 return None
             return self.AnalyzeResult(box=target, detail=detail)
@@ -1236,18 +1248,16 @@ class NativeClanBattle(NativeGuideTrial):
     def _annotate_unsent_start(self, receipt):
         receipt['clan_battle_phase'] = 'simulation_start'
 
-    def _dispatch_clan_node(self, node, *, click, starting):
+    def _dispatch_clan_node(self, node, *, click, starting, **run_options):
         if starting:
             self.started, self.battle_start = True, 'unknown'
         capture = getattr(self, '_opening_capture', None)
         if capture is not None:
             capture.mark('dispatch', node, self.battle_start)
         try:
-            reset_hits = self._start_reset_hits() if starting else ()
-            if reset_hits:
-                result = super().run(node, click=click, reset_hits=reset_hits)
-            else:
-                result = super().run(node, click=click)
+            if starting and (reset_hits := self._start_reset_hits()):
+                run_options['reset_hits'] = reset_hits
+            result = super().run(node, click=click, **run_options)
         except Exception as exc:
             self.invalidate_account_binding()
             if isinstance(exc, ClanDisconnected):
@@ -1296,6 +1306,7 @@ class NativeClanBattle(NativeGuideTrial):
         return _detail(receipt), receipt
 
     def prepare(self, plan):
+        self._open_formation_receipt = None
         if self.calibration is None:
             self.directory.mkdir(parents=True, exist_ok=True)
             # Exact complete closure text is read-only; unknown/open pages stay blocked.
@@ -1370,7 +1381,7 @@ class NativeClanBattle(NativeGuideTrial):
             raise RuntimeError('clan_battle_closed')
         if self.calibration.get('version') == 2:
             self._open_simulation_target(plan)
-            self.run('CBAction_open_formation', click=True)
+            self._open_formation_receipt = self.run('CBAction_open_formation', click=True)
         else:
             self.read_page('lobby')
             self.run('CBAction_open_boss', click=True)
@@ -1378,6 +1389,13 @@ class NativeClanBattle(NativeGuideTrial):
             self.read_page('target')
             self.run('CBAction_open_simulation', click=True)
         self.wait(['CBPage_formation'], seconds=10)
+
+    def _leave_lobby_to_adventure(self, adventure_page):
+        self.run('CBAction_back_to_adventure', click=True)
+        # The home banner and the adventure map give the lobby different back destinations.
+        if self.wait([adventure_page, 'LabyClientGameHomeObserved'], seconds=10) == 'LabyClientGameHomeObserved':
+            self.run('LabyClientHomeToAdventure', click=True)
+            self.wait([adventure_page], seconds=10)
 
     def _main_menu(self):
         modern = self.calibration.get('version') == 2
@@ -1403,8 +1421,7 @@ class NativeClanBattle(NativeGuideTrial):
             self.wait(['CBObserve_lobby'], seconds=10)
             hit = 'CBObserve_lobby'
         if hit == 'CBObserve_lobby':
-            self.run('CBAction_back_to_adventure', click=True)
-            self.wait(['LabyClientAdventureObserved'], seconds=10)
+            self._leave_lobby_to_adventure('LabyClientAdventureObserved')
             self.page.reset_context()
         if hit == 'LabyClientGameHomeObserved':
             self.run('LabyClientHomeToAdventure', click=True)
@@ -1698,7 +1715,7 @@ class NativeClanBattle(NativeGuideTrial):
         # Read-only recognition is dispatched through the same Owner, never a controller shortcut.
         return self.choose([f'CBList_{section}_{position}']) == f'CBList_{section}_{position}'
 
-    def _read_team_after_edit(self, previous_count, *, added_unit_id=None):
+    def _read_team_after_edit(self, previous_count, *, added_unit_id=None, previous_members=(), previous_boxes=()):
         adding = added_unit_id is not None
         expected_count = previous_count + (1 if adding else -1)
         error = 'clan_battle_add_readback_unknown' if adding else 'clan_battle_clear_readback_unknown'
@@ -1709,8 +1726,21 @@ class NativeClanBattle(NativeGuideTrial):
         while True:
             reading = self.read_team(require_stars=False)
             count = reading['member_count']
+            if first_read and not adding and previous_count == 1 and count == 2:
+                old = [i for i, box in enumerate(previous_boxes) if box]
+                unclear = [i for i, box in enumerate(reading.get('boxes', ())) if box]
+                if (len(old) == 1 and len(unclear) == 2 and old[0] in unclear and unclear[1] == unclear[0] + 1
+                        and reading['unit_ids'] == [None] * 5 and reading['stars'] == [None] * 5
+                        and reading.get('support_unit_id') is None):
+                    # The last tap's ripple can obscure two adjacent empty slots. Never tap again here.
+                    self.checkpoint()
+                    settled = self.read_team(require_stars=False)
+                    if settled['member_count'] == 0 and settled.get('boxes') == [None] * 5:
+                        return settled
+                    raise RuntimeError(error)
             if count == expected_count:
-                if not adding or added_unit_id in reading['unit_ids']:
+                if not adding or (added_unit_id in reading['unit_ids']
+                        and all(uid in reading['unit_ids'] for uid in previous_members)):
                     return reading
                 if sum(type(uid) is int for uid in reading['unit_ids']) == count:
                     raise RuntimeError(error)
@@ -1721,32 +1751,42 @@ class NativeClanBattle(NativeGuideTrial):
             self.checkpoint()
             time.sleep(.05)
 
-    def _reset_list(self, section, *, find_on_return=None):
+    def _formation_list_state(self):
+        # Read the page, both calibrated end markers and the scrollbar on one fresh Owner frame.
+        return _detail(self.run('CBFormationList'))
+
+    def _move_formation_list(self, position, direction):
+        before = position['absolute_top']
+        if before is None:
+            raise RuntimeError('clan_battle_list_position_unknown')
+        self.run('CBAction_characters_' + direction, click=True)
+        position = self._formation_list_state()
+        if direction == 'top' and position['at_top']:
+            return position
+        after = position['absolute_top']
+        if after is None:
+            raise RuntimeError('clan_battle_list_position_unknown')
+        moved = after < before if direction == 'top' else after > before
+        if not moved:
+            raise RuntimeError('clan_battle_list_unchanged_no_retry')
+        return position
+
+    def _reset_list(self, section, *, find_on_return=None, position=None):
         if section == 'formation' and self.calibration.get('version') == 2:
-            from .labyrinth.character_recognition import scrollbar
+            if position is None:
+                position = self._formation_list_state()
             for _ in range(16):
-                if self._list_hit(section, 'top'):
-                    return
-                self.read_page(section)
-                before = scrollbar(self.tasker.controller.cached_image, 'battle', include_geometry=True)['absolute_top']
-                if before is None:
-                    raise RuntimeError('clan_battle_list_position_unknown')
+                if position['at_top']:
+                    return position
                 if find_on_return is not None:
                     uid, last_seen_top = find_on_return
                     if self._formation_candidate(self.tasker.controller.cached_image, uid, hint_only=True):
-                        return True
-                    if before <= last_seen_top:
+                        return position
+                    if position['absolute_top'] is None or position['absolute_top'] <= last_seen_top:
                         find_on_return = None
-                self.run('CBAction_characters_top', click=True)
-                self.read_page(section)
-                after = scrollbar(self.tasker.controller.cached_image, 'battle', include_geometry=True)['absolute_top']
-                if self._list_hit(section, 'top'):
-                    return
-                # Compare actual thumb pixels; a changing thumb length can also change its normalized ratio.
-                if after is None:
-                    raise RuntimeError('clan_battle_list_position_unknown')
-                if after >= before:
-                    raise RuntimeError('clan_battle_list_unchanged_no_retry')
+                position = self._move_formation_list(position, 'top')
+            if position['at_top']:
+                return position
             raise RuntimeError('clan_battle_list_top_not_verified')
         if not self._list_hit(section, 'top'):
             name = 'characters_top' if section == 'formation' else 'support_top'
@@ -1754,28 +1794,20 @@ class NativeClanBattle(NativeGuideTrial):
             if not self._list_hit(section, 'top'):
                 raise RuntimeError('clan_battle_list_top_not_verified')
 
-    def _next_list(self, section):
+    def _next_list(self, section, *, position=None):
+        if section == 'formation' and self.calibration.get('version') == 2:
+            if position is None:
+                position = self._formation_list_state()
+            if position['at_bottom']:
+                return False
+            return self._move_formation_list(position, 'next')
         if self._list_hit(section, 'bottom'):
             return False
-        modern_formation = section == 'formation' and self.calibration.get('version') == 2
-        if modern_formation:
-            from .labyrinth.character_recognition import scrollbar
-            self.read_page(section)
-            before_position = scrollbar(self.tasker.controller.cached_image, 'battle', include_geometry=True)['absolute_top']
-            if before_position is None:
-                raise RuntimeError('clan_battle_list_position_unknown')
         before = self.tasker.controller.cached_image.copy()
         name = 'characters_next' if section == 'formation' else 'support_next'
         self.run('CBAction_'+name, click=True)
         self.read_page(section)
         after = self.tasker.controller.cached_image
-        if modern_formation:
-            after_position = scrollbar(after, 'battle', include_geometry=True)['absolute_top']
-            if after_position is None:
-                raise RuntimeError('clan_battle_list_position_unknown')
-            if after_position <= before_position:
-                raise RuntimeError('clan_battle_list_unchanged_no_retry')
-            return True
         rois = self.calibration[section]['candidates' if section == 'formation' else 'slots']
         def digest(frame):
             return [hashlib.sha256(frame[y:y+h, x:x+w].tobytes()).digest() for x,y,w,h in rois]
@@ -1783,10 +1815,12 @@ class NativeClanBattle(NativeGuideTrial):
             raise RuntimeError('clan_battle_list_unchanged_no_retry')
         return True
 
-    def _formation_candidate(self, frame, uid, *, hint_only=False):
+    def _formation_candidate(self, frame, uid, *, hint_only=False, coarse_hint=False):
         from .clan_battle_characters import box_inside_roi
-        matches = [(row, roi) for roi in self.calibration['formation']['candidates']
-                   if (row := self.characters.match(frame, uid, roi))]
+        regions = self.calibration['formation']['candidates']
+        if coarse_hint:
+            regions = (roi for roi in regions if self.characters.may_have_list_portrait(frame, uid, roi))
+        matches = [(row, roi) for roi in regions if (row := self.characters.match(frame, uid, roi))]
         if len(matches) > 1 and not hint_only:
             raise RuntimeError('clan_battle_candidate_ambiguous')
         if len(matches) != 1:
@@ -1803,31 +1837,62 @@ class NativeClanBattle(NativeGuideTrial):
         raise RuntimeError('clan_battle_candidate_clipped')
 
     def _find_formation_unit(self, uid, later, hints, *, check_current):
-        from .labyrinth.character_recognition import scrollbar
-        near = hints.pop(uid, None)
-        if near is not None:
-            if self._reset_list('formation', find_on_return=(uid, near)):
+        modern = self.calibration.get('version') == 2
+        if modern:
+            position = self._formation_list_state()
+            if check_current and self._formation_candidate(self.tasker.controller.cached_image, uid, hint_only=True):
                 return True
+            near = hints.pop(uid, None)
+            position = self._reset_list('formation', position=position,
+                find_on_return=(uid, near) if near is not None else None)
         else:
-            if check_current:
-                self.read_team(require_stars=False)
-                if self._formation_candidate(self.tasker.controller.cached_image, uid, hint_only=True):
-                    return True
             self._reset_list('formation')
-        max_swipes = 48 if self.calibration.get('version') == 2 else 16
+        max_swipes = 48 if modern else 16
         for page_index in range(max_swipes + 1):
-            self.read_team(require_stars=False)
+            if not modern:
+                self.read_team(require_stars=False)
             frame = self.tasker.controller.cached_image
             if self._formation_candidate(frame, uid):
                 return True
-            if later:
-                top = scrollbar(frame, 'battle', include_geometry=True)['absolute_top']
+            if modern and later:
+                top = position['absolute_top']
                 if top is not None:
                     for other in later:
-                        if other not in hints and self._formation_candidate(frame, other, hint_only=True):
+                        if other not in hints and self._formation_candidate(frame, other, hint_only=True, coarse_hint=True):
                             hints[other] = top
-            if page_index == max_swipes or not self._next_list('formation'):
+            if page_index == max_swipes:
                 return False
+            position = self._next_list('formation', position=position) if modern else self._next_list('formation')
+            if not position:
+                return False
+
+    def _add_formation_unit(self, team, uid):
+        self.tasker.resource.override_pipeline({'CBEditTeam': dict(custom_recognition_param=dict(mode='add', unit_id=uid))})
+        self.run('CBEditTeam', click=True)
+        previous = [member for member in team['unit_ids'] if member is not None]
+        return self._read_team_after_edit(team['member_count'], added_unit_id=uid, previous_members=previous)
+
+    def _collect_visible_own_team(self, team):
+        # The game orders its own members by battle position. Stars and SET bind to unit IDs.
+        planned = self.plan['unit_ids']
+        position = self._reset_list('formation')
+        swipes = 0
+        while True:
+            frame = self.tasker.controller.cached_image
+            visible = next((uid for uid in planned if uid not in team['unit_ids']
+                and self._formation_candidate(frame, uid, hint_only=True, coarse_hint=True)), None)
+            if visible is not None:
+                team = self._add_formation_unit(team, visible)
+                if team['member_count'] == 5:
+                    return team
+                # Selecting a card can move the grid. Always re-read it before searching again.
+                position = self._formation_list_state()
+            elif swipes == 48 or position['at_bottom']:
+                # A clipped card, animated badge or coarse miss gets the original full-resolution search.
+                return team
+            else:
+                position = self._move_formation_list(position, 'next')
+                swipes += 1
 
     def form_team(self):
         from .clan_battle import select_support
@@ -1854,9 +1919,11 @@ class NativeClanBattle(NativeGuideTrial):
                     break
                 self.tasker.resource.override_pipeline({'CBEditTeam': dict(custom_recognition_param=dict(mode='clear', count=team['member_count']))})
                 self.run('CBEditTeam', click=True)
-                team = self._read_team_after_edit(team['member_count'])
+                team = self._read_team_after_edit(team['member_count'], previous_boxes=team.get('boxes', ()))
         planned = self.plan['unit_ids']
         use_hints = self.calibration.get('version') == 2 and self.support_unit_id is None
+        if use_hints and self.calibration.get('support_modes') == ['none'] and not self.plan['switches']:
+            team = self._collect_visible_own_team(team)
         hints = {}
         for index, uid in enumerate(planned):
             if uid == self.support_unit_id or uid in team['unit_ids']:
@@ -1864,9 +1931,7 @@ class NativeClanBattle(NativeGuideTrial):
             later = [other for other in planned[index+1:] if other not in team['unit_ids']] if use_hints else ()
             if not self._find_formation_unit(uid, later, hints, check_current=use_hints and index > 0):
                 raise RuntimeError('clan_battle_character_not_found:' + str(uid))
-            self.tasker.resource.override_pipeline({'CBEditTeam': dict(custom_recognition_param=dict(mode='add', unit_id=uid))})
-            self.run('CBEditTeam', click=True)
-            team = self._read_team_after_edit(team['member_count'], added_unit_id=uid)
+            team = self._add_formation_unit(team, uid)
         if self.support_unit_id is not None:
             self.run('CBAction_open_support', click=True)
             self.wait(['CBPage_support'], seconds=10)
@@ -1897,9 +1962,12 @@ class NativeClanBattle(NativeGuideTrial):
         self.page.require_team(reading)
         if self.account != plan['account_id']:
             raise RuntimeError('clan_battle_account_mismatch')
-        return dict(reading, account_id=self.account, server=self.calibration['server'],
-            native_evidence=dict(account=self.account_receipt, formation=reading,
-                calibration_id=self.calibration['calibration_id'], evidence_kind=self.calibration['evidence_kind']))
+        evidence = dict(account=self.account_receipt, formation=reading,
+            calibration_id=self.calibration['calibration_id'], evidence_kind=self.calibration['evidence_kind'])
+        receipt = getattr(self, '_open_formation_receipt', None)
+        if receipt is not None:
+            evidence['open_formation'] = receipt
+        return dict(reading, account_id=self.account, server=self.calibration['server'], native_evidence=evidence)
 
     def read_battle_settings(self, initial=None):
         if initial is None:

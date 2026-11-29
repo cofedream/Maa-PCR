@@ -45,9 +45,19 @@ internal static class ClanDailyPlanChecks
         File.WriteAllText(bundlePath, bundle.ToString(), new UTF8Encoding(false)); var bundleBytes = File.ReadAllBytes(bundlePath);
         var guidePath = Path.Combine(config, "agent-guide-review.json"); var statePath = PcrClanDailyPlan.PathFor(config);
         var current = new PcrClanGuideDocument { SnapshotPath = snapshotPath, SnapshotSha256 = PcrClanGuide.Hash(snapshotBytes) };
+        var trials = new ClanTrialReceiptFixture();
+        void RecordTrial(PcrClanGuideDocument guide) =>
+            trials.Record(PcrClanGuide.BuildPlan(guide, config, root, now), 2_240_000_000L);
+        PcrClanDailyPlanDocument Recommend(PcrClanDailyPlanDocument draft, PcrClanGuideDocument guide, int? lockedSlot, string path, DateTimeOffset at)
+            => PcrClanDailyPlan.RequireThree(PcrClanDailyPlan.EvaluateRecommendation(draft, guide, lockedSlot,
+                path, config, root, at, trials.Read, estimate: false));
         string? guideStamp = null;
         foreach (var id in new[] { "one", "two", "three", "other-account" })
-        { PcrClanGuide.Select(current, bundlePath, id); guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); }
+        {
+            PcrClanGuide.Select(current, bundlePath, id);
+            guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true);
+            RecordTrial(current);
+        }
         var guideBytes = File.ReadAllBytes(guidePath);
         var daily = PcrClanDailyPlan.Read(statePath, out var missingStamp);
         Require(missingStamp == null && daily.Slots.Count == 0, "absent_is_empty_draft");
@@ -64,18 +74,19 @@ internal static class ClanDailyPlanChecks
         Require(!raw.Contains("account_id") && !raw.Contains("unit_ids") && !raw.Contains("Snapshot") && !raw.Contains("damage") && !raw.Contains("attempt"), "references_only_no_account_or_execution_state");
         Require(daily.Slots.Single().MaterialSha256.Length == 64 && daily.Slots.Single().ConfirmedFor == current.ConfirmedFor, "material_and_confirmation_bound");
         var partialJson = JObject.FromObject(daily);
-        var candidate = PcrClanDailyPlan.Recommend(daily, current, 1, guidePath, config, root, now);
+        Throws(() => PcrClanDailyPlan.Recommend(daily, current, 1, guidePath, config, root, now), "production_recommendation_requires_game_receipts");
+        var candidate = Recommend(daily, current, 1, guidePath, now);
         Require(JToken.DeepEquals(JObject.FromObject(daily), partialJson) && File.ReadAllText(statePath, Encoding.UTF8) == raw
             && File.ReadAllBytes(guidePath).SequenceEqual(guideBytes), "recommend_is_preview_only");
         Require(candidate.Slots.Count == 3 && JToken.DeepEquals(JObject.FromObject(candidate.Slots.Single(s => s.Slot == 1)), partialJson["slots"]![0])
             && PcrClanDailyPlan.Review(candidate, guidePath, config, root, now, true).Complete, "recommend_preserves_locked_reference_fills_two_disjoint_slots");
-        Throws(() => PcrClanDailyPlan.Recommend(daily, current, 3, guidePath, config, root, now), "recommend_reject_empty_locked_slot");
-        Throws(() => PcrClanDailyPlan.Recommend(daily, current, null, guidePath, config, root, now.AddHours(25)), "recommend_reject_expired_account");
+        Throws(() => Recommend(daily, current, 3, guidePath, now), "recommend_reject_empty_locked_slot");
+        Throws(() => Recommend(daily, current, null, guidePath, now.AddHours(25)), "recommend_reject_expired_account");
         var olderGuide = JObject.Parse(Encoding.UTF8.GetString(guideBytes));
         foreach (var entry in ((JObject)olderGuide["SavedJobs"]!).Properties()) ((JObject)entry.Value).Remove("BundlePath");
         var olderPath = Path.Combine(config, "old-guide-without-bundle-path.json");
         File.WriteAllText(olderPath, olderGuide.ToString());
-        var olderCandidate = PcrClanDailyPlan.Recommend(new(), current, null, olderPath, config, root, now);
+        var olderCandidate = Recommend(new(), current, null, olderPath, now);
         Require(PcrClanDailyPlan.Review(olderCandidate, olderPath, config, root, now, true).Complete, "recommend_reads_original_guide_without_per_job_path");
         var limitedPath = Path.Combine(config, "three-candidate-guide.json");
         void SaveFirstThree()
@@ -90,7 +101,7 @@ internal static class ClanDailyPlanChecks
         savedHash = PcrClanDailyPlan.Save(daily, statePath, savedHash);
         var review = PcrClanDailyPlan.Review(daily, guidePath, config, root, now, true);
         Require(review.Complete && review.Warnings.Count == 0 && review.Slots.All(s => s.Contains("2026-09") && s.Contains("BOSS")), "three_same_account_period_complete");
-        ClanRecommendationViewChecks.Run(root, guidePath, config, statePath, current);
+        ClanRecommendationViewChecks.Run(root, guidePath, config, statePath, current, trials);
         var secondBundle = (JObject)bundle.DeepClone();
         secondBundle["jobs"] = new JArray(Job("other-source", 10, 3));
         var secondBundlePath = Path.Combine(root, "second-source.json");
@@ -101,8 +112,9 @@ internal static class ClanDailyPlanChecks
         PcrClanGuide.Select(multi, secondBundlePath, "other-source");
         var multiGuidePath = Path.Combine(config, "multi-source-guide.json");
         PcrClanGuide.Save(multi, multiGuidePath, null, config, root, now, true);
+        RecordTrial(multi);
         PcrClanGuide.Select(multi, bundlePath, "one");
-        var multiDraft = PcrClanDailyPlan.Recommend(daily, multi, 2, multiGuidePath, config, root, now);
+        var multiDraft = Recommend(daily, multi, 2, multiGuidePath, now);
         Require(PcrClanDailyPlan.Review(multiDraft, multiGuidePath, config, root, now, true).Complete
             && multiDraft.Slots.Single(s => s.Slot == 2).JobId == "two"
             && multiDraft.Slots.Single(s => s.JobId == "other-source").BundlePath == secondBundlePath, "recommend_two_bundles_lock_middle");
@@ -148,13 +160,14 @@ internal static class ClanDailyPlanChecks
         PcrClanGuide.Select(current, bundlePath, "two"); var shared = catalog.Units[0].UnitId;
         current.Job["unit_ids"]![0] = shared; current.Job["set_by_unit"] = new JObject(((JArray)current.Job["unit_ids"]!).Values<int>().Select(id => new JProperty(id.ToString(), true)));
         guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true);
+        RecordTrial(current);
         PcrClanDailyPlan.Assign(daily, 2, current, guidePath, config, root, now);
         Require(PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Warnings.Any(s => s.Contains(shared.ToString()) && s.Contains("第 1、2 刀")), "cross_main_own_role_conflict_reported");
         Require(!PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Complete, "own_role_conflict_blocks_complete_summary");
         SaveFirstThree();
         try
         {
-            _ = PcrClanDailyPlan.Recommend(daily, current, 1, limitedPath, config, root, now);
+            _ = Recommend(daily, current, 1, limitedPath, now);
             throw new Exception("clan_daily_expected_recommend_conflict");
         }
         catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
@@ -167,7 +180,7 @@ internal static class ClanDailyPlanChecks
         guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); PcrClanDailyPlan.Assign(daily, 2, current, guidePath, config, root, now);
         Require(PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Warnings.Count == 0, "explicit_support_excluded_from_own_conflicts");
         SaveFirstThree();
-        Throws(() => PcrClanDailyPlan.Recommend(daily, current, null, limitedPath, config, root, now), "recommend_excludes_borrowed_member");
+        Throws(() => Recommend(daily, current, null, limitedPath, now), "recommend_excludes_borrowed_member");
         current.Job["support_mode"] = "qsjs"; current.Job["support_unit_id"] = JValue.CreateNull();
         guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); PcrClanDailyPlan.Assign(daily, 2, current, guidePath, config, root, now);
         Require(PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Warnings.Any(s => s.Contains(shared.ToString())), "qsjs_owned_member_still_own_conflict");
@@ -177,7 +190,7 @@ internal static class ClanDailyPlanChecks
         current.SnapshotSha256 = PcrClanGuide.Hash(snapshotBytes); PcrClanGuide.Select(current, bundlePath, "three"); current.Job["period"] = "2026-10";
         guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
         Require(!PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Complete && PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Warnings.Any(s => s.Contains("期次必须一致")), "mixed_periods_not_complete");
-        Throws(() => PcrClanDailyPlan.Recommend(daily, current, null, guidePath, config, root, now), "recommend_only_selected_period");
+        Throws(() => Recommend(daily, current, null, guidePath, now), "recommend_only_selected_period");
         File.WriteAllBytes(guidePath, guideBytes); guideStamp = PcrClanGuide.Hash(guideBytes); current = PcrClanGuide.Read(guidePath);
         PcrClanGuide.Select(current, bundlePath, "three"); PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
         var other = (JObject)snapshot.DeepClone(); other["account_id"] = "654321"; cache.Save(Encoding.UTF8.GetBytes(other.ToString()), catalog, "654321", now, null);
@@ -185,13 +198,13 @@ internal static class ClanDailyPlanChecks
         PcrClanGuide.Select(current, bundlePath, "other-account"); current.SnapshotPath = otherPath; current.SnapshotSha256 = PcrClanGuide.Stamp(otherPath)!;
         guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
         Require(!PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Complete, "mixed_accounts_not_complete");
-        Throws(() => PcrClanDailyPlan.Recommend(daily, current, null, guidePath, config, root, now), "recommend_only_selected_account");
+        Throws(() => Recommend(daily, current, null, guidePath, now), "recommend_only_selected_account");
         File.WriteAllBytes(guidePath, guideBytes); current = PcrClanGuide.Read(guidePath);
         PcrClanGuide.Select(current, bundlePath, "three");
         current.Job["switches"] = new JArray(new JObject { ["remaining_seconds"] = 50, ["auto"] = false, ["set_by_unit"] = new JObject() });
         PcrClanGuide.Save(current, guidePath, PcrClanGuide.Stamp(guidePath), config, root, now, true);
         SaveFirstThree();
-        Throws(() => PcrClanDailyPlan.Recommend(daily, current, null, limitedPath, config, root, now), "recommend_excludes_timed_switches");
+        Throws(() => Recommend(daily, current, null, limitedPath, now), "recommend_excludes_timed_switches");
         File.WriteAllBytes(guidePath, guideBytes); current = PcrClanGuide.Read(guidePath); PcrClanGuide.Select(current, bundlePath, "three");
         PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now); PcrClanGuide.Select(current, bundlePath, "two"); PcrClanDailyPlan.Assign(daily, 2, current, guidePath, config, root, now);
         savedHash = PcrClanDailyPlan.Save(daily, statePath, PcrClanGuide.Stamp(statePath));

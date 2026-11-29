@@ -79,6 +79,16 @@ def canonical_id(value):
         '1217':'1809','1218':'1809','1243':'1810','1244':'1810','1281':'1811','1282':'1811'}.get(value,value)
 
 
+def game_unit_id(role):
+    """Convert a recognized labyrinth character ID to the game unit ID."""
+    key = canonical_id(role)
+    if len(key) == 4:
+        return int(key) * 100 + 1
+    if len(key) == 6:
+        return int(key)
+    raise BatchStopped('character_identity_unknown')
+
+
 
 
 
@@ -828,6 +838,9 @@ def scrollbar(frame,page,*,include_geometry=False):
     reference=(1825,290,28,562) if page=='opening' else (1825,377,28,349) if page=='boss' else (1825,235,28,500)
 
     x,y,w,h=(round(v*2/3) for v in reference)
+    if page=='roster':
+        # The run-status modal has its own track below the role filter row.
+        x,y,w,h=1212,220,12,348
 
     rgb=frame[y:y+h,x:x+w,::-1].astype(int);r,g,b=rgb[:,:,0],rgb[:,:,1],rgb[:,:,2]
 
@@ -842,6 +855,9 @@ def scrollbar(frame,page,*,include_geometry=False):
     first,last=max(bands,key=lambda v:v[1]-v[0]);length=int(last-first)
 
     if length>=h*.92:return dict(visible=True,position=None,can_scroll=False,**geometry)
+
+    if page=='roster':
+        geometry.update(track='status_roster',edge='top' if first<=1 else 'bottom' if last>=h-1 else None)
 
     if include_geometry:geometry['absolute_top']=int(y+first)
 
@@ -1610,8 +1626,16 @@ class CharacterRecognition(CustomRecognition):
                 roles=[p['character_id'] for p in portraits]
                 if not roles or len(set(roles))!=len(roles):return None
                 if params.get('expected_role') is not None and roles!=[params['expected_role']]:return None
-                return self.AnalyzeResult([0,0,1,1],dict(page='joined',joined_identity_schema='joined-fullpack-v1',roles_joined=roles,
-                    portrait=portraits[0],portraits=portraits))
+                if ('expected_unit_ids' in params and
+                        sorted(game_unit_id(role) for role in roles) != params['expected_unit_ids']):
+                    return None
+                detail=dict(page='joined',joined_identity_schema='joined-fullpack-v1',roles_joined=roles,
+                    portrait=portraits[0],portraits=portraits)
+                if params.get('read_gold') is True:
+                    from .screen_inventory_gold import read_dialog_gold
+                    gold=read_dialog_gold(context,argv.image)
+                    if gold is not None:detail['gold']=gold
+                return self.AnalyzeResult([0,0,1,1],detail)
             if page=='reward':
                 if mode!='read':return None
                 for name in ('LabyRoleRewardTitle','LabyRoleRewardRemaining'):

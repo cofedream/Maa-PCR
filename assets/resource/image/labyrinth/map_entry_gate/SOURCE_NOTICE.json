@@ -1,0 +1,12 @@
+{
+  "source": "CN game client, guild 5, difficulty 3, area 3 entrance after the area 2 relic reward on 2026-11-28",
+  "source_frame": "guild5-r195-selected-last-relic-original.png",
+  "original_png_sha256": "2df1d473c28ccf497799ce195684ba5b0906206490dc3c79a77b920c8b7851e6",
+  "source_size": [1280, 720],
+  "method": "Lossless RGB crops of unoccupied scenery above and below the entrance platform. Coordinates are measured from the top left.",
+  "crops": [
+    {"file": "area3_start_upper.png", "xywh": [583, 205, 96, 30], "sha256": "10c6d2880c80f330c391772423ffdd78ce0d78ff7d7e80c7f2b89ab5c537d841"},
+    {"file": "area3_start_lower.png", "xywh": [583, 555, 96, 30], "sha256": "49fe3090825048659f772bfb4c5078366ef7d2303416ac20e0f44aec0264f97b"}
+  ],
+  "rights": "The game artwork belongs to its respective rights holders. These local recognition references contain only scenery, with no player names, identifiers or chat."
+}

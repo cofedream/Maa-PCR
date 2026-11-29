@@ -6,6 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from pcr_maa.clan_calculator_master import cached_master_identity, read_boss
 
 
 def _one(rows, label):
@@ -29,23 +34,7 @@ def inspect(db, day, lap, *, include_levels=False):
     """, (battle_id,)).fetchall()
     selected = _one([row for row in maps if row['lap_num_from'] <= lap
                      and (row['lap_num_to'] == -1 or lap <= row['lap_num_to'])], 'map for this lap')
-    bosses = []
-    for slot in range(1, 6):
-        boss = _one(db.execute(f"""
-            SELECT b.order_num AS slot, b.boss_id, w.wave_group_id, e.enemy_id, e.unit_id,
-                   e.name, u.unit_name {', e.level' if include_levels else ''}
-            FROM clan_battle_2_boss_data b
-            JOIN wave_group_data w ON w.wave_group_id = ?
-            JOIN enemy_parameter e ON e.enemy_id = w.enemy_id_1
-            JOIN unit_enemy_data u ON u.unit_id = e.unit_id
-            WHERE b.boss_id = ? AND b.clan_battle_id = ? AND b.difficulty = ? AND b.order_num = ?
-              AND w.enemy_id_2 = 0 AND w.enemy_id_3 = 0 AND w.enemy_id_4 = 0 AND w.enemy_id_5 = 0
-        """, (selected[f'wave_group_id_{slot}'], selected[f'boss_id_{slot}'], battle_id,
-              selected['difficulty'], slot)).fetchall(), f'single-enemy Boss in slot {slot}')
-        if not boss['name'] or boss['name'] != boss['unit_name']:
-            raise ValueError(f'Unconfirmed enemy name for slot {slot}')
-        fields = ('slot', 'boss_id', 'wave_group_id', 'enemy_id', 'unit_id', 'name')
-        bosses.append({key: boss[key] for key in (*fields, 'level') if key in boss.keys()})
+    bosses = [read_boss(db, selected, slot, include_levels=include_levels) for slot in range(1, 6)]
     return {
         'cn_calendar_date': day.isoformat(), 'period': dict(period), 'lap': lap, 'phase': selected['phase'],
         'lap_ranges': [{'phase': row['phase'], 'first': row['lap_num_from'],
@@ -63,23 +52,6 @@ def database_identity(path, manifest_path=None):
             raise ValueError('Database does not match the supplied manifest')
         identity['content_version'] = manifest['db_version']
     return identity
-
-
-def cached_master_identity(root):
-    """Read the current immutable master of one installation, without updating it."""
-    from pcr_maa.labyrinth.database import DatabaseCache, _json
-
-    cache = DatabaseCache(Path(root).resolve())
-    try:
-        with cache.metadata.open('rb') as stream:
-            pointer = _json(stream.read(65537))
-        # snapshot() also accepts an older, still-valid database during recovery.
-        # A season draft must match the version currently advertised by the cache.
-        snapshot = cache._load(pointer)
-    except (KeyError, OSError, ValueError) as exc:
-        raise ValueError(f'Cannot verify the current CN master cache at {cache.metadata}: {exc}') from exc
-    path = cache.directory / f'master_cn.{snapshot.sha256}.db'
-    return path, {'sha256': snapshot.sha256, 'content_version': snapshot.version}
 
 
 def main():

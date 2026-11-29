@@ -23,6 +23,15 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private bool ready;
     private bool relicPriorityMigrated;
     private bool credentialsDirty;
+    private bool credentialsDeferred;
+    // Until screen-only play passes the live comparison, only an opted-in candidate uses it.
+    private readonly bool screenCandidate = Environment.GetEnvironmentVariable("PCR_LABYRINTH_SCREEN_CANDIDATE") == "1";
+    public bool UseScreenRoute => screenCandidate && bossCatalog != null
+        && !Area3Bosses.Any(choice => choice.Selected) && !Area5Bosses.Any(choice => choice.Selected);
+    public string RouteSummary => UseScreenRoute
+        ? "常规局使用已登录的游戏画面，遇到哪位首领就打哪位，保留当前进度。"
+        : "使用账号协议读取地图，按所选路线和首领条件执行。";
+    public bool CanEditCredentials => !credentialsDeferred;
     private string? saved;
     private int? loadedMaxSeconds;
     private string? loadedMaxMinutes;
@@ -63,8 +72,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (!ready || switchingAccount) return;
         networkCheckCancel?.Cancel();
         var wasReady=ready; ready=false;
-        try { Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDirty=true; }
+        try { Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDeferred=false; credentialsDirty=true; }
         finally { ready=wasReady; }
+        OnPropertyChanged(nameof(CanEditCredentials));
         CredentialsStatus="服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
         NetworkCheckStatus="";
     }
@@ -152,7 +162,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty] private string credentialsStatus = "玩家 ID 与账号凭据自动加密保存到本机当前 Windows 用户。";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText))] private string status = "修改后自动保存；默认再次开始会放弃旧局后新开。";
     public string SaveButtonText => credentialsDirty || Status.StartsWith("保存失败", StringComparison.Ordinal) ? "重试保存" : "重新保存";
-    public string AccountSummary => credentialsDirty ? "账号有未保存修改，请展开后重试。"
+    public string AccountSummary => UseScreenRoute ? "常规局直接使用游戏内账号，无需填写登录凭据。"
+        : credentialsDirty ? "账号有未保存修改，请展开后重试。"
         : string.IsNullOrWhiteSpace(ExpectedPlayerId) || string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password) ? "账号待填写，展开后设置。"
         : "账号已填写，默认隐藏。";
     [ObservableProperty] private string progress = "尚未开始";
@@ -186,8 +197,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         catch (Exception ex) { bossCatalogError=ex.Message; }
         Area3Bosses=bossCatalog is null ? new List<PcrLabyrinthBossChoice>() : bossCatalog.Choices(3,this);
         Area5Bosses=bossCatalog is null ? new List<PcrLabyrinthBossChoice>() : bossCatalog.Choices(5,this);
-        // 先按目录里的默认勾选：账号库读取失败，或载入中途抛错而没走到本轮筛选时，
-        // 界面仍保持默认限制（312505,319604／310103），而不是静默变成不限制。
+        // 已保存的筛选在 ApplyAccount 中逐区载入。
         ApplyBossFilters(null);
         LoadEventChoices();
         try {
@@ -227,6 +237,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (!ready) return;
         // 用户已重新选择，本次保存会写入清洗后的 ID；载入时的“已忽略”提示不再成立。
         BossFilterStatus="";
+        if (!UseScreenRoute) EnsureProtocolCredentials();
+        NotifyAccessRoute();
         vm.NotifyPcrSelectionChanged();
         SaveCore(automatic:true);
     }
@@ -245,7 +257,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private void ApplyBossSelection(IReadOnlyList<PcrLabyrinthBossChoice> choices,int area,JToken? token,List<int> ignored) {
         var requested=token is JArray array
             ? array.OfType<JValue>().Where(value=>value.Type==JTokenType.Integer).Select(value=>value.Value<int>()).ToArray()
-            : bossCatalog!.DefaultIds(area);
+            : token is null && screenCandidate ? Array.Empty<int>() : bossCatalog!.DefaultIds(area);
         foreach (var choice in choices) choice.Selected=requested.Contains(choice.Id);
         ignored.AddRange(requested.Where(id=>choices.All(choice=>choice.Id!=id)));
     }
@@ -267,12 +279,32 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             // 方案标签与默认名单，避免界面停在上一账号的「已自定义」。
             foreach (var goal in Goals) goal.RefreshOpeningPlan();
             ExpectedPlayerId=Username=Password="";
-            LoadCredentials(account.Credentials);
+            credentialsDeferred = UseScreenRoute && !string.IsNullOrEmpty(account.Credentials);
+            if (!UseScreenRoute) LoadCredentials(account.Credentials);
+            else CredentialsStatus = credentialsDeferred
+                ? "已保留原协议账号。需要查看或编辑时点击“查看”。" : "本账号尚未保存协议凭据。";
             ShowCredentials=false; credentialsDirty=false; DeleteAccountPending=false;
             Status=Servers.Any(item=>item.Id==Server) ? "已载入所选账号的黎明界设置。" : "未知服务器，请重新选择服务器并填写凭据。";
             relicPriorityMigrated=HasRelicPriorityNotice;
         } finally { ready=wasReady; switchingAccount=false; }
         FlushRelicPriorityMigration();
+        NotifyAccessRoute();
+    }
+    private void NotifyAccessRoute() {
+        OnPropertyChanged(nameof(UseScreenRoute));
+        OnPropertyChanged(nameof(RouteSummary));
+        OnPropertyChanged(nameof(CanEditCredentials));
+        OnPropertyChanged(nameof(AccountSummary));
+    }
+    internal void EnsureProtocolCredentials() {
+        if (!credentialsDeferred || selectedAccount == null) return;
+        var wasReady = ready;
+        ready = false;
+        try {
+            credentialsDeferred = false;
+            LoadCredentials(selectedAccount.Credentials);
+        } finally { ready = wasReady; }
+        OnPropertyChanged(nameof(CanEditCredentials));
         OnPropertyChanged(nameof(AccountSummary));
     }
     private void LoadSettings(JObject d) {
@@ -410,6 +442,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         base.OnPropertyChanged(e);
         if (!ready || e.PropertyName is nameof(ShowCredentials) or nameof(CredentialMask) or nameof(CredentialsVisibilityText) or nameof(CredentialsStatus)
                 or nameof(RosterStatus) or nameof(HasRosterStatus) or nameof(AccountSummary) or nameof(SaveButtonText)
+                or nameof(UseScreenRoute) or nameof(RouteSummary) or nameof(CanEditCredentials)
                 or nameof(SelectedAccount) or nameof(SelectedServer) or nameof(LoginLabel) or nameof(PasswordLabel) or nameof(LoginHint)
                 or nameof(IsPaused) or nameof(PausePending) or nameof(PauseLabel) or nameof(DeleteAccountPending) or nameof(DeleteAccountText)
                 or nameof(BossFilterStatus) or nameof(HasBossFilterStatus)
@@ -423,7 +456,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         }
         else if (e.PropertyName is not (nameof(Status) or nameof(Progress))) SaveCore(automatic:true);
     }
-    [RelayCommand] public void ToggleCredentials() => ShowCredentials=!ShowCredentials;
+    [RelayCommand] public void ToggleCredentials() {
+        EnsureProtocolCredentials();
+        ShowCredentials=!ShowCredentials;
+    }
     // On-demand only: a pre-start gate cannot predict a single slow handshake
     // mid-run, so this reports fixed reachability facts and never blocks Start.
     [RelayCommand] public async Task CheckNetworkAsync() {
@@ -636,6 +672,25 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 ["third_choice"]=ThirdChoice==ThirdChoices[0] ? "relic":ThirdChoice==ThirdChoices[1] ? "event":"either",
                 ["area3_bosses"]=new JArray(bossCatalog.SelectedIds(3,Area3Bosses)),
                 ["area5_bosses"]=new JArray(bossCatalog.SelectedIds(5,Area5Bosses)) } };
+    }
+    public JObject BuildStartRequest(string adbPath,string serial,bool webgpu,bool cpuOnly) {
+        var snapshot=Snapshot();
+        var request=new JObject { ["version"]=1,["settings"]=snapshot,["server"]=Server,
+            ["keep_old_run"]=KeepOldRun,["skip_join_animation_setup"]=SkipJoinAnimationSetup,
+            ["webgpu"]=webgpu,["cpu_only"]=cpuOnly,
+            ["connection"]=new JObject { ["adb_path"]=adbPath,["serial"]=serial } };
+        if (UseScreenRoute) {
+            request["access_mode"]="screen";
+            request["keep_old_run"]=true;
+            snapshot["reroll"]=false;
+        } else {
+            EnsureProtocolCredentials();
+            if (!long.TryParse(ExpectedPlayerId,NumberStyles.None,CultureInfo.InvariantCulture,out var accountId) || accountId<=0)
+                throw new InvalidOperationException("请填写游戏玩家 ID（个人简介，非B站 UID），必须为正整数。");
+            request["account_id"]=accountId;
+            request["credentials"]=new JObject { ["username"]=Username,["password"]=Password };
+        }
+        return request;
     }
     [RelayCommand] public void Save() => SaveCore(automatic:false);
     private void SaveCore(bool automatic) {

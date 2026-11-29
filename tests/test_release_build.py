@@ -44,16 +44,18 @@ def complete_player_stub(tmp_path, monkeypatch):
     return player, metadata
 
 
-@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py'])
-def test_guide_launcher_is_copied_and_required(complete_player_stub, name):
+@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
+                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'])
+def test_player_script_is_copied_and_required(complete_player_stub, name):
     player, metadata = complete_player_stub
     assert name in builder.PAYLOAD_SCRIPTS
     assert (player / 'scripts' / name).is_file()
     builder.require_payload(player, metadata)
 
 
-@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py'])
-def test_player_payload_rejects_missing_guide_launcher(complete_player_stub, name):
+@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
+                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'])
+def test_player_payload_rejects_missing_script(complete_player_stub, name):
     player, metadata = complete_player_stub
     (player / 'scripts' / name).unlink()
     with pytest.raises(ValueError) as missing:
@@ -465,7 +467,7 @@ def test_build_defaults_to_current_release_identity_without_running_build(tmp_pa
     captured = []
     monkeypatch.setattr(builder, 'build', lambda args: captured.append(args) or {'status': 'not_executed'})
     assert builder.main(['--output', str(tmp_path / 'unused-output')]) == 0
-    assert captured[0].revision == 97 and captured[0].version == 'v0.2.9'
+    assert captured[0].revision == 98 and captured[0].version == 'v0.2.10'
     assert not (tmp_path / 'unused-output').exists()
 
 
