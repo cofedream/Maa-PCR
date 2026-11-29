@@ -63,29 +63,48 @@ MAX_READ_FAILURES = 6
 # The loop's next read is dominated by the read itself, so the idle gap stays
 # short: every millisecond here widens the countdown interval between samples.
 MONITOR_SLEEP = .005
-# A UB is only released from a full gauge, so a real release shows a full reading
-# (or close to it, if it filled between polls) followed by a sharp drop. Requiring
-# the full reading first filters transient HUD flashes that lower one reading.
-GAUGE_RELEASE_DROP = .25
-# A shorter reading can also be a transient HUD flash; a real release keeps the
-# gauge low on the confirming read while a flash returns to the previous level.
-GAUGE_RELEASE_CONFIRM = .15
-# A UB release always empties the gauge. A TP-granting effect can fill the gauge
-# and a SET-on character can release it between two polls, and a cut-in portrait
-# can hide part of the bar, so the sampled drop can be smaller than
-# GAUGE_RELEASE_DROP (2026-11-28: 0.218 -> 0.000 at the recorded 31 s). An empty
-# reading that still shows a real downward change is the release.
-GAUGE_RELEASE_EMPTY = .08
-GAUGE_RELEASE_MIN_DROP = .12
-# A dim overlay (pause menu closing, UB cut-in) lowers every bar's bright
-# fraction, so a full bar can read about .8 while dimmed. A pre-dim reading at or
-# above this level still counts as "full enough to release" when the runner
-# recovers a reset that happened behind the overlay.
-GAUGE_DIM_FULL = .7
-# After the dim overlay clears, a release shows the bar far below its pre-dim
-# reading; a frame artifact restores the bar to (about) the pre-dim value.
-GAUGE_DIM_RELEASED = .3
-GAUGE_DIM_RESTORED = .12
+# The gauge reading is the fill BOUNDARY of the calibrated bar: how many of its
+# columns still hold the filled colour. A filled column is a saturated cyan and
+# an empty column is the dark neutral track (2026-11-29 live measurement on a
+# frozen 1280x720 frame: fill B251 G221 R64 = S189 V251, track B55 G50 R51 =
+# S26 V55). The boundary is a hard edge of one or two pixels, so one column is
+# about 0.84 % of the gauge and a real release is a large, unambiguous leftward
+# move.
+#
+# The classification deliberately avoids a brightness threshold. Overlays (pause
+# menu close, UB cut-in bloom, TP-grant sparkle) scale the HUD's brightness and
+# used to fake a release: a full bar read 0.983 -> 0.655 without the gauge moving
+# at all (2026-11-29 16:24 live: 千爱瑠's step 13 at 23 s was confirmed right after
+# 碧's release although her gauge stayed full). A brightness overlay leaves the
+# saturation unchanged, while a wash towards white drops it, so saturation
+# separates "the gauge was emptied" from "the pixels were repainted".
+GAUGE_FILL_SATURATION = 150
+GAUGE_TRACK_SATURATION = 120
+GAUGE_FILL_HUE_LOW = 80
+GAUGE_FILL_HUE_HIGH = 110
+GAUGE_FILL_VALUE = 60
+# A column that is neither filled nor track makes the whole frame untrusted: the
+# executor then drops it instead of reading it as a reset. Live still bars leave
+# 0..2 such columns (the rounded cap), a washed frame leaves 25 or more.
+GAUGE_UNKNOWN_COLUMNS = 6
+# The calibrated bar is this many pixels wide, so one column is about 0.84 % of
+# the gauge; the runner refuses a calibration whose bars differ.
+GAUGE_COLUMNS = 119
+# A release is the boundary moving left. Three columns is about 2.5 % of the
+# gauge: far below what a release produces even when a TP grant refills the gauge
+# between two polls (the old 0.25 drop threshold missed such releases, see
+# 2026-11-28: 0.218 -> 0.000 at the recorded 31 s), and far above the ±1 column
+# jitter of a still bar. A confirming read is only rejected when the boundary
+# climbs back to within this tolerance of the pre-release value.
+GAUGE_RELEASE_COLUMNS = 3
+GAUGE_RELEASE_DROP = GAUGE_RELEASE_COLUMNS / GAUGE_COLUMNS
+GAUGE_RELEASE_CONFIRM = .05
+# A long cut-in can leave hundreds of washed frames in a row; the report keeps a
+# bounded sample of them and hud_artifacts carries the real count.
+UNTRUSTED_EVIDENCE_LIMIT = 40
+# A washed frame is not evidence either way, so a row whose window is closing gets
+# this many more frames to let the overlay clear before it is reported unconfirmed.
+UNTRUSTED_SETTLE_TICKS = 8
 # The gauge can reset one display second before the recorded cut-in second: the
 # TP reset is read on the frame, while the axis records the countdown the cut-in
 # freezes. A release confirmed in the second right before the target is kept and
@@ -101,11 +120,6 @@ EARLY_RELEASE_SECONDS = 1
 # recorded in axis_evidence and later rows keep executing (unattended runs were
 # requested).
 LATE_RELEASE_SECONDS = 1
-# A release can be hidden behind the dim overlay (pause close / UB cut-in). When
-# the recorded window ends while a dim candidate is pending, give the overlay a
-# few more frames to clear so the hidden reset can still be recovered instead of
-# stopping the axis on a same-second next row's target.
-DIM_SETTLE_TICKS = 8
 # The battle countdown draws digits on a light pill, and the calibrated clock
 # ROI also contains the animated scene margin around that pill. Two frames show
 # the same countdown when the inner band's grayscale patterns correlate: NCC is
@@ -372,18 +386,18 @@ def _clock_correlation(first, second):
 
 
 def _gauge_released(gauge, previous):
-    """True when two adjacent gauge readings show a UB reset.
+    """True when two gauges show the fill boundary moving left.
 
-    Usually the reset drops a near-full bar; a TP grant can fill the bar and the
-    release can happen between two polls, leaving only a small sampled drop that
-    still empties the gauge. Both shapes count; the confirming read filters HUD
-    flashes separately.
+    The readings are boundaries, not brightness-weighted lengths, so any leftward
+    move is the gauge actually losing TP: no magnitude threshold has to cover the
+    case where a TP grant fills the gauge and the release happens between two
+    polls, because that case still moves the boundary by many columns. Overlays
+    that repaint the pixels do not move the boundary at all and are rejected as
+    untrusted frames before they reach this comparison.
     """
     if gauge is None or previous is None:
         return False
-    return (gauge <= previous - GAUGE_RELEASE_DROP
-        or (gauge <= GAUGE_RELEASE_EMPTY
-            and gauge <= previous - GAUGE_RELEASE_MIN_DROP))
+    return gauge <= previous - GAUGE_RELEASE_DROP
 
 
 def _detail(receipt):
@@ -437,6 +451,10 @@ class AxisCharacters(CustomRecognition):
         self.result = calibration['pages']['result']
         self.formation = calibration['formation']
         self.tp_bars = self.battle['ub']['tp_bars']
+        # The release threshold is expressed in columns, so the calibrated bar
+        # width is a run precondition instead of a hidden assumption.
+        if [bar[2] for bar in self.tp_bars] != [GAUGE_COLUMNS] * 5:
+            raise RuntimeError('axis_runner_ub_bar_width_changed')
         self.ub_targets = self.battle['ub']['targets']
         self.tp_ready = self.battle['ub']['ready_fraction']
         self.tp_idle = self.battle['ub']['idle_fraction']
@@ -686,15 +704,35 @@ class AxisCharacters(CustomRecognition):
             frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
 
     # ---- battle tick ---------------------------------------------------
-    def _tp_fraction(self, image, slot):
+    def _tp_reading(self, image, slot):
+        """Fill boundary of one slot's UB gauge, plus its unclassifiable columns.
+
+        The calibrated bar is a filled cyan segment anchored to its left edge
+        followed by the dark neutral track, so the reading is the length of that
+        leading segment. Every column is classified as filled, as empty track, or
+        as unknown (neither colour): the unknown count is what lets the executor
+        refuse a washed frame instead of reading it as a reset.
+        """
         x, y, width, height = self.tp_bars[slot]
         crop = image[y:y + height, x:x + width]
         if crop.shape[0] != height or crop.shape[1] != width:
             raise RuntimeError('axis_runner_tick_frame_invalid')
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        filled = ((hsv[:, :, 0] >= 85) & (hsv[:, :, 0] <= 100)
-                  & (hsv[:, :, 1] >= 150) & (hsv[:, :, 2] >= 200))
-        return float((filled.mean(axis=0) > .5).mean())
+        hue = hsv[:, :, 0].astype(int)
+        saturation = hsv[:, :, 1].astype(int)
+        filled = ((hue >= GAUGE_FILL_HUE_LOW) & (hue <= GAUGE_FILL_HUE_HIGH)
+                  & (saturation >= GAUGE_FILL_SATURATION)
+                  & (hsv[:, :, 2] >= GAUGE_FILL_VALUE))
+        fill_columns = filled.mean(axis=0) > .5
+        track_columns = saturation.mean(axis=0) <= GAUGE_TRACK_SATURATION
+        unknown = int((~fill_columns & ~track_columns).sum())
+        boundary = 0
+        for column in range(width):
+            if fill_columns[column]:
+                boundary = column + 1
+            elif column >= boundary:
+                break
+        return boundary / width, unknown
 
     def _clock_seconds(self, context, image):
         """Countdown seconds for the current frame; reuses a matching reading.
@@ -756,9 +794,9 @@ class AxisCharacters(CustomRecognition):
         """
         if self._battle_page(image):
             remaining = self._clock_seconds(context, image)
-            ready, evidence = [], []
+            ready, evidence, unknown = [], [], []
             for slot in range(5):
-                fraction = self._tp_fraction(image, slot)
+                fraction, unsure = self._tp_reading(image, slot)
                 if fraction >= self.tp_ready:
                     ready.append(True)
                 elif fraction <= self.tp_idle:
@@ -766,13 +804,19 @@ class AxisCharacters(CustomRecognition):
                 else:
                     ready.append(None)
                 evidence.append(round(fraction, 3))
+                unknown.append(unsure)
             auto = [value for value, template in self.battle_auto.items()
                     if (score := self._score(image, template, self.battle['auto_on']['roi']))
                     is not None and score >= .9]
+            # A washed frame is not a gauge reading: the columns lost their colour
+            # instead of being emptied, so neither the boundary nor the baseline
+            # may be taken from it.
+            trusted = max(unknown) <= GAUGE_UNKNOWN_COLUMNS
             previous_gauges = self.tick_gauges
-            self.tick_gauges = evidence
+            if trusted:
+                self.tick_gauges = evidence
             drops = []
-            if previous_gauges is not None:
+            if trusted and previous_gauges is not None:
                 drops = [slot for slot, (before, after) in enumerate(zip(previous_gauges, evidence))
                          if _gauge_released(after, before)]
             drop_slot = drops[0] if drops else None
@@ -782,7 +826,8 @@ class AxisCharacters(CustomRecognition):
                 if refreshed is not None:
                     remaining, clock_fresh = refreshed, True
             return dict(page='battle', paused=False, result=False, remaining_seconds=remaining,
-                ub_ready=ready, ub_fractions=evidence, auto=auto[0] if len(auto) == 1 else None,
+                ub_ready=ready, ub_fractions=evidence, ub_unknown=unknown,
+                gauges_trusted=trusted, auto=auto[0] if len(auto) == 1 else None,
                 clock_fresh=clock_fresh, drop_slot=drop_slot, drop_slots=drops,
                 same_frame=True, source='maa',
                 frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
@@ -1031,8 +1076,9 @@ class NativeAxisRunner:
         self.release_evidence = []
         self.artifact_evidence = []
         self.hud_artifacts = 0
+        # Kept for the run report's frozen key set; a release hidden behind an
+        # overlay is recovered by the normal boundary comparison instead.
         self.dim_releases = []
-        self.dim_pending = None
         self.last_frame_gauges = None
         self.last_clock = None
         self.axis_total = 0
@@ -1860,8 +1906,7 @@ class NativeAxisRunner:
                 return tick
         slot = display.index(unit_id)
         early = None
-        self.dim_pending = None
-        dim_wait = 0
+        washed_wait = 0
         floor = row.get('late_floor', max(0, target - LATE_RELEASE_SECONDS))
         next_target = row.get('next_target')
         while True:
@@ -1875,74 +1920,31 @@ class NativeAxisRunner:
             self.last_clock = remaining
             progress_at = self._countdown_progress(progress_at, around, remaining,
                 target, unit_id)
-            gauge = tick['ub_fractions'][slot]
-            previous = self.last_gauge[slot]
+            gauge = None
+            previous = None
+            dropped = False
+            previous_frame = None
             fractions = tick['ub_fractions']
-            previous_frame = self.last_frame_gauges
-            self.last_frame_gauges = fractions
-            self._trace(remaining, slot, gauge, previous, around)
-            if gauge is not None:
-                self.last_gauge[slot] = gauge
-            dropped = _gauge_released(gauge, previous)
-            dim_readings = sum(1 for value in fractions
-                if value is not None and value <= GAUGE_RELEASE_EMPTY)
-            if self.dim_pending is not None and dim_readings <= 1:
-                # The dim overlay is fading. If the row's bar was full before the
-                # overlay and now stays empty, the UB reset happened behind the dim
-                # (e.g. 千爱瑠's queued UB releasing right after 碧's cut-in); accept
-                # it instead of reporting a miss. A mid-way reading means the
-                # overlay is still fading, so keep the candidate instead of
-                # dropping it (2026-11-29 14:22 live: 碧's 51 s reset was lost
-                # because a fading frame cleared the candidate before the bar read
-                # empty).
-                pending = self.dim_pending
-                value = fractions[slot]
-                observed = pending.get('remaining_seconds')
-                in_window = (observed is not None
-                    and abs(observed - target) <= LATE_RELEASE_SECONDS)
-                if not in_window:
-                    self.dim_pending = None
-                elif (pending.get('previous') is not None
-                        and pending['previous'] >= GAUGE_DIM_FULL
-                        and value is not None
-                        and value <= GAUGE_DIM_RELEASED
-                        and value <= pending['previous'] - .35):
-                    self.dim_pending = None
-                    self.dim_releases.append(dict(index=row.get('index'),
-                        unit_id=row['unit_id'], remaining_seconds=target,
-                        observed_seconds=observed))
-                    self._note_release(tick, row, value, pending.get('previous'))
-                    player_log.text('打轴器：' + self._step_words(row)
-                        + ' 在画面压暗期间确认到发动（按轴继续）。')
-                    return tick
-                elif (value is not None
-                        and value >= pending['previous'] - GAUGE_DIM_RESTORED):
-                    # The bar is back at (about) its pre-dim reading: artifact.
-                    self.dim_pending = None
-            if dropped:
-                simultaneous = [index for index in range(len(fractions))
-                    if previous_frame is not None
-                    and _gauge_released(fractions[index], previous_frame[index])]
-                # The pause menu's dim overlay (closing animation) or a UB cut-in
-                # can blank every TP bar at once: all five read empty on the same
-                # frame. A real UB reset empties one bar while the others keep
-                # their share, so "three or more bars simultaneously empty" is a
-                # frame artifact, not a release. (2026-11-29 12:16 live report: row
-                # 13 at 23 s was confirmed right after 碧's pause although 千爱瑠
-                # never fired.) Keep the frame as a pending candidate: the row's
-                # reset can be hidden behind the overlay and is recovered once the
-                # screen clears.
-                if len(simultaneous) >= 3 and dim_readings >= 3:
-                    self.hud_artifacts += 1
-                    self.artifact_evidence.append(dict(index=row.get('index'),
-                        remaining_seconds=remaining, drops=len(simultaneous),
-                        dim_readings=dim_readings,
-                        gauge=None if gauge is None else round(gauge, 3),
-                        previous=None if previous is None else round(previous, 3)))
-                    if previous is not None and previous >= GAUGE_DIM_FULL:
-                        self.dim_pending = dict(previous=previous,
-                            remaining_seconds=remaining)
-                    dropped = False
+            if tick.get('gauges_trusted') is False:
+                # A washed frame is not a gauge reading: the overlay repaints the
+                # bars (their colour loses its saturation) instead of emptying
+                # them, so neither the reading nor the baseline may come from it.
+                # Leaving the baseline alone is also what recovers a reset that
+                # happened behind the overlay: the first trusted frame afterwards
+                # shows the lower boundary and the leftward-move rule confirms it.
+                self._note_untrusted(row, tick, slot)
+            else:
+                gauge = fractions[slot]
+                previous = self.last_gauge[slot]
+                previous_frame = self.last_frame_gauges
+                self.last_frame_gauges = fractions
+                self._trace(remaining, slot, gauge, previous, around)
+                if gauge is not None:
+                    self.last_gauge[slot] = gauge
+                dropped = _gauge_released(gauge, previous)
+            simultaneous = [index for index in range(len(fractions))
+                if dropped and previous_frame is not None
+                and _gauge_released(fractions[index], previous_frame[index])]
             if dropped:
                 first = remaining if around is None else min(remaining, around)
                 last = remaining if around is None else max(remaining, around)
@@ -2016,18 +2018,39 @@ class NativeAxisRunner:
                     return self._accept_early_release(early, row, target)
                 give_up = (remaining < floor or (next_target is not None
                     and next_target < target and remaining <= next_target))
-                if give_up and self.dim_pending is not None and dim_wait < DIM_SETTLE_TICKS:
-                    # The release may be hidden behind the dim overlay right now;
-                    # wait for the overlay to clear and check whether the bar came
-                    # back (artifact) or stayed empty (release) before giving up.
-                    # 2026-11-29 14:16 live: the 51 s reset was lost because the
-                    # same-second next row's target (50 s) ended the window first.
-                    dim_wait += 1
-                elif give_up:
-                    return self._accept_unconfirmed(tick, row, target)
-            if self.dim_pending is None:
-                dim_wait = 0
+                if give_up:
+                    if tick.get('gauges_trusted') is False and washed_wait < UNTRUSTED_SETTLE_TICKS:
+                        # The overlay may still be hiding the reset; wait for it to
+                        # clear before declaring the row unconfirmed.
+                        washed_wait += 1
+                    else:
+                        return self._accept_unconfirmed(tick, row, target)
+            if tick.get('gauges_trusted') is False:
+                washed_wait = min(washed_wait, UNTRUSTED_SETTLE_TICKS)
+            else:
+                washed_wait = 0
             time.sleep(MONITOR_SLEEP)
+
+    def _note_untrusted(self, row, tick, slot):
+        """Record a frame whose HUD is washed out instead of a gauge reading.
+
+        A cut-in bloom, a pause overlay or a TP-grant sparkle desaturates the bars
+        without emptying them, so the frame cannot tell "the gauge was reset" from
+        "the pixels were repainted". The frame is dropped as evidence (its column
+        counts and reading are kept for the run report) and the row's baseline is
+        left untouched.
+        """
+        self.hud_artifacts += 1
+        if len(self.artifact_evidence) >= UNTRUSTED_EVIDENCE_LIMIT:
+            return
+        fractions = tick.get('ub_fractions') or []
+        gauge = fractions[slot] if slot < len(fractions) else None
+        previous = self.last_gauge[slot] if slot < len(self.last_gauge) else None
+        self.artifact_evidence.append(dict(index=row.get('index'),
+            remaining_seconds=tick.get('remaining_seconds'), slot=slot,
+            unknown=tick.get('ub_unknown'),
+            gauge=None if gauge is None else round(gauge, 3),
+            previous=None if previous is None else round(previous, 3)))
 
     def _note_release(self, tick, row, gauge=None, previous=None, drops=1):
         """Record the frame evidence of every accepted release (diagnostics only)."""
@@ -2369,7 +2392,6 @@ class NativeAxisRunner:
         self.artifact_evidence = []
         self.hud_artifacts = 0
         self.dim_releases = []
-        self.dim_pending = None
         self.last_frame_gauges = None
         if self.characters is not None:
             self.characters.tick_gauges = None
