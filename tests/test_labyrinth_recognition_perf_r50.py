@@ -70,7 +70,8 @@ def test_reward_native_detail_validation_and_next_frame_are_retained(offline):
 class SceneContext:
     def __init__(self,keys):
         self.keys=set(keys);self.calls=[];self.scopes=[];self.tasker=NS(stopping=False)
-        self.texts={'AREA':'1','MOVE_DESCRIPTION':'将移动到事件格子。'}
+        self.texts={'AREA':'1','MOVE_TITLE':'移动目标确认','MOVE_DESCRIPTION':'将移动到事件格子。',
+                    'MOVE_CANCEL':'取消','MOVE_CONFIRM':'确认'}
         self.observer=scene.SceneRecognition()
         # Include optional legacy anchors without altering production resources.
         self.observer.specs.update({key:dict(rois=[[0,0,1280,720]])
@@ -89,7 +90,9 @@ class SceneContext:
         else:return None
         if key not in self.keys:return None
         text=self.texts.get(key,'test')
-        return NS(hit=True,reco_id=1,raw_detail=dict(filtered=[dict(text=text,box=[40,40,90,30],score=.99)]))
+        box={'MOVE_TITLE':[554,181,172,27],'MOVE_DESCRIPTION':[505,385,252,23],
+             'MOVE_CANCEL':[465,481,56,27],'MOVE_CONFIRM':[758,481,56,27]}.get(key,[40,40,90,30])
+        return NS(hit=True,reco_id=1,raw_detail=dict(filtered=[dict(text=text,box=box,score=.99)]))
 
 
 def target_callback():

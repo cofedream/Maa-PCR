@@ -81,7 +81,7 @@ def live_observation(strict_regular, plan, monkeypatch):
     def read(page):
         value = deepcopy(lobby if page == 'lobby' else empty)
         if page == 'target':
-            value = dict(cp=lobby['cp'], remaining_count=lobby['remaining_count'],
+            value = dict(page='target', formal=True, cp=lobby['cp'], remaining_count=lobby['remaining_count'],
                 boss=port.action['boss'], phase=port.action['phase'], alive=True)
         native_receipt = receipt(value)
         native_receipt['nodes'][-1].update(name='CBPage_'+page,completed=True)
@@ -89,8 +89,8 @@ def live_observation(strict_regular, plan, monkeypatch):
     port.read_page = read
     def wait(names, **kwargs):
         # Native wait retains the qualified receipt from its successful choose.
-        if names == ['CBPage_lobby']:
-            port.last_receipt = read('lobby')[1]
+        if names in (['CBPage_lobby'], ['CBPage_target']):
+            port.last_receipt = read(names[0].removeprefix('CBPage_'))[1]
         return names[0]
     port.wait = wait
     binding = dict(account_id=plan['account_id'],server=plan['server'],period=plan['period'],
@@ -371,8 +371,8 @@ def refresh_navigation(live_observation, strict_regular, plan):
         if name not in names:
             assert names == ['CBPage_carry_empty']
             name, page.current = names[0], 'carry_empty'
-        if name == 'CBPage_lobby':
-            port.last_receipt = port.read_page('lobby')[1]
+        if name in ('CBPage_lobby', 'CBPage_target'):
+            port.last_receipt = port.read_page(name.removeprefix('CBPage_'))[1]
         return name
     port.run, port.wait = run, wait
     port.enter_lobby = lambda: daily.NativeClanDailyAdapter.enter_lobby(port)
@@ -481,6 +481,47 @@ def test_regular_session_checks_real_target_before_opening_formation(refresh_nav
     with pytest.raises(RuntimeError,match='target_counters_changed'):
         port.prepare(deepcopy(port.action),job,binding)
     assert 'CBAction_open_formation' not in port.calls and port._regular_prepared is None
+
+
+def test_regular_formation_uses_the_target_frame_from_the_bounded_wait(refresh_navigation):
+    port, binding, _, _, _, _, _, job, _ = refresh_navigation
+    read = port.read_page
+    targets = []
+
+    def read_once(page):
+        value, evidence = read(page)
+        if page == 'target':
+            targets.append(evidence)
+            assert len(targets) == 1, 'qualified formal target was captured again'
+        return value, evidence
+
+    port.read_page = read_once
+    ready = port.prepare(deepcopy(port.action), job, binding)
+    assert targets == [ready['evidence']['target']]
+    assert port.calls.count('CBAction_open_formal') == port.calls.count('CBAction_open_formation') == 1
+
+
+@pytest.mark.parametrize('change', ['wrong_node', 'not_completed', 'not_formal', 'not_alive'])
+def test_regular_formation_rejects_an_unqualified_target_receipt(refresh_navigation, change):
+    port, binding, _, _, _, _, _, job, _ = refresh_navigation
+    wait = port.wait
+
+    def corrupt_evidence(names, **kwargs):
+        hit = wait(names, **kwargs)
+        if hit == 'CBPage_target':
+            node = port.last_receipt['nodes'][-1]
+            if change == 'wrong_node':
+                node['name'] = 'CBPage_boss_detail'
+            elif change == 'not_completed':
+                node['completed'] = False
+            else:
+                node['recognition']['best']['detail'][change.removeprefix('not_')] = False
+        return hit
+
+    port.wait = corrupt_evidence
+    with pytest.raises(RuntimeError, match='target_unverified'):
+        port.prepare(deepcopy(port.action), job, binding)
+    assert 'CBAction_open_formation' not in port.calls
 
 
 @pytest.mark.parametrize('fault',['owner','account','day','instance','pending','unknown_start','ready_team','ready_time','old_before','expired_ready','stop'])

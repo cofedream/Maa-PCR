@@ -47,7 +47,7 @@ public static partial class PcrAlphaOwner
         public readonly System.Collections.Generic.HashSet<string> ClanRequests = new(StringComparer.Ordinal);
         public readonly Stopwatch Watch = Stopwatch.StartNew();
         public readonly string Invocation = Guid.NewGuid().ToString("N");
-        public bool Revoked, Started, Appending, Consumed, RawVerified, ConstructionAttempted, CleanupUnconfirmed;
+        public bool Revoked, Started, Appending, Consumed, RawVerificationAttempted, RawVerified, ConstructionAttempted, CleanupUnconfirmed;
         public long Root;
         public string Uuid = "";
         public MaaController? Controller;

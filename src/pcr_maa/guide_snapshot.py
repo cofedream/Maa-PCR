@@ -120,6 +120,73 @@ def account_progress(data, rules, unknown):
     return result
 
 
+def role_slots(rows, rules, unknown):
+    acquired = {}
+    for row in bounded_rows(rows, 8):
+        role = positive(row.get('unit_role_id'), 8)
+        if role in acquired:
+            raise SnapshotFailure('invalid_snapshot')
+        slots = []
+        for slot in range(1, 5):
+            path = f'account.unit_roles.{role}.slots.{slot}'
+            level, enhance = row.get(f'slot_level_{slot}'), row.get(f'enhance_level_{slot}')
+            for name, value in (('slot_level', level), ('enhance_level', enhance)):
+                if value is None:
+                    unknown.append(path + '.' + name)
+                else:
+                    nonnegative(value, 5)
+            if rules is not None and level is not None and enhance is not None and (level, enhance) != (0, 0):
+                valid = rules['roles'][str(role)]['slots'][str(slot)].get(str(level), [])
+                if enhance not in valid:
+                    raise SnapshotFailure('invalid_snapshot')
+            slots.append(dict(slot=slot, slot_level=level, enhance_level=enhance))
+        acquired[role] = dict(role_id=role, slots=slots)
+    unknown.extend(f'account.unit_roles.{n}' for n in range(1, 9) if n not in acquired)
+    return [acquired[n] for n in sorted(acquired)]
+
+
+def reported_values(rows, id_field, value_field, *, limit, max_id, max_value):
+    result = {}
+    for row in bounded_rows(rows, limit):
+        key = str(positive(row.get(id_field), max_id))
+        if key in result:
+            raise SnapshotFailure('invalid_snapshot')
+        value = row.get(value_field)
+        result[key] = None if value is None else nonnegative(value, max_value)
+    return result
+
+
+def calculator_progress(data, mapped_roles):
+    # Keep only numeric observations. The calculator resolves their meaning against the matching CN master.
+    result = {}
+    knight = data.get('princess_knight_info')
+    if knight is not None:
+        if type(knight) is not dict:
+            raise SnapshotFailure('invalid_snapshot')
+        nodes = knight.get('talent_skill_last_enhanced_page_node_list')
+        if nodes is not None:
+            levels = reported_values(nodes, 'node_id', 'enhance_level', limit=1000, max_id=100_000_000, max_value=5)
+            if all(level is not None for level in levels.values()):
+                result['attribute_nodes'] = levels
+        latest = knight.get('team_skill_latest_node')
+        if latest is not None:
+            if type(latest) is not dict:
+                raise SnapshotFailure('invalid_snapshot')
+            node, level = latest.get('node_id'), latest.get('enhance_level')
+            if node is not None and level is not None:
+                node, level = nonnegative(node), nonnegative(level, 5)
+                if not node and level:
+                    raise SnapshotFailure('invalid_snapshot')
+                result['master_node'] = dict(id=node, level=level)
+        talents = knight.get('talent_level_info_list')
+        if talents is not None:
+            points = reported_values(talents, 'talent_id', 'total_point', limit=5, max_id=5, max_value=100_000_000)
+            result['attribute_points'] = {key: value for key, value in points.items() if value is not None}
+    if mapped_roles is None and data.get('unit_role_list') is not None:
+        result['role_slots'] = role_slots(data['unit_role_list'], None, [])
+    return result
+
+
 def detailed_progress(data, rules, unknown):
     result = dict(attribute_levels=None, unit_roles=None)
     if rules is None:
@@ -151,28 +218,7 @@ def detailed_progress(data, rules, unknown):
         unknown.append('account.attribute_levels')
     roles = data.get('unit_role_list')
     if roles is not None:
-        acquired = {}
-        for row in bounded_rows(roles, 8):
-            role = positive(row.get('unit_role_id'), 8)
-            if role in acquired:
-                raise SnapshotFailure('invalid_snapshot')
-            slots = []
-            for slot in range(1, 5):
-                path = f'account.unit_roles.{role}.slots.{slot}'
-                level, enhance = row.get(f'slot_level_{slot}'), row.get(f'enhance_level_{slot}')
-                for name, value in (('slot_level', level), ('enhance_level', enhance)):
-                    if value is None:
-                        unknown.append(path + '.' + name)
-                    else:
-                        nonnegative(value, 5)
-                if level is not None and enhance is not None and (level, enhance) != (0, 0):
-                    valid = rules['roles'][str(role)]['slots'][str(slot)].get(str(level), [])
-                    if enhance not in valid:
-                        raise SnapshotFailure('invalid_snapshot')
-                slots.append(dict(slot=slot, slot_level=level, enhance_level=enhance))
-            acquired[role] = dict(role_id=role, slots=slots)
-        result['unit_roles'] = [acquired[n] for n in sorted(acquired)]
-        unknown.extend(f'account.unit_roles.{n}' for n in range(1, 9) if n not in acquired)
+        result['unit_roles'] = role_slots(roles, rules, unknown)
     else:
         unknown.append('account.unit_roles')
     return result
@@ -268,6 +314,37 @@ def extra_equipment(source, inventory, rules, prefix, unknown):
     return result
 
 
+def clan_ex_equipment(slots, inventory, prefix, unknown):
+    result = []
+    for index, slot in enumerate(bounded_rows(slots, 3), 1):
+        path = f'{prefix}.clan_ex_equipment.{index}'
+        serial = slot.get('serial_id')
+        if serial is None:
+            unknown.append(path)
+            continue
+        if nonnegative(serial, 2**63 - 1) == 0:
+            if slot.get('ex_equipment_id') not in (None, 0):
+                raise SnapshotFailure('invalid_snapshot')
+            result.append(dict(slot=index, is_equipped=False))
+            continue
+        item = inventory.get(serial)
+        if item is None or item.get('ex_equipment_id') is None:
+            unknown.append(path)
+            continue
+        identifier = positive(item['ex_equipment_id'])
+        if slot.get('ex_equipment_id') not in (None, 0, identifier):
+            raise SnapshotFailure('invalid_snapshot')
+        record = dict(slot=index, is_equipped=True, equipment_id=identifier)
+        for field, maximum in (('enhancement_pt', 100_000_000), ('rank', 100)):
+            if item.get(field) is None:
+                unknown.append(path + '.' + field)
+            else:
+                record[field] = nonnegative(item[field], maximum)
+        result.append(record)
+    unknown.extend(f'{prefix}.clan_ex_equipment.{index}' for index in range(len(slots) + 1, 4))
+    return result
+
+
 def normalize(load, account_id, content_version, unit_ids=None, *, observed_at=None):
     requested = selection(unit_ids) if unit_ids is not None else None
     positive(account_id, 2**63 - 1)
@@ -295,14 +372,18 @@ def normalize(load, account_id, content_version, unit_ids=None, *, observed_at=N
     rules = reference(content_version)
     account = account_progress(data, rules, unknown)
     account.update(detailed_progress(data, reference(content_version, 'account-progress'), unknown))
-    # Resolve only equipped normal EX slots, never persist the inventory.
+    observed = calculator_progress(data, account['unit_roles'])
+    if observed:
+        account['calculator_progress'] = observed
+    # Resolve only equipped items in the two separate loadouts. Never persist inventory or serials.
     wanted = set()
     for uid in requested:
-        slots = roster.get(uid, {}).get('ex_equip_slot')
-        if slots is not None:
-            for slot in bounded_rows(slots, 3):
-                if slot.get('serial_id') is not None:
-                    wanted.add(nonnegative(slot['serial_id'], 2**63 - 1))
+        for field in ('ex_equip_slot', 'cb_ex_equip_slot'):
+            slots = roster.get(uid, {}).get(field)
+            if slots is not None:
+                for slot in bounded_rows(slots, 3):
+                    if slot.get('serial_id') is not None:
+                        wanted.add(nonnegative(slot['serial_id'], 2**63 - 1))
     inventory = {}
     if data.get('user_ex_equip') is not None and wanted:
         for item in bounded_rows(data['user_ex_equip'], 100_000):
@@ -334,10 +415,16 @@ def normalize(load, account_id, content_version, unit_ids=None, *, observed_at=N
             raise SnapshotFailure('invalid_snapshot')
         unit['equipment_count'] = None
         if slots is not None and len(slots) == 6 and all(type(s.get('is_slot')) is bool for s in slots):
-            for slot in slots:
+            equip_levels = []
+            for index, slot in enumerate(slots, 1):
                 if slot['is_slot']:
                     positive(slot.get('id'))
+                    level = number(slot.get('enhancement_level'), f'equip_levels.{index}', maximum=5)
+                    equip_levels.append(level)
+                else:
+                    equip_levels.append(-1)
             unit['equipment_count'] = sum(slot['is_slot'] for slot in slots)
+            unit['equip_levels'] = equip_levels
         else:
             unknown.append(prefix + '.equipment_count')
         stage = number(source.get('exceed_stage'), 'limit_break')
@@ -348,6 +435,8 @@ def normalize(load, account_id, content_version, unit_ids=None, *, observed_at=N
         if unit['battle_rarity'] is None:
             unknown.append(prefix + '.battle_rarity')
         unit['ex_equipment'] = extra_equipment(source, inventory, rules, prefix, unknown)
+        if source.get('cb_ex_equip_slot') is not None:
+            unit['clan_ex_equipment'] = clan_ex_equipment(source['cb_ex_equip_slot'], inventory, prefix, unknown)
         for field, names in (('union_burst', ('ub',)), ('main_skill', ('s1', 's2')), ('ex_skill', ('ex',))):
             entries = source.get(field)
             if entries is not None and (type(entries) is not list or len(entries) > len(names) or any(type(e) is not dict for e in entries)):

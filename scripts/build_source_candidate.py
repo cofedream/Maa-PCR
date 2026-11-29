@@ -51,7 +51,7 @@ SENSITIVE_PATTERNS = (
     ("credential_assignment", re.compile(
         r"(?i)\b(?:api[_-]?key|secret|password|access[_-]?token|private[_-]?key)\b['\"]?\s*[=:]\s*['\"][^'\"]+['\"]")),
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-    ("personal_path", re.compile(r"(?i)(?:[a-z]:[/\\]users[/\\]|/ho" + r"me/[^/\s]+/)")),
+    ("personal_path", re.compile(r"(?i)(?:[a-z]:[/\\]users[/\\]|(?<![\w./])/ho" + r"me/[^/\s]+/)")),
     ("cloud_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
 )
 MACHINE_PATH = re.compile(r"(?i)\b[a-z]:[/\\](?:program files|apps|tools)[/\\]")
@@ -136,8 +136,24 @@ GUI_EXTRA_TEXT_FILES.update({
     'docs/licenses/gui/UserProvidedLogo-PROVENANCE.json',
 })
 GUI_EXTRA_BINARY_FILES = set()
+GUI_SERVICE_FILES = {
+    "scripts/read-clan-trial-proofs.py", "scripts/install_labyrinth_decision.py",
+    "scripts/inspect_clan_targets.py", "scripts/sync_clan_calibration_index.py",
+    "docs/CLAN_CALCULATOR.md", "docs/CLAN_ACCEPTANCE.md", "docs/LABYRINTH_SOURCES.json",
+    "assets/resource/clan-battle-calibrations/index.json",
+    "assets/resource/image/labyrinth/map_anchor/SOURCE_NOTICE.json",
+    "assets/resource/image/labyrinth/map_entry_gate/SOURCE_NOTICE.json",
+    "assets/resource/image/labyrinth/map_survey/SOURCE_NOTICE.json",
+    "docs/SOURCE_AND_LICENSES.md", "licenses/local-services/SOURCES.json",
+    "licenses/labyrinth/limingjie-assistant-CC-BY-NC-SA-4.0.txt",
+    "licenses/labyrinth/UPSTREAM_THIRD_PARTY_NOTICES.md",
+    "licenses/local-services/PCRCalculator-LICENSE.txt",
+    "licenses/local-services/PCR_Labyrinth_Decision_System-LICENSE.txt",
+}
+GUI_EXTRA_TEXT_FILES.update(GUI_SERVICE_FILES)
 GUI_REQUIRED_FILES = {
     *GUI_OFFLINE_TEST_FILES,
+    *GUI_SERVICE_FILES,
     *(f"gui/MFAAvalonia/{name}/{name}.csproj" for name in GUI_PROJECTS),
     "gui/MFAAvalonia/Directory.Build.props", "gui/MFAAvalonia/LICENSE",
     "gui/MFAAvalonia/MFAAvalonia/NuGet.Config", "interface.json",
@@ -301,6 +317,8 @@ def _gui_source_path(name, binary=False):
             rel.parts[2] in GUI_PROJECTS and
             (rel.suffix.lower() in GUI_TEXT_SUFFIXES or rel.name == "NuGet.Config") or
             len(rel.parts) == 3 and rel.parts[:2] == ("src", "pcr_maa") and rel.suffix == ".py" or
+            len(rel.parts) == 4 and rel.parts[:3] == ("src", "pcr_maa", "labyrinth") and rel.suffix == ".py" or
+            len(rel.parts) == 5 and rel.parts[:3] == ("assets", "resource", "clan-battle-calibrations") and rel.name == "profile.json" or
             len(rel.parts) == 4 and rel.parts[:3] == ("assets", "resource", "pipeline") and rel.suffix == ".json"
         )
         if not allowed:

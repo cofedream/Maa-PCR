@@ -44,16 +44,18 @@ def complete_player_stub(tmp_path, monkeypatch):
     return player, metadata
 
 
-@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py'])
-def test_guide_launcher_is_copied_and_required(complete_player_stub, name):
+@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
+                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'])
+def test_player_script_is_copied_and_required(complete_player_stub, name):
     player, metadata = complete_player_stub
     assert name in builder.PAYLOAD_SCRIPTS
     assert (player / 'scripts' / name).is_file()
     builder.require_payload(player, metadata)
 
 
-@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py'])
-def test_player_payload_rejects_missing_guide_launcher(complete_player_stub, name):
+@pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
+                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'])
+def test_player_payload_rejects_missing_script(complete_player_stub, name):
     player, metadata = complete_player_stub
     (player / 'scripts' / name).unlink()
     with pytest.raises(ValueError) as missing:

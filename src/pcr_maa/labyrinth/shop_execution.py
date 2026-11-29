@@ -75,7 +75,7 @@ def _same_shop(left,right,price):
 _READS={
  'Currency':(r'^持有阿尔法金币$',[570,625,235,48]),
  'Balance':(r'^[0-9][0-9,， ]*$',[830,625,115,48]),
- 'DialogTitle':(r'^(购买确认|购买完成|购买完毕|更新确认|刷新确认|确认)$',[420,70,450,190]),
+ 'DialogTitle':(r'^(购买确认|购买完成|购买完毕|更新确认|刷新确认|商店确认|确认)$',[420,70,450,190]),
  'Refresh':(r'^(?:用[0-9,， ]+)?(?:更新|刷新)(?:商店)?$',[330,615,250,70]),
  'DialogBody':(r'.+',[310,145,650,340]),
  'Confirm':(r'^确认$',[430,420,450,190]),
@@ -144,6 +144,58 @@ def _words(detail,key):
 
 def _text(words):return ''.join(w['text'] for w in words)
 
+def _dialog_amount(words, label):
+    labels = [word for word in words if _normalized(word['text']) == label]
+    if not labels:
+        return None
+    if len(labels) != 1 or not _box(labels[0].get('box')):
+        raise BatchStopped('shop_quote_unknown')
+    x, y, width, height = labels[0]['box']
+    candidates = [word for word in words if re.fullmatch(r'[0-9][0-9,， ]*', word['text'])
+                  and _box(word.get('box')) and word['box'][0] >= x + width
+                  and word['box'][1] < y + height and word['box'][1] + word['box'][3] > y]
+    if len(candidates) != 1:
+        raise BatchStopped('shop_quote_unknown')
+    return _integer(candidates[0]['text'])
+
+def refresh_dialog_balance(observation):
+    if observation.get('state') != 'refresh_confirmation':
+        return None
+    return _dialog_amount(observation.get('words', {}).get('DialogBody', ()), '持有阿尔法金币')
+
+def paid_details_match(reading, quote, *, require_all=False):
+    """Reject a different named purchase or debit on a visible completion receipt."""
+    gold, price, name = quote.get('gold'), quote.get('price'), quote.get('name')
+    if type(gold) is not int or type(price) is not int or not 0 < price <= gold or not isinstance(name, str) or not name:
+        return False
+    body = reading.get('words', {}).get('DialogBody', ())
+    if not isinstance(body, (tuple, list)) or any(not isinstance(w, dict)
+            or not isinstance(w.get('text'), str) or not _box(w.get('box')) for w in body):
+        return False
+    purchases = [_normalized(w['text']).rstrip('。.') for w in body if _normalized(w['text']).startswith('购买了')]
+    if (purchases or require_all) and purchases != ['购买了' + _normalized(name)]:
+        return False
+    labels = [w for w in body if _normalized(w['text']) in ('阿尔法金币', '持有阿尔法金币')]
+    if not labels:
+        return not require_all
+    if len(labels) != 1:
+        return False
+    x, y, width, height = labels[0]['box']
+    values = sorted((w for w in body if re.fullmatch(r'[0-9][0-9,， ]*', w['text']) and w['box'][0] >= x + width
+                     and w['box'][1] < y + height and w['box'][1] + w['box'][3] > y), key=lambda w: w['box'][0])
+    if len(values) < 2:
+        return not require_all
+    if len(values) != 2 or values[0]['box'][0] + values[0]['box'][2] > values[1]['box'][0]:
+        return False
+    try:
+        return _integer(values[0]['text']) == gold and _integer(values[1]['text']) == gold - price
+    except (BatchStopped, ValueError):
+        return False
+
+def _is_exit_confirmation(title, body, words):
+    return (title == '商店确认' and len(words.get('Confirm', ())) == 1 and '退出商店' in body
+            and not any(term in body for term in ('刷新', '更新', '购买', '所需阿尔法金币')))
+
 def confirmation_terms(observation, *, mark=None, bonus=None):
     if observation.get('state') not in ('confirmation','complete','refresh_confirmation'):raise BatchStopped('shop_quote_unknown')
     words=observation.get('words',{}).get('DialogBody',[])
@@ -152,15 +204,8 @@ def confirmation_terms(observation, *, mark=None, bonus=None):
     amounts=re.findall(r'(?:要)?消耗阿尔法金币\s*[×xX*]?\s*([0-9,]+)',
         ' '.join(_normalized(word['text']) for word in words))
     # Refresh uses a required-currency row, separate from the balance below it.
-    labels=[word for word in words if _normalized(word['text'])=='所需阿尔法金币']
-    if labels:
-        if len(labels)!=1 or not _box(labels[0].get('box')):raise BatchStopped('shop_quote_unknown')
-        x,y,w,h=labels[0]['box']
-        values=[word for word in words if re.fullmatch(r'[0-9][0-9,， ]*',word['text'])
-            and _box(word.get('box')) and word['box'][0]>=x+w
-            and word['box'][1]<y+h and word['box'][1]+word['box'][3]>y]
-        if len(values)!=1:raise BatchStopped('shop_quote_unknown')
-        required=_integer(values[0]['text'])
+    required = _dialog_amount(words, '所需阿尔法金币')
+    if required is not None:
         if amounts and (len(amounts)!=1 or _integer(amounts[0])!=required):raise BatchStopped('shop_quote_unknown')
         amounts=[str(required)]
     if len(amounts)!=1:raise BatchStopped('shop_quote_unknown')
@@ -316,6 +361,8 @@ class ShopRecognition(CustomRecognition):
         body=_normalized(_text(words['DialogBody']))
         refresh_dialog=title in ('更新确认','刷新确认','确认') and ('更新' in body or '刷新' in body)
         state='refresh_confirmation' if refresh_dialog else 'complete' if title in ('购买完成','购买完毕') else 'confirmation' if title=='购买确认' else 'shop'
+        if state == 'shop' and _is_exit_confirmation(title, body, words):
+            state = 'exit_confirmation'
         if state=='shop' and (words['DialogTitle'] or words['Confirm']):
             return self.AnalyzeResult(None,dict(status='unknown',reason='shop_dialog_incomplete',words=words))
         param=json.loads(argv.custom_recognition_param or '{}')
@@ -329,7 +376,7 @@ class ShopRecognition(CustomRecognition):
             if match.trusted is True and facts is not None:
                 dialog_evidence['dialog_catalog']=dict(id=facts.id,name=facts.name,mark=facts.mark,bonus=facts.bonus,
                     score=round(float(match.score),4),margin=round(float(match.margin),4))
-        qualified_modal=False
+        qualified_modal = state == 'exit_confirmation'
         if (state in ('confirmation','complete') and len(words['DialogTitle'])==1
                 and len(words['Confirm'])==1 and '购买' in body and ('购买了' in body)==(state=='complete')
                 and guard.get('state',state)==state and '刷新商店' not in body and '更新商店' not in body):
@@ -394,6 +441,15 @@ class ShopRecognition(CustomRecognition):
             if param.get('refresh_balance') is not None and (not payload['refresh_allowed']
                     or balance != param['refresh_balance'] or refresh_price != param.get('price')):
                 return self.AnalyzeResult(None,payload)
+            if param.get('dialog_balance') is not None:
+                try: current_balance = refresh_dialog_balance(payload)
+                except BatchStopped: return self.AnalyzeResult(None,payload)
+                if current_balance != param['dialog_balance'] or len(words['Confirm']) != 1:
+                    return self.AnalyzeResult(None,payload)
+            if param.get('paid_quote') is not None:
+                if state != 'complete' or len(words['Confirm']) != 1 or not paid_details_match(
+                        payload, param['paid_quote'], require_all=param.get('full_receipt') is True):
+                    return self.AnalyzeResult(None,payload)
             if state!='shop' and (param.get('price') is not None or param.get('mark') is not None):
                 try:_,price=confirmation_terms(payload,mark=param.get('mark'),bonus=param.get('bonus'))
                 except BatchStopped:return self.AnalyzeResult(None,payload)
@@ -510,7 +566,7 @@ class MaaShop:
             batch.checkpoint();return None,None
         finally:native.RUN_DEADLINE.reset(token)
 
-    def _input(self,state,box,*,name=None,price=None,mark=None,bonus=None,identity_method=None,catalog_id=None,refresh_balance=None):
+    def _input(self,state,box,*,name=None,price=None,mark=None,bonus=None,identity_method=None,catalog_id=None,refresh_balance=None,dialog_balance=None,paid_quote=None,full_receipt=False):
         if not _box(box):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='shop_input_unknown'))
         if state=='shop':
             slots=[i for i in range(3) if _box(box) and box[0]>=_READS[f'Buy{i}'][1][0] and box[0]+box[2]<=_READS[f'Buy{i}'][1][0]+_READS[f'Buy{i}'][1][2]]
@@ -520,7 +576,9 @@ class MaaShop:
         else:roi=_READS['Confirm'][1]
         guard = dict(state='shop' if state=='refresh' else state, slot=slots[0] if state=='shop' else None,
             name=name, price=price, mark=mark, bonus=bonus, identity_method=identity_method,
-            catalog_id=catalog_id, refresh_balance=refresh_balance)
+            catalog_id=catalog_id, refresh_balance=refresh_balance, dialog_balance=dialog_balance)
+        if paid_quote is not None:
+            guard.update(paid_quote=paid_quote, full_receipt=full_receipt)
         nodes={'LabyShopActionControl':dict(recognition='OCR',expected=r'^购买$' if state=='shop' else _READS['Refresh'][0] if state=='refresh' else r'^确认$',roi=roi,threshold=.8,action='DoNothing',next=[]),
           'LabyShopActionGuard':dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=guard,roi=[0,0,1280,720],action='DoNothing',next=[]),
           'LabyShopActionOnce':dict(recognition='And',all_of=['LabyShopActionControl','LabyShopActionGuard'],action='Click',target=True,max_hit=1,next=[],timeout=3000,pre_delay=0,post_delay=0)}

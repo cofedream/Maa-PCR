@@ -95,6 +95,13 @@ internal static class PcrLabyrinthOwner
         "network_or_protocol_failed" or "top_invalid"=>"旧局状态或网络请求未确认，本次没有开新局。请检查网络后再次开始核对。",
         "defeated"=>"已确认战败，本次批次结束。", "stopped"=>"已停止本次任务。",
         "account_mismatch"=>"协议账号与期望游戏玩家 ID 不一致，本次已停止。",
+        "screen_account_requires_logged_menu" or "screen_account_unverified"=>"请在所选设备上登录游戏，打开能看到玩家 ID 的菜单，再点「开始黎明界」。",
+        "screen_account_changed" or "screen_checkpoint_binding_changed"=>"当前玩家或设备与上次记录不符。请切回原账号和设备，核对游戏菜单里的玩家 ID 再继续。",
+        "screen_pending_readback_unknown"=>"上次操作的结果仍待核对。请保留游戏画面，核对落点、已加入的角色或商店余额，并导出本次诊断记录。",
+        "screen_observation_unknown"=>"仍无法识别当前画面。请等加载结束，查看游戏是否有弹窗；若画面稳定后仍无法继续，请导出诊断记录和现场截图。",
+        "screen_old_run_result_unknown" or "screen_clear_unknown"=>"上局结算尚待确认。请保留当前画面，核对结算页或黎明界入口的进度，并导出诊断记录。",
+        "screen_no_tickets"=>"黎明界通行证已用完。",
+        "screen_external_clear"=>"接手的黎明界进度已通关。画面未显示所属公会，已单独记录，本批公会目标次数保持原值。",
         "runtime_components_missing"=>"黎明界运行组件或依赖缺失，请核对完整候选包。",
         "runtime_resources_timeout"=>"本地识别资源加载超时，本次已停止。请核对完整程序包与本机资源占用。",
         "runtime_ocr_preparation_failed"=>"本地文字识别初始化未通过，本次未开始游戏任务。请导出黎明界诊断记录。",
@@ -141,7 +148,7 @@ internal static class PcrLabyrinthOwner
         "native_input_not_sent"=>"本次输入没有发出，已停止。",
         "shop_blocked" or "shop_readback_unknown"=>"商店页面未通过校验，本次已停止。",
         "scene_unhandled" or "scene_unknown"=>"出现了程序未处理的界面，本次已停止。请导出黎明界诊断记录。",
-        null or ""=>SettingsStatusFor(outcome),
+        null or "" or "screen_external_clear"=>SettingsStatusFor(outcome),
         _=>SettingsStatusFor(outcome)+$"（原因代码：{outcome}）" };
 
     // 实时日志面板一行；VM 会再带前缀写一份进共享日志，以便落盘与导出。
@@ -182,18 +189,11 @@ internal static class PcrLabyrinthOwner
                 var settings=vm.LabyrinthSettings;
                 settings.HideCredentials();
                 settings.Save();
-                var snapshot=settings.Snapshot();
-                if (!long.TryParse(settings.ExpectedPlayerId,NumberStyles.None,CultureInfo.InvariantCulture,out var accountId) || accountId<=0)
-                    throw new InvalidOperationException("请填写游戏玩家 ID（个人简介，非B站 UID），必须为正整数。");
                 if (vm.CurrentDevice is not AdbDeviceInfo device || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(device.AdbPath,device.AdbSerial,out var path,out var serial))
                     throw new InvalidOperationException("请先在设备栏选择有效的 ADB 目标。");
-                request=new JObject { ["version"]=1,["settings"]=snapshot,["account_id"]=accountId,["server"]=settings.Server,
-                    ["keep_old_run"]=settings.KeepOldRun,
-                    ["skip_join_animation_setup"]=settings.SkipJoinAnimationSetup,
-                    ["webgpu"]=Instances.PerformanceUserControlModel.UseWebGpu,
-                    ["cpu_only"]=!Instances.PerformanceUserControlModel.UseWebGpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU },
-                    ["connection"]=new JObject { ["adb_path"]=path,["serial"]=serial },
-                    ["credentials"]=new JObject { ["username"]=settings.Username,["password"]=settings.Password } };
+                bool webgpu=Instances.PerformanceUserControlModel.UseWebGpu;
+                request=settings.BuildStartRequest(path,serial,webgpu,
+                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU });
                 current=run=new Run(vm);
                 settings.IsPaused=false;
                 settings.PausePending=false;
@@ -209,6 +209,8 @@ internal static class PcrLabyrinthOwner
             }
         }
         var released=false;
+        var screenMode=(string?)request["access_mode"]=="screen";
+        Trace(vm,screenMode ? "本次按游戏画面运行免协议常规局。" : "本次使用账号协议读取黎明界资料。");
         var cancelled=false;
         var startupTimedOut=false;
         var finished=false;
@@ -245,7 +247,7 @@ internal static class PcrLabyrinthOwner
             var lastLogged=string.Empty;
             var resumeProgress=string.Empty;
             string? lastStage="validating";
-            bool CanRetryCpu() => request.ContainsKey("credentials") && !request.Value<bool>("cpu_only")
+            bool CanRetryCpu() => (request.ContainsKey("credentials") || (string?)request["access_mode"]=="screen") && !request.Value<bool>("cpu_only")
                 && !vm.LabyrinthSettings.IsPaused && !vm.LabyrinthSettings.PausePending;
             async Task RetryCpuAsync(string reason) {
                 vm.IsLabyrinthDeviceConnected=false;
@@ -357,7 +359,7 @@ internal static class PcrLabyrinthOwner
                         "authenticating"=>"正在登录协议账号并核对游戏玩家 ID…",
                         "recovering"=>"正在核对上次停止后的旧局状态…",
                         "retiring"=>"正在放弃旧局，确认结束后开始新局…",
-                        "ready"=>"协议账号核对完成，正在准备本次任务…",
+                        "ready"=>screenMode ? "已从游戏画面核对玩家 ID，正在准备本次任务…" : "协议账号核对完成，正在准备本次任务…",
                         "opening"=>"正在读取和筛选新开局…", "handoff"=>"正在恢复客户端并核对账号、地图…",
                         "playing"=>"正在执行黎明界路线…", "cleared"=>"已确认本局通关。",
                         "moving"=>"正在移动到路线目标…", "team"=>"正在选择并核对队伍…",
@@ -383,15 +385,18 @@ internal static class PcrLabyrinthOwner
                     }
                     terminalOutcome=outcome ?? "unknown";
                     finished=!string.IsNullOrWhiteSpace(outcome) && outcome!="stopped";
-                    vm.LabyrinthSettings.Progress=outcome=="complete" ? "目标次数已全部完成。" : "本次任务已停止。";
+                    vm.LabyrinthSettings.Progress=outcome switch {
+                        "complete"=>"目标次数已全部完成。",
+                        "screen_external_clear"=>"已完成接手的这一局。",
+                        _=>"本次任务已停止。" };
                     vm.LabyrinthSettings.Status=SettingsStatusFor(outcome);
                     // 固定运行栏与日志复用同一原因；设置卡片保持原内容。
                     lastLogged=vm.LabyrinthSettings.Progress+ProgressCount(value,request);
                     vm.LabyrinthSettings.Progress=lastLogged;
                     Trace(vm,lastLogged);
                     var reason=StatusFor(outcome);
-                    if (outcome!="complete") vm.ShowPcrStartError(feedbackRun,reason);
-                    else Trace(vm,reason);
+                    if (outcome is "complete" or "screen_external_clear") Trace(vm,reason);
+                    else vm.ShowPcrStartError(feedbackRun,reason);
                     break; // Terminal receipt; the owned Job closes descendant pipes in finally.
                 }
             }

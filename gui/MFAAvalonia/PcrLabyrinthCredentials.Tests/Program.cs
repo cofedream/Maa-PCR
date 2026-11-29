@@ -20,7 +20,8 @@ using MFAAvalonia.Pcr;
 using MFAAvalonia.ViewModels.Pages;
 using Newtonsoft.Json.Linq;
 
-if (args.Length != 2 || args.Any(arg => !Path.IsPathFullyQualified(arg)) || !OperatingSystem.IsWindows())
+var screenRoutingOnly = args.Length == 3 && args[2] == "--screen-routing";
+if ((!screenRoutingOnly && args.Length != 2) || args.Take(2).Any(arg => !Path.IsPathFullyQualified(arg)) || !OperatingSystem.IsWindows())
 {
     Console.Error.WriteLine("PCR credential checks require absolute evidence/source directories and Windows.");
     return 2;
@@ -54,6 +55,12 @@ try
         return owner;
     }
     const string fixtureId = "pcr-labyrinth-v1";
+    ScreenRouteChecks.Run(args[1], Owner, Require);
+    if (screenRoutingOnly)
+    {
+        Console.WriteLine($"PCR labyrinth screen routing checks passed: {count}");
+        return 0;
+    }
     PcrLabyrinthSettings Reload() => new(Owner(new InstanceConfiguration(fixtureId)));
     var config = new InstanceConfiguration(fixtureId);
     var firstOwner = Owner(config);

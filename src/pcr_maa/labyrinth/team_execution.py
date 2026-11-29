@@ -69,6 +69,17 @@ class TeamRecognition(CustomRecognition):
             return self.AnalyzeResult(box=box,detail=detail)
         except Exception:return None
 
+def resource_characters(tasker, timings):
+    from .character_recognition import MaaCharacters
+    from .scene import runtime_resource
+    owner = runtime_resource(tasker)
+    characters = getattr(owner, '_labyrinth_team_characters', None)
+    if characters is None:
+        characters = MaaCharacters(tasker, timings=timings)
+        owner._labyrinth_team_characters = characters
+    return characters
+
+
 class MaaTeam:
     def __init__(self,tasker,stamp,roster=None,*,optimizer=None,timings=None,characters=None,failed_teams=(),retry_number=0,last_failed_team=None,combat_kind=None):
         self.failed_teams=tuple(tuple(sorted(team)) for team in failed_teams);self.retry_number=retry_number;self.last_failed_team=last_failed_team
@@ -147,13 +158,7 @@ class MaaTeam:
     @property
     def characters(self):
         if self._characters is None:
-            from .character_recognition import MaaCharacters
-            from .scene import runtime_resource
-            resource=runtime_resource(self.tasker)
-            self._characters=getattr(resource,'_labyrinth_team_characters',None)
-            if self._characters is None:
-                self._characters=MaaCharacters(self.tasker,timings=self.timings)
-                resource._labyrinth_team_characters=self._characters
+            self._characters = resource_characters(self.tasker, self.timings)
         return self._characters
 
     def _configured(self,batch):

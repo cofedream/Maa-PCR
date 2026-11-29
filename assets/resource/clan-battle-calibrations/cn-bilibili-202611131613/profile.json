@@ -133,10 +133,10 @@
           "defeated": {
             "recognition": "OCR",
             "roi": [
-              325,
-              340,
-              120,
-              65
+              315,
+              330,
+              170,
+              85
             ],
             "expected": "^已击败[!！]?$"
           }
@@ -1503,8 +1503,14 @@
         50,
         50
       ],
-      "template": "clan-battle/cn-bilibili-202610141448/paused-set-badge.png",
-      "sha256": "e050aa85d3613955d9d7e74ac364935fb4534ec4e3e091dad2671c78c28203e0"
+      "template": [
+        "clan-battle/cn-bilibili-202610141448/paused-set-badge.png",
+        "clan-battle/cn-bilibili-202611131613/paused-set-text.png"
+      ],
+      "sha256": [
+        "e050aa85d3613955d9d7e74ac364935fb4534ec4e3e091dad2671c78c28203e0",
+        "4e44d23199ac31a90a1de5c08cb552a653e20a14b6230c8ac4a2b15ecfbaacaa"
+      ]
     },
     "samples": [
       {
@@ -1556,7 +1562,23 @@
     {
       "period": "2026-11",
       "phase": "D",
+      "boss": 2,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-11",
+      "phase": "D",
       "boss": 3,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-11",
+      "phase": "D",
+      "boss": 4,
       "speeds": [
         2
       ]
@@ -2770,10 +2792,10 @@
           "defeated": {
             "recognition": "OCR",
             "roi": [
-              325,
-              340,
-              120,
-              65
+              315,
+              330,
+              170,
+              85
             ],
             "expected": "^已击败[!！]?$"
           }
@@ -3123,8 +3145,14 @@
             50,
             50
           ],
-          "template": "clan-battle/cn-bilibili-202610141448/paused-set-badge.png",
-          "sha256": "e050aa85d3613955d9d7e74ac364935fb4534ec4e3e091dad2671c78c28203e0"
+          "template": [
+            "clan-battle/cn-bilibili-202610141448/paused-set-badge.png",
+            "clan-battle/cn-bilibili-202611131613/paused-set-text.png"
+          ],
+          "sha256": [
+            "e050aa85d3613955d9d7e74ac364935fb4534ec4e3e091dad2671c78c28203e0",
+            "4e44d23199ac31a90a1de5c08cb552a653e20a14b6230c8ac4a2b15ecfbaacaa"
+          ]
         },
         "targets": {
           "pause": [
@@ -3511,7 +3539,13 @@
             "sha256": "e2a6b1d1c3ddd7aae4d77ce39705f347080682c7170dcfec981bd65aeca9ff7f"
           }
         ]
-      }
+      },
+      "nameplate_detection_roi": [
+        395,
+        346,
+        325,
+        47
+      ]
     }
   },
   "formal_targets": [
@@ -3523,7 +3557,17 @@
     {
       "period": "2026-11",
       "phase": "D",
+      "boss": 2
+    },
+    {
+      "period": "2026-11",
+      "phase": "D",
       "boss": 3
+    },
+    {
+      "period": "2026-11",
+      "phase": "D",
+      "boss": 4
     },
     {
       "period": "2026-11",

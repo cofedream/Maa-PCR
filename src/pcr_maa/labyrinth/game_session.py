@@ -78,28 +78,14 @@ class ClientSessionFacts:
     account_native: dict|None=None
 
 
-def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
-    """Only specific sampled pages; input nodes have no implicit next actions."""
-    selected=get_server(server)
-    nodes=title_pipeline(expected_player_id)
-    # Observe actual title ID independently, then gate Start with the exact
-    # expected ID again. Neither observation nor reported ID echoes settings.
-    nodes['LabyClientTitlePlayerIdBound']=deepcopy(nodes['LabyClientTitlePlayerId'])
-    nodes['LabyClientTitlePlayerId']['expected']=r'^ID[:：]\s*[0-9][0-9\s]*$'
-    nodes['LabyClientTitleStartOnce']['all_of']=[
-        'LabyClientTitlePlayerIdBound' if n=='LabyClientTitlePlayerId' else n
-        for n in nodes['LabyClientTitleStartOnce']['all_of']]
-    nodes.update(notice_pipeline())
-    nodes['LabyClientNoticeObserved']=dict(recognition='And',
-        all_of=['LabyClientNoticeTitle','LabyClientNoticeUpdates','LabyClientNoticeCalendar','LabyClientNoticeCloseLabel'],
-        action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0)
-    nodes.update(home_announcement_pipeline())
-    nodes['LabyClientAnnouncementObserved']=dict(recognition='And',
-        all_of=['LabyClientAnnouncementTitle','LabyClientAnnouncementActivityLabel','LabyClientAnnouncementCloseLabel'],
-        action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0)
-    def label(pattern,roi):
-        return dict(recognition='OCR',expected=pattern,roi=roi,threshold=.8,
-            action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
+def _label(pattern,roi):
+    return dict(recognition='OCR',expected=pattern,roi=roi,threshold=.8,
+        action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
+
+
+def logged_navigation_pipeline():
+    """Shared navigation for an already logged-in client, independent of the account ID."""
+    nodes={}
     # Full-text crops avoid detector grouping changing OCR between HOME endpoints.
     shared=json.loads((Path(__file__).resolve().parents[3]/'assets/resource/pipeline/home_text.json').read_text(encoding='utf-8'))
     nodes.update(deepcopy(shared))
@@ -121,8 +107,8 @@ def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
     # These menu labels and targets were independently sampled. Menu's bottom
     # adventure word does not pass complete-word OCR, so the sampled icon target
     # is guarded by the two complete Main Menu anchors, never a residual '险'.
-    nodes['LabyClientMainMenuButton']=label('^主菜单$',[1130,650,150,70])
-    for name,text,roi in _MENU_LABELS:nodes[name]=label('^'+text+'$',roi)
+    nodes['LabyClientMainMenuButton']=_label('^主菜单$',[1130,650,150,70])
+    for name,text,roi in _MENU_LABELS:nodes[name]=_label('^'+text+'$',roi)
     menu=[name for name,_,_ in _MENU_LABELS]
     nodes[_PAGES['menu']]=dict(recognition='And',all_of=menu,
         action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0)
@@ -137,12 +123,35 @@ def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
     nodes.update(profile_pipeline())
     nodes['LabyClientProfileBackOnce']=dict(deepcopy(nodes[PROFILE_NODE]),
         action='Click',target=[10,10,60,60],max_hit=1,timeout=3000)
-    nodes['LabyClientProfileReturnTitleOnce']=deepcopy(nodes['LabyDisconnectReturnTitleOnce'])
     nodes['LabyClientOpenLabyrinthOnce']=dict(recognition='And',all_of=['LabyDawnEntryLabel','LabyAdventureIdentity'],
         action='Click',target=True,max_hit=1,next=[],timeout=3000,rate_limit=250,pre_delay=0,post_delay=0)
     nodes.update(resume_home_pipeline())
     # This component stops at the actual active-run home; map resume is outside.
     nodes.pop('LabyClientResumeHomeDepartOnce')
+    return nodes
+
+
+def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
+    """Only specific sampled pages; input nodes have no implicit next actions."""
+    selected=get_server(server)
+    nodes=title_pipeline(expected_player_id)
+    # Observe actual title ID independently, then gate Start with the exact
+    # expected ID again. Neither observation nor reported ID echoes settings.
+    nodes['LabyClientTitlePlayerIdBound']=deepcopy(nodes['LabyClientTitlePlayerId'])
+    nodes['LabyClientTitlePlayerId']['expected']=r'^ID[:：]\s*[0-9][0-9\s]*$'
+    nodes['LabyClientTitleStartOnce']['all_of']=[
+        'LabyClientTitlePlayerIdBound' if n=='LabyClientTitlePlayerId' else n
+        for n in nodes['LabyClientTitleStartOnce']['all_of']]
+    nodes.update(notice_pipeline())
+    nodes['LabyClientNoticeObserved']=dict(recognition='And',
+        all_of=['LabyClientNoticeTitle','LabyClientNoticeUpdates','LabyClientNoticeCalendar','LabyClientNoticeCloseLabel'],
+        action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0)
+    nodes.update(home_announcement_pipeline())
+    nodes['LabyClientAnnouncementObserved']=dict(recognition='And',
+        all_of=['LabyClientAnnouncementTitle','LabyClientAnnouncementActivityLabel','LabyClientAnnouncementCloseLabel'],
+        action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0)
+    nodes.update(logged_navigation_pipeline())
+    nodes['LabyClientProfileReturnTitleOnce']=deepcopy(nodes['LabyDisconnectReturnTitleOnce'])
     readonly=date_changed_pipeline();readonly.pop('LabyDateChangedConfirmOnce');nodes.update(readonly)
     for page,node in _PAGES.items():
         nodes['LabyGameSessionWait_'+page]=dict(recognition='Or',
@@ -151,10 +160,11 @@ def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
     nodes['LabyClientAfterTitleGiftLabel']=deepcopy(nodes['LabyClientGiftLabel'])
     nodes['LabyClientAfterTitleHomeObserved']=deepcopy(nodes['LabyClientGameHomeObserved'])
     nodes['LabyClientAfterTitleHomeObserved']['all_of']=[
-        'LabyClientAfterTitleGiftLabel' if n=='LabyClientGiftLabel' else n for n in home]
-    nodes['LabyClientDownloadErrorTitle']=label('^下载错误$',[480,170,330,60])
-    nodes['LabyClientDownloadErrorBody']=label('^通信超时$',[480,310,320,50])
-    nodes['LabyClientDownloadRetryLabel']=label('^重试$',[650,450,275,85])
+        'LabyClientAfterTitleGiftLabel' if n=='LabyClientGiftLabel' else n
+        for n in nodes['LabyClientGameHomeObserved']['all_of']]
+    nodes['LabyClientDownloadErrorTitle']=_label('^下载错误$',[480,170,330,60])
+    nodes['LabyClientDownloadErrorBody']=_label('^通信超时$',[480,310,320,50])
+    nodes['LabyClientDownloadRetryLabel']=_label('^重试$',[650,450,275,85])
     download=['LabyClientDownloadRetryLabel','LabyClientDownloadErrorTitle','LabyClientDownloadErrorBody']
     nodes['LabyClientDownloadErrorObserved']=dict(recognition='And',all_of=download,
         action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0)
@@ -167,10 +177,10 @@ def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
     # Word boxes and scores were read from the live 1280x720 11.7.2 failure frame:
     # 数据下载 582,179,114,34 (.9988); 即将下载新增数据。542,331,182,19 (.9951);
     # 确认 756,476,61,35 (.9981); 取消 465,479,57,32 (.9997).
-    nodes['LabyClientDataDownloadTitle']=label('^数据下载$',[470,160,340,70])
-    nodes['LabyClientDataDownloadPrompt']=label('^即将下载新增数据[。.]?$',[400,290,480,90])
-    nodes['LabyClientDataDownloadConfirmLabel']=label('^确认$',[660,440,290,100])
-    nodes['LabyClientDataDownloadCancelLabel']=label('^取消$',[400,440,290,100])
+    nodes['LabyClientDataDownloadTitle']=_label('^数据下载$',[470,160,340,70])
+    nodes['LabyClientDataDownloadPrompt']=_label('^即将下载新增数据[。.]?$',[400,290,480,90])
+    nodes['LabyClientDataDownloadConfirmLabel']=_label('^确认$',[660,440,290,100])
+    nodes['LabyClientDataDownloadCancelLabel']=_label('^取消$',[400,440,290,100])
     data_download=['LabyClientDataDownloadTitle','LabyClientDataDownloadPrompt',
         'LabyClientDataDownloadConfirmLabel','LabyClientDataDownloadCancelLabel']
     nodes['LabyClientDataDownloadObserved']=dict(recognition='And',all_of=data_download,

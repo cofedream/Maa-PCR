@@ -41,6 +41,54 @@ def _file(binding, path_key, hash_key, *, limit):
     return data
 
 
+def _validate_source_metadata(source, reference_damage):
+    if (type(source) is not dict or type(source.get('job_id')) is not str
+            or not 0 < len(source['job_id'].strip()) <= 500):
+        raise ValueError('clan_battle_source_invalid')
+    if 'kind' in source:
+        kind = source['kind']
+        keys = {'kind', 'region', 'job_id', 'image_path', 'image_sha256', 'reference_damage', 'settings_origin'}
+        if kind == 'web_capture':
+            keys.add('url')
+        # DailyPlanSlot stores at most 200 UTF-16 code units in the GUI.
+        if (kind not in ('web_capture', 'game_capture') or set(source) != keys
+                or len(source['job_id'].encode('utf-16-le', errors='surrogatepass')) > 400
+                or source['region'] not in ('CN', 'JP', 'TW')
+                or source['settings_origin'] not in ('author', 'player_trial')
+                or source['reference_damage'] is not None and not _integer(source['reference_damage'], 1, 10**15)
+                or source['reference_damage'] != reference_damage):
+            raise ValueError('clan_battle_source_invalid')
+        if kind == 'web_capture':
+            url = source['url']
+            if (type(url) is not str or not 0 < len(url) <= 2000 or '\\' in url
+                    or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)):
+                raise ValueError('clan_battle_source_invalid')
+            try:
+                parts = urlparse(url)
+                valid = (parts.scheme == 'https' and parts.hostname and parts.username is None
+                         and parts.password is None and (parts.port is None or 0 <= parts.port <= 65535))
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError('clan_battle_source_invalid')
+        return
+    if (set(source) != {'url', 'bvid', 'page', 'cid', 'at_seconds', 'image_path', 'image_sha256', 'job_id'}
+            or type(source['url']) is not str or len(source['url']) > 2000
+            or type(source['bvid']) is not str or re.fullmatch(r'BV[0-9A-Za-z]{10}', source['bvid']) is None
+            or any(not _integer(source[key], 1, 2**63 - 1) for key in ('page', 'cid'))
+            or not _integer(source['at_seconds'], 0, 86400)):
+        raise ValueError('clan_battle_source_invalid')
+    from .guide_source import video_reference
+    if urlparse(source['url']).fragment or video_reference(source['url']) != (source['bvid'], source['page']):
+        raise ValueError('clan_battle_source_invalid')
+
+
+def _verify_source_image(source):
+    data = _file(source, 'image_path', 'image_sha256', limit=32 * 1024 * 1024)
+    if 'kind' in source and (Path(source['image_path']).suffix.lower() != '.png' or not data.startswith(b'\x89PNG\r\n\x1a\n')):
+        raise ValueError('clan_battle_capture_png_required')
+
+
 def load_snapshot(plan, *, now=None):
     try:
         data = _file(plan['snapshot'], 'path', 'sha256', limit=16 * 1024 * 1024)
@@ -142,22 +190,12 @@ def validate_plan(plan, *, snapshot_at=None):
             raise ValueError('clan_battle_switches_invalid')
         previous = switch['remaining_seconds']
     source = plan['source']
-    if (type(source) is not dict or set(source) != {'url', 'bvid', 'page', 'cid', 'at_seconds', 'image_path', 'image_sha256', 'job_id'}
-            or type(source['url']) is not str or len(source['url']) > 2000
-            or type(source['bvid']) is not str or re.fullmatch(r'BV[0-9A-Za-z]{10}', source['bvid']) is None
-            or any(not _integer(source[key], 1, 2**63 - 1) for key in ('page', 'cid'))
-            or not _integer(source['at_seconds'], 0, 86400)
-            or type(source['job_id']) is not str or not 0 < len(source['job_id'].strip()) <= 500):
-        raise ValueError('clan_battle_source_invalid')
-    from .guide_source import video_reference
-    url = urlparse(source['url'])
-    if url.fragment or video_reference(source['url']) != (source['bvid'], source['page']):
-        raise ValueError('clan_battle_source_invalid')
+    _validate_source_metadata(source, plan['reference_damage'])
     if (type(plan['snapshot']) is not dict or set(plan['snapshot']) != {'path', 'sha256'}
             or type(plan['confirmed_for']) is not str or HEX.fullmatch(plan['confirmed_for']) is None
             or plan_hash(plan) != plan['confirmed_for']):
         raise ValueError('clan_battle_confirmation_changed')
-    _file(source, 'image_path', 'image_sha256', limit=32 * 1024 * 1024)
+    _verify_source_image(source)
     load_snapshot(plan, now=snapshot_at)
     return deepcopy(plan)
 
@@ -740,5 +778,8 @@ def run_owned(tasker, config, directory):
     report = dict(outcome='complete' if complete else 'stopped', daily_complete=False,
         supported_chain_complete=complete, selected_modules=[OPERATION], rewards_final=False,
         steps=[dict(name=OPERATION, status='complete' if complete else 'stopped', result=result)])
+    # Keep the original source and snapshot bindings for review after a later account refresh.
+    if complete:
+        report['trial_plan'] = plan
     _atomic_json(directory / 'report.json', report)
     return report

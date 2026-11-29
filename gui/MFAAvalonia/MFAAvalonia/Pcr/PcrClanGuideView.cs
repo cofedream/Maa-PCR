@@ -135,6 +135,7 @@ public sealed partial class PcrClanGuideView : UserControl
         chooseWork.Children.Add(video);
         stopFetch = Button("停止获取", () => fetchCancel?.Cancel()); stopFetch.IsVisible = false;
         chooseWork.Children.Add(Buttons(Button("获取视频作业", async () => await FetchVideo()), Button("导入已获取的作业包", PickBundle), stopFetch));
+        chooseWork.Children.Add(CreateLocalCaptureControls());
         Avalonia.Automation.AutomationProperties.SetName(videoStatus, "视频作业获取状态");
         chooseWork.Children.Add(videoStatus);
         Avalonia.Automation.AutomationProperties.SetName(cacheNotice, "本地视频缓存提示");
@@ -179,7 +180,8 @@ public sealed partial class PcrClanGuideView : UserControl
         guide.Children.Add(status);
         guide.Children.Add(new Expander { Header = "作业名称与参考伤害", Content = reference });
         dailyPlan = new PcrClanDailyPlanView(this.repository, PcrClanDailyPlan.PathFor(this.configDirectory), this.configDirectory,
-            this.statePath, Capture, () => HasCurrentConfirmation, LoadReviewed, LoadReviewedAsync);
+            this.statePath, Capture, () => HasCurrentConfirmation, LoadReviewed, LoadReviewedAsync, CaptureRecommendationContext)
+            { LoadTrial = LoadTrialReviewedAsync };
         var dailySection = new StackPanel { Spacing = 8 }; dailySection.Children.Add(dailyPlan); dailySection.Children.Add(formalControls);
         dailyDetails.Content = dailySection; guide.Children.Add(dailyDetails);
         Content = new ScrollViewer { Content = guide, Margin = new Thickness(16), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
@@ -244,6 +246,8 @@ public sealed partial class PcrClanGuideView : UserControl
         }
         string Value(string key) => fields[key].Text?.Trim() is { Length: > 0 } text ? text : "待填写";
         selectionSummary.Text = $"当前队伍：{Value("team_label")} · BOSS {Value("boss")} · {Value("phase")} 阶段 · {Value("period")}";
+        if (document.Job["source"] is JObject source && IsLocalCapture(source))
+            selectionSummary.Text += Environment.NewLine + "作业来源：" + CaptureOrigin(source);
         if (roster.Length > 0) selectionSummary.Text += Environment.NewLine + string.Join(" / ", roster);
     }
     private static bool? State(ComboBox box) => box.SelectedIndex == 1 ? true : box.SelectedIndex == 2 ? false : null;
@@ -301,6 +305,15 @@ public sealed partial class PcrClanGuideView : UserControl
         job["switches"] = axis.Length == 0 && unparsedSwitches ? JValue.CreateNull() : timeline;
         return captured;
     }
+    private PcrClanGuideDocument CaptureRecommendationContext() => new()
+    {
+        BundlePath = document.BundlePath,
+        BundleSha256 = document.BundleSha256,
+        SelectedJobId = document.SelectedJobId,
+        SnapshotPath = document.SnapshotPath,
+        SnapshotSha256 = document.SnapshotSha256,
+        Job = new JObject { ["period"] = fields["period"].Text?.Trim() ?? "" }
+    };
     private string RoleName(JToken? token)
     { var id = token?.Type == JTokenType.Integer ? (int?)token : null; return id.HasValue ? catalog?.Units.FirstOrDefault(u => u.UnitId == id)?.ToString() ?? id.ToString()! : ""; }
     public void Display(PcrClanGuideDocument value)
@@ -336,11 +349,14 @@ public sealed partial class PcrClanGuideView : UserControl
             unparsedSwitches = job["switches"] is not JArray;
             switches.Text = job["switches"] is JArray timeline ? string.Join("\n", timeline.Select(step => $"{step["remaining_seconds"]} | {(step["auto"]?.Type == JTokenType.Boolean ? ((bool)step["auto"]! ? "开" : "关") : "不变")} | " + string.Join("；", (step["set_by_unit"] as JObject)?.Properties().Select(p => p.Name + "=" + (p.Value.Type == JTokenType.Boolean ? ((bool)p.Value ? "开" : "关") : "待确认")) ?? Array.Empty<string>()))) : "";
             timingStatus.Text = unparsedSwitches ? "原轴尚未解析；当前空白表示未知，不能执行。请补秒数轴，或明确写“无切换”。" : "已导入明确的操作轴；空白表示原作业没有战中切换。";
-            video.Text = (string?)job["source"]?["url"] ?? "";
+            var localCapture = IsLocalCapture(job["source"]);
+            video.Text = localCapture ? "" : (string?)job["source"]?["url"] ?? "";
+            fields["reference_damage"].IsReadOnly = localCapture;
             ReleaseImages();
             bitmap = data.Image; previewBitmap = data.Preview; data.Image = data.Preview = null;
             image.Source = bitmap; preview.Source = previewBitmap;
-            imageNote.Text = $"原图：P{job["source"]?["page"]} · {job["source"]?["at_seconds"]} 秒。请对照原图核对五人、星级和操作。练度、EX 和强化差异只作提示。";
+            imageNote.Text = localCapture ? DescribeCapture((JObject)job["source"]!) :
+                $"原图：P{job["source"]?["page"]} · {job["source"]?["at_seconds"]} 秒。请对照原图核对五人、星级和操作。练度、EX 和强化差异只作提示。";
             if (job["members"] is JArray candidateMembers && candidateMembers.Any(m => m["unit_id"]?.Type != JTokenType.Integer && m["proposal_unit_id"]?.Type == JTokenType.Integer))
                 imageNote.Text += "\n角色栏预填的是识别候选，请结合完整原图与局部放大核对形态；候选尚未确认。";
             if (job["warnings"] is JArray warnings && warnings.Count > 0) imageNote.Text += "\n" + string.Join("；", warnings.Values<string>());
@@ -353,18 +369,18 @@ public sealed partial class PcrClanGuideView : UserControl
     private void LoadBundle(string path, int? preferredPage)
     {
         var next = PcrClanGuide.Bundle(path);
-        var choices = ((JArray)next["pages"]!).Select(p => new Choice(p["page"]!.ToString(), $"P{p["page"]} · {p["label"]}")).ToArray();
+        var choices = PageChoices(next);
         var selected = preferredPage == null ? 0 : Array.FindIndex(choices, c => c.Value == preferredPage.Value.ToString(CultureInfo.InvariantCulture));
         if (selected < 0) throw new InvalidDataException("缓存中没有对应的分 P。");
         cacheNotice.Text = "";
         bundle = next;
         document.BundlePath = Path.GetFullPath(path); document.BundleSha256 = PcrClanGuide.Stamp(path)!; document.ConfirmedFor = null;
         displaying = true;
-        try { page.ItemsSource = choices; page.SelectedIndex = selected; }
+        try { page.ItemsSource = choices; page.IsVisible = !IsLocalCapture(next["source"]); page.SelectedIndex = choices.Length == 0 ? -1 : selected; }
         finally { displaying = false; }
         PopulatePackages();
         workSelection.IsExpanded = true;
-        SetVideoStatus(teams.SelectedItem is Choice ? "已载入视频作业，请选择分 P、套餐和队伍并核对。" : "当前分 P 未识别到作业，请选择其他分 P。");
+        ShowBundleStatus();
     }
     private void PopulatePackages(bool asynchronously = false)
     {
@@ -382,7 +398,7 @@ public sealed partial class PcrClanGuideView : UserControl
         var number = (page.SelectedItem as Choice)?.Value; var name = (package.SelectedItem as Choice)?.Value;
         var list = ((JArray)bundle["jobs"]!).OfType<JObject>().Where(j => j["source"]?["page"]?.ToString() == number && ((string?)j["package"] ?? "") == name).ToArray();
         displaying = true;
-        try { teams.ItemsSource = list.Select(j => new Choice((string)j["source"]!["job_id"]!, $"{j["team_label"] ?? "待核对队伍"} · BOSS {j["boss"]} · {j["source"]?["at_seconds"]} 秒")).ToArray(); teams.SelectedIndex = 0; }
+        try { teams.ItemsSource = list.Select(TeamChoice).ToArray(); teams.SelectedIndex = 0; }
         finally { displaying = false; }
         if (teams.SelectedItem is Choice selected) { if (asynchronously) _ = SelectJobAsync(selected.Value); else SelectJob(selected.Value); }
         else { Invalidate(); SetVideoStatus("当前分 P 或套餐未识别到作业，请选择其他项。"); }
@@ -406,12 +422,13 @@ public sealed partial class PcrClanGuideView : UserControl
         var before = displaying; displaying = true;
         try
         {
-            page.ItemsSource = ((JArray)bundle["pages"]!).Select(p => new Choice(p["page"]!.ToString(), $"P{p["page"]} · {p["label"]}")).ToArray();
+            page.ItemsSource = PageChoices(bundle);
+            page.IsVisible = !IsLocalCapture(bundle["source"]);
             page.SelectedItem = ((IEnumerable<Choice>)page.ItemsSource!).FirstOrDefault(c => c.Value == selectedPage);
             var jobs = ((JArray)bundle["jobs"]!).OfType<JObject>().Where(j => j["source"]?["page"]?.ToString() == selectedPage).ToArray();
             package.ItemsSource = jobs.Select(j => (string?)j["package"] ?? "").Distinct().Select(p => new Choice(p, p.Length == 0 ? "待核对套餐" : p)).ToArray();
             package.SelectedItem = ((IEnumerable<Choice>)package.ItemsSource!).FirstOrDefault(c => c.Value == selectedPackage);
-            teams.ItemsSource = jobs.Where(j => ((string?)j["package"] ?? "") == selectedPackage).Select(j => new Choice((string)j["source"]!["job_id"]!, $"{j["team_label"] ?? "待核对队伍"} · BOSS {j["boss"]} · {j["source"]?["at_seconds"]} 秒")).ToArray();
+            teams.ItemsSource = jobs.Where(j => ((string?)j["package"] ?? "") == selectedPackage).Select(TeamChoice).ToArray();
             teams.SelectedItem = ((IEnumerable<Choice>)teams.ItemsSource!).FirstOrDefault(c => c.Value == document.SelectedJobId);
         }
         finally { displaying = before; }
@@ -494,8 +511,10 @@ public sealed partial class PcrClanGuideView : UserControl
     {
         if (!loaded || loading || dailyPlan.IsLoading) throw new InvalidOperationException("原作业未成功载入，禁止覆盖。请保留原文件并重开。");
         var value = Capture();
+        var reviewedCapture = confirm ? CreateReviewedCapture(value) : null;
         loadedHash = PcrClanGuide.Save(value, statePath, loadedHash, configDirectory, repository, DateTimeOffset.Now, confirm);
         document = value;
+        if (reviewedCapture != null) { bundle = reviewedCapture; SynchronizeSelection(); }
         if (confirm)
         {
             try { PcrClanGuide.SavePublicGuide(document, configDirectory, repository); }
@@ -636,7 +655,7 @@ public sealed partial class PcrClanGuideView : UserControl
         try
         {
             var top = TopLevel.GetTopLevel(this); if (top == null) return;
-            var files = await top.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions { Title = "选择已获取的 bundle.json", AllowMultiple = false });
+            var files = await top.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions { Title = "选择本机作业包 JSON", AllowMultiple = false });
             if (files.Count == 1) await LoadBundleAsync(files[0].Path.LocalPath);
         }
         catch (Exception ex) { SetVideoStatus("导入未完成：" + ex.Message); }

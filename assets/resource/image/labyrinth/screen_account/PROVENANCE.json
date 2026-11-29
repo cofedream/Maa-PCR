@@ -1,0 +1,50 @@
+{
+  "origin": "1280x720 CN client, November 28, 2026. Screen controls for viewing the map from the empty starting party and temporarily returning to the active-run home.",
+  "rights": "Game UI artwork belongs to its original rights holders.",
+  "templates": {
+    "first_area.png": {
+      "source": "guild3-first-map-stable.png",
+      "source_sha256": "2fdc4a65d092b88e3d3d9fc9cda3d3f91e4426bda4e393d2d56d5770c53276c9",
+      "crop_xywh": [
+        429,
+        22,
+        53,
+        53
+      ],
+      "sha256": "1154479c0ccef2521fc3b721c93ca60f5dbd07d1841e4087e7a14410556aaa55"
+    },
+    "map_back_arrow.png": {
+      "source": "guild3-first-map-stable.png",
+      "source_sha256": "2fdc4a65d092b88e3d3d9fc9cda3d3f91e4426bda4e393d2d56d5770c53276c9",
+      "crop_xywh": [
+        13,
+        23,
+        50,
+        36
+      ],
+      "sha256": "696bba45b76aaf59b818536e0206cf90ed6e320fb9c06ea9fbcf2378b004cc46"
+    },
+    "opening_map.png": {
+      "source": "dismiss-confirmed-guild3-reward.png",
+      "source_sha256": "62a85ed069ee495c60d64e819091a59b0f17f46a3940eff06dc5613e40511dcc",
+      "crop_xywh": [
+        61,
+        610,
+        51,
+        61
+      ],
+      "sha256": "e8b80707f987d2532afc57905703b8a8245ecaaea2c450ece3924844e3c74456"
+    },
+    "map_menu.png": {
+      "source": "guild3-first-map-stable.png",
+      "source_sha256": "2fdc4a65d092b88e3d3d9fc9cda3d3f91e4426bda4e393d2d56d5770c53276c9",
+      "crop_xywh": [
+        1196,
+        29,
+        45,
+        43
+      ],
+      "sha256": "b6b0f03b0983856706fb9cce6603f31f42587b71221d821533792919792d9ab8"
+    }
+  }
+}

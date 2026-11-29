@@ -1,0 +1,28 @@
+{
+  "origin": "Maa-PCR 国服黎明界实机回放",
+  "purpose": "匹配源码包内的地图计数识别测试",
+  "rights": "图像权利归游戏原权利人。裁图沿用原游戏素材权利，不单独授予开源许可。",
+  "size": [1280, 720],
+  "mode": "RGB",
+  "method": "在同尺寸的纯黑画布上，按原位置复制以下三块画面。矩形坐标按左、上、右、下排列，含左上边界，不含右下边界。",
+  "regions_xyxy": {
+    "宝箱和金币": [870, 14, 1168, 49],
+    "角色和遗物计数": [25, 618, 203, 702],
+    "地图底部按钮": [810, 625, 1002, 677]
+  },
+  "reference_frames": "以下校验值对应能逐像素重现裁图的国服实机对照帧。连续抓屏可能显示相同的三块画面，裁图本身无法区分这些帧。完整对照帧保存在本机。",
+  "fixtures": [
+    {
+      "path": "labyrinth-map-gold-r104.png",
+      "sha256": "e13cbc820253d7b202622d65ba3b5205b29f91930f1f2cffda7f4ecee2ee6bc4",
+      "reference_frame_sha256": "2b316e2f1def437b270e31de63ab82d8788235314d4448bdb806788b53c0a892",
+      "expected": {"unit_count": 10, "relic_count": 1, "gold": 4580}
+    },
+    {
+      "path": "labyrinth-map-inventory-r190.png",
+      "sha256": "d46dbd2ae0fd69163cbad742054a4d59fa72336189d4d0a020cd05469c570dc7",
+      "reference_frame_sha256": "9e6ff9bb37b7ff5044a2a48551d54c1c80f79c12f75187ae6c35ad9e0651fa7f",
+      "expected": {"unit_count": 17, "relic_count": 3, "gold": 6380}
+    }
+  ]
+}

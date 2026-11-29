@@ -31,6 +31,77 @@ def test_projection_only_requested_units_and_unknowns():
     assert source['access_key'] == 'synthetic-secret-not-for-output'
 
 
+def test_normal_gear_preserves_unworn_unknown_and_zero_enhancement():
+    source = load()
+    slots = [dict(is_slot=False), dict(is_slot=True, id=101), dict(is_slot=True, id=102, enhancement_level=0),
+             dict(is_slot=False), dict(is_slot=True, id=103, enhancement_level=5), dict(is_slot=False)]
+    source['unit_list'][0]['equip_slot'] = slots
+    snap = normalize(source, 123, '202611131613')
+    assert snap['units'][0]['equip_levels'] == [-1, None, 0, -1, 5, -1]
+    assert snap['units'][0]['equipment_count'] == 3
+    assert 'units.100101.equip_levels.2' in snap['unknown_fields']
+    for bad in (True, -1, 6):
+        slots[1]['enhancement_level'] = bad
+        with pytest.raises(SnapshotFailure):
+            normalize(source, 123, '202611131613')
+    del slots[1]['enhancement_level']
+    del slots[1]['is_slot']
+    assert 'equip_levels' not in normalize(source, 123, '202611131613')['units'][0]
+
+
+def test_calculator_progress_preserves_reported_numeric_inputs_without_month_map():
+    source = detailed_source()
+    knight = source['princess_knight_info']
+    knight['talent_skill_last_enhanced_page_node_list'][1]['enhance_level'] = 2
+    knight['team_skill_latest_node']['private'] = 'unused'
+    knight['talent_level_info_list'][2]['total_point'] = None
+    del source['unit_role_list'][0]['slot_level_2']
+    account = normalize(source, 123, '202611131613')['account']
+    assert account['attribute_skill'] is None and account['unit_roles'] is None
+    raw = account['calculator_progress']
+    assert raw['attribute_nodes'] == {'443': 5, '456': 2, '469': 5}
+    assert raw['master_node'] == {'id': 75, 'level': 1}
+    assert set(raw['attribute_points']) == {'1', '2', '4', '5'}
+    assert raw['role_slots'][0]['slots'][1] == {'slot': 2, 'slot_level': None, 'enhance_level': 2}
+    assert 'unused' not in json.dumps(raw)
+    del knight['talent_skill_last_enhanced_page_node_list'][0]['enhance_level']
+    assert 'attribute_nodes' not in normalize(source, 123, '202611131613')['account']['calculator_progress']
+    assert 'calculator_progress' not in normalize(load(), 123, '202611131613')['account']
+
+
+def test_clan_ex_loadout_uses_only_its_own_slots_and_matched_items():
+    source = progress_source()
+    unit = source['unit_list'][0]
+    unit['cb_ex_equip_slot'] = [dict(serial_id=999, ex_equipment_id=4203301), dict(serial_id=0), {}]
+    source['user_ex_equip'].append(dict(serial_id=999, ex_equipment_id=4203301, enhancement_pt=1000,
+                                        rank=2, private='private-clan-extra'))
+    result = normalize(source, 123, '202611131613')
+    assert result['units'][0]['clan_ex_equipment'] == [
+        dict(slot=1, is_equipped=True, equipment_id=4203301, enhancement_pt=1000, rank=2),
+        dict(slot=2, is_equipped=False)]
+    assert 'units.100101.clan_ex_equipment.3' in result['unknown_fields']
+    text = json.dumps(result)
+    assert 'private-clan-extra' not in text and 'serial_id' not in text
+    unit['cb_ex_equip_slot'][0]['ex_equipment_id'] = 999
+    with pytest.raises(SnapshotFailure):
+        normalize(source, 123, '202611131613')
+    del unit['cb_ex_equip_slot']
+    assert 'clan_ex_equipment' not in normalize(source, 123, '202611131613')['units'][0]
+
+
+@pytest.mark.parametrize('patch', [
+    lambda k: k['talent_skill_last_enhanced_page_node_list'][0].update(enhance_level=True),
+    lambda k: k['talent_skill_last_enhanced_page_node_list'][1].update(node_id=443),
+    lambda k: k['talent_level_info_list'][0].update(total_point=-1),
+    lambda k: k['team_skill_latest_node'].update(node_id=0, enhance_level=1),
+])
+def test_unmapped_month_rejects_malformed_calculator_progress(patch):
+    source = detailed_source()
+    patch(source['princess_knight_info'])
+    with pytest.raises(SnapshotFailure):
+        normalize(source, 123, '202611131613')
+
+
 def test_all_owned_roster_keeps_timestamp_and_only_equipped_data():
     source = progress_source()
     for uid in (101001, 134901, 129701, 116701, 134701, 135501, 104701):

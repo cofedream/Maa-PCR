@@ -221,7 +221,13 @@ def daily_pipeline(calibration, plan):
         for field, roi in spec['fields'].items():
             expected = PATTERNS.get(field)
             if field == 'boss' and 'nameplate_levels' in calibration.get('pages', {}).get('boss_detail', {}):
-                nodes[f'CBDaily_{page}_{field}'] = _boss_name_node(calibration, roi, [plan['boss']])
+                name = f'CBDaily_{page}_{field}'
+                nodes[name] = _boss_name_node(calibration, roi, [plan['boss']])
+                detector_roi = daily.get('execution', {}).get('nameplate_detection_roi')
+                if detector_roi is not None:
+                    if not box_inside_roi(roi, _roi(detector_roi)):
+                        raise ValueError('clan_battle_daily_nameplate_detection_roi_invalid')
+                    nodes[name + '_detected'] = _node({'roi': detector_roi}, expected=nodes[name]['expected'])
                 continue
             if field == 'boss':
                 expected = '^' + re.escape(calibration['boss_targets'][str(plan['boss'])]['name']) + '$'
@@ -246,6 +252,21 @@ class ClanBattleDailyPage(CustomRecognition):
         super().__init__()
         self.calibration, self.plan = calibration, plan
 
+    def nameplate(self, context, image, name):
+        try:
+            return self.word(context, image, name)
+        except RuntimeError as exc:
+            if (str(exc) != 'clan_battle_page_field_unknown:' + name
+                    or 'nameplate_detection_roi' not in self.calibration['daily'].get('execution', {})):
+                raise
+        # Locate the full text line on the same frame. A split name, level or trailing digit is ambiguous.
+        evidence = {}
+        text = self.word(context, image, name + '_detected', evidence=evidence)
+        raw = evidence['raw']
+        if raw.get('all') != [raw['best']]:
+            raise RuntimeError('clan_battle_page_field_unknown:' + name)
+        return text
+
     def read(self, context, image, page, *, labels_only=False):
         pages = dict(self.calibration['daily']['pages'])
         pages.update(self.calibration['daily'].get('execution', {}).get('pages', {}))
@@ -262,7 +283,8 @@ class ClanBattleDailyPage(CustomRecognition):
         fields = () if labels_only else spec['fields']
         boss_text = None
         for field in fields:
-            text = self.word(context, image, f'CBDaily_{page}_{field}')
+            name = f'CBDaily_{page}_{field}'
+            text = self.nameplate(context, image, name) if field == 'boss' else self.word(context, image, name)
             if field == 'boss':
                 boss_text = text
                 values[field] = self.plan['boss']
@@ -353,7 +375,7 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
     personal = type(execution) is dict and 'used_units' in execution
     keys = {'pages', 'actions', 'carry_slots', 'boss_slots', 'formation_owner', 'formation_mode', 'speed_one', 'samples', 'opening'} | ({'used_units'} if personal else set())
     if type(execution) is dict:
-        keys |= set(execution) & {'start_confirmation', 'carry_start_confirmation', 'result_reward', 'carry_selection'}
+        keys |= set(execution) & {'start_confirmation', 'carry_start_confirmation', 'result_reward', 'carry_selection', 'nameplate_detection_roi'}
     page_fields = {page: fields for page, fields in EXECUTION_FIELDS.items() if personal or page != 'used_units'}
     action_pages = {name: page for name, page in ACTION_PAGES.items() if personal or name not in ('open_used', 'close_used')}
     selection = type(execution) is dict and 'carry_selection' in execution
@@ -1098,8 +1120,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
 
     def inheritance_menu(self):
         self.enter_lobby()
-        self.run('CBAction_back_to_adventure', click=True)
-        self.wait(['CBPage_adventure'], seconds=10)
+        self._leave_lobby_to_adventure('CBPage_adventure')
         self.run('LabyClientOpenMainMenuOnce', click=True)
         self.wait(['LabyClientMainMenuObserved'], seconds=10)
         self._verify_account(self.plan)
@@ -1181,8 +1202,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
             hit = 'CBPage_adventure'
         if not self.account_binding_valid(self.plan):
             if hit == 'CBPage_lobby':
-                self.run('CBAction_back_to_adventure', click=True)
-                self.wait(['CBPage_adventure'], seconds=10)
+                self._leave_lobby_to_adventure('CBPage_adventure')
             if hit != 'LabyClientMainMenuObserved':
                 self.run('LabyClientOpenMainMenuOnce', click=True)
                 self.wait(['LabyClientMainMenuObserved'], seconds=10)
@@ -1478,8 +1498,15 @@ class NativeClanDailyAdapter(NativeClanBattle):
         retained_before, target_receipt = None, None
         if (action['kind'] == 'regular' and self.support_unit_id is None
                 and getattr(self, '_regular_empty_observation', None) is not None):
+            # The bounded wait just read the whole target. Formation entry checks it again on its input frame.
+            target_receipt = self.last_receipt
+            target = _detail(target_receipt)
+            node = target_receipt['nodes'][-1]
+            if (target_receipt.get('native_ok') is not True or node.get('name') != 'CBPage_target'
+                    or node.get('completed') is not True or target.get('page') != 'target'
+                    or target.get('formal') is not True or target.get('alive') is not True):
+                raise RuntimeError('clan_battle_daily_target_unverified')
             self.require_regular_empty_inventory(self.page.bound)
-            target, target_receipt = self.read_page('target')
             before = self._regular_empty_observation[0]
             if (self.stocks != [] or target.get('cp') != before['cp']
                     or target.get('remaining_count') != before['remaining_count']

@@ -1,0 +1,313 @@
+{
+  "source": "CN client gameplay artwork; local recognition references",
+  "sources": [
+    {
+      "scene": "CN area 1, final relic, October 2026",
+      "frame_sha256": "3ec19e8e763b43be3a8478f8712e5acd1dbc90932bd6be7c43da70b4f9dbacab",
+      "crops": [
+        {
+          "file": "area1_end_lower.png",
+          "xywh": [
+            592,
+            555,
+            96,
+            30
+          ],
+          "sha256": "27acf82c2e6df6a009b62b959ff09c47a9b405790e80e476dc0cbf30e99f7654"
+        },
+        {
+          "file": "area1_end_upper.png",
+          "xywh": [
+            592,
+            205,
+            96,
+            30
+          ],
+          "sha256": "d7aee2244b612545f9ef2a9642468d2c344d30d5b76cb859a8fedb19481c21b1"
+        },
+        {
+          "file": "area1_end_beyond_one.png",
+          "xywh": [
+            942,
+            380,
+            96,
+            30
+          ],
+          "sha256": "b58c6c25a64ed7a4baed4b05df75907d061498b207688fe630f488435a178a9a"
+        },
+        {
+          "file": "area1_end_beyond_two.png",
+          "xywh": [
+            942,
+            280,
+            96,
+            30
+          ],
+          "sha256": "f09749026bf2f778b1bb7aaf419725b1c3b87b13367b0e31e340866b5b9d76c6"
+        },
+        {
+          "file": "area1_end_beyond_four.png",
+          "xywh": [
+            942,
+            170,
+            96,
+            30
+          ],
+          "sha256": "5f3b8473c438afcb7dda0d4cb920f628efc441fba300c66e5262e911a7a87024"
+        }
+      ]
+    },
+    {
+      "scene": "CN area 2 entrance, October 2026",
+      "frame_sha256": "6de008301aeefca4ea604b6a57cf53fd6639a7d48be0bb7b0ccee8ad94b4c3f3",
+      "crops": [
+        {
+          "file": "area2_start_lower.png",
+          "xywh": [
+            242,
+            555,
+            96,
+            30
+          ],
+          "sha256": "8aa3a0a916c7c8f875c6240631e19d37cb34fbe104cf70482b55f883a31d360f"
+        },
+        {
+          "file": "area2_start_upper.png",
+          "xywh": [
+            242,
+            205,
+            96,
+            30
+          ],
+          "sha256": "485458b2796b9a2d6f54a512d18a5601f40660314e0953994f6953ec4c67b6be"
+        }
+      ]
+    },
+    {
+      "scene": "CN area 3, unlocked boss",
+      "frame_sha256": "44f15e206efe372bba99e3f2faea1a6d39b26453508641fcacc394b89f61be51",
+      "crops": [
+        {
+          "file": "area3_end_lower.png",
+          "xywh": [
+            592,
+            555,
+            96,
+            30
+          ],
+          "sha256": "6d72ad847c7f52f04865eb8ea9c0a1f4a9a786466c90a4f7eebaea3dcaaee1d9"
+        },
+        {
+          "file": "area3_end_beyond_one.png",
+          "xywh": [
+            942,
+            380,
+            96,
+            30
+          ],
+          "sha256": "b30df8144ebf0ba087373468423e3b63513ca814471e544e18e3e7f9e0710ff5"
+        },
+        {
+          "file": "area3_end_beyond_two.png",
+          "xywh": [
+            942,
+            280,
+            96,
+            30
+          ],
+          "sha256": "e20bb783918a5e59c186065d33516f5fe4971aac481a596e4dc9007a7fcd6597"
+        },
+        {
+          "file": "area3_end_beyond_four.png",
+          "xywh": [
+            942,
+            170,
+            96,
+            30
+          ],
+          "sha256": "3ec89a5ea21e806260cecde1ca61c665773c7334e4cc8ad625678e9cb4fdeede"
+        },
+        {
+          "file": "boss_active_left.png",
+          "xywh": [
+            551,
+            434,
+            26,
+            22
+          ],
+          "sha256": "18c674c50a8219fca2f324ecd8d32724e5775276d50512e8d2f06255947f0377"
+        },
+        {
+          "file": "boss_active_right.png",
+          "xywh": [
+            704,
+            434,
+            26,
+            22
+          ],
+          "sha256": "f48892ba63aa2533337d28b7587a759cf5f04d3844c78968f0d0df4f795a8687"
+        }
+      ],
+      "fixture": "tests/data/labyrinth-boss-active-20261104.png"
+    },
+    {
+      "scene": "CN area 4, final shop",
+      "frame_sha256": "f6b13d2827a37a8f318213d808169e08699b25d45e84456d89ef88dcb196aaa3",
+      "crops": [
+        {
+          "file": "area4_end_lower.png",
+          "xywh": [
+            592,
+            555,
+            96,
+            30
+          ],
+          "sha256": "007f8143ab3a1bec38244faa1e09eb9502d110204c6f05b9c01536efc766467b"
+        },
+        {
+          "file": "area4_end_upper.png",
+          "xywh": [
+            592,
+            205,
+            96,
+            30
+          ],
+          "sha256": "07bf9601b183b62d65b3908308595d7f9b085f3ff4867b34a5510a916e2e558b"
+        },
+        {
+          "file": "area4_end_beyond_one.png",
+          "xywh": [
+            942,
+            380,
+            96,
+            30
+          ],
+          "sha256": "c8ba1a8a90bb7660e37627daccf9afc95c0766953f273b6b85a7887d098caab4"
+        },
+        {
+          "file": "area4_end_beyond_two.png",
+          "xywh": [
+            942,
+            280,
+            96,
+            30
+          ],
+          "sha256": "f0410671a482e86900dce547e9ecf4328d82830f68c6be49adee1c68f66fc62d"
+        },
+        {
+          "file": "area4_end_beyond_four.png",
+          "xywh": [
+            942,
+            170,
+            96,
+            30
+          ],
+          "sha256": "ff073563c450cd06bc63778f6cab804fd5e489f319c72e29cd3d701dfe1d3593"
+        }
+      ],
+      "fixture": "tests/data/labyrinth-map-portal-20261102.png"
+    },
+    {
+      "scene": "CN area 5, unlocked boss",
+      "frame_sha256": "56c48ab59d2536182b8b89e380a0782303491b86e50504fcaca7f5e3803901a3",
+      "crops": [
+        {
+          "file": "area5_end_lower.png",
+          "xywh": [
+            592,
+            555,
+            96,
+            30
+          ],
+          "sha256": "a7a232567cc48b262265643672fc5c21778dc7567d1c8d36da6d109006b240e9"
+        },
+        {
+          "file": "area5_end_beyond_one.png",
+          "xywh": [
+            942,
+            380,
+            96,
+            30
+          ],
+          "sha256": "dbd5448eca6eacf134b311670bac0c9190555e31df61d125e04199d0311c091f"
+        },
+        {
+          "file": "area5_end_beyond_two.png",
+          "xywh": [
+            942,
+            280,
+            96,
+            30
+          ],
+          "sha256": "9bf831849fc9b42b5d878193230c05337389e7f0936b83ae11a17f1fdba1372f"
+        },
+        {
+          "file": "area5_end_beyond_four.png",
+          "xywh": [
+            942,
+            170,
+            96,
+            30
+          ],
+          "sha256": "411e216bedc453dc34243ab58a15eee73c87c702379dc32c83ea45934652a737"
+        }
+      ],
+      "fixture": "tests/data/labyrinth-boss-dragon-20261104-1.png"
+    },
+    {
+      "scene": "CN area 5, locked boss",
+      "frame_sha256": "6e38486e714782a8249be05bb8456a1cc0f9c03ba9f673451d05c2802f7b3428",
+      "crops": [
+        {
+          "file": "boss_locked_left.png",
+          "xywh": [
+            900,
+            438,
+            26,
+            22
+          ],
+          "sha256": "b22c8c5c3dd2e17b4e2884b5e0af6b75694c2debd379984b9e1851919c511067"
+        },
+        {
+          "file": "boss_locked_right.png",
+          "xywh": [
+            1054,
+            438,
+            26,
+            22
+          ],
+          "sha256": "747509557c459b12c05940e0bb4128fa57972eb77acf4d96ec7badea9afe4381"
+        }
+      ],
+      "fixture": "tests/data/labyrinth-boss-locked-20261104.png"
+    },
+    {
+      "scene": "CN area 1, occupied start gate, 2026-11-28",
+      "fixture": "tests/data/labyrinth-saren-dark-fork-20261128.png",
+      "frame_sha256": "718b5bd9ae5c57aaf0c7349f49de41d89958f36af7568b15edf92226fc898d3e",
+      "coordinate_space": "relative to the checked-in 535x421 crop",
+      "crops": [
+        {
+          "file": "area1_start_pillar_left.png",
+          "xywh": [
+            25,
+            193,
+            25,
+            31
+          ],
+          "sha256": "d95e86f90946f492d674e243cf5c8a87e9b3cf73b79ca291f150a1c392712748"
+        },
+        {
+          "file": "area1_start_pillar_right.png",
+          "xywh": [
+            133,
+            137,
+            25,
+            54
+          ],
+          "sha256": "8c649394fe7a3aedaacf022876018d0c1e347c5c6ac0f75a6ae2f239a3db82f6"
+        }
+      ]
+    }
+  ]
+}

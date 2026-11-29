@@ -414,6 +414,22 @@ internal static class ClanCalibrationChecks
                 Reject(() => full.Require(Plan(), capability, speed), "formal_fixed_two_" + capability + speed, "daily_speed_invalid");
         }
         Check(full.FormalOpening, "formal_opening_is_separately_validated");
+        foreach (var (caseName, area, valid) in new[] {
+            ("contains_both", new JArray(95, 95, 100, 36), true),
+            ("outside_frame", new JArray(0, 0, 1281, 720), false),
+            ("clips_target", new JArray(101, 95, 95, 36), false),
+            ("clips_boss_detail", new JArray(95, 95, 94, 36), false)
+        })
+        {
+            var profile = Profile();
+            profile["daily"]!["pages"]!["target"]!["fields"]!["boss"] = new JArray(100, 100, 60, 20);
+            profile["daily"]!["execution"]!["pages"]!["boss_detail"]!["fields"]!["boss"] = new JArray(130, 105, 60, 20);
+            profile["daily"]!["execution"]!["nameplate_detection_roi"] = area;
+            var loaded = Load(Index(2, profile, "formal"));
+            Check(valid ? loaded.Supports("formal") : !loaded.Supports("formal") &&
+                loaded.Error?.Contains("clan_battle_daily_nameplate_detection_roi_invalid") == true,
+                "formal_nameplate_detection_" + caseName);
+        }
         var noRecords = Profile(); var noRecordExecution = (JObject)noRecords["daily"]!["execution"]!;
         noRecordExecution.Remove("used_units"); ((JObject)noRecordExecution["pages"]!).Remove("used_units");
         foreach (var action in new[] { "open_used", "close_used" }) ((JObject)noRecordExecution["actions"]!).Remove(action);
@@ -989,12 +1005,16 @@ internal static class ClanCalibrationChecks
         Reject(() => new PcrClanCalibration(2, new HashSet<string> { "simulation" }, null).Require(Plan(), "simulation", 4), "old_profile_no_fast_speed", "auto_speed_uncalibrated");
         var october = PcrClanCalibration.Read(sourceRoot, "202610141448");
         Check(october.Supports("simulation"), "shipped_october_simulation_still_available");
+        Check(october.Supports("formal"), "shipped_october_formal_without_nameplate_detector");
+        var november = PcrClanCalibration.Read(sourceRoot, "202611131613");
+        Check(november.Error == null && november.Supports("formal") && november.Supports("simulation"),
+            "shipped_november_nameplate_detector_and_capabilities");
         Check(october.Error == null && october.AutoBattleSpeeds?.SetEquals(new[] { 1, 2 }) == true, "shipped_opening_and_speed_dependencies_verified");
         Check(october.ManageInheritance && october.AutoBattleSummary.Contains("保留当前战斗继承")
             && october.AutoBattleSummary.Contains("只调整与作业不同的项")
             && october.AutoBattleSummary.Contains("正常流程不例行进入设置页检查继承")
             && october.AutoBattleSummary.Contains("受影响角色首次 UB 前")
             && !october.AutoBattleSummary.Contains("临时关闭"), "shipped_inheritance_preserved_and_first_ub_boundary");
-        Console.WriteLine($"clan_calibration_checks={count}; synthetic fixtures only, game input=0");
+        Console.WriteLine($"clan_calibration_checks={count}; shipped and synthetic profiles, game input=0");
     }
 }
