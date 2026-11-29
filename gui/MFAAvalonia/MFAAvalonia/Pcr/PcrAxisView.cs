@@ -177,10 +177,13 @@ public sealed partial class PcrAxisView : UserControl
     private bool dirty;
     private bool displaying;
     private bool configBarBusy;
+    private bool endModeBusy;
     private PcrAxisCatalog? catalog;
     private Button saveButton = null!;
     private Button draftButton = null!;
     private ComboBox configSelector = null!;
+    private ComboBox endModeSelector = null!;
+    private TextBlock endModeNote = null!;
     private Button newConfigButton = null!;
     private Button renameConfigButton = null!;
     private Button deleteConfigButton = null!;
@@ -235,7 +238,7 @@ public sealed partial class PcrAxisView : UserControl
     private StackPanel BuildContent()
     {
         var root = new StackPanel { Spacing = 10 };
-        root.Children.Add(new TextBlock { Text = "打轴器", FontSize = 22, FontWeight = FontWeight.SemiBold });
+        root.Children.Add(BuildEndModeRow());
         root.Children.Add(BuildConfigBar());
         root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置时，当前未保存的修改会自动暂存为草稿（草稿不能开始任务），删除配置前会要求确认。"));
         root.Children.Add(Note("选择五人和轴表，核对并保存后开始。开始前把游戏停在目标 BOSS 的魔物详情（挑战）页。"));
@@ -452,6 +455,88 @@ public sealed partial class PcrAxisView : UserControl
             : "已载入配置“" + name + "”的草稿；请选择五人并编辑轴，核对后一次保存。";
     }
 
+    // Page-level ending setting: it sits above the config bar and is stored in the
+    // library index, so switching it never edits the five-person team or the axis.
+    private Control BuildEndModeRow()
+    {
+        var panel = new StackPanel { Spacing = 5 };
+        var line = new WrapPanel();
+        var label = new TextBlock
+        {
+            Text = "结束设置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        line.Children.Add(label);
+        endModeSelector = new ComboBox
+        {
+            MinWidth = 200, VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(endModeSelector, "打轴器结束设置");
+        ToolTip.SetTip(endModeSelector, "轴或战斗结束后的处理方式；选择后立即保存，下次开始任务时生效");
+        endModeSelector.SelectionChanged += (_, _) => { if (!endModeBusy) OnEndModeSelectionChanged(); };
+        line.Children.Add(endModeSelector);
+        panel.Children.Add(line);
+        // The explanation follows the selected ending instead of listing all three.
+        endModeNote = Note("");
+        panel.Children.Add(endModeNote);
+        RefreshEndModeSelector();
+        return panel;
+    }
+
+    private void RefreshEndModeSelector()
+    {
+        endModeBusy = true;
+        try
+        {
+            var items = PcrAxisRunner.EndModes
+                .Select(mode => new Choice(mode, PcrAxisRunner.EndModeLabel(mode))).ToList();
+            endModeSelector.ItemsSource = items;
+            var current = library?.EndMode ?? PcrAxisRunner.EndModeFull;
+            endModeSelector.SelectedItem = items.FirstOrDefault(item => item.Value == current);
+            endModeSelector.IsEnabled = library != null;
+            endModeNote.Text = PcrAxisRunner.EndModeDescription(current);
+        }
+        finally { endModeBusy = false; }
+    }
+
+    private void ResetEndModeSelector()
+    {
+        endModeBusy = true;
+        try
+        {
+            var items = endModeSelector.ItemsSource as IEnumerable<Choice> ?? Array.Empty<Choice>();
+            var current = library?.EndMode ?? PcrAxisRunner.EndModeFull;
+            endModeSelector.SelectedItem = items.FirstOrDefault(item => item.Value == current);
+            endModeNote.Text = PcrAxisRunner.EndModeDescription(current);
+        }
+        finally { endModeBusy = false; }
+    }
+
+    // The ending is a page-level setting: selecting one saves it immediately through
+    // the library index. The document and its confirmation stay untouched, so Start
+    // keeps the same axis and only the ending changes. A stale library is reported
+    // and the selector falls back to the still-loaded value.
+    private void OnEndModeSelectionChanged()
+    {
+        if (endModeSelector.SelectedItem is not Choice choice) return;
+        if (library == null)
+        {
+            status.Text = "配置列表尚未载入，结束设置未保存。";
+            ResetEndModeSelector();
+            return;
+        }
+        if (choice.Value == library.EndMode) return;
+        try { library.SetEndMode(choice.Value); }
+        catch (Exception ex)
+        {
+            status.Text = "结束设置保存失败：" + ex.Message;
+            ResetEndModeSelector();
+            return;
+        }
+        status.Text = "结束设置已保存为“" + PcrAxisRunner.EndModeLabel(choice.Value) + "”。";
+        RefreshConfigBar();
+    }
+
     private Control BuildConfigBar()
     {
         var panel = new StackPanel { Spacing = 5 };
@@ -530,6 +615,7 @@ public sealed partial class PcrAxisView : UserControl
             }
         }
         finally { configBarBusy = false; }
+        RefreshEndModeSelector();
         RefreshSummary();
     }
 

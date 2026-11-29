@@ -178,6 +178,7 @@ internal static class AxisLibraryChecks
         RejectIo(() => staleB.Select(staleCreated.Config.Id), "stale_select_rejected");
         RejectIo(() => staleB.Rename(staleCreated.Config.Id, "改名"), "stale_rename_rejected");
         RejectIo(() => staleB.Delete(staleCreated.Config.Id), "stale_delete_rejected");
+        RejectIo(() => staleB.SetEndMode(PcrAxisRunner.EndModeResult), "stale_end_mode_rejected");
         Check(PcrAxisLibrarySession.Load(staleDirectory).Configs.Count == 1, "stale_rejections_keep_one_config");
         var staleSaveA = PcrAxisLibrarySession.Load(staleDirectory);
         var staleSaveB = PcrAxisLibrarySession.Load(staleDirectory);
@@ -207,6 +208,9 @@ internal static class AxisLibraryChecks
         RejectIndex("empty_name", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"\"}]}");
         RejectIndex("padded_name", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\" 配置\"}]}");
         RejectIndex("unknown_entry_field", "{\"version\":1,\"active\":\"" + validId + "\",\"configs\":[{\"id\":\"" + validId + "\",\"name\":\"配置\",\"extra\":1}]}");
+        RejectIndex("unknown_end_mode", "{\"version\":1,\"active\":null,\"configs\":[],\"end_mode\":\"bogus\"}");
+        RejectIndex("null_end_mode", "{\"version\":1,\"active\":null,\"configs\":[],\"end_mode\":null}");
+        RejectIndex("non_string_end_mode", "{\"version\":1,\"active\":null,\"configs\":[],\"end_mode\":1}");
         File.WriteAllText(indexPath, "{\"version\":1,\"version\":1}", new UTF8Encoding(false));
         RejectData(() => PcrAxisLibrarySession.Load(shapeDirectory), "index_duplicate_property");
 
@@ -217,6 +221,9 @@ internal static class AxisLibraryChecks
         var missingDocument = PcrAxisLibrarySession.Load(shapeDirectory);
         Check(missingDocument.Configs.Count == 1 && missingDocument.ActiveId == validId,
             "valid_index_loads_without_reading_document");
+        // An index written before the ending existed has no end_mode: it reads as 全流程.
+        Check(missingDocument.EndMode == PcrAxisRunner.EndModeFull,
+            "old_index_without_end_mode_defaults_to_full");
         RejectData(() => missingDocument.ReadActive(), "missing_active_document");
         var maxEntries = Enumerable.Range(0, PcrAxisLibrarySession.MaxConfigs)
             .Select(index => new JObject
@@ -263,6 +270,23 @@ internal static class AxisLibraryChecks
             startSession.Select(configured.Config.Id);
             var switchedRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
             Check(((JArray)switchedRequest["axis"]!).Count == 1, "start_request_follows_switched_config");
+            Check((string?)switchedRequest["end_mode"] == PcrAxisRunner.EndModeFull,
+                "start_request_defaults_to_full_end_mode");
+            // The page-level ending travels into the Start request but never into the
+            // document, so the same confirmed axis is sent with a different ending.
+            startSession.SetEndMode(PcrAxisRunner.EndModePause01);
+            var pauseRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((string?)pauseRequest["end_mode"] == PcrAxisRunner.EndModePause01
+                && (string?)pauseRequest["confirmed_for"] == (string?)switchedRequest["confirmed_for"]
+                && JToken.DeepEquals(pauseRequest["axis"], switchedRequest["axis"]),
+                "start_request_carries_page_end_mode_only");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(pauseRequest), pauseRequest),
+                "start_request_end_mode_round_trips");
+            startSession.SetEndMode(PcrAxisRunner.EndModeResult);
+            var resultRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((string?)resultRequest["end_mode"] == PcrAxisRunner.EndModeResult,
+                "start_request_carries_result_end_mode");
+            startSession.SetEndMode(PcrAxisRunner.EndModeFull);
             // A draft active config and a deleted last config both fail closed.
             startSession.Create("草稿配置", new PcrAxisDocument(), catalog);
             RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
@@ -303,6 +327,60 @@ internal static class AxisLibraryChecks
             .EndsWith("abcdef0123456789.json", StringComparison.Ordinal), "config_path_uses_id");
         RejectData(() => PcrAxisLibrarySession.ConfigPath(emptyDirectory, "../escape"), "config_path_rejects_traversal");
         RejectData(() => PcrAxisLibrarySession.ConfigPath(emptyDirectory, "ABCDEF0123456789"), "config_path_rejects_uppercase");
+
+        // 8. The ending lives only in the index: it defaults to 全流程, is validated
+        // fail-closed, never edits a document, and survives create/rename/select/delete.
+        var endModeDirectory = DirectoryOf("end-mode");
+        var endSession = PcrAxisLibrarySession.Load(endModeDirectory);
+        Check(endSession.EndMode == PcrAxisRunner.EndModeFull, "end_mode_defaults_to_full");
+        var endFirst = endSession.Create("结尾配置", new PcrAxisDocument(), catalog);
+        var endFirstPath = PcrAxisLibrarySession.ConfigPath(endModeDirectory, endFirst.Config.Id);
+        var endFirstBytes = File.ReadAllBytes(endFirstPath);
+        var endIndex = JObject.Parse(File.ReadAllText(PcrAxisLibrarySession.IndexPath(endModeDirectory)));
+        Check((int)endIndex["version"]! == 1
+            && (string?)endIndex["end_mode"] == PcrAxisRunner.EndModeFull
+            && endIndex.Properties().Select(property => property.Name).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(new[] { "version", "active", "configs", "end_mode" }),
+            "index_records_end_mode_without_version_bump");
+        RejectData(() => endSession.SetEndMode("bogus"), "end_mode_rejects_unknown_value");
+        RejectData(() => endSession.SetEndMode(null), "end_mode_rejects_null");
+        RejectData(() => endSession.SetEndMode("FULL"), "end_mode_rejects_wrong_case");
+        Check(PcrAxisLibrarySession.Load(endModeDirectory).EndMode == PcrAxisRunner.EndModeFull,
+            "rejected_end_mode_keeps_stored_value");
+        endSession.SetEndMode(PcrAxisRunner.EndModePause01);
+        Check(endSession.EndMode == PcrAxisRunner.EndModePause01
+            && PcrAxisLibrarySession.Load(endModeDirectory).EndMode == PcrAxisRunner.EndModePause01,
+            "end_mode_persists_across_sessions");
+        Check(File.ReadAllBytes(endFirstPath).SequenceEqual(endFirstBytes),
+            "end_mode_change_never_edits_document");
+        endSession.Rename(endFirst.Config.Id, "结尾配置改名");
+        Check(PcrAxisLibrarySession.Load(endModeDirectory).EndMode == PcrAxisRunner.EndModePause01,
+            "rename_keeps_end_mode");
+        var endSecond = endSession.Create("第二个配置", new PcrAxisDocument(), catalog);
+        Check(endSession.EndMode == PcrAxisRunner.EndModePause01
+            && PcrAxisLibrarySession.Load(endModeDirectory).EndMode == PcrAxisRunner.EndModePause01,
+            "create_keeps_end_mode");
+        endSession.Select(endFirst.Config.Id);
+        Check(PcrAxisLibrarySession.Load(endModeDirectory).EndMode == PcrAxisRunner.EndModePause01,
+            "select_keeps_end_mode");
+        endSession.Delete(endSecond.Config.Id);
+        Check(endSession.EndMode == PcrAxisRunner.EndModePause01
+            && PcrAxisLibrarySession.Load(endModeDirectory).EndMode == PcrAxisRunner.EndModePause01,
+            "delete_keeps_end_mode");
+        // An old index without the field still loads, and a session that was written by
+        // this transition keeps the value rather than silently reverting it.
+        var oldEndDirectory = DirectoryOf("end-mode-old");
+        Directory.CreateDirectory(PcrAxisLibrarySession.DirectoryPath(oldEndDirectory));
+        File.WriteAllText(PcrAxisLibrarySession.IndexPath(oldEndDirectory),
+            "{\"version\":1,\"active\":null,\"configs\":[]}", new UTF8Encoding(false));
+        var oldEndSession = PcrAxisLibrarySession.Load(oldEndDirectory);
+        Check(oldEndSession.EndMode == PcrAxisRunner.EndModeFull, "old_index_reads_as_full_end_mode");
+        oldEndSession.SetEndMode(PcrAxisRunner.EndModeResult);
+        Check(PcrAxisLibrarySession.Load(oldEndDirectory).EndMode == PcrAxisRunner.EndModeResult,
+            "old_index_upgrades_to_explicit_end_mode");
+        oldEndSession.SetEndMode(PcrAxisRunner.EndModeFull);
+        Check(File.ReadAllText(PcrAxisLibrarySession.IndexPath(oldEndDirectory))
+            .Contains("\"end_mode\": \"full\"", StringComparison.Ordinal), "end_mode_full_is_written_explicitly");
 
         Check(PcrAlphaOwner.ControllerCreations == 0 && PcrAlphaOwner.AgentCreations == 0
             && PcrAlphaOwner.Grants == 0 && PcrAlphaOwner.SessionCreations == 0,

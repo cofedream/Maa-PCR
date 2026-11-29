@@ -43,7 +43,7 @@ def request(value=None, **changes):
                    set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in document_value['axis']],
         confirmed_for=contract.fingerprint(document_value),
-        adapter=contract.ADAPTER, execution_available=True)
+        adapter=contract.ADAPTER, execution_available=True, end_mode='full')
     result.update(changes)
     return result
 
@@ -64,6 +64,35 @@ def test_valid_request_is_canonical_and_round_trips():
     rebuilt = contract.document_from_request(canonical)
     assert rebuilt == document()
     assert contract.fingerprint(rebuilt) == value['confirmed_for']
+
+
+def test_end_mode_is_request_only_and_never_part_of_the_fingerprint():
+    """结束设置 is chosen on the axis page for one run; it is not saved axis data."""
+    saved = document()
+    base = request()
+    assert base['end_mode'] == 'full'
+    for mode in contract.END_MODES:
+        value = request(end_mode=mode)
+        canonical = contract.validate_request(value)
+        assert canonical['end_mode'] == mode and canonical == value
+        assert contract.document_from_request(canonical) == saved
+        assert canonical['confirmed_for'] == contract.fingerprint(saved)
+        assert contract.fingerprint(saved) == base['confirmed_for']
+    assert set(contract.END_MODES) == {'full', 'result', 'pause_01'}
+
+
+@pytest.mark.parametrize('mode', ['', 'pause', 'PAUSE_01', 'result ', '01pause', 1, None, True,
+                                  [], {}])
+def test_invalid_end_mode_rejected(mode):
+    with pytest.raises(ValueError, match='axis_request_end_mode_invalid'):
+        contract.validate_request(request(end_mode=mode))
+
+
+def test_missing_end_mode_is_a_missing_request_field():
+    value = request()
+    value.pop('end_mode')
+    with pytest.raises(ValueError, match='axis_request_fields_invalid'):
+        contract.validate_request(value)
 
 
 def test_fingerprint_is_known_canonical_form_regression():

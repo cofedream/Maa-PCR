@@ -3,7 +3,8 @@
 The GUI builds this request from the confirmed document of the active config in
 `config/axis-runner/` and passes it to the Agent. The request is self-contained so
 the runner never reads the player's saved document; `confirmed_for` is recomputed
-from the request data before any input.
+from the request data before any input. The page-level ``end_mode`` is request
+data for this run only: it is not part of the saved document or its fingerprint.
 """
 from copy import deepcopy
 import hashlib
@@ -19,9 +20,15 @@ MAX_DELAY_MS = 1000
 DELAY_NAME = '跳秒'
 MAX_STEPS = 90
 SPEEDS = (1, 2, 4)
+# The page-level "结束设置" only chooses where the run ends; it is request data
+# for this run and deliberately not part of the saved axis or its fingerprint.
+END_MODE_FULL = 'full'
+END_MODE_RESULT = 'result'
+END_MODE_PAUSE_01 = 'pause_01'
+END_MODES = (END_MODE_FULL, END_MODE_RESULT, END_MODE_PAUSE_01)
 HEX = re.compile(r'[0-9a-f]{64}')
 REQUEST_KEYS = {'version', 'kind', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit',
-    'axis', 'confirmed_for', 'adapter', 'execution_available'}
+    'axis', 'confirmed_for', 'adapter', 'execution_available', 'end_mode'}
 UNIT_KEYS = {'unit_id', 'name'}
 STEP_KEYS = {'remaining_seconds', 'unit_id', 'name', 'action', 'auto', 'set_by_unit', 'delay_ms'}
 DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit', 'axis')
@@ -76,6 +83,9 @@ def validate_request(value):
         raise ValueError('axis_request_adapter_invalid')
     if value['execution_available'] is not True:
         raise ValueError('axis_request_execution_unavailable')
+    end_mode = value['end_mode']
+    if type(end_mode) is not str or end_mode not in END_MODES:
+        raise ValueError('axis_request_end_mode_invalid')
     confirmed = value['confirmed_for']
     if type(confirmed) is not str or HEX.fullmatch(confirmed) is None:
         raise ValueError('axis_request_confirmation_invalid')
@@ -132,7 +142,7 @@ def validate_request(value):
     request = dict(version=1, kind=KIND,
         units=[dict(unit_id=unit, name=name) for unit, name in zip(units, names)],
         stars=stars, battle_speed=speed, auto=auto, set_by_unit=set_by_unit, axis=steps,
-        confirmed_for=confirmed, adapter=ADAPTER, execution_available=True)
+        confirmed_for=confirmed, adapter=ADAPTER, execution_available=True, end_mode=end_mode)
     if fingerprint(document_from_request(request)) != confirmed:
         raise ValueError('axis_request_confirmation_mismatch')
     return request

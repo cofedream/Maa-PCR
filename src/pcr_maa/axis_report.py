@@ -33,6 +33,61 @@ def _unconfirmed_label(key):
         'ratio': '伤害比例'}.get(key, str(key))
 
 
+END_MODE_LABELS = {'full': '全流程', 'result': '结算页', 'pause_01': '01暂停'}
+
+
+def _end_mode(result):
+    """The page-level ending this report was run with; unknown data reads full."""
+    mode = result.get('end_mode')
+    return mode if mode in END_MODE_LABELS else 'full'
+
+
+def _pause_text(result):
+    """Player words for the intentional 01 pause; unreadable damage stays explicit."""
+    pause = result.get('pause')
+    if type(pause) is not dict or pause.get('paused') is not True:
+        return None
+    seconds = pause.get('remaining_seconds')
+    moment = ('倒计时 ' + str(seconds) + ' 秒') if type(seconds) is int else '倒计时 01 秒'
+    damage = pause.get('damage')
+    read = ('伤害合计 ' + str(damage)) if type(damage) is int else '伤害合计读不到'
+    return ('已按结束设置“01暂停”结束：' + moment + '时读到' + read
+        + '，已点击“菜单”暂停战斗，战斗仍停在暂停菜单。')
+
+
+def _executed_text(result):
+    """The first console line: how many axis steps ran."""
+    axis = result.get('axis') or {}
+    executed = axis.get('executed') or []
+    return ('打轴器：战斗内已按轴执行 ' + str(len(executed)) + '/'
+        + str(axis.get('total', 0)) + ' 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。')
+
+
+def _ending_text(result):
+    """The second console line: how the selected 结束设置 stopped the task."""
+    mode = _end_mode(result)
+    early = isinstance(result.get('early_end'), dict) and bool(result['early_end'].get('reason'))
+    if early:
+        if mode == 'pause_01':
+            return ('打轴器：战斗在轴走完前结束，未等到 01 秒；已读取结果页并停留在结果页'
+                '（未点击“下一步”），无需人工处理。')
+        if mode == 'result':
+            return ('打轴器：战斗在轴走完前结束；已读取结果页并停留在结果页'
+                '（未点击“下一步”），无需人工处理。')
+        return '打轴器：战斗在轴走完前结束；' + _return_text(result) + '无需人工处理。'
+    if mode == 'pause_01':
+        text = _pause_text(result)
+        if text is not None:
+            return '打轴器：' + text
+        return ('打轴器：已按结束设置“01暂停”结束：战斗没有等到 01 秒，'
+            '已读取结果页并停留在结果页（未点击“下一步”）。')
+    if mode == 'result':
+        return ('打轴器：已按结束设置“结算页”结束：' + _result_text(result.get('result_page'))
+            + '；未点击“下一步”，任务停留在结果页。')
+    return ('打轴器：已按结束设置“全流程”结束：' + _result_text(result.get('result_page'))
+        + '；' + _return_text(result))
+
+
 def _result_text(page):
     """Player words for the calibrated result page; unknown fields stay unconfirmed."""
     if not isinstance(page, dict):
@@ -127,48 +182,10 @@ def summary(report, *, player=False):
     result = report['steps'][0].get('result', {})
     if (report.get('outcome') == 'complete' and result.get('outcome') == 'complete'
             and result.get('error') is None):
-        axis = result.get('axis') or {}
-        executed = axis.get('executed') or []
-        lines = [
-            '打轴器：五人编队已按保存的站位核对并按需重建，开战并完成开局设置。',
-            f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。"]
-        late = axis.get('late_releases') or []
-        if late:
-            lines.append('其中 ' + str(len(late)) + ' 步比记录秒晚确认到 UB 发动（已按轴继续、不补点）：'
-                + '、'.join('第 ' + str(step.get('remaining_seconds')) + ' 秒晚 '
-                    + str(max(0, int(step.get('remaining_seconds', 0))
-                          - int(step.get('observed_seconds') or 0))) + ' 秒'
-                    for step in late) + '。')
-        unconfirmed = axis.get('unconfirmed_steps') or []
-        if unconfirmed:
-            lines.append('其中 ' + str(len(unconfirmed)) + ' 步未在记录秒确认到 UB 发动'
-                '（已按轴继续、不补点）：'
-                + '、'.join('第 ' + str(step.get('remaining_seconds')) + ' 秒'
-                    for step in unconfirmed) + '。')
-        skips = axis.get('state_skips') or []
-        if skips:
-            lines.append('其中 ' + str(len(skips)) + ' 步的 SET／AUTO 调整未能完成'
-                '（已按轴继续、不补点）：'
-                + '、'.join('第 ' + str(step.get('remaining_seconds')) + ' 秒'
-                    for step in skips) + '。')
-        early = result.get('early_end')
-        if isinstance(early, dict) and early.get('reason'):
-            lines.append('战斗在轴走完前结束（已读取结果页并返回列表，无需人工处理）：'
-                + '轴执行 ' + str(early.get('executed')) + '/'
-                + str(early.get('total')) + ' 步。')
-        artifacts = axis.get('hud_artifacts') or 0
-        if artifacts:
-            lines.append('另有 ' + str(artifacts) + ' 帧 TP 条读数因画面被光效冲淡不可信'
-                '（已丢弃，不作为 UB 发动证据，基线保持不变）。')
-        dim_releases = axis.get('dim_releases') or []
-        if dim_releases:
-            lines.append('其中 ' + str(len(dim_releases)) + ' 步的 UB 发动在画面压暗期间确认'
-                '（已按轴继续）：' + '、'.join('第 ' + str(step.get('remaining_seconds'))
-                    + ' 秒' for step in dim_releases) + '。')
-        lines.extend([
-            '结果页：' + _result_text(result.get('result_page')) + '。',
-            _return_text(result)])
-        return '\n'.join(lines)
+        # The end prompt stays to two console lines: the executed-step count and the
+        # selected ending. Per-step misses, HUD artifacts and release details are in
+        # the run report/evidence files, not repeated in the live log console.
+        return '\n'.join([_executed_text(result), _ending_text(result)])
     reason = str(result.get('error') or result.get('character_error') or '')
     message = _reason(reason, result.get('readback'))
     detail = []

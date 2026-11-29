@@ -20,7 +20,8 @@ def request_summary(request):
         battle_speed=request['battle_speed'], auto=request['auto'],
         set_by_unit=dict(request['set_by_unit']), axis_steps=len(request['axis']),
         delay_steps=sum(1 for step in request['axis'] if step['unit_id'] == DELAY_UNIT_ID),
-        confirmed_for=request['confirmed_for'], adapter=request['adapter'])
+        confirmed_for=request['confirmed_for'], adapter=request['adapter'],
+        end_mode=request['end_mode'])
 
 
 def run_owned(tasker, request, directory):

@@ -33,7 +33,7 @@ def document():
                    set_by_unit={str(units[0]): True}, delay_ms=200)])
 
 
-def request_from_document(doc):
+def request_from_document(doc, *, end_mode='full'):
     names = {str(unit): '角色' + str(unit) for unit in doc['units']}
     request = dict(version=1, kind='axis_runner',
         units=[dict(unit_id=unit, name=names[str(unit)]) for unit in doc['units']],
@@ -45,7 +45,8 @@ def request_from_document(doc):
                    action=step['action'], auto=step['auto'],
                    set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in doc['axis']],
-        confirmed_for=axis_contract.fingerprint(doc), adapter='axis_runner_v1', execution_available=True)
+        confirmed_for=axis_contract.fingerprint(doc), adapter='axis_runner_v1',
+        execution_available=True, end_mode=end_mode)
     return axis_contract.validate_request(request)
 
 
@@ -109,8 +110,72 @@ def test_request_fixture_recomputes_confirmation():
     doc = document()
     req = request_from_document(doc)
     assert req['confirmed_for'] == axis_contract.fingerprint(doc)
+    assert req['end_mode'] == 'full'
     assert axis_contract.slots_of(req) == list(reversed(TEAM))
     assert axis_contract.units_of(req) == TEAM
+
+
+def test_request_summary_carries_the_end_mode(axis_request):
+    from pcr_maa.axis_runner import request_summary
+    assert request_summary(axis_request)['end_mode'] == 'full'
+    for mode in axis_contract.END_MODES:
+        summary = request_summary(request_from_document(document(), end_mode=mode))
+        assert summary['end_mode'] == mode
+        assert summary['confirmed_for'] == axis_request['confirmed_for']
+
+
+def fake_startup_runner(monkeypatch, calibration, startup_result):
+    """Replace the native runner behind run_owned with a scripted startup result."""
+    from pcr_maa import axis_runner as owned
+    from pcr_maa import axis_runner_native
+
+    monkeypatch.setattr(owned, 'load_calibration', lambda: calibration)
+    monkeypatch.setattr(owned.player_log, 'text', lambda message: None)
+
+    class Runner:
+        def __init__(self, tasker, directory, request, calibration):
+            self.request = request
+
+        def run_startup(self):
+            return dict(startup_result)
+
+    monkeypatch.setattr(axis_runner_native, 'NativeAxisRunner', Runner)
+
+
+def test_run_owned_reports_the_end_mode_of_a_pause_01_run(tmp_path, calibration, monkeypatch):
+    from pcr_maa import axis_runner as owned
+    request = request_from_document(document(), end_mode='pause_01')
+    fake_startup_runner(monkeypatch, calibration, dict(outcome='complete',
+        supported_chain_complete=True, battle_start='sent', error=None, early_end=None,
+        cleanup=None, result_page=None, returned_to_list=False,
+        pause=dict(remaining_seconds=1, damage=9, paused=True), end_mode='pause_01'))
+    report = owned.run_owned(object(), request, tmp_path)
+    assert report['outcome'] == 'complete' and report['supported_chain_complete'] is True
+    assert report['steps'][0]['result']['end_mode'] == 'pause_01'
+    assert report['steps'][0]['result']['pause']['damage'] == 9
+    saved = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
+    assert saved['request']['end_mode'] == 'pause_01'
+
+
+def test_run_owned_counts_a_result_mode_early_end_as_a_clean_finish(tmp_path, calibration,
+        monkeypatch):
+    from pcr_maa import agent_entry
+    from pcr_maa import axis_runner as owned
+    request = request_from_document(document(), end_mode='result')
+    fake_startup_runner(monkeypatch, calibration, dict(outcome='complete',
+        supported_chain_complete=False, battle_start='sent', error=None,
+        early_end=dict(reason='axis_runner_battle_finished_early:step=2:remaining=40',
+            executed=2, total=9),
+        cleanup=dict(attempted=True, page='AXPage_result', battle_ended=True),
+        result_page=dict(page='result', title='RESULT', victory=None, damage=1, score=2,
+            ratio='1.00%', unconfirmed=[]),
+        returned_to_list=False, end_mode='result'))
+    report = owned.run_owned(object(), request, tmp_path)
+    assert report['outcome'] == 'complete' and report['supported_chain_complete'] is False
+    assert report['steps'][0]['result']['early_end']['reason'].startswith(
+        'axis_runner_battle_finished_early')
+    # The Agent entry still treats this early end as a success with no manual work.
+    assert agent_entry._axis_early_end_clean(report) is True
 
 
 # --------------------------------------------------------------------------
@@ -276,10 +341,20 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             assert nodes[name]['recognition'] == 'And' and nodes[name]['all_of']
     assert all(node['action'] == 'DoNothing' for name, node in nodes.items() if name.startswith('AXLabel_'))
     # Battle reads never send input, and there is no UB tap node at all: the game
-    # releases UBs from AUTO/SET, the executor only watches the gauge.
-    for name in ('AXBattleTick', 'AXResultRead'):
+    # releases UBs from AUTO/SET, the executor only watches the gauge. The
+    # 伤害合计 counter for the 01暂停 ending is read-only too.
+    for name in ('AXBattleTick', 'AXResultRead', 'AXBattleDamage'):
         assert nodes[name]['action'] == 'DoNothing'
     assert not {'AXUbFire', 'AXBattleAuto', 'AXBattleWait'} & set(nodes)
+
+
+def test_pipeline_reads_the_calibrated_damage_counter_read_only(calibration):
+    nodes = module.build_pipeline(calibration)
+    node = nodes['AXBattleDamage']
+    assert node['recognition'] == 'OCR' and node['action'] == 'DoNothing'
+    assert node['roi'] == calibration['pages']['battle']['fields']['damage'] == [10, 42, 220, 50]
+    assert node['expected'] == module.DAMAGE_PATTERN == r'^\d{1,12}$'
+    assert node['threshold'] == .9 and node['next'] == []
 
 
 def test_pipeline_accepts_both_boss_detail_variants(calibration):
@@ -535,6 +610,26 @@ def test_tick_reads_the_calibrated_battle_samples(maa_axis, calibration):
         assert {key: detail[key] for key in want} == want, name
 
 
+def test_damage_counter_ocr_reads_the_bundled_battle_frames(maa_axis, calibration):
+    """The 伤害合计 ROI reads the live digits on saved battle frames.
+
+    The counter is only sampled once, on the 01-second frame of a 01暂停 run, so
+    this pins that the calibrated ROI and OCR pattern read real HUD digits.
+    """
+    expected = {
+        'battle-ub-ready.png': 15119754,
+        'battle-cutin.png': 18639256,
+        'battle-ub-fired.png': 8652873,
+        'battle-auto-on.png': 16372773,
+    }
+    for name, want in expected.items():
+        receipt = node_on(maa_axis, sample(calibration, 'battle', name), 'AXBattleDamage')
+        assert receipt['native_ok'] is True, name
+        word = module._raw_word(receipt)
+        assert module.DAMAGE.fullmatch(word), name
+        assert int(word) == want, name
+
+
 def test_tick_reports_ub_gauge_lengths_for_release_monitoring(maa_axis, calibration):
     ready = module._detail(node_on(maa_axis, sample(calibration, 'battle', 'battle-ub-ready.png'),
         'AXBattleTick'))
@@ -692,6 +787,158 @@ def test_tick_node_only_reads_the_hud(calibration, axis_request):
     assert characters.analyze(context, argv(dict(mode='battle_auto'), image)) is None
 
 
+class RecordingFrameContext(FrameContext):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.recognitions = []
+
+    def run_recognition(self, name, image):
+        self.recognitions.append(name)
+        return super().run_recognition(name, image)
+
+
+def test_tick_reads_the_damage_counter_only_on_the_01_second(calibration, axis_request, monkeypatch):
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = sample(calibration, 'battle', 'battle-ub-ready.png')
+    context = RecordingFrameContext(words={'AXBattleDamage': '15119754'})
+    monkeypatch.setattr(characters, '_clock_seconds', lambda context, image: 1)
+    tick = characters.read_tick(context, image)
+    assert tick['page'] == 'battle' and tick['result'] is False
+    assert tick['damage'] == 15119754
+    assert context.recognitions == ['AXBattleDamage']
+    # Above the last second the counter is not on the decision frame at all.
+    above = RecordingFrameContext(words={'AXBattleDamage': '15119754'})
+    monkeypatch.setattr(characters, '_clock_seconds', lambda context, image: 2)
+    tick = characters.read_tick(above, image)
+    assert tick['damage'] is None and above.recognitions == []
+    # A tick without a readable clock also leaves the counter unread.
+    unreadable = RecordingFrameContext(words={'AXBattleDamage': '15119754'})
+    monkeypatch.setattr(characters, '_clock_seconds', lambda context, image: None)
+    assert characters.read_tick(unreadable, image)['damage'] is None
+    assert unreadable.recognitions == []
+
+
+def test_tick_reports_an_unreadable_damage_counter_as_none(calibration, axis_request, monkeypatch):
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = sample(calibration, 'battle', 'battle-ub-ready.png')
+    monkeypatch.setattr(characters, '_clock_seconds', lambda context, image: 1)
+    # A single OCR miss is data: the tick still reads, the damage stays unknown.
+    miss = RecordingFrameContext()
+    tick = characters.read_tick(miss, image)
+    assert tick['page'] == 'battle' and tick['damage'] is None
+    assert miss.recognitions == ['AXBattleDamage']
+    # A word that is not a plain damage number is never guessed into an int.
+    for word in ('1,234', '12万', '1234567890123', 'abc'):
+        context = FrameContext(words={'AXBattleDamage': word})
+        assert characters._damage_counter(context, image) is None, word
+
+
+# --------------------------------------------------------------------------
+# 结束设置 endings: 01-pause and result-page-only
+# --------------------------------------------------------------------------
+def test_pause_at_01_waits_for_the_last_second_then_pauses(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    ticks = iter([ready_tick(3), ready_tick(2), ready_tick(1, damage=1234567)])
+    polls = []
+
+    def poll():
+        tick = next(ticks)
+        polls.append(tick)
+        return tick
+
+    calls = []
+    runner._poll_tick = poll
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: (
+        calls.append(('run', node)) or dict(native_ok=True, nodes=[]))
+    runner.wait = lambda names, *, seconds=30: calls.append(('wait', names[0])) or 'AXPage_paused'
+    pause = runner.pause_at_01()
+    assert pause == dict(remaining_seconds=1, damage=1234567, paused=True)
+    assert [tick['remaining_seconds'] for tick in polls] == [3, 2, 1]
+    # The menu is only clicked after the clock reached 01, then confirmed paused.
+    assert calls == [('run', 'AXOpenMenu'), ('wait', 'AXPage_paused')]
+    assert any('“01暂停”' in message and '1234567' in message for message in messages)
+
+
+def test_pause_at_01_retries_one_damage_ocr_miss_read_only(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    ticks = iter([ready_tick(1, damage=None), ready_tick(1, damage=987654)])
+    runner._poll_tick = lambda: next(ticks)
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(
+        native_ok=True, nodes=[])
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    assert runner.pause_at_01() == dict(remaining_seconds=1, damage=987654, paused=True)
+
+
+def test_pause_at_01_pauses_even_when_the_damage_stays_unreadable(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._poll_tick = lambda: ready_tick(1)
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(
+        native_ok=True, nodes=[])
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    assert runner.pause_at_01() == dict(remaining_seconds=1, damage=None, paused=True)
+    assert any('读不到' in message for message in messages)
+
+
+def test_pause_at_01_falls_back_when_the_battle_ends_first(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    outcomes = iter([ready_tick(2), module.AxisBattleFinished(dict(result=True))])
+
+    def poll():
+        value = next(outcomes)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    runner._poll_tick = poll
+    runner.run = lambda *args, **kwargs: pytest.fail('no menu click after the battle ended')
+    assert runner.pause_at_01() is None
+
+
+def test_pause_at_01_does_not_retry_a_menu_click_that_was_sent(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._poll_tick = lambda: ready_tick(1, damage=5)
+    clicks = []
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: (
+        clicks.append(node) or dict(native_ok=True, nodes=[]))
+    runner.wait = lambda names, *, seconds=30: (_ for _ in ()).throw(
+        RuntimeError('axis_runner_page_timeout:AXPage_paused'))
+    with pytest.raises(RuntimeError, match='axis_runner_pause_unverified'):
+        runner.pause_at_01()
+    # Fail closed: a click whose outcome is unknown is never sent twice.
+    assert clicks == ['AXOpenMenu']
+
+
+def test_pause_at_01_retries_only_an_input_that_was_never_sent(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._poll_tick = lambda: ready_tick(1, damage=5)
+    attempts = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        attempts.append(node)
+        if len(attempts) == 1:
+            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return dict(native_ok=True, nodes=[])
+
+    runner.run = run
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    assert runner.pause_at_01() == dict(remaining_seconds=1, damage=5, paused=True)
+    assert attempts == ['AXOpenMenu', 'AXOpenMenu']
+
+
+def test_pause_at_01_keeps_the_axis_stall_rule(calibration, tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'BATTLE_STALL_SECONDS', -1.0)
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._poll_tick = lambda: ready_tick(2)
+    runner.run = lambda *args, **kwargs: pytest.fail('a stalled clock must not pause')
+    with pytest.raises(RuntimeError, match='axis_runner_axis_stalled:1:2'):
+        runner.pause_at_01()
+
+
 # --------------------------------------------------------------------------
 # startup flow orchestration (no device)
 # --------------------------------------------------------------------------
@@ -705,6 +952,149 @@ class FakeTasker:
 
 def runner_for(calibration, axis_request, tmp_path):
     return module.NativeAxisRunner(FakeTasker(), tmp_path, axis_request, calibration)
+
+
+def startup_prelude_runner(calibration, request, tmp_path):
+    """A runner whose startup prelude (through the opening) is stubbed out."""
+    runner = runner_for(calibration, request, tmp_path)
+    events = []
+    runner.configure = lambda: events.append('configure')
+
+    def run(node, *, click=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            runner.battle_start = 'sent'
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+
+    runner.run = run
+    pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
+    runner.wait = lambda names, *, seconds=30: next(pages)
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(request))
+    runner.read_clock = lambda: 89
+    opening = dict(unit_ids=axis_contract.slots_of(request), sets=[True] * 5, auto=True,
+        battle_speed=2)
+    runner._read_opening = lambda: dict(opening, sets=[False] * 5, auto=False, battle_speed=1)
+    runner._apply_opening = lambda state: (opening, [])
+    runner.resume_battle = lambda final: dict(opening)
+    runner.run_axis = lambda resumed: dict(executed=[], total=0, ticks=0)
+    return runner, events
+
+
+def result_page_detail():
+    return dict(page='result', title='RESULT', victory=None, damage=100, score=200,
+        ratio='1.00%', unconfirmed=[])
+
+
+def test_startup_full_mode_still_reads_the_result_and_returns(calibration, axis_request,
+        tmp_path):
+    """结束设置 defaults to 全流程; the existing flow is unchanged."""
+    runner, events = startup_prelude_runner(calibration, axis_request, tmp_path)
+    waits = []
+    runner.wait_result = lambda **kwargs: waits.append(kwargs) or result_page_detail()
+    runner.return_to_list = lambda **kwargs: events.append('return') or 'AXPage_training_list'
+    result = runner.run_startup()
+    assert result['end_mode'] == 'full'
+    assert waits == [dict(next_step=True)]
+    assert result['returned_to_list'] is True and result['result_page']['page'] == 'result'
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
+
+
+def test_startup_result_mode_stops_on_the_result_page(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), end_mode='result')
+    runner, events = startup_prelude_runner(calibration, request, tmp_path)
+    waits = []
+    runner.wait_result = lambda **kwargs: waits.append(kwargs) or result_page_detail()
+    runner.return_to_list = lambda **kwargs: pytest.fail('结算页 must not click 下一步')
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
+    assert result['end_mode'] == 'result' and result['result_page']['page'] == 'result'
+    assert result['returned_to_list'] is False and result['return_page'] is None
+    assert result['cleanup'] is None and 'AXResultNext' not in events
+    assert waits == [dict(next_step=False)]
+    assert any('结算页' in message for message in messages)
+
+
+def test_startup_pause_01_mode_pauses_at_one_and_ends(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), end_mode='pause_01')
+    runner, events = startup_prelude_runner(calibration, request, tmp_path)
+    pause = dict(remaining_seconds=1, damage=7654321, paused=True)
+    runner.pause_at_01 = lambda: pause
+    runner.wait_result = lambda **kwargs: pytest.fail('a paused battle has no result page')
+    runner.return_to_list = lambda **kwargs: pytest.fail('01暂停 must never click 下一步')
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
+    assert result['end_mode'] == 'pause_01' and result['pause'] == pause
+    assert result['paused_for_user'] is False
+    assert result['result_page'] is None and result['returned_to_list'] is False
+    assert result['cleanup'] is None and 'AXResultNext' not in events
+    assert any('等待倒计时到 01 秒' in message for message in messages)
+
+
+def test_startup_pause_01_mode_falls_back_to_the_result_page(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), end_mode='pause_01')
+    runner, events = startup_prelude_runner(calibration, request, tmp_path)
+    runner.pause_at_01 = lambda: None
+    waits = []
+    runner.wait_result = lambda **kwargs: waits.append(kwargs) or result_page_detail()
+    runner.return_to_list = lambda **kwargs: pytest.fail('01暂停 must never click 下一步')
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
+    assert result['pause'] is None and result['result_page']['page'] == 'result'
+    assert result['returned_to_list'] is False and 'AXResultNext' not in events
+    assert waits == [dict(next_step=False)]
+    assert any('倒计时到 01 秒前结束' in message for message in messages)
+
+
+def test_startup_result_mode_early_end_stays_on_the_result_page(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), end_mode='result')
+    runner, events = startup_prelude_runner(calibration, request, tmp_path)
+
+    def early(resumed):
+        raise module.AxisBattleFinished(dict(result=True), step=dict(index=2, target=55))
+
+    runner.run_axis = early
+    waits = []
+    runner.wait_result = lambda **kwargs: waits.append(kwargs) or result_page_detail()
+    runner.return_to_list = lambda **kwargs: pytest.fail('early 结算页 must not click 下一步')
+    runner.cleanup = lambda **kwargs: pytest.fail('no cleanup input after the battle ended')
+    result = runner.run_startup()
+    assert result['early_end']['reason'].startswith('axis_runner_battle_finished_early')
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is False
+    assert result['result_page']['page'] == 'result'
+    assert result['returned_to_list'] is False and result['return_page'] is None
+    assert result['cleanup'] == dict(attempted=True, page='AXPage_result', battle_ended=True)
+    assert 'AXResultNext' not in events
+    assert len(waits) == 1 and waits[0]['next_step'] is False
+    assert waits[0]['seconds'] == module.BATTLE_END_SECONDS
+    assert any('已读取结果页并停留在结果页' in message for message in messages)
+
+
+def test_startup_pause_01_mode_early_end_reports_the_missed_damage(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), end_mode='pause_01')
+    runner, events = startup_prelude_runner(calibration, request, tmp_path)
+
+    def early(resumed):
+        raise module.AxisBattleFinished(dict(result=True), step=dict(index=2, target=55))
+
+    runner.run_axis = early
+    runner.wait_result = lambda **kwargs: result_page_detail()
+    runner.return_to_list = lambda **kwargs: pytest.fail('early 01暂停 must not click 下一步')
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result['supported_chain_complete'] is False
+    assert result['cleanup'] == dict(attempted=True, page='AXPage_result', battle_ended=True)
+    assert result['returned_to_list'] is False and 'AXResultNext' not in events
+    assert any('未能读到 01 秒的伤害合计' in message for message in messages)
 
 
 def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkeypatch):
@@ -984,7 +1374,7 @@ def row(seconds, unit_id, *, auto=None, set_by_unit=None, delay_ms=None):
         set_by_unit=dict(set_by_unit or {}), delay_ms=delay_ms)
 
 
-def axis_request_for(rows, *, speed=1, auto=False, sets=None):
+def axis_request_for(rows, *, speed=1, auto=False, sets=None, end_mode='full'):
     doc = document()
     doc['battle_speed'] = speed
     doc['auto'] = auto
@@ -992,7 +1382,7 @@ def axis_request_for(rows, *, speed=1, auto=False, sets=None):
     for unit, value in (sets or {}).items():
         doc['set_by_unit'][str(unit)] = value
     doc['axis'] = rows
-    return request_from_document(doc)
+    return request_from_document(doc, end_mode=end_mode)
 
 
 def resumed_for(request):
@@ -2316,6 +2706,19 @@ def test_wait_result_polls_until_the_result_page(calibration, tmp_path, monkeypa
     assert messages == ['打轴器：已读取战斗结果页，正在确认返回页面。']
 
 
+def test_wait_result_next_step_false_logs_the_result_page_ending(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    ticks = iter([dict(result=False, remaining_seconds=10), dict(result=True)])
+    runner._tick = lambda: next(ticks)
+    detail = result_page_detail()
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(detail)
+    assert runner.wait_result(seconds=5, next_step=False) == detail
+    assert messages == ['打轴器：已读取战斗结果页，按结束设置停在结果页，不点击“下一步”。']
+
+
 def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'RESULT_SECONDS', 0)
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
@@ -2397,6 +2800,21 @@ def test_cleanup_presses_next_step_on_the_result_page(calibration, axis_request,
     evidence = runner.cleanup()
     assert evidence == dict(attempted=True, page='AXPage_training_list')
     assert events[1] == ('run', 'AXResultNext')
+
+
+def test_cleanup_leaves_the_result_page_for_the_result_endings(calibration, axis_request, tmp_path):
+    """结算页 / 01暂停 never press 下一步, even on the early-end failure cleanup."""
+    runner = runner_for(calibration, axis_request, tmp_path)
+    events = []
+    pages = iter(['AXPage_result'])
+    runner.choose = lambda names, timeout=4000: events.append(('choose', tuple(names))) or next(pages)
+    runner.run = lambda node, *, click=False: events.append(('run', node)) or dict(
+        native_ok=True, nodes=[])
+    evidence = runner.cleanup(next_step=False)
+    assert evidence == dict(attempted=True, page='AXPage_result')
+    assert events == [('choose', ('AXPage_boss_detail', 'AXPage_training_list',
+        'AXPage_formation', 'AXPage_battle', 'AXPage_paused', 'AXPage_abandon',
+        'AXPage_character_detail', 'AXPage_result', 'AXPage_extension'))]
 
 
 def test_open_pause_freezes_immediately_and_waits_only_on_retry(calibration, axis_request, tmp_path):

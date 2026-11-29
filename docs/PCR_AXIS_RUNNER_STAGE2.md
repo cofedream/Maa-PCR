@@ -713,3 +713,22 @@
   - `AxisCharacters` 前置校验校准 `tp_bar` 宽度必须为 119 列（`axis_runner_ub_bar_width_changed`）。
 - **实测**：整帧压暗 ×0.5～0.85 时边界读数完全不变（旧口径 ×0.78 就整片归零）；白闪 ≥22% 判为不可信而不是误读成复位；本次运行 14 张战斗帧上新旧口径最大差 0.009，`ready_fraction`／`idle_fraction` 无需重标。
 - **验证**：`tests/test_axis_runner.py` 121 项通过（新增 `_tp_reading` 回归：压暗不变、白闪不可信；原 4 个 dim overlay 用例改写为 washed frame 模型）；玩家手动实跑三轮无问题。
+
+## 结束设置：01暂停／结算页／全流程（2026-11-29 离线验证，待实机）
+
+- **需求**（玩家直接要求）：打轴器添加“结束设置”，分为 01暂停、结算页、全流程：01暂停＝在 01 秒时点击菜单、日志输出当前伤害、结束任务；结算页＝打完后在结算页不点“下一步”；全流程＝点“下一步”。该设置放在“配置”栏上方，并删除页面标题“打轴器”。
+- **界面**：`PcrAxisView` 删除 `打轴器` 标题 `TextBlock`，页面最上方新增“结束设置”行（粗体标签 + 下拉框 + 一行随所选模式变化的说明），顺序 01暂停、结算页、全流程，默认全流程；下方才是原“配置”栏与“五人队伍”。切换后立即保存并在状态行显示“结束设置已保存为…”，不修改轴文档、不清除 `confirmed_for`，因此不必重新核对保存轴。
+- **存储**：页面级设置保存在 `config/axis-runner/library.json` 的顶层 `end_mode`（`pause_01`／`result`／`full`）。索引版本仍为 1；旧文件没有该字段按 `full` 读取，未知值/非字符串在载入时拒绝（`打轴器配置列表的结束设置无效`）；新建、重命名、切换、删除配置时保持该值，并发窗口修改时按既有 `IOException` 拒绝。`end_mode` 不属于任何 `<16 位编号>.json` 轴文档，也不参与文档 `confirmed_for` 摘要。
+- **请求契约**：执行请求新增 `end_mode` 字段（`full` 缺省；`validate_request` 对非字符串或未知值报 `axis_request_end_mode_invalid`，缺字段时仍按字段集合校验报 `axis_request_fields_invalid`），`request_summary` 带上该字段。Python 端 `axis_contract.END_MODES` 与 C# 常量同名同值，GUI 在 `CreateStartRequest` 读取当前库的 `end_mode`，`RequireRequest` 按请求里的值重建请求并做完全相等比较，所以任意合法值可以随请求传递，但字段集合仍严格封闭。
+- **执行（Python `axis_runner_native`）**：
+  - 全流程：与旧行为一致（`wait_result()` + `return_to_list()`）。
+  - 结算页：`wait_result(next_step=False)` 读取 RESULT 页后结束，不点“下一步”，`result_page` 有值、`returned_to_list=False`、`cleanup=None`。
+  - 01暂停：轴执行完后 `pause_at_01()` 用战斗 tick 轮询倒计时（沿用 `BATTLE_STALL_SECONDS=60` 读秒停滞判定），到 `remaining<=1` 读取该帧的“伤害合计”，点一次“菜单”并等待 `AXPage_paused`，日志写“已按结束设置‘01暂停’暂停战斗（倒计时 1 秒，伤害合计 N）”，结果记入 `result['pause']` 后按 `complete` 结束，战斗保持暂停；伤害读不到时记“读不到”且照常暂停；倒计时先越过 1 或战斗先结束（`None`）时回落为读取 RESULT 页并停在结果页。
+  - 战斗在轴走完前结束（`AxisBattleFinished`）：全流程仍读 RESULT、点“下一步”返回列表；结算页／01暂停读 RESULT 后停在结果页，`cleanup` 记为 `page='AXPage_result'` 且 `attempted=True`，报告按 `supported_chain_complete=False` + `early_end` 的“完成（带警告）”处理，`agent_entry._axis_early_end_clean` 继续把它算作无需人工处理的完成。
+  - `cleanup(next_step=False)` 在失败现场清理时也不会在 RESULT 页点“下一步”。
+- **伤害合计 OCR 校准**：`assets/resource/axis-calibrations/cn-bilibili-20261121/profile.json` 的 `pages.battle.fields.damage = [10,42,220,50]`，profile 摘要与 index 摘要同步更新；`axis_calibration._battle` 要求 `fields` 恰为 `remaining_seconds` 与 `damage` 两项并校验 ROI。该节点 `AXBattleDamage` 为只读 OCR（`^\d{1,12}$`、阈值 0.9），只在倒计时 ≤1 秒的 tick 读取（同一帧由 `AxisCharacters._damage_counter` 读），读不到最多在同一秒内补读 3 次（只读，不发输入）。离线验证：用 MaaFramework 离线回放把 14 张已入库战斗/暂停帧喂给该节点（`battle.png`、`battle-ub-ready.png`、`battle-ub-fired.png`、`battle-cutin.png`、`battle-auto-on.png`、`paused-set-on/off.png`、4x/cut-in 截取帧等），有伤害的 12 帧全部读对（如 `1369923`、`15119754`、`8652873`、`18639256`、`16372773`、`2381770`、`16688292`、`15866090`、`15274863`、`13357431`），score ≥0.987；两张伤害为 0 的帧因“0”字形得分约 0.5–0.6 不会命中，但 01秒时伤害必不为 0，且未命中只按“读不到”处理，不影响暂停与结束。
+- **风险与边界**：
+  - 01 秒窗口只有约一个游戏秒（2 倍速下约 0.5 秒墙钟），必须在一次 `_poll_tick` 内完成“读伤害 + 点菜单”；点击后若暂停菜单未能确认，按 `axis_runner_pause_unverified` 停止而不是重试点击（避免在最后一秒重复发输入）。
+  - 01暂停把战斗留在暂停页；任务结束后由用户自行决定继续或放弃，程序不放弃、不点“下一步”。
+  - 结算页／01暂停会在结果页收尾，返回列表需要玩家手动点“下一步”。
+- **验证（离线）**：Python `tests/test_axis_contract.py`／`tests/test_axis_runner.py`／`tests/test_axis_agent_entry.py`／`tests/test_gui_contract.py` 共 **392 passed**；新增覆盖请求 `end_mode` 校验与摘要、`AXBattleDamage` 节点只读、真实保存帧伤害读取、`read_tick` 只在 ≤1 秒读伤害、`pause_at_01` 暂停/日志/补读/读不到/战斗先结束/停滞/失败关闭、三种模式 `run_startup` 分派与“提前结束不点下一步”、报告摘要。GUI `dotnet build MFAAvalonia.Desktop` 通过（0 错误），`PcrProfileSwitch.Tests --axis-only` 通过：轴执行契约 165、配置库 96、页面 139、通知 14 项。**待实机**：确认实机 01 秒内能点开菜单并读到伤害合计（1x／2x）、结算页不点下一步、全流程仍能返回列表，以及三种模式下“战斗先结束”的回落路径。
