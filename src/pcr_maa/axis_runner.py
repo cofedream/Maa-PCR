@@ -44,10 +44,15 @@ def run_owned(tasker, request, directory):
         result = runner.run_startup()
         if result.get('outcome') != 'complete' and result.get('cleanup') is not None:
             player_log.text('打轴器：本次已停止，已尝试退出战斗并返回列表。')
-    complete = (result.get('outcome') == 'complete' and result.get('supported_chain_complete') is True
-                and not result.get('error'))
+    early_clean = (type(result.get('early_end')) is dict
+                   and bool(result['early_end'].get('reason'))
+                   and isinstance(result.get('cleanup'), dict)
+                   and result['cleanup'].get('attempted') is True)
+    complete = (result.get('outcome') == 'complete' and not result.get('error')
+                and (result.get('supported_chain_complete') is True or early_clean))
     report = dict(outcome='complete' if complete else 'stopped', daily_complete=False,
-        supported_chain_complete=complete, selected_modules=[OPERATION], rewards_final=False,
+        supported_chain_complete=complete and result.get('supported_chain_complete') is True,
+        selected_modules=[OPERATION], rewards_final=False,
         steps=[dict(name=OPERATION, status='complete' if complete else 'stopped', result=result)],
         request=summary)
     _atomic_json(directory / 'report.json', report)

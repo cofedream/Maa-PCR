@@ -654,39 +654,31 @@
     "characters_top": {
       "page": "formation",
       "begin": [
-        1100,
-        240,
+        214,
+        212,
         1,
         1
       ],
-      "end": [
-        1100,
-        440,
-        1,
-        1
-      ],
-      "duration": 250,
-      "post_delay": 400
+      "distance": 228,
+      "duration": 700,
+      "post_delay": 250
     },
     "characters_next": {
       "page": "formation",
       "begin": [
-        1100,
+        214,
         440,
         1,
         1
       ],
-      "end": [
-        1100,
-        240,
-        1,
-        1
-      ],
-      "duration": 250,
-      "post_delay": 400
+      "distance": 228,
+      "duration": 700,
+      "post_delay": 250
     }
   },
   "formation": {
+    "row_height": 147,
+    "nudge": 85,
     "slots": [
       [
         60,
@@ -740,7 +732,8 @@
       ],
       "sha256": [
         "9b596d7d7ab146a311728911a58214a4c3f950828cae634944f0354a4c4ee5a5"
-      ]
+      ],
+      "threshold": 0.75
     },
     "top": {
       "recognition": "TemplateMatch",

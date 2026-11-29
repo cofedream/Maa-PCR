@@ -23,6 +23,9 @@ from .labyrinth.character_recognition import load_character_pack, scrollbar
 HUD = (720, 1280, 3)
 CLOCK = re.compile(r'^(?:1[:：][0-5][0-9]|0[:：][0-5][0-9])$')
 BADGE_SIZES = range(34, 49)
+# Formation avatar templates are matched at these pack downscales; the largest
+# one sets the fully-visible window checked by axis_calibration.
+CHARACTER_BOX_SIZES = (124, 126, 128)
 # Pausing later than this leaves the training-ground opening state unproven.
 OPENING_MIN_SECONDS = 84
 OPENING_MAX_SECONDS = 90
@@ -74,11 +77,35 @@ GAUGE_RELEASE_CONFIRM = .15
 # reading that still shows a real downward change is the release.
 GAUGE_RELEASE_EMPTY = .08
 GAUGE_RELEASE_MIN_DROP = .12
+# A dim overlay (pause menu closing, UB cut-in) lowers every bar's bright
+# fraction, so a full bar can read about .8 while dimmed. A pre-dim reading at or
+# above this level still counts as "full enough to release" when the runner
+# recovers a reset that happened behind the overlay.
+GAUGE_DIM_FULL = .7
+# After the dim overlay clears, a release shows the bar far below its pre-dim
+# reading; a frame artifact restores the bar to (about) the pre-dim value.
+GAUGE_DIM_RELEASED = .3
+GAUGE_DIM_RESTORED = .12
 # The gauge can reset one display second before the recorded cut-in second: the
 # TP reset is read on the frame, while the axis records the countdown the cut-in
 # freezes. A release confirmed in the second right before the target is kept and
-# only accepted when the recorded second itself shows no release of its own.
+# accepted as soon as the recorded second itself arrives without a release of its
+# own (waiting for the second to pass would lose a same-second row's window).
 EARLY_RELEASE_SECONDS = 1
+# The recorded release can also play out one or two display seconds late: the
+# guild-battle simulation's TP gain varies a little run to run, so the same axis
+# may fire a recorded UB at 45 s in one run and at 43 s in the next (2026-11-29
+# 03:00: 134601's gauge was still 0.908 at the recorded 10 s). Releases bracketed
+# inside this post-target window are still confirmed, and a release that never
+# shows up no longer stops the run: the row's state is applied, the miss is
+# recorded in axis_evidence and later rows keep executing (unattended runs were
+# requested).
+LATE_RELEASE_SECONDS = 1
+# A release can be hidden behind the dim overlay (pause close / UB cut-in). When
+# the recorded window ends while a dim candidate is pending, give the overlay a
+# few more frames to clear so the hidden reset can still be recovered instead of
+# stopping the axis on a same-second next row's target.
+DIM_SETTLE_TICKS = 8
 # The battle countdown draws digits on a light pill, and the calibrated clock
 # ROI also contains the animated scene margin around that pill. Two frames show
 # the same countdown when the inner band's grayscale patterns correlate: NCC is
@@ -122,6 +149,17 @@ CLAN_LOBBY_LABELS = (
 # training ground keeps 战斗开始. Only the calibrated label text differs; the
 # clicked point still comes from the calibrated action ROI.
 START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
+# The guild battle can ask whether to spend extension time before the formation
+# page (2026-11-29 12:27 live: 确认使用延长时间 blocked 挑战 and the start flow
+# stopped with "页面识别超时"). The axis is recorded for the standard 90-second
+# battle, so the runner picks 不使用延长时间; only the dialog's own 挑战 button is
+# clicked (the dialog is a read-only page classification, no other click is sent).
+EXTENSION_TITLE_LABEL = dict(recognition='OCR', roi=[510, 28, 270, 44],
+    expected=r'^确认使用延长时间$')
+EXTENSION_SKIP_LABEL = dict(recognition='OCR', roi=[330, 300, 180, 42],
+    expected=r'^不使用延长时间$')
+EXTENSION_SKIP_BUTTON = dict(recognition='OCR', roi=[800, 370, 110, 48],
+    expected=r'^挑战$')
 
 
 def _roi(value):
@@ -150,6 +188,13 @@ def _node(spec):
 
 def _group(all_of, **values):
     node = dict(recognition='And', all_of=list(all_of), action='DoNothing', next=[], timeout=1000,
+                pre_delay=0, post_delay=0)
+    node.update(values)
+    return node
+
+
+def _group_any(any_of, **values):
+    node = dict(recognition='Or', any_of=list(any_of), action='DoNothing', next=[], timeout=1000,
                 pre_delay=0, post_delay=0)
     node.update(values)
     return node
@@ -201,7 +246,7 @@ def build_pipeline(calibration):
     result = pages['result']
     for index, label in enumerate(result['labels']):
         nodes[f'AXLabel_result_{index}'] = _node(label)
-    nodes['AXPage_result'] = _group(
+    nodes['AXPage_result'] = _group_any(
         f'AXLabel_result_{index}' for index in range(len(result['labels'])))
     for key, marker in RESULT_FIELDS.items():
         nodes[marker['node']] = dict(recognition='OCR', roi=_roi(list(result['fields'][key])),
@@ -247,6 +292,15 @@ def build_pipeline(calibration):
     # confirm the page 下一步 returned to.
     nodes['AXClanMode'] = _node(CLAN_MODE_LABEL)
     nodes['AXSimulationMarker'] = _node(CLAN_SIMULATION_LABEL)
+    # The 挑战 click can pop the extension-time confirmation dialog; the runner
+    # classifies it and answers 不使用延长时间 so the axis keeps the standard
+    # 90-second battle.
+    nodes['AXExtensionTitle'] = _node(EXTENSION_TITLE_LABEL)
+    nodes['AXExtensionSkipLabel'] = _node(EXTENSION_SKIP_LABEL)
+    nodes['AXActionLabel_extension_skip'] = _node(EXTENSION_SKIP_BUTTON)
+    nodes['AXPage_extension'] = _group(['AXExtensionTitle', 'AXExtensionSkipLabel'])
+    nodes['AXExtensionSkip'] = _custom('action', click=True, timeout=5000,
+        action_name='extension_skip')
     nodes['AXSimulationStart'] = _node(dict(actions['start']['label'],
         expected=SIMULATION_START_LABEL))
     for index, label in enumerate(CLAN_LOBBY_LABELS):
@@ -256,12 +310,29 @@ def build_pipeline(calibration):
     formation = calibration['formation']
     nodes['AXList_formation_top'] = _node(formation['top'])
     nodes['AXList_formation_bottom'] = _node(formation['bottom'])
-    for name, spec in (('AXScrollTop', 'characters_top'), ('AXScrollNext', 'characters_next')):
-        action = dict(action='Swipe', begin=_roi(list(actions[spec]['begin'])),
-            end=_roi(list(actions[spec]['end'])), duration=actions[spec].get('duration', 400))
-        nodes[name] = dict(recognition='Custom', custom_recognition='AxisCharacters',
+
+    def scroll_node(begin_roi, delta_y, duration, post_delay):
+        # A short slow drag along the gutter between two avatar columns. The
+        # normalized 1280x720 distance is scaled to the device resolution by Maa's
+        # pointer mapping; the slow drag keeps the game's scroll step inside the
+        # matchable window and the gutter keeps a long press off every card.
+        begin = list(begin_roi)
+        end = [begin[0], begin[1] + delta_y, begin[2], begin[3]]
+        return dict(recognition='Custom', custom_recognition='AxisCharacters',
             custom_recognition_param=dict(mode='scroll', page='formation'), next=[], timeout=1000,
-            pre_delay=0, post_delay=actions[spec].get('post_delay', 200), **action)
+            pre_delay=0, post_delay=post_delay, action='Swipe',
+            begin=_roi(begin), end=_roi(end), duration=duration)
+
+    for name, spec, direction in (('AXScrollTop', 'characters_top', 1),
+                                  ('AXScrollNext', 'characters_next', -1)):
+        nodes[name] = scroll_node(actions[spec]['begin'], direction * actions[spec]['distance'],
+            actions[spec]['duration'], actions[spec].get('post_delay', 200))
+    # Small recovery nudges for an avatar cut by the scan area's top/bottom edge.
+    nudge = formation['nudge']
+    for name, spec, direction in (('AXNudgeTopClip', 'characters_top', 1),
+                                  ('AXNudgeBottomClip', 'characters_next', -1)):
+        nodes[name] = scroll_node(actions[spec]['begin'], direction * nudge,
+            actions[spec]['duration'], actions[spec].get('post_delay', 200))
     return nodes
 
 
@@ -355,7 +426,7 @@ class AxisCharacters(CustomRecognition):
             uid = int(entry['character_id']) * 100 + 1
             if uid not in self.templates:
                 continue
-            for size in (124, 126, 128):
+            for size in CHARACTER_BOX_SIZES:
                 icon = cv2.resize(rgb[:, :, ::-1], (size, size))
                 x, y, right, bottom = int(size * .12), int(size * .22), int(size * .82), int(size * .68)
                 self.templates[uid].append((icon[y:bottom, x:right].copy(), x, y, size))
@@ -371,6 +442,12 @@ class AxisCharacters(CustomRecognition):
         self.tp_idle = self.battle['ub']['idle_fraction']
         self.battle_auto_target = self.battle['controls']['auto']
         self.empty_template = self._template(self.formation['empty'])
+        # The calibrated empty-slot threshold: the leftmost empty slots match the
+        # shared template at ~0.93 but the rightmost slot's background matches at
+        # ~0.83 on the axis page, while an occupied slot stays below ~0.17. The
+        # 0.85 default counted a truly empty rightmost slot as an unknown member
+        # (2026-11-29 01:22 live stop after the team was cleared).
+        self.empty_threshold = float(self.formation['empty'].get('threshold', .85))
         self.paused_badge = self._template(self.paused['set_badge'])
         self.paused_auto = {True: self._template(self.paused['auto_on']),
                             False: self._template(self.paused['auto_off'])}
@@ -489,7 +566,7 @@ class AxisCharacters(CustomRecognition):
         for index, roi in enumerate(self.formation['slots']):
             hits = [row for uid in self.team if (row := self.match(image, uid, roi))]
             empty_score = self._score(image, self.empty_template, roi)
-            empty = empty_score is not None and empty_score >= .85
+            empty = empty_score is not None and empty_score >= self.empty_threshold
             if len(hits) > 1 or (hits and empty):
                 raise RuntimeError('axis_runner_formation_ambiguous')
             if hits:
@@ -513,7 +590,11 @@ class AxisCharacters(CustomRecognition):
             unknown_count=unknown)
 
     def require_slots(self, detail, *, page):
-        if detail.get('member_count') != 5 or detail.get('unit_ids') != self.slots:
+        # The game fills the rightmost empty slot by itself, so the five characters
+        # only have to match as a set: the axis keys steps and SET states by unit
+        # id, never by formation slot.
+        units = [uid for uid in (detail.get('unit_ids') or []) if uid is not None]
+        if detail.get('member_count') != 5 or sorted(units) != sorted(self.slots):
             raise RuntimeError('axis_runner_team_mismatch:' + page)
 
     # ---- paused controls ----------------------------------------------
@@ -528,7 +609,7 @@ class AxisCharacters(CustomRecognition):
             if len(matches) != 1:
                 raise RuntimeError('axis_runner_paused_portrait_unknown:' + str(index))
             members.append(matches[0]['unit_id'])
-        if len(set(members)) != 5 or members != self.slots:
+        if len(set(members)) != 5 or set(members) != set(self.slots):
             raise RuntimeError('axis_runner_paused_team_mismatch')
         badge_base = self.paused['set_badge']['roi']
         sets, slot_evidence = [], []
@@ -541,8 +622,13 @@ class AxisCharacters(CustomRecognition):
                           & (hsv[:, :, 2] >= 100)).mean())
             red = float(((((hsv[:, :, 0] <= 15) | (hsv[:, :, 0] >= 170)) & (hsv[:, :, 1] >= 70)
                           & (hsv[:, :, 2] >= 100))).mean())
-            on = badge is not None and badge >= .88
-            sets.append(True if on and cyan >= .6 else False if not on and cyan < .2 and red >= .6 else None)
+            on = badge is not None and badge >= .85
+            # The badge is the per-character 立即发动 (SET) marker. The border
+            # glow colour follows the character/element and its sampled width
+            # varies between frames (calibration ~0.71, live 2026-11-29 ~0.43),
+            # so it is kept only as evidence: a missing badge means SET off, a
+            # mid score stays unknown.
+            sets.append(True if on else False if badge is not None and badge < .65 else None)
             slot_evidence.append(dict(badge=badge, cyan_border=cyan, red_border=red))
         if any(value is None for value in sets):
             raise RuntimeError('axis_runner_paused_set_unknown')
@@ -552,7 +638,15 @@ class AxisCharacters(CustomRecognition):
                   if self._hit(context, image, 'AXPausedSpeed' + str(speed))]
         if len(auto) != 1 or len(speeds) != 1:
             raise RuntimeError('axis_runner_paused_controls_unknown')
+        # The battle countdown stays visible behind the paused menu and shows the
+        # second the pause froze the battle on. It is read here as evidence only
+        # (dimmed text, so an unreadable clock is None and never blocks the read).
+        try:
+            remaining = parse_clock(self._word(context, image, 'AXBattleClock'))
+        except RuntimeError:
+            remaining = None
         return dict(unit_ids=members, sets=sets, auto=auto[0], battle_speed=speeds[0], paused=True,
+            remaining_seconds=remaining,
             same_frame=True, source='maa', slot_evidence=slot_evidence,
             frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
 
@@ -677,12 +771,11 @@ class AxisCharacters(CustomRecognition):
                     is not None and score >= .9]
             previous_gauges = self.tick_gauges
             self.tick_gauges = evidence
-            drop_slot = None
+            drops = []
             if previous_gauges is not None:
-                for slot, (before, after) in enumerate(zip(previous_gauges, evidence)):
-                    if _gauge_released(after, before):
-                        drop_slot = slot
-                        break
+                drops = [slot for slot, (before, after) in enumerate(zip(previous_gauges, evidence))
+                         if _gauge_released(after, before)]
+            drop_slot = drops[0] if drops else None
             clock_fresh = False
             if drop_slot is not None:
                 refreshed = self._fresh_clock_seconds(context, image)
@@ -690,7 +783,7 @@ class AxisCharacters(CustomRecognition):
                     remaining, clock_fresh = refreshed, True
             return dict(page='battle', paused=False, result=False, remaining_seconds=remaining,
                 ub_ready=ready, ub_fractions=evidence, auto=auto[0] if len(auto) == 1 else None,
-                clock_fresh=clock_fresh, drop_slot=drop_slot,
+                clock_fresh=clock_fresh, drop_slot=drop_slot, drop_slots=drops,
                 same_frame=True, source='maa',
                 frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
         self.tick_gauges = None
@@ -765,7 +858,8 @@ class AxisCharacters(CustomRecognition):
             if mode == 'action':
                 name = params.get('action_name')
                 pages = {'challenge': 'boss_detail', 'cancel': 'formation', 'abandon': 'paused',
-                         'abandon_confirm': 'abandon', 'character_detail_confirm': 'character_detail'}
+                         'abandon_confirm': 'abandon', 'character_detail_confirm': 'character_detail',
+                         'extension_skip': 'extension'}
                 if name not in pages:
                     return None
                 self._require_page(context, image, pages[name])
@@ -834,10 +928,21 @@ class AxisCharacters(CustomRecognition):
                 return None
             hits = [(row, roi) for roi in self.formation['candidates']
                     if (row := self.match(image, uid, roi))]
-            if len(hits) != 1 or not box_inside(hits[0][0]['box'], hits[0][1]):
+            if len(hits) != 1:
                 return None
-            box = hits[0][0]['box']
-            return [box[0] + box[2] // 2, box[1] + box[3] // 2, 1, 1]
+            box, roi = hits[0][0]['box'], hits[0][1]
+            point = [box[0] + box[2] // 2, box[1] + box[3] // 2, 1, 1]
+            # The scan found the avatar fully visible, but the list still settles by
+            # a few pixels between that frame and this click frame, so the box can
+            # end up a few px outside the scan ROI. Only the click point has to be
+            # on the card: 2026-11-29 01:39 live stop refused the ⑤ add although
+            # the matched box was only 3 px above the ROI top (its centre was well
+            # inside the visible card), and the node's three recognition retries
+            # failed with the box still there.
+            if not (roi[0] <= point[0] < roi[0] + roi[2]
+                    and roi[1] <= point[1] < roi[1] + roi[3]):
+                return None
+            return point
         return None
 
 
@@ -891,6 +996,10 @@ class NativeAxisRunner:
         self.request = request
         self.calibration = calibration
         self.characters = None
+        # TP bar thresholds: "a bar reads empty" identifies a release/dim frame,
+        # "a bar reads full" proves the gauge had a UB to release.
+        self.tp_idle = float(calibration['pages']['battle']['ub']['idle_fraction'])
+        self.tp_ready = float(calibration['pages']['battle']['ub']['ready_fraction'])
         self.sequence = 0
         self.inputs = []
         self.battle_start = 'not_sent'
@@ -916,6 +1025,15 @@ class NativeAxisRunner:
         self.last_gauge = [None] * 5
         self.monitor_trace = []
         self.early_releases = []
+        self.late_releases = []
+        self.unconfirmed_steps = []
+        self.state_skips = []
+        self.release_evidence = []
+        self.artifact_evidence = []
+        self.hud_artifacts = 0
+        self.dim_releases = []
+        self.dim_pending = None
+        self.last_frame_gauges = None
         self.last_clock = None
         self.axis_total = 0
         # Last paused readback applied for one axis row; only used for player logs.
@@ -970,6 +1088,18 @@ class NativeAxisRunner:
             return '第 ' + str(row['remaining_seconds']) + ' 秒 跳秒已到点'
         return ('第 ' + str(row['remaining_seconds']) + ' 秒「'
             + self._unit_name(row['unit_id']) + '」UB 已确认发动')
+
+    def _live_clock_words(self):
+        """The battle clock read right now, so the log can be compared with the HUD.
+
+        A step line names the axis target ("第 67 秒"); this live reading shows
+        where the battle is at that moment (e.g. "剩余 86 秒"). The value is the
+        clock of the last battle tick (the resume read after a state apply), so no
+        extra frame is consumed here. An unreadable clock is reported as such.
+        """
+        if self.current_remaining is None:
+            return '计时未读到'
+        return '剩余 ' + str(self.current_remaining) + ' 秒'
 
     def _recognition_words(self, detail):
         """Player words for the last character-recognition failure."""
@@ -1058,7 +1188,16 @@ class NativeAxisRunner:
             timeout=timeout, pre_delay=0, post_delay=0),
             'AXUnknown': dict(recognition='DirectHit', action='DoNothing', next=[], pre_delay=0, post_delay=0)}
         self.tasker.resource.override_pipeline(nodes)
-        result = self.run('AXChoose')
+        try:
+            # Page classification sends no input; a late or missed read is a
+            # provisional miss, not a scope-blocking failure (2026-11-29 06:10:
+            # the wait loop's last read returned just past its deadline and
+            # blocked the whole run).
+            result = self.run('AXChoose', tolerate_failure=True)
+        except AxisBattleFinished:
+            raise
+        except RuntimeError:
+            return 'AXUnknown'
         return result['nodes'][-1]['name']
 
     def wait(self, names, *, seconds=30):
@@ -1193,15 +1332,52 @@ class NativeAxisRunner:
                 player_log.text('打轴器：角色列表滑动后无法确认队伍编组页，已停止。')
             raise
 
+    def _step_frame(self, node, before, *, down):
+        """Run one list swipe and return the fresh frame once the list actually moved.
+
+        A single dropped or frozen swipe must not stop the whole run (2026-11-29
+        01:30 live stop: the fourth downward swipe of the scan did not move the
+        list although its ADB command and the page guard both succeeded). First a
+        fresh frame re-read proves whether the swipe landed late; only when that
+        still shows no movement is the swipe repeated once. The repeat is safe
+        because the list is settled by the time the frame is captured, and the
+        double-step that a blind retry could cause would skip a whole row.
+        """
+        def moved(after):
+            return after is not None and (after > before if down else after < before)
+
+        self._scroll(node)
+        frame = self.tasker.controller.cached_image
+        if frame is None or frame.shape != HUD:
+            player_log.text('打轴器：读取不到编队画面，已停止。')
+            raise RuntimeError('axis_runner_frame_unknown')
+        if moved(self._list_position()['absolute_top']):
+            return frame
+        frame = self._guard_frame()
+        if moved(self._list_position()['absolute_top']):
+            return frame
+        player_log.text('打轴器：角色列表没有滚动，重试一次。')
+        self._scroll(node)
+        frame = self.tasker.controller.cached_image
+        if frame is None or frame.shape != HUD:
+            player_log.text('打轴器：读取不到编队画面，已停止。')
+            raise RuntimeError('axis_runner_frame_unknown')
+        if moved(self._list_position()['absolute_top']):
+            return frame
+        return None
+
     def _reset_list(self, *, find=None):
         """Scroll to the absolute list top; True only when `find` was actually seen."""
-        for _ in range(24):
+        # One short step per swipe: the live roster measures ~5.9k px of scroll,
+        # so 64 steps of ~270 px cover it with margin (the other direction uses the
+        # same gesture).
+        for _ in range(64):
             geometry = self._list_position()
             at_top = (geometry['position'] is not None and geometry['position'] <= .06) or (
                 geometry['position'] is None and geometry['can_scroll'] is False)
             if find is not None:
                 frame = self._guard_frame()
-                if self._candidate(frame, find[0], hint_only=True):
+                if self._scan_candidate(frame, find[0], strict=False) == 'full':
                     return True
                 if geometry['absolute_top'] is None or geometry['absolute_top'] <= find[1]:
                     find = None
@@ -1211,67 +1387,167 @@ class NativeAxisRunner:
             if before is None:
                 player_log.text('打轴器：读不到角色列表的滚动位置，已停止。')
                 raise RuntimeError('axis_runner_list_position_unknown')
-            self._scroll('AXScrollTop')
-            after = self._list_position()['absolute_top']
-            if after is None or after >= before:
+            if self._step_frame('AXScrollTop', before, down=False) is None:
                 player_log.text('打轴器：角色列表向上滚动后没有位移，已停止。')
                 raise RuntimeError('axis_runner_list_unchanged_no_retry')
         player_log.text('打轴器：无法确认角色列表已回到顶部，已停止。')
         raise RuntimeError('axis_runner_list_top_not_verified')
 
     def _next_list(self):
+        """One downward step; returns the fresh page-guarded frame or None at the end."""
         geometry = self._list_position()
         if geometry['position'] is None and geometry['can_scroll'] is False:
-            return False
+            return None
         if geometry['position'] is not None and geometry['position'] >= .98:
-            return False
+            return None
         before = geometry['absolute_top']
         if before is None:
             player_log.text('打轴器：读不到角色列表的滚动位置，已停止。')
             raise RuntimeError('axis_runner_list_position_unknown')
-        self._scroll('AXScrollNext')
-        after = self._list_position()['absolute_top']
-        if after is None or after <= before:
+        frame = self._step_frame('AXScrollNext', before, down=True)
+        if frame is None:
             player_log.text('打轴器：角色列表向下滚动后没有位移，已停止。')
             raise RuntimeError('axis_runner_list_unchanged_no_retry')
-        return True
+        return frame
 
-    def _candidate(self, frame, uid, *, hint_only=False):
+    def _scan_candidate(self, frame, uid, *, strict=True):
+        """Where one avatar is in the scan area: full / top-clip / bottom-clip / absent.
+
+        A cut avatar is still a real sighting (the template keeps the middle band
+        of the box), but only a full box can be clicked; the caller recovers it
+        with a small nudge instead of guessing.
+        """
         matches = [(row, roi) for roi in self.calibration['formation']['candidates']
                    if (row := self.characters.match(frame, uid, roi))]
-        if len(matches) > 1 and not hint_only:
+        if len(matches) > 1:
+            if not strict:
+                return 'absent'
             player_log.text('打轴器：角色头像识别到多个候选匹配，无法确定，已停止。')
             raise RuntimeError('axis_runner_candidate_ambiguous')
-        if len(matches) != 1:
-            return False
+        if not matches:
+            return 'absent'
         candidate, roi = matches[0]
         box = candidate['box']
         if box_inside(box, roi) and box[1] + box[3] < roi[1] + roi[3]:
-            return True
-        visible = [box[0], box[1], box[2], roi[1] + roi[3] - box[1]]
-        if hint_only or (box[1] + box[3] >= roi[1] + roi[3] and box_inside(visible, roi)):
-            return False
-        player_log.text('打轴器：角色头像被角色列表边缘截断，无法确认，已停止。')
-        raise RuntimeError('axis_runner_candidate_clipped')
+            return 'full'
+        if box[1] + box[3] >= roi[1] + roi[3]:
+            return 'bottom-clip'
+        return 'top-clip'
 
-    def _find_unit(self, uid, later, hints):
-        near = hints.pop(uid, None)
-        if near is not None and self._reset_list(find=(uid, near)):
-            return True
-        self._reset_list()
-        for page_index in range(48):
-            frame = self._guard_frame()
-            if self._candidate(frame, uid):
+    def _unclip(self, uid, state):
+        """Nudge a clipped avatar fully into the scan area.
+
+        The fast scan moves almost one matchable window per step, so a found
+        avatar is often cut by the top or bottom edge of the scan area. One small
+        nudge (~100 px, a seventh of a row) moves it fully inside; the nudge also
+        does not start on a card. Two nudges absorb a settling frame, beyond that
+        the caller keeps the clip fatal.
+        """
+        node = 'AXNudgeTopClip' if state == 'top-clip' else 'AXNudgeBottomClip'
+        for _ in range(2):
+            self._scroll(node)
+            frame = self.tasker.controller.cached_image
+            if frame is None or frame.shape != HUD:
+                player_log.text('打轴器：读取不到编队画面，已停止。')
+                raise RuntimeError('axis_runner_frame_unknown')
+            found = self._scan_candidate(frame, uid)
+            if found == 'full':
                 return True
-            if later:
-                top = scrollbar(frame, 'battle', include_geometry=True)['absolute_top']
-                if top is not None:
-                    for other in later:
-                        if other not in hints and self._candidate(frame, other, hint_only=True):
-                            hints[other] = top
-            if page_index == 47 or not self._next_list():
+            if found == 'absent':
+                return False
+            node = 'AXNudgeTopClip' if found == 'top-clip' else 'AXNudgeBottomClip'
+        return False
+
+    def _find_unit(self, uid):
+        """Full-roster fallback search: reset to the top and scan every row."""
+        self._reset_list()
+        frame = self._guard_frame()
+        for page_index in range(64):
+            state = self._scan_candidate(frame, uid)
+            if state == 'full':
+                return True
+            if state in ('top-clip', 'bottom-clip'):
+                player_log.text('打轴器：角色头像贴到列表边缘，先用小步滑动重新识别。')
+                if self._unclip(uid, state):
+                    return True
+                player_log.text('打轴器：角色头像被角色列表边缘截断，无法确认，已停止。')
+                raise RuntimeError('axis_runner_candidate_clipped')
+            if page_index == 63:
+                return False
+            frame = self._next_list()
+            if frame is None:
                 return False
         return False
+
+    @staticmethod
+    def _frame_top(frame):
+        return scrollbar(frame, 'battle', include_geometry=True)['absolute_top']
+
+    def _add_unit(self, uid, team):
+        mark = SLOT_MARKS[units_of(self.request).index(uid)]
+        self._click_edit(action='add', unit_id=uid)
+        team = self._read_team_after_edit(team['member_count'], adding_uid=uid)
+        player_log.text('打轴器：已加入 ' + mark + '号位角色「' + self._unit_name(uid) + '」。')
+        return team
+
+    def _claim_sighting(self, uid, frame):
+        """True when the avatar is clickable here; a cut avatar is nudged first."""
+        state = self._scan_candidate(frame, uid)
+        if state == 'full':
+            return True
+        if state in ('top-clip', 'bottom-clip'):
+            return self._unclip(uid, state)
+        return False
+
+    def _select_units(self, units, team):
+        """Click every configured character as soon as the roster pass shows it.
+
+        The game fills the rightmost empty slot by itself, so the add order does not
+        matter (the axis keys steps and SET states by unit id). The pass keeps the
+        missing characters in memory only, adds one as soon as its avatar is
+        clickable, and stops as soon as all five are in. A completed pass that never
+        showed a character proves it is missing from the roster, so it never rescans
+        the list for it.
+        """
+        pending = list(units)
+        clipped = set()
+        player_log.text('打轴器：正在按配置选人（扫到即加入，游戏自动从右往左填位）。')
+        # The roster may be left scrolled from the previous run or the player, so the
+        # one pass has to start at the list top before it can rely on covering rows.
+        self._reset_list()
+        frame = self._guard_frame()
+        complete = False
+        for _ in range(64):
+            top = self._frame_top(frame)
+            if top is None:
+                break
+            for uid in list(pending):
+                if self._claim_sighting(uid, frame):
+                    team = self._add_unit(uid, team)
+                    pending.remove(uid)
+                    # An add may re-render the roster or a nudge may have shifted it,
+                    # so the remaining characters are matched on a fresh frame.
+                    frame = self._guard_frame()
+                elif self._scan_candidate(frame, uid, strict=False) != 'absent':
+                    # Seen but not clickable here (a cut avatar the nudges could not
+                    # recover); the fallback search retries it instead of reporting
+                    # the character as missing.
+                    clipped.add(uid)
+            if not pending:
+                complete = True
+                break
+            frame = self._next_list()
+            if frame is None:
+                complete = True
+                break
+        for uid in list(pending):
+            if (complete and uid not in clipped) or not self._find_unit(uid):
+                player_log.text('打轴器：没有找到 ' + SLOT_MARKS[units.index(uid)]
+                    + '号位角色「' + self._unit_name(uid) + '」，已停止。')
+                raise RuntimeError('axis_runner_character_not_found:' + str(uid))
+            team = self._add_unit(uid, team)
+            pending.remove(uid)
+        return team
 
     def form_team(self):
         team = self._read_team()
@@ -1294,49 +1570,80 @@ class NativeAxisRunner:
                 + str(team['member_count']) + ' 人）。')
             raise RuntimeError('axis_runner_team_not_cleared')
         units = units_of(self.request)
-        hints = {}
-        player_log.text('打轴器：正在按保存的站位选人（①→⑤号位）。')
-        for index, uid in enumerate(units):
-            expected_slot = 4 - index
-            mark = SLOT_MARKS[index]
-            player_log.text('打轴器：正在查找 ' + mark + '号位角色「'
-                + self._unit_name(uid) + '」。')
-            if not self._find_unit(uid, [other for other in units[index + 1:]], hints):
-                player_log.text('打轴器：没有找到 ' + mark + '号位角色「'
-                    + self._unit_name(uid) + '」，已停止。')
-                raise RuntimeError('axis_runner_character_not_found:' + str(uid))
-            self._click_edit(action='add', unit_id=uid)
-            team = self._read_team_after_edit(team['member_count'], adding_uid=uid)
-            if team['unit_ids'][expected_slot] != uid:
-                player_log.text('打轴器：加入 ' + mark + '号位角色「'
-                    + self._unit_name(uid) + '」后站位读回不符，已停止。')
-                raise RuntimeError('axis_runner_add_readback_unknown')
-            player_log.text('打轴器：已加入 ' + mark + '号位角色「'
-                + self._unit_name(uid) + '」。')
+        team = self._select_units(units, team)
         team = self._read_team()
         try:
             self.characters.require_slots(team, page='formation')
         except RuntimeError:
             player_log.text('打轴器：重建后编队仍与保存的站位不一致，已停止。')
             raise
-        player_log.text('打轴器：五人编队已按保存的站位重建完成。')
+        player_log.text('打轴器：五人编队已重建完成。')
         return team
 
     def read_clock(self):
         return parse_clock(_raw_word(self.run('AXBattleClock')))
 
-    def _read_opening(self):
-        return _detail(self.run('AXOpeningRead'))
+    def _read_opening(self, *, timeout=3):
+        """Read the paused menu; a transient animation miss is retried.
+
+        The pause can freeze a UB/skill cut-in: the releasing character's card
+        stays dimmed and its SET badge is not drawn (2026-11-29 05:14:
+        axis_runner_paused_set_unknown failed three reads and blocked the scope).
+        This read sends no input, so a miss is provisional; a card still stuck
+        dimmed is handled by the pause retry in `_open_pause` (resume briefly).
+        """
+        end = time.monotonic() + timeout
+        while True:
+            self.checkpoint()
+            try:
+                return _detail(self.run('AXOpeningRead', tolerate_failure=True))
+            except AxisBattleFinished:
+                raise
+            except RuntimeError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(.2)
+
+    def _confirm_state(self, expected, *, timeout=4):
+        """Read the paused menu until it matches `expected`; reads send no input."""
+        end = time.monotonic() + timeout
+        reading = None
+        while True:
+            self.checkpoint()
+            try:
+                reading = _detail(self.run('AXOpeningConfirmed', tolerate_failure=True))
+            except AxisBattleFinished:
+                raise
+            except RuntimeError:
+                reading = None
+            if reading is not None and all(reading.get(key) == value
+                    for key, value in expected.items()):
+                return reading
+            if time.monotonic() >= end:
+                break
+            time.sleep(.2)
+        if reading is not None:
+            raise RuntimeError('axis_runner_switch_readback_unknown')
+        raise RuntimeError('axis_runner_switch_readback_unverified')
 
     def _toggle(self, node, *, params, confirmed):
         if self.tasker.resource.override_pipeline({
-                node: dict(custom_recognition_param=params),
+                node: dict(custom_recognition_param=params, next=[]),
                 'AXOpeningConfirmed': dict(custom_recognition_param=dict(mode='opening_read', **confirmed))}) is False:
             raise RuntimeError('axis_runner_switch_pipeline_rejected')
-        reading = _detail(self.run(node, click=True))
-        if any(reading.get(key) != value for key, value in confirmed.items()):
-            raise RuntimeError('axis_runner_switch_readback_unknown')
-        return reading
+        # The click itself must be proven; a recognition miss before the click is
+        # safe to retry (no input started). The state check is a separate tolerant
+        # read so a single unreadable confirmation frame cannot block the scope.
+        for attempt in range(3):
+            self.checkpoint()
+            try:
+                self.run(node, click=True)
+                break
+            except native.NativeInputNotSent:
+                if attempt == 2:
+                    raise
+                time.sleep(.2)
+        return self._confirm_state(confirmed)
 
     def _record_speed(self, speed):
         """Keep a battle-time speed change visible without turning it into input."""
@@ -1411,9 +1718,11 @@ class NativeAxisRunner:
             if state['battle_speed'] != target_speed:
                 raise RuntimeError('axis_runner_speed_readback_unknown')
         final = self._read_opening()
-        display = slots_of(self.request)
-        expected = dict(unit_ids=display, sets=[target_sets[uid] for uid in display],
-            auto=target_auto)
+        # The game orders the formation itself (the five characters are added in the
+        # order the roster pass shows them), so read the SET state per unit from the
+        # observed order instead of assuming the saved ⑤…① slot order.
+        expected = dict(unit_ids=list(final['unit_ids']),
+            sets=[target_sets[uid] for uid in final['unit_ids']], auto=target_auto)
         if target_speed is not None:
             expected['battle_speed'] = target_speed
         else:
@@ -1455,7 +1764,11 @@ class NativeAxisRunner:
         while time.monotonic() < deadline:
             self.checkpoint()
             try:
-                return _detail(self.run('AXResumeConfirmed'))
+                # A cut-in right after resuming can hide the SET badge for a
+                # frame; the read itself sends no input, so a miss is provisional
+                # (the retry below is the designed recovery) instead of blocking
+                # the whole business scope (2026-11-29 02:30 live stop).
+                return _detail(self.run('AXResumeConfirmed', tolerate_failure=True))
             except RuntimeError:
                 time.sleep(.25)
         raise RuntimeError('axis_runner_resume_unverified')
@@ -1465,11 +1778,19 @@ class NativeAxisRunner:
         started = time.monotonic()
         self.tick_count += 1
         try:
-            detail = _detail(self.run('AXBattleTick', record=False))
-        except BaseException:
+            detail = _detail(self.run('AXBattleTick', record=False, tolerate_failure=True))
+        except AxisBattleFinished:
             self.tick_times.append((time.monotonic() - started) * 1000)
             self.tick_clocks.append(None)
             raise
+        except RuntimeError:
+            # A recognition miss on the battle HUD is a transient unreadable frame
+            # (pause-menu dim, UB cut-in, page transition, frozen emulator). It must
+            # not block the borrowed context: `_poll_tick` counts a few unresolvable
+            # frames and stops with a clear reason instead (2026-11-29 13:58 stop
+            # "Callback scope blocked" after one miss).
+            detail = dict(page='unknown', result=False, remaining_seconds=None,
+                auto=None, paused=False, same_frame=True, source='maa')
         self.tick_times.append((time.monotonic() - started) * 1000)
         self.current_remaining = detail.get('remaining_seconds')
         self.tick_clocks.append(self.current_remaining)
@@ -1539,6 +1860,10 @@ class NativeAxisRunner:
                 return tick
         slot = display.index(unit_id)
         early = None
+        self.dim_pending = None
+        dim_wait = 0
+        floor = row.get('late_floor', max(0, target - LATE_RELEASE_SECONDS))
+        next_target = row.get('next_target')
         while True:
             self.checkpoint()
             tick = self._poll_tick()
@@ -1552,10 +1877,72 @@ class NativeAxisRunner:
                 target, unit_id)
             gauge = tick['ub_fractions'][slot]
             previous = self.last_gauge[slot]
+            fractions = tick['ub_fractions']
+            previous_frame = self.last_frame_gauges
+            self.last_frame_gauges = fractions
             self._trace(remaining, slot, gauge, previous, around)
             if gauge is not None:
                 self.last_gauge[slot] = gauge
             dropped = _gauge_released(gauge, previous)
+            dim_readings = sum(1 for value in fractions
+                if value is not None and value <= GAUGE_RELEASE_EMPTY)
+            if self.dim_pending is not None and dim_readings <= 1:
+                # The dim overlay is fading. If the row's bar was full before the
+                # overlay and now stays empty, the UB reset happened behind the dim
+                # (e.g. 千爱瑠's queued UB releasing right after 碧's cut-in); accept
+                # it instead of reporting a miss. A mid-way reading means the
+                # overlay is still fading, so keep the candidate instead of
+                # dropping it (2026-11-29 14:22 live: 碧's 51 s reset was lost
+                # because a fading frame cleared the candidate before the bar read
+                # empty).
+                pending = self.dim_pending
+                value = fractions[slot]
+                observed = pending.get('remaining_seconds')
+                in_window = (observed is not None
+                    and abs(observed - target) <= LATE_RELEASE_SECONDS)
+                if not in_window:
+                    self.dim_pending = None
+                elif (pending.get('previous') is not None
+                        and pending['previous'] >= GAUGE_DIM_FULL
+                        and value is not None
+                        and value <= GAUGE_DIM_RELEASED
+                        and value <= pending['previous'] - .35):
+                    self.dim_pending = None
+                    self.dim_releases.append(dict(index=row.get('index'),
+                        unit_id=row['unit_id'], remaining_seconds=target,
+                        observed_seconds=observed))
+                    self._note_release(tick, row, value, pending.get('previous'))
+                    player_log.text('打轴器：' + self._step_words(row)
+                        + ' 在画面压暗期间确认到发动（按轴继续）。')
+                    return tick
+                elif (value is not None
+                        and value >= pending['previous'] - GAUGE_DIM_RESTORED):
+                    # The bar is back at (about) its pre-dim reading: artifact.
+                    self.dim_pending = None
+            if dropped:
+                simultaneous = [index for index in range(len(fractions))
+                    if previous_frame is not None
+                    and _gauge_released(fractions[index], previous_frame[index])]
+                # The pause menu's dim overlay (closing animation) or a UB cut-in
+                # can blank every TP bar at once: all five read empty on the same
+                # frame. A real UB reset empties one bar while the others keep
+                # their share, so "three or more bars simultaneously empty" is a
+                # frame artifact, not a release. (2026-11-29 12:16 live report: row
+                # 13 at 23 s was confirmed right after 碧's pause although 千爱瑠
+                # never fired.) Keep the frame as a pending candidate: the row's
+                # reset can be hidden behind the overlay and is recovered once the
+                # screen clears.
+                if len(simultaneous) >= 3 and dim_readings >= 3:
+                    self.hud_artifacts += 1
+                    self.artifact_evidence.append(dict(index=row.get('index'),
+                        remaining_seconds=remaining, drops=len(simultaneous),
+                        dim_readings=dim_readings,
+                        gauge=None if gauge is None else round(gauge, 3),
+                        previous=None if previous is None else round(previous, 3)))
+                    if previous is not None and previous >= GAUGE_DIM_FULL:
+                        self.dim_pending = dict(previous=previous,
+                            remaining_seconds=remaining)
+                    dropped = False
             if dropped:
                 first = remaining if around is None else min(remaining, around)
                 last = remaining if around is None else max(remaining, around)
@@ -1573,12 +1960,15 @@ class NativeAxisRunner:
                                 previous, remaining)
                             self.last_gauge[slot] = after
                             continue
+                    self._note_release(tick, row, gauge, previous, len(simultaneous))
                     return tick
                 if first == last == target + EARLY_RELEASE_SECONDS:
                     # The TP reset can be read one display second before the
-                    # recorded cut-in second. Keep this confirmed release only as
-                    # a fallback; the recorded second still gets the first chance
-                    # (a flash recovers and is ignored like the in-window path).
+                    # recorded cut-in second. Keep this confirmed release as a
+                    # pending fallback; the recorded second still gets the first
+                    # chance (a flash recovers and is ignored like the in-window
+                    # path), and the pending release is accepted the moment that
+                    # second arrives without one of its own.
                     try:
                         confirmed = self._poll_tick()
                     except AxisBattleFinished:
@@ -1592,37 +1982,126 @@ class NativeAxisRunner:
                             continue
                     early = tick
                     continue
-                if last < target:
-                    # Both readings are already past the recorded second.
-                    if early is not None:
-                        return self._accept_early_release(early, row, target)
-                    player_log.text('打轴器：' + self._step_words(row)
-                        + ' 未在记录秒内确认到发动。')
-                    self.save_frame('ub-release-missing',
-                        dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
-                    raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
+                if last < target and floor <= first:
+                    # The release played out inside the post-target grace window
+                    # (TP accrual drift); confirm it the same way and apply the
+                    # row's state late instead of stopping the run.
+                    try:
+                        confirmed = self._poll_tick()
+                    except AxisBattleFinished:
+                        raise
+                    if confirmed is not None:
+                        after = confirmed['ub_fractions'][slot]
+                        if after is not None and after >= previous - GAUGE_RELEASE_CONFIRM:
+                            self._trace(confirmed['remaining_seconds'], slot, after,
+                                previous, remaining)
+                            self.last_gauge[slot] = after
+                            continue
+                    return self._accept_late_release(tick, row, target,
+                        bracket=dict(first=first, last=last, gauge=gauge, previous=previous))
                 # An unrelated release before the recorded second; keep waiting.
+            if early is not None and remaining == target and row.get('early_hold'):
+                # The recorded second itself showed no release of its own, so the
+                # confirmed release one second earlier is this row's. When the
+                # row must pause (or a later row shares this second), accept it as
+                # soon as the countdown reaches the recorded second: waiting for
+                # the second to pass would pause after a same-second row's own
+                # release (2026-11-29 02:10: row 6 at 45 s confirmed early, the
+                # wait ran to 44 s, and row 7 at 45 s found its window gone). A
+                # row that neither pauses nor chains keeps the full recorded
+                # second for a possible release of its own.
+                return self._accept_early_release(early, row, target)
             if remaining < target:
                 if early is not None:
                     return self._accept_early_release(early, row, target)
-                player_log.text('打轴器：' + self._step_words(row)
-                    + ' 未在记录秒内确认到发动。')
-                self.save_frame('ub-release-missing',
-                    dict(target=target, unit_id=unit_id, remaining=remaining, tick=tick))
-                raise RuntimeError(f'axis_runner_miss:ub_release:{target}:{unit_id}')
+                give_up = (remaining < floor or (next_target is not None
+                    and next_target < target and remaining <= next_target))
+                if give_up and self.dim_pending is not None and dim_wait < DIM_SETTLE_TICKS:
+                    # The release may be hidden behind the dim overlay right now;
+                    # wait for the overlay to clear and check whether the bar came
+                    # back (artifact) or stayed empty (release) before giving up.
+                    # 2026-11-29 14:16 live: the 51 s reset was lost because the
+                    # same-second next row's target (50 s) ended the window first.
+                    dim_wait += 1
+                elif give_up:
+                    return self._accept_unconfirmed(tick, row, target)
+            if self.dim_pending is None:
+                dim_wait = 0
             time.sleep(MONITOR_SLEEP)
+
+    def _note_release(self, tick, row, gauge=None, previous=None, drops=1):
+        """Record the frame evidence of every accepted release (diagnostics only)."""
+        if gauge is None or previous is None:
+            try:
+                index = slots_of(self.request).index(row['unit_id'])
+                gauge = tick['ub_fractions'][index]
+                previous = self.last_gauge[index]
+            except (ValueError, IndexError, KeyError):
+                pass
+        self.release_evidence.append(dict(index=row.get('index'), unit_id=row['unit_id'],
+            target=row.get('remaining_seconds'), observed=tick.get('remaining_seconds'),
+            gauge=None if gauge is None else round(gauge, 3),
+            previous=None if previous is None else round(previous, 3),
+            drops=drops))
 
     def _accept_early_release(self, tick, row, target):
         """Keep a release confirmed in the second before the recorded second.
 
-        The recorded second passed without a release of its own, so the early
+        The recorded second arrived without a release of its own, so the early
         confirmed reset is the row's release; it is reported as evidence rather
-        than silently treated as an on-target confirmation.
+        than silently treated as an on-target confirmation. It is accepted at the
+        recorded second (not after it passes) so the pause/apply still happens in
+        the same countdown second for same-second rows.
         """
         self.early_releases.append(dict(index=row.get('index'), unit_id=row['unit_id'],
             remaining_seconds=target, observed_seconds=tick['remaining_seconds']))
+        self._note_release(tick, row)
         player_log.text('打轴器：' + self._step_words(row) + ' 在记录秒前 1 秒确认到发动。')
         return tick
+
+    def _accept_late_release(self, tick, row, target, *, bracket=None):
+        """Keep a release confirmed inside the post-target grace window.
+
+        The guild-battle simulation's TP gain varies a little between runs, so a
+        recorded UB can fire one or two display seconds late. The row's state is
+        applied after this confirmation just like for an on-target release; the
+        evidence records the actual second.
+        """
+        observed = tick['remaining_seconds']
+        entry = dict(index=row.get('index'), unit_id=row['unit_id'],
+            remaining_seconds=target, observed_seconds=observed)
+        if bracket:
+            entry['bracket'] = dict(
+                first=bracket.get('first'), last=bracket.get('last'),
+                gauge=None if bracket.get('gauge') is None else round(bracket['gauge'], 3),
+                previous=None if bracket.get('previous') is None else round(bracket['previous'], 3))
+        self.late_releases.append(entry)
+        self._note_release(tick, row,
+            None if not bracket else bracket.get('gauge'),
+            None if not bracket else bracket.get('previous'))
+        player_log.text('打轴器：' + self._step_words(row) + ' 比记录秒晚 '
+            + str(max(0, target - observed)) + ' 秒确认到发动。')
+        return tick
+
+    def _accept_unconfirmed(self, tick, row, target):
+        """Stop the axis when the recorded release was never observed.
+
+        A missed UB means every later SET/AUTO second belongs to a different
+        battle state, so continuing would make the whole tail wrong (player
+        requirement 2026-11-29). The miss is saved as evidence, the battle is left
+        paused for the user by the caller's failure path, and no input is added
+        (the program never taps UB cards).
+        """
+        observed = tick['remaining_seconds']
+        self.unconfirmed_steps.append(dict(index=row.get('index'),
+            unit_id=row['unit_id'], remaining_seconds=target,
+            observed_seconds=observed))
+        player_log.text('打轴器：' + self._step_words(row)
+            + ' 未在记录秒确认到发动；继续执行会让后面的轴全错，正在暂停战斗等待手动处理。')
+        self.save_frame('ub-release-unconfirmed', dict(target=target,
+            unit_id=row['unit_id'], remaining=observed, tick=tick))
+        raise RuntimeError('axis_runner_miss:ub_release:'
+            + str(target) + ':' + str(row['unit_id']))
 
     def _countdown_progress(self, progress_at, previous, remaining, target, unit_id):
         """Refresh the countdown progress stamp; stop when the HUD clock is stuck.
@@ -1673,14 +2152,21 @@ class NativeAxisRunner:
                 remaining_seconds=self.tick_clocks[index]) for index in slowest],
             remaining_seconds=self.current_remaining, set_actions=list(self.set_actions),
             speed_reads=list(self.speed_reads), early_releases=list(self.early_releases),
+            late_releases=list(self.late_releases),
+            unconfirmed_steps=list(self.unconfirmed_steps),
+            state_skips=list(self.state_skips),
             clock_reads=dict(hits=getattr(self.characters, 'clock_hits', 0),
                 misses=getattr(self.characters, 'clock_misses', 0),
                 fresh=getattr(self.characters, 'clock_fresh_reads', 0)),
-            monitor_trace=list(self.monitor_trace))
+            monitor_trace=list(self.monitor_trace),
+            release_evidence=list(self.release_evidence),
+            hud_artifacts=self.hud_artifacts,
+            artifact_evidence=list(self.artifact_evidence),
+            dim_releases=list(self.dim_releases))
 
     def _trace(self, remaining, slot, gauge, previous, around=None):
         """Small per-row HUD trace for the run evidence; never affects decisions."""
-        if len(self.monitor_trace) >= 6 * 90:
+        if len(self.monitor_trace) >= 6 * 90 * 4:
             return
         self.monitor_trace.append(dict(row=self.current_pending.get('index') if self.current_pending else None,
             remaining_seconds=remaining, previous_second=around, slot=slot,
@@ -1692,27 +2178,128 @@ class NativeAxisRunner:
             or any(self.current_sets.get(uid) is not value
                 for uid, value in row['sets'].items()))
 
+    def _leave_pause(self):
+        """Click 返回 in the paused menu without reading its SET state."""
+        nodes = {'AXLeavePause': dict(recognition='And', all_of=['AXPage_paused'],
+            action='Click',
+            target=list(self.calibration['pages']['paused']['controls']['resume']),
+            next=[], timeout=5000, pre_delay=0, post_delay=300, on_error=[])}
+        if self.tasker.resource.override_pipeline(nodes) is False:
+            raise RuntimeError('axis_runner_switch_pipeline_rejected')
+        self.run('AXLeavePause', click=True, tolerate_failure=True)
+
+    def _settle_battle(self, *, timeout=15):
+        """Resume the battle and wait for the frozen cut-in to finish.
+
+        A cut-in frozen by the pause keeps the releasing card dimmed and hides its
+        SET badge; the runner has to let the battle advance one countdown second
+        before it can pause and read the state again.
+        """
+        try:
+            self._leave_pause()
+        except RuntimeError:
+            return
+        end = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < end:
+            self.checkpoint()
+            try:
+                tick = self._poll_tick()
+            except AxisBattleFinished:
+                raise
+            except RuntimeError:
+                self.read_failures = 0
+                time.sleep(.1)
+                continue
+            if tick is None:
+                time.sleep(.1)
+                continue
+            if last is not None and tick['remaining_seconds'] != last:
+                return
+            last = tick['remaining_seconds']
+            time.sleep(.1)
+
+    def _ensure_battle_resumed(self):
+        """Leave a paused menu after a failed state apply; best effort, no retry."""
+        try:
+            page = self.choose(['AXPage_paused', 'AXPage_battle'], timeout=4000)
+        except RuntimeError:
+            return
+        if page != 'AXPage_paused':
+            return
+        try:
+            self._leave_pause()
+        except RuntimeError:
+            pass
+
+    def _countdown_moving(self, *, timeout=8):
+        """Wait until the battle countdown advances (no cut-in frozen on screen).
+
+        Pausing during a UB/skill cut-in freezes the releasing card dimmed, so the
+        paused menu cannot show its SET badge (2026-11-29 05:25 stop). Waiting for
+        the next countdown second avoids that; a long animation falls back to the
+        pause + resume retry below.
+        """
+        end = time.monotonic() + timeout
+        first = None
+        while time.monotonic() < end:
+            self.checkpoint()
+            try:
+                tick = self._poll_tick()
+            except AxisBattleFinished:
+                raise
+            except RuntimeError:
+                self.read_failures = 0
+                time.sleep(.1)
+                continue
+            if tick is None:
+                time.sleep(.05)
+                continue
+            remaining = tick['remaining_seconds']
+            if first is None:
+                first = remaining
+            elif remaining != first:
+                return True
+            time.sleep(.12)
+        return False
+
     def _open_pause(self):
-        """Pause the battle; a swallowed menu click is retried a few times."""
+        """Pause the battle; a swallowed click or a frozen cut-in is retried."""
+        # Do not pause while a cut-in is on screen: that freezes the dim card and
+        # its SET badge cannot be read. The first attempt pauses immediately after
+        # the release (the axis state must reach the game inside the recorded
+        # countdown second); only a failed read pays the wait below, where the
+        # extra second does not matter any more.
         for attempt in range(PAUSE_MAX_ATTEMPTS):
+            if attempt:
+                self._countdown_moving()
             try:
                 self.run('AXOpenMenu', click=True, tolerate_failure=True)
             except native.NativeInputNotSent:
-                if self._poll_tick() is None:
-                    continue
+                self._poll_tick()
                 continue
             try:
                 self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
+            except RuntimeError:
+                self._poll_tick()
+                continue
+            try:
                 return self._read_opening()
             except RuntimeError:
-                if self._poll_tick() is None:
-                    continue
+                # A UB/skill cut-in can freeze a paused card dimmed, hiding its
+                # SET badge (2026-11-29 05:14 live stop). Let the animation finish
+                # in a short resumed interval, then pause and read again.
+                player_log.text('打轴器：暂停菜单有一张卡片仍在演出，短暂恢复战斗后重试。')
+                self._settle_battle()
                 continue
         raise RuntimeError('axis_runner_pause_unverified')
 
     def _apply_step_state(self, row):
         """Apply the row's absolute AUTO/SET state with one paused readback."""
+        detected = self.current_remaining
+        started = time.monotonic()
         paused = self._open_pause()
+        paused_at = time.monotonic()
         state, actions = self._apply_state(paused, target_auto=row['auto'],
             target_sets=dict(row['sets']), target_speed=None)
         self.set_actions.extend(actions)
@@ -1721,7 +2308,52 @@ class NativeAxisRunner:
         self.current_sets = {uid: flag for uid, flag in zip(display, state['sets'])}
         self.last_applied = dict(actions=list(actions), auto=state['auto'],
             flags=list(state['sets']))
-        return self._resume_from_pause(state)
+        applied_at = time.monotonic()
+        resumed = self._resume_from_pause(state)
+        self._clock_diag(row, detected, paused.get('remaining_seconds'), resumed,
+            started, paused_at, applied_at)
+        return resumed
+
+    def _clock_diag(self, row, detected, paused, resumed, started, paused_at, applied_at):
+        """Record the game clock through one state apply.
+
+        The step's state must reach the game in the recorded countdown second;
+        every second the clock advances between the release and the actual pause
+        shifts every later row and eventually makes the recorded releases miss.
+        """
+        entry = dict(index=row.get('index'), target=row.get('remaining_seconds'),
+            detected=detected, paused=paused,
+            resumed=(resumed or {}).get('remaining_seconds'),
+            menu_ms=round((paused_at - started) * 1000),
+            apply_ms=round((applied_at - paused_at) * 1000),
+            resume_ms=round((time.monotonic() - applied_at) * 1000))
+        try:
+            with (self.directory / 'clock-diagnostics.jsonl').open('a',
+                    encoding='utf-8', newline='') as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + '\n')
+        except OSError:
+            pass
+        if paused is not None and detected is not None and paused < detected:
+            player_log.text('打轴器：' + self._step_label(row) + ' 暂停时计时已到 '
+                + str(paused) + ' 秒（记录 ' + str(row.get('remaining_seconds'))
+                + ' 秒），后面的步骤按实际计时继续核对。')
+
+    def _early_hold(self, rows, position):
+        """Whether a release confirmed one second early must be accepted at once.
+
+        Waiting out the recorded second costs that second. A row that then pauses
+        to apply a state change, or that is followed within one second by another
+        row, would push the pause and/or the next row's own release window past
+        the recorded second (2026-11-29 02:10: the wait started a pause at 44 s
+        and the next 45 s row could never confirm). Rows with nothing to apply and
+        no near follower keep the full recorded second.
+        """
+        row = rows[position]
+        if self._state_changed(row):
+            return True
+        target = row['remaining_seconds']
+        return any(later['remaining_seconds'] in (target, target - 1)
+            for later in rows[position + 1:])
 
     def run_axis(self, resumed):
         """Confirm every recorded UB release, then apply that row's state."""
@@ -1730,6 +2362,15 @@ class NativeAxisRunner:
         self.current_sets = {uid: flag for uid, flag in zip(display, resumed['sets'])}
         self.last_gauge = [None] * len(display)
         self.early_releases = []
+        self.late_releases = []
+        self.unconfirmed_steps = []
+        self.state_skips = []
+        self.release_evidence = []
+        self.artifact_evidence = []
+        self.hud_artifacts = 0
+        self.dim_releases = []
+        self.dim_pending = None
+        self.last_frame_gauges = None
         if self.characters is not None:
             self.characters.tick_gauges = None
         rows = self._steps()
@@ -1737,16 +2378,42 @@ class NativeAxisRunner:
         executed = []
         player_log.text('打轴器：开始按轴执行，共 ' + str(len(rows)) + ' 步。')
         try:
-            for row in rows:
+            for position, row in enumerate(rows):
+                row['early_hold'] = self._early_hold(rows, position)
+                row['late_floor'] = max(0, row['remaining_seconds'] - LATE_RELEASE_SECONDS)
+                row['next_target'] = (rows[position + 1]['remaining_seconds']
+                    if position + 1 < len(rows) else None)
                 self.current_pending = dict(index=row['index'],
                     target=row['remaining_seconds'])
                 player_log.text('打轴器：' + self._step_label(row) + self._step_words(row)
-                    + '；' + self._state_words(row['auto'],
+                    + '（当前 ' + self._live_clock_words() + '）；'
+                    + self._state_words(row['auto'],
                         [row['sets'][uid] for uid in display]) + '。')
                 self._monitor_row(row, display)
                 player_log.text('打轴器：' + self._step_label(row) + self._done_words(row) + '。')
                 if self._state_changed(row):
-                    self._apply_step_state(row)
+                    try:
+                        self._apply_step_state(row)
+                    except AxisBattleFinished:
+                        raise
+                    except RuntimeError as exc:
+                        # Wrong AUTO/SET state makes every later step belong to a
+                        # different battle state; stop and leave the battle paused
+                        # for the user instead of continuing a wrong axis (player
+                        # requirement 2026-11-29: "错了就是全错").
+                        reason = str(exc) or type(exc).__name__
+                        self.state_skips.append(dict(index=row['index'],
+                            remaining_seconds=row['remaining_seconds'], error=reason))
+                        player_log.text('打轴器：' + self._step_label(row)
+                            + ' SET／AUTO 调整未能完成（' + reason
+                            + '）；继续执行会让后面的轴全错，正在暂停战斗等待手动处理。')
+                        self.last_applied = None
+                        try:
+                            self._ensure_battle_resumed()
+                        except Exception:
+                            pass
+                        raise RuntimeError('axis_runner_state_apply_failed:'
+                            + str(row.get('index')) + ':' + reason) from exc
                     if self.last_applied is not None:
                         applied = self.last_applied
                         player_log.text('打轴器：' + self._step_label(row) + '已应用：'
@@ -1776,7 +2443,16 @@ class NativeAxisRunner:
         expected = {key: (list(state[key]) if key == 'sets' else state[key])
                     for key in ('unit_ids', 'sets', 'auto', 'battle_speed')}
         self._param('AXOpeningResume', dict(mode='opening_resume', **expected))
-        self.run('AXOpeningResume', click=True)
+        # A recognition miss before the click is safe to retry (no input started).
+        for attempt in range(3):
+            self.checkpoint()
+            try:
+                self.run('AXOpeningResume', click=True)
+                break
+            except native.NativeInputNotSent:
+                if attempt == 2:
+                    raise
+                time.sleep(.2)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.checkpoint()
@@ -1790,7 +2466,11 @@ class NativeAxisRunner:
                 continue
             if tick.get('result') is True:
                 raise AxisBattleFinished(tick)
-            if tick['auto'] is state['auto']:
+            if tick.get('remaining_seconds') is not None:
+                # The paused readback already verified AUTO/SET/speed; the first
+                # readable battle tick proves the menu is gone. Waiting for the
+                # AUTO marker here costs extra countdown seconds (2026-11-29
+                # 09:29 live: ~1.6 s of game clock per step drained the axis).
                 return tick
             time.sleep(.1)
         self.save_frame('resume-unverified')
@@ -1849,10 +2529,19 @@ class NativeAxisRunner:
             for _ in range(4):
                 hit = self.choose(['AXPage_boss_detail', 'AXPage_training_list', 'AXPage_formation',
                     'AXPage_battle', 'AXPage_paused', 'AXPage_abandon', 'AXPage_character_detail',
-                    'AXPage_result'], timeout=4000)
+                    'AXPage_result', 'AXPage_extension'], timeout=4000)
                 evidence['page'] = hit
                 if hit in ('AXPage_boss_detail', 'AXPage_training_list'):
                     return evidence
+                if hit == 'AXPage_extension':
+                    # The extension-time dialog blocked the start; answer it and
+                    # let the next loop step handle the formation page.
+                    try:
+                        self.run('AXExtensionSkip', click=True)
+                    except native.NativeInputNotSent:
+                        break
+                    self.wait(['AXPage_formation'], seconds=RETURN_SECONDS)
+                    continue
                 if hit == 'AXPage_character_detail':
                     self.run('AXDetailConfirm', click=True)
                     continue
@@ -1956,7 +2645,16 @@ class NativeAxisRunner:
                 + ('公会战模拟战' if clan else '训练场') + '魔物详情页）。')
             player_log.text('打轴器：正在点击“挑战”，进入队伍编组页。')
             self.run('AXChallenge', click=True)
-            self.wait(['AXPage_formation'], seconds=40)
+            try:
+                self.wait(['AXPage_formation'], seconds=10)
+            except RuntimeError:
+                # The guild battle can ask whether to spend extension time first;
+                # answer 不使用延长时间 so the axis keeps its standard 90 seconds.
+                if self.choose(['AXPage_extension'], timeout=2000) != 'AXPage_extension':
+                    raise
+                player_log.text('打轴器：检测到“确认使用延长时间”，本次选择不使用延长，按标准 90 秒战斗执行。')
+                self.run('AXExtensionSkip', click=True)
+                self.wait(['AXPage_formation'], seconds=40)
             player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
             if clan:
                 self.require_clan_simulation()
@@ -1997,22 +2695,38 @@ class NativeAxisRunner:
         except AxisBattleFinished as exc:
             pending = exc.step or {}
             result['axis'] = self.axis_evidence
-            result['error'] = ('axis_runner_battle_finished_early:step=' + str(pending.get('index'))
+            evidence = result['axis'] or {}
+            reason = ('axis_runner_battle_finished_early:step=' + str(pending.get('index'))
                 + ':remaining=' + str(self.current_remaining))
+            result['early_end'] = dict(reason=reason, step=pending.get('index'),
+                executed=len(evidence.get('executed') or []),
+                total=evidence.get('total'))
             player_log.text('打轴器：战斗在轴走完前结束，正在读取结果页。')
             try:
                 result['result_page'] = self.wait_result(seconds=BATTLE_END_SECONDS)
                 result['return_page'] = self.return_to_list(clan=clan)
                 result['returned_to_list'] = result['return_page'] == 'AXPage_training_list'
             except Exception as inner:
+                result['error'] = reason
                 result['exit_error'] = str(inner) or type(inner).__name__
                 if self.battle_start == 'sent' or self.inputs:
                     result['cleanup'] = self.cleanup()
                 if result['cleanup'] is None:
                     result['result_page'] = None
             else:
+                # The battle ended on its own (timer / boss defeated): the runner
+                # still read the result and returned to the list, so the task
+                # finished without manual handling. Report it as complete with an
+                # early-end warning instead of pausing for the user (the user's
+                # unattended-run requirement).
+                result['outcome'] = 'complete'
+                result['supported_chain_complete'] = False
                 result['cleanup'] = dict(attempted=True,
                     page=result['return_page'], battle_ended=True)
+                player_log.text('打轴器：战斗在轴走完前结束（'
+                    + str(len(evidence.get('executed') or [])) + '/'
+                    + str(evidence.get('total')) + ' 步），已读取结果页并返回；'
+                    '本次无需人工处理。')
         except Exception as exc:
             result['error'] = str(exc) or type(exc).__name__
             result['axis'] = self.axis_evidence

@@ -127,6 +127,49 @@ def test_bundled_calibration_loads_reviewed_frames(calibration):
     assert len(calibration['pages']['battle']['ub']['tp_bars']) == 5
     assert len(calibration['pages']['battle']['ub']['targets']) == 5
     assert calibration['pages']['result']['next_step'] == [1077, 653, 1, 1]
+    # The rightmost empty slot matches the shared empty template at ~0.83 on
+    # the axis page, so the calibrated threshold is below that (2026-11-29 clear
+    # readback stop) while occupied slots stay below ~0.17.
+    assert calibration['formation']['empty']['threshold'] == 0.75
+
+
+def test_character_swipes_use_a_gutter_column_and_a_fast_step(calibration):
+    """2026-11-28/29 live stops: momentum skipped a row, a slow card press opened
+    角色详情, and the first speed pass was too slow.
+
+    The avatar template keeps only the central 59 px band of a 128 px box, so an
+    avatar stays *recognizable* for (342 - 59) = 283 px of list travel. One scan
+    step must stay inside that matchable window or a row could jump from below the
+    scan area to above it between two frames and never be seen. The on-device
+    probe (2026-11-29 01:12) measured the game scrolling ~1.19x the drag (225 px ->
+    267, 230 px -> 273, 85 px nudge -> 101), so a 228 px slow drag steps ~273 px:
+    almost two avatar rows and still inside the matchable window. The swipe column
+    is the gutter between two avatar columns: a slow drag that starts on a card is
+    taken as a long press (角色详情), and the blank strip left of the grid does not
+    scroll at all. A clipped avatar is recovered with a 85 px nudge.
+    """
+    formation = calibration['formation']
+    candidate = formation['candidates'][0]
+    matchable = candidate[3] - (axis_calibration.CHARACTER_BAND[1] - axis_calibration.CHARACTER_BAND[0])
+    assert matchable == 283
+    assert max(module.CHARACTER_BOX_SIZES) == axis_calibration.MAX_CHARACTER_BOX
+    cell = candidate[2] // 8
+    assert cell == 140
+    assert formation['row_height'] == 147 and formation['nudge'] == 85
+    for name in ('characters_top', 'characters_next'):
+        action = calibration['actions'][name]
+        assert set(action) == {'page', 'begin', 'distance', 'duration', 'post_delay'}, name
+        column = action['begin'][0]
+        assert column == 214, name
+        offset = (column - candidate[0]) % cell
+        assert axis_calibration.MAX_CHARACTER_BOX <= offset < cell, name
+        step = action['distance'] * axis_calibration.SCROLL_FACTOR[0] // axis_calibration.SCROLL_FACTOR[1]
+        assert action['distance'] == 228 and 256 <= step <= matchable, name
+        assert action['duration'] == 700 and action['post_delay'] == 250, name
+        direction = 1 if name == 'characters_top' else -1
+        for delta, limit in ((action['distance'], 720), (formation['nudge'], 720)):
+            end_y = action['begin'][1] + direction * delta
+            assert 0 <= end_y < limit, name
 
 
 def test_calibration_schema_rejects_tampering(calibration, tmp_path):
@@ -141,6 +184,14 @@ def test_calibration_schema_rejects_tampering(calibration, tmp_path):
         'sample_digest': lambda data: data['samples'][0].update(sha256='0' * 64),
         'control_target': lambda data: data['pages']['paused']['controls'].update(auto=[0, 0, 0, 6]),
         'scroll_page': lambda data: data['actions']['characters_next'].update(page='battle'),
+        'scroll_end': lambda data: data['actions']['characters_next'].update(end=[214, 320, 1, 1]),
+        'scroll_column': lambda data: data['actions']['characters_next']['begin'].__setitem__(0, 1100),
+        'scroll_column_outside': lambda data: data['actions']['characters_next']['begin'].__setitem__(0, 64),
+        'scroll_distance': lambda data: data['actions']['characters_next'].update(distance=240),
+        'nudge': lambda data: data['formation'].update(nudge=250),
+        'scroll_duration': lambda data: data['actions']['characters_next'].update(duration=250),
+        'row_height': lambda data: data['formation'].update(row_height=100),
+        'row_height_float': lambda data: data['formation'].update(row_height=147.0),
         'team_slots': lambda data: data['pages']['paused']['team_slots'].pop(),
         'ub_bars': lambda data: data['pages']['battle']['ub']['tp_bars'].pop(),
         'ub_thresholds': lambda data: data['pages']['battle']['ub'].update(ready_fraction=.9, idle_fraction=.95),
@@ -185,7 +236,8 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     inputs = {name: node for name, node in nodes.items() if node['action'] != 'DoNothing'}
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
-        'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXResultNext'}
+        'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXNudgeTopClip', 'AXNudgeBottomClip', 'AXResultNext',
+        'AXExtensionSkip'}
     assert set(inputs) == expected
     for name, node in inputs.items():
         if node['action'] in ('Click',):
@@ -197,15 +249,31 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             assert node['recognition'] == 'And' and node['all_of'] == ['AXPage_result']
             assert node['target'] == calibration['pages']['result']['next_step']
         elif node['action'] == 'Swipe':
-            assert node['recognition'] == 'Custom' and node['duration'] == 250
-            module._roi(node['begin'])
-            module._roi(node['end'])
+            # Short slow gutter swipes: one matchable step or the small recovery nudge.
+            spec = {'AXScrollTop': ('characters_top', 'distance', 1),
+                    'AXScrollNext': ('characters_next', 'distance', -1),
+                    'AXNudgeTopClip': ('characters_top', 'nudge', 1),
+                    'AXNudgeBottomClip': ('characters_next', 'nudge', -1)}[name]
+            action_name, key, direction = spec
+            expected = calibration['actions'][action_name]['distance'] if key == 'distance' \
+                else calibration['formation']['nudge']
+            assert node['recognition'] == 'Custom' and node['duration'] == 700
+            assert node.get('end_hold', 0) == 0
+            begin, end = node['begin'], node['end']
+            assert begin[0] == end[0] and end[1] - begin[1] == direction * expected
+            for point in (begin, end):
+                module._roi(point)
         else:
             assert node['recognition'] == 'Custom' and node['custom_recognition'] == 'AxisCharacters', name
             assert node['target'] is True
     for name in ('AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                  'AXPage_abandon', 'AXPage_training_list', 'AXPage_character_detail', 'AXPage_result'):
-        assert nodes[name]['recognition'] == 'And' and nodes[name]['all_of']
+        if name == 'AXPage_result':
+            # The plain training-ground result page has no 获得分数 line, so either
+            # calibrated result label may identify the page.
+            assert nodes[name]['recognition'] == 'Or' and nodes[name]['any_of']
+        else:
+            assert nodes[name]['recognition'] == 'And' and nodes[name]['all_of']
     assert all(node['action'] == 'DoNothing' for name, node in nodes.items() if name.startswith('AXLabel_'))
     # Battle reads never send input, and there is no UB tap node at all: the game
     # releases UBs from AUTO/SET, the executor only watches the gauge.
@@ -265,6 +333,23 @@ def test_formation_read_sees_known_and_unknown_slots(calibration, axis_request):
     assert detail['unit_ids'] == [None] * 5
 
 
+def test_formation_read_counts_the_empty_rightmost_slot_as_empty(calibration, axis_request):
+    """2026-11-29 01:22 live stop: a cleared team read back as one member.
+
+    The rightmost empty slot matches the shared empty-slot template at 0.8306 on
+    the axis page (the leftmost slots match at ~0.9337), below the old 0.85
+    default, while an occupied slot stays below ~0.17. The false occupancy made the
+    clear loop keep clicking an empty slot and then stop with "编队修改后人数读回
+    不符（期望 0 人，读到 1 人）" although the team was visibly empty. The saved
+    frame from that run is the regression fixture.
+    """
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = native.read_image(ROOT / 'tests/data/axis-empty-team-20261129.png')
+    detail = characters.read_formation(FrameContext(hits={'AXPage_formation'}), image)
+    assert detail['member_count'] == 0 and detail['unknown_count'] == 0
+    assert detail['unit_ids'] == [None] * 5
+
+
 def test_formation_read_verifies_five_unit_order(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     image = sample(calibration, 'formation', 'formation-five.png')
@@ -272,6 +357,54 @@ def test_formation_read_verifies_five_unit_order(calibration, axis_request):
     assert detail['member_count'] == 5 and detail['unknown_count'] == 0
     assert detail['unit_ids'] == axis_contract.slots_of(axis_request)
     characters.require_slots(detail, page='formation')
+
+
+def test_edit_click_allows_a_few_pixels_of_settle_clip(calibration, axis_request, monkeypatch):
+    """2026-11-29 01:39 live stop: the ⑤ add was refused for a 3 px clip.
+
+    The scan frame matched the avatar with its box top at y=154 (inside the
+    153..495 candidate ROI); the click frame half a second later showed the same
+    card at y=150 after the list settled 4 px. The old whole-box rule returned
+    None, so the AXEditTeam node retried three times, failed without sending the
+    click, and the run stopped with "Native input outcome unknown". Only the click
+    centre has to be on the card.
+    """
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = sample(calibration, 'formation', 'formation.png')
+    roi = calibration['formation']['candidates'][0]
+    box = [roi[0] + 100, roi[1] - 3, 126, 126]
+    monkeypatch.setattr(characters, 'match', lambda frame, uid, area: dict(
+        unit_id=uid, score=.94, box=list(box))
+        if uid == UNITS[0] and list(area) == list(roi) else None)
+    hit = characters.analyze(FrameContext(hits={'AXPage_formation'}),
+        argv(dict(mode='edit', action='add', unit_id=UNITS[0]), image))
+    assert hit is not None
+    assert hit.box == [box[0] + box[2] // 2, box[1] + box[3] // 2, 1, 1]
+
+
+def test_edit_click_refuses_a_target_whose_centre_is_outside_the_scan_area(
+        calibration, axis_request, monkeypatch):
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = sample(calibration, 'formation', 'formation.png')
+    roi = calibration['formation']['candidates'][0]
+    box = [roi[0] + 100, roi[1] - 90, 126, 126]
+    monkeypatch.setattr(characters, 'match', lambda frame, uid, area: dict(
+        unit_id=uid, score=.94, box=list(box))
+        if uid == UNITS[0] and list(area) == list(roi) else None)
+    assert characters.analyze(FrameContext(hits={'AXPage_formation'}),
+        argv(dict(mode='edit', action='add', unit_id=UNITS[0]), image)) is None
+
+
+def test_choose_returns_unknown_instead_of_raising(calibration, tmp_path):
+    """Page classification is tolerated: a late/missed read is AXUnknown, not fatal."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        raise RuntimeError('Borrowed Context stopped or blocked')
+
+    runner.run = run
+    assert runner.choose(['AXPage_paused']) == 'AXUnknown'
 
 
 def test_paused_read_reports_exact_opening_state(calibration, axis_request):
@@ -888,6 +1021,62 @@ def receipt_detail(detail):
         recognition={'best': {'detail': json.dumps(detail)}})])
 
 
+def test_startup_answers_the_extension_time_dialog(calibration, axis_request, tmp_path, monkeypatch):
+    """The guild battle can ask about extension time before the formation page."""
+    runner = runner_for(calibration, axis_request, tmp_path)
+    events = []
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner.configure = lambda: None
+
+    def run(node, *, click=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            runner.battle_start = 'sent'
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+
+    runner.run = run
+    formation = iter([RuntimeError('axis_runner_page_timeout:AXPage_formation')])
+    pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
+
+    def wait(names, *, seconds=30):
+        if names == ['AXPage_formation'] and seconds == 10:
+            raise next(formation)
+        return next(pages)
+
+    runner.wait = wait
+    runner.choose = lambda names, *, timeout=10000: 'AXPage_extension'
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
+    runner.read_clock = lambda: 89
+    opening = dict(unit_ids=axis_contract.slots_of(axis_request), sets=[True] * 5, auto=True,
+        battle_speed=2)
+    runner._read_opening = lambda: dict(opening)
+    runner._apply_opening = lambda state: (opening, [])
+    runner.resume_battle = lambda final: dict(opening)
+    executed = dict(executed=[dict(index=0, remaining_seconds=71)], total=1, ticks=3,
+        early_end=False)
+    runner.run_axis = lambda resumed: executed
+    runner.wait_result = lambda **kwargs: dict(page='result', title='RESULT', victory=None,
+        damage=1, score=2, ratio='3.00%', unconfirmed=[])
+    runner.return_to_list = lambda **kwargs: 'AXPage_training_list'
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert 'AXChallenge' in events and 'AXExtensionSkip' in events
+    assert events.index('AXChallenge') < events.index('AXExtensionSkip') < events.index('AXStartBattle')
+    assert any('确认使用延长时间' in message for message in messages)
+
+
+def test_pipeline_handles_the_extension_time_dialog(calibration):
+    nodes = module.build_pipeline(calibration)
+    assert nodes['AXPage_extension']['recognition'] == 'And'
+    assert nodes['AXPage_extension']['all_of'] == ['AXExtensionTitle', 'AXExtensionSkipLabel']
+    assert nodes['AXExtensionSkip']['recognition'] == 'Custom'
+    assert nodes['AXExtensionSkip']['action'] == 'Click'
+    assert nodes['AXExtensionSkip']['custom_recognition_param']['action_name'] == 'extension_skip'
+    assert nodes['AXActionLabel_extension_skip']['recognition'] == 'OCR'
+    assert nodes['AXActionLabel_extension_skip']['expected'] == r'^挑战$'
+
+
 def test_axis_resolves_saved_deltas_to_absolute_state(calibration, tmp_path):
     request = axis_request_for([
         row(80, UNITS[0], auto=False, set_by_unit={str(UNITS[1]): True}),
@@ -936,6 +1125,24 @@ def test_axis_confirms_each_ub_release_then_applies_its_state(calibration, tmp_p
     assert evidence['total'] == 4 and evidence['early_end'] is False
 
 
+def test_axis_stops_when_a_state_apply_fails(calibration, tmp_path):
+    """A wrong AUTO/SET state would corrupt every later step, so the axis stops."""
+    request = axis_request_for([row(55, UNITS[2], set_by_unit={str(UNITS[0]): True}),
+        row(52, UNITS[1])])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner._monitor_row = lambda row, display: None
+
+    def apply_step(row):
+        raise RuntimeError('axis_runner_pause_unverified')
+
+    runner._apply_step_state = apply_step
+    runner._ensure_battle_resumed = lambda: None
+    with pytest.raises(RuntimeError, match='axis_runner_state_apply_failed:0'):
+        runner.run_axis(resumed_for(request))
+    assert runner.state_skips == [
+        dict(index=0, remaining_seconds=55, error='axis_runner_pause_unverified')]
+
+
 def test_axis_skips_the_pause_when_the_row_state_is_unchanged(calibration, tmp_path):
     request = axis_request_for([row(55, UNITS[2]), row(52, UNITS[1])])
     runner = axis_runner(calibration, request, tmp_path)
@@ -973,10 +1180,10 @@ def test_axis_step_logs_report_the_second_character_and_set_pattern(calibration,
     runner.run_axis(resumed_for(request))
     assert messages[0] == '打轴器：开始按轴执行，共 3 步。'
     assert messages[1] == ('打轴器：[1/3] 第 80 秒 角色「角色' + str(UNITS[0])
-        + '」UB；⑤④③②① ××××○，AUTO 关。')
+        + '」UB（当前 计时未读到）；⑤④③②① ××××○，AUTO 关。')
     assert messages[2] == ('打轴器：[1/3] 第 80 秒「角色' + str(UNITS[0])
         + '」UB 已确认发动。')
-    assert messages[3] == ('打轴器：[2/3] 第 80 秒 跳秒 300ms；'
+    assert messages[3] == ('打轴器：[2/3] 第 80 秒 跳秒 300ms（当前 计时未读到）；'
         '⑤④③②① ×××○○，AUTO 开。')
     assert messages[4] == '打轴器：[2/3] 第 80 秒 跳秒已到点。'
     assert messages[5] == ('打轴器：[2/3] 已应用：②号位 SET 打开、AUTO 打开；'
@@ -1031,17 +1238,70 @@ def test_form_team_logs_each_automatically_selected_character(calibration, axis_
     runner._read_team = read_team
     runner._read_team_after_edit = read_after
     runner._click_edit = lambda **params: None
-    runner._find_unit = lambda uid, later, hints: True
+    units = axis_contract.units_of(axis_request)
+    steps = []
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: dict(top=100)
+    runner._frame_top = lambda frame: frame['top']
+    runner._scan_candidate = lambda frame, uid, strict=True: (
+        'full' if uid in units else 'absent')
+    runner._next_list = lambda: steps.append('scroll')
+    runner._find_unit = lambda uid: pytest.fail('no rescan needed')
     team = runner.form_team()
+    assert steps == []
     assert team['unit_ids'] == axis_contract.slots_of(axis_request)
     expected = ['打轴器：编队与保存的五人不同（当前 2 人），正在清空。',
-        '打轴器：正在按保存的站位选人（①→⑤号位）。']
+        '打轴器：正在按配置选人（扫到即加入，游戏自动从右往左填位）。']
     for index, uid in enumerate(axis_contract.units_of(axis_request)):
         mark = module.SLOT_MARKS[index]
-        expected.append('打轴器：正在查找 ' + mark + '号位角色「角色' + str(uid) + '」。')
         expected.append('打轴器：已加入 ' + mark + '号位角色「角色' + str(uid) + '」。')
-    expected.append('打轴器：五人编队已按保存的站位重建完成。')
+    expected.append('打轴器：五人编队已重建完成。')
     assert messages == expected
+
+
+def test_select_units_rescans_a_cut_character_the_nudges_could_not_fix(
+        calibration, axis_request, tmp_path, monkeypatch):
+    """A clipped sighting that the nudges cannot recover gets the full search."""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    units = axis_contract.units_of(axis_request)
+    added = []
+
+    def current():
+        members = [None] * 5
+        for index, uid in enumerate(added):
+            members[4 - index] = uid
+        return dict(page='formation', member_count=len(added), unit_ids=members)
+
+    def read_after(previous_count, *, adding_uid=None):
+        added.append(adding_uid)
+        return current()
+
+    runner.characters = NS(require_slots=lambda detail, *, page: None)
+    runner._click_edit = lambda **params: None
+    runner._read_team_after_edit = read_after
+    frame = dict(top=100)
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: frame
+    runner._frame_top = lambda item: item['top']
+    # The first character is cut and two nudges cannot recover it.
+    runner._scan_candidate = lambda item, uid, strict=True: (
+        'bottom-clip' if uid == units[0] else 'full' if uid in units else 'absent')
+    runner._unclip = lambda uid, state: False
+    runner._next_list = lambda: None
+    rescans = []
+
+    def find_unit(uid):
+        rescans.append(uid)
+        return True
+
+    runner._find_unit = find_unit
+    team = runner._select_units(list(units), dict(page='formation', member_count=0,
+        unit_ids=[None] * 5))
+    assert rescans == [units[0]]
+    assert added[-1] == units[0]
+    assert team['member_count'] == 5
 
 
 def test_form_team_reports_a_character_the_list_never_shows(calibration, axis_request,
@@ -1055,47 +1315,224 @@ def test_form_team_reports_a_character_the_list_never_shows(calibration, axis_re
 
     runner.characters = NS(require_slots=require_slots)
     runner._read_team = lambda: dict(page='formation', member_count=0, unit_ids=[None] * 5)
-    runner._find_unit = lambda uid, later, hints: False
+    frames = iter([dict(top=100), dict(top=200), None])
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: dict(top=100)
+    runner._frame_top = lambda frame: frame['top']
+    runner._scan_candidate = lambda frame, uid, strict=True: 'absent'
+    runner._next_list = lambda: next(frames)
+    runner._find_unit = lambda uid: pytest.fail('a completed pass is proof')
     with pytest.raises(RuntimeError, match='axis_runner_character_not_found'):
         runner.form_team()
     assert messages[-1] == ('打轴器：没有找到 ①号位角色「角色'
         + str(axis_contract.units_of(axis_request)[0]) + '」，已停止。')
 
 
-def test_read_team_logs_a_character_recognition_failure(calibration, axis_request, tmp_path,
-        monkeypatch):
+def test_select_units_clicks_each_character_as_soon_as_it_is_seen(
+        calibration, axis_request, tmp_path, monkeypatch):
+    """The pass adds characters in roster order, not in a fixed slot order."""
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     runner = runner_for(calibration, axis_request, tmp_path)
-    runner.characters = NS(last_error=None)
+    units = axis_contract.units_of(axis_request)
+    added = []
 
-    def run(node, *, click=False, record=True, tolerate_failure=False):
-        runner.characters.last_error = 'axis_runner_formation_ambiguous'
-        raise RuntimeError('axis_runner_page_unknown:AXReadTeam')
+    def current():
+        members = [None] * 5
+        for index, uid in enumerate(added):
+            members[4 - index] = uid
+        return dict(page='formation', member_count=len(added), unit_ids=members)
 
-    runner.run = run
-    with pytest.raises(RuntimeError, match='axis_runner_team_recognition_failed:'
-            'axis_runner_formation_ambiguous'):
-        runner._read_team()
-    assert messages == ['打轴器：读取编队角色时无法识别（队伍站位里的角色识别到多个候选'
-        '或成员身份不明），已停止。']
+    def read_after(previous_count, *, adding_uid=None):
+        added.append(adding_uid)
+        return current()
+
+    runner.characters = NS(require_slots=lambda detail, *, page: None)
+    runner._click_edit = lambda **params: None
+    runner._read_team_after_edit = read_after
+    first = dict(top=100)
+    second = dict(top=370)
+    frames = iter([second, None])
+
+    def scan(frame, uid, strict=True):
+        if frame is first:
+            return 'full' if uid == units[0] else 'absent'
+        return 'full' if uid in units[1:] else 'absent'
+
+    steps = []
+    order = [first, second]
+    state = dict(index=0)
+
+    def next_list():
+        steps.append('scroll')
+        state['index'] += 1
+        return order[state['index']] if state['index'] < len(order) else None
+
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: order[state['index']]
+    runner._frame_top = lambda frame: frame['top']
+    runner._scan_candidate = scan
+    runner._next_list = next_list
+    runner._find_unit = lambda uid: pytest.fail('no rescan needed')
+    team = runner._select_units(list(units), dict(page='formation', member_count=0,
+        unit_ids=[None] * 5))
+    # ① was visible on the first frame; ②…⑤ were all visible on the second frame and
+    # were clicked there in roster order, so the pass never restarted.
+    assert added == [units[0], units[1], units[2], units[3], units[4]]
+    assert len(steps) == 1
+    assert messages[-1] == ('打轴器：已加入 ⑤号位角色「角色' + str(units[4]) + '」。')
 
 
-def test_click_edit_logs_a_character_avatar_that_was_not_recognized(
+def test_find_unit_nudges_an_avatar_cut_by_the_top_edge(
         calibration, axis_request, tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     runner = runner_for(calibration, axis_request, tmp_path)
-    runner.tasker.resource.override_pipeline = lambda pipeline: True
+    uid = axis_contract.units_of(axis_request)[0]
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: object()
+    states = iter(['top-clip', 'full'])
 
-    def run(node, *, click=False, record=True, tolerate_failure=False):
-        raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+    def scan(frame, unit, *, strict=True):
+        assert unit == uid
+        return next(states)
 
-    runner.run = run
-    with pytest.raises(RuntimeError, match='axis_runner_team_recognition_failed'):
-        runner._click_edit(action='add', unit_id=UNITS[0])
-    assert messages == ['打轴器：编队操作没有发出：没有在角色列表里识别到 ①号位角色「角色'
-        + str(UNITS[0]) + '」，已停止。']
+    runner._scan_candidate = scan
+    scrolls = []
+    runner._scroll = lambda node: scrolls.append(node)
+    runner.tasker.controller.cached_image = np.zeros((720, 1280, 3), np.uint8)
+    assert runner._find_unit(uid) is True
+    assert scrolls == ['AXNudgeTopClip']
+    assert messages == ['打轴器：角色头像贴到列表边缘，先用小步滑动重新识别。']
+
+
+def test_find_unit_nudges_an_avatar_cut_by_the_bottom_edge(
+        calibration, axis_request, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    uid = axis_contract.units_of(axis_request)[0]
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: object()
+    states = iter(['bottom-clip', 'full'])
+
+    runner._scan_candidate = lambda frame, unit, *, strict=True: next(states)
+    scrolls = []
+    runner._scroll = lambda node: scrolls.append(node)
+    runner.tasker.controller.cached_image = np.zeros((720, 1280, 3), np.uint8)
+    assert runner._find_unit(uid) is True
+    assert scrolls == ['AXNudgeBottomClip']
+    assert messages == ['打轴器：角色头像贴到列表边缘，先用小步滑动重新识别。']
+
+
+def test_find_unit_keeps_a_clip_fatal_when_two_nudges_do_not_resolve_it(
+        calibration, axis_request, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    uid = axis_contract.units_of(axis_request)[0]
+    runner._reset_list = lambda **params: False
+    runner._guard_frame = lambda: object()
+    runner._scan_candidate = lambda frame, unit, *, strict=True: 'top-clip'
+    scrolls = []
+    runner._scroll = lambda node: scrolls.append(node)
+    runner.tasker.controller.cached_image = np.zeros((720, 1280, 3), np.uint8)
+    with pytest.raises(RuntimeError, match='axis_runner_candidate_clipped'):
+        runner._find_unit(uid)
+    assert scrolls == ['AXNudgeTopClip', 'AXNudgeTopClip']
+    assert messages == ['打轴器：角色头像贴到列表边缘，先用小步滑动重新识别。',
+        '打轴器：角色头像被角色列表边缘截断，无法确认，已停止。']
+
+
+def _stuck_position(top=200):
+    return dict(position=.10, can_scroll=True, absolute_top=top)
+
+
+def test_next_list_retries_one_dropped_swipe(calibration, axis_request, tmp_path, monkeypatch):
+    """2026-11-29 01:30: the fourth scan swipe did not move the list."""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    image = np.zeros((720, 1280, 3), np.uint8)
+    runner.tasker.controller.cached_image = image
+    positions = iter([_stuck_position(), _stuck_position(), _stuck_position(),
+                      dict(position=.14, can_scroll=True, absolute_top=210)])
+    runner._list_position = lambda: next(positions)
+    runner._guard_frame = lambda: image
+    scrolls = []
+    runner._scroll = lambda node: scrolls.append(node)
+    assert runner._next_list() is image
+    assert scrolls == ['AXScrollNext', 'AXScrollNext']
+    assert messages == ['打轴器：角色列表没有滚动，重试一次。']
+
+
+def test_next_list_accepts_a_swipe_that_lands_after_the_first_read(
+        calibration, axis_request, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    image = np.zeros((720, 1280, 3), np.uint8)
+    runner.tasker.controller.cached_image = image
+    positions = iter([_stuck_position(), _stuck_position(),
+                      dict(position=.14, can_scroll=True, absolute_top=210)])
+    runner._list_position = lambda: next(positions)
+    runner._guard_frame = lambda: image
+    scrolls = []
+    runner._scroll = lambda node: scrolls.append(node)
+    assert runner._next_list() is image
+    assert scrolls == ['AXScrollNext']
+    assert messages == []
+
+
+def test_next_list_stops_when_two_swipes_do_not_move(calibration, axis_request, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = runner_for(calibration, axis_request, tmp_path)
+    image = np.zeros((720, 1280, 3), np.uint8)
+    runner.tasker.controller.cached_image = image
+    stuck = _stuck_position()
+    positions = iter([stuck, stuck, stuck, stuck])
+    runner._list_position = lambda: next(positions)
+    runner._guard_frame = lambda: image
+    scrolls = []
+    runner._scroll = lambda node: scrolls.append(node)
+    with pytest.raises(RuntimeError, match='axis_runner_list_unchanged_no_retry'):
+        runner._next_list()
+    assert scrolls == ['AXScrollNext', 'AXScrollNext']
+    assert messages == ['打轴器：角色列表没有滚动，重试一次。',
+                        '打轴器：角色列表向下滚动后没有位移，已停止。']
+
+
+def test_reset_list_covers_a_full_roster_of_short_swipes(calibration, axis_request, tmp_path):
+    """A ~5.9k px roster needs more than the old 24/32-step reset budget."""
+
+    def fake_runner(rows):
+        runner = runner_for(calibration, axis_request, tmp_path)
+        state = dict(top=100 + 147 * rows)
+        swipes = []
+        runner._list_position = lambda: dict(
+            position=(state['top'] - 100) / (147 * rows), can_scroll=True,
+            absolute_top=state['top'])
+
+        def scroll(node):
+            assert node == 'AXScrollTop'
+            swipes.append(node)
+            state['top'] -= 147
+
+        runner._scroll = scroll
+        runner.tasker.controller.cached_image = np.zeros((720, 1280, 3), np.uint8)
+        return runner, state, swipes
+
+    runner, state, swipes = fake_runner(24)
+    assert runner._reset_list() is False
+    # The scrollbar position tolerance (.06) accepts the row next to the top; a
+    # clipped avatar from that residual offset is recovered by _unclip above.
+    assert len(swipes) == 23 and state['top'] == 100 + 147
+    # Beyond the budget the reset still stops instead of swiping forever.
+    runner, state, swipes = fake_runner(80)
+    with pytest.raises(RuntimeError, match='axis_runner_list_top_not_verified'):
+        runner._reset_list()
+    assert len(swipes) == 64
 
 
 def test_monitor_confirms_the_ub_release_at_the_recorded_second(calibration, tmp_path):
@@ -1171,16 +1608,130 @@ def test_monitor_accepts_a_release_confirmed_one_second_before_the_recorded_seco
         return bars
 
     # The recorded row is 45; the slot resets from 0.504 to 0.000 while both
-    # bracketing ticks still read 46, then refills during 45 and passes to 44.
+    # bracketing ticks still read 46, then refills during 45. The fallback is
+    # accepted on the first 45 read because this row pauses (early_hold), so
+    # waiting for 45 to pass would push the pause past a same-second row's window
+    # (2026-11-29 02:10 live run).
     ticks = iter([ready_tick(47, ub_fractions=gauge(.37)),
         ready_tick(46, ub_fractions=gauge(.504)), ready_tick(46, ub_fractions=gauge(.0)),
         ready_tick(46, ub_fractions=gauge(.202)), ready_tick(45, ub_fractions=gauge(.202)),
         ready_tick(45, ub_fractions=gauge(.336)), ready_tick(44, ub_fractions=gauge(.353))])
-    runner._poll_tick = lambda: next(ticks)
-    tick = runner._monitor_row(dict(index=0, remaining_seconds=45, unit_id=UNITS[0]), display)
+    polls = []
+    runner._poll_tick = lambda: polls.append(next(ticks)) or polls[-1]
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=45, unit_id=UNITS[0],
+        early_hold=True), display)
     assert tick['remaining_seconds'] == 46
+    # The 45 read decides; the later 45/44 ticks are never polled.
+    assert [poll['remaining_seconds'] for poll in polls] == [47, 46, 46, 46, 45]
     assert runner.early_releases == [dict(index=0, unit_id=UNITS[0],
         remaining_seconds=45, observed_seconds=46)]
+
+
+def test_monitor_keeps_the_whole_recorded_second_when_no_pause_follows(
+        calibration, tmp_path):
+    """A row with no pause and no near follower still lets 45 pass before fallback."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+
+    def gauge(value):
+        bars = [.5] * 5
+        bars[slot] = value
+        return bars
+
+    ticks = iter([ready_tick(47, ub_fractions=gauge(.37)),
+        ready_tick(46, ub_fractions=gauge(.504)), ready_tick(46, ub_fractions=gauge(.0)),
+        ready_tick(46, ub_fractions=gauge(.202)), ready_tick(45, ub_fractions=gauge(.202)),
+        ready_tick(45, ub_fractions=gauge(.336)), ready_tick(44, ub_fractions=gauge(.353))])
+    polls = []
+    runner._poll_tick = lambda: polls.append(next(ticks)) or polls[-1]
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=45, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 46
+    assert [poll['remaining_seconds'] for poll in polls] == [47, 46, 46, 46, 45, 45, 44]
+    assert runner.early_releases == [dict(index=0, unit_id=UNITS[0],
+        remaining_seconds=45, observed_seconds=46)]
+
+
+def test_axis_keeps_the_same_second_chain_after_an_early_release(calibration, tmp_path):
+    """2026-11-29 02:10 replay: row 7 lost its 45 s window after row 6's wait.
+
+    Row 6 (134601, 45 s) resets one display second early; the old code waited
+    until 44 s to accept it, paused there, and row 7 (129501, 45 s) then read 44 s
+    on its first tick and stopped. The early release is now accepted on the 45 s
+    read, before the pause, so row 7's release still lands in its own second.
+    """
+    request = axis_request_for([
+        row(45, UNITS[0], auto=True, set_by_unit={str(UNITS[1]): True}),
+        row(45, UNITS[1], set_by_unit={str(UNITS[2]): True}),
+    ])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot0, slot1 = display.index(UNITS[0]), display.index(UNITS[1])
+
+    def gauges(slot, value):
+        bars = [.5] * 5
+        bars[slot] = value
+        return bars
+
+    ticks = iter([
+        # Row 6: a persistent reset is read at 46 (one second early), then 45 has
+        # no new reset of its own; the fallback is accepted on that read.
+        ready_tick(47, ub_fractions=gauges(slot0, .37)),
+        ready_tick(46, ub_fractions=gauges(slot0, .98)),
+        ready_tick(46, ub_fractions=gauges(slot0, .02)),
+        ready_tick(46, ub_fractions=gauges(slot0, .02)),
+        ready_tick(45, ub_fractions=gauges(slot0, .02)),
+        # Row 7: the state applied while paused at 45 resumes there, so its reset
+        # still brackets the recorded 45 second.
+        ready_tick(45, ub_fractions=gauges(slot1, .98)),
+        ready_tick(45, ub_fractions=gauges(slot1, .02)),
+        ready_tick(45, ub_fractions=gauges(slot1, .02)),
+    ])
+    runner._poll_tick = lambda: next(ticks)
+    applied = []
+
+    def apply_step(row):
+        applied.append(row['index'])
+        runner.current_auto = row['auto']
+        runner.current_sets = dict(row['sets'])
+        runner.last_applied = None
+
+    runner._apply_step_state = apply_step
+    evidence = runner.run_axis(resumed_for(request))
+    assert applied == [0, 1]
+    assert [step['index'] for step in evidence['executed']] == [0, 1]
+    assert evidence['early_releases'] == [dict(index=0, unit_id=UNITS[0],
+        remaining_seconds=45, observed_seconds=46)]
+
+
+def test_resume_battle_retries_a_transient_read_miss(calibration, tmp_path):
+    """2026-11-29 02:30: a cut-in hid the SET badge; retry the read, don't block.
+
+    The battle read after '返回' sends no input, so a single recognition miss is
+    provisional (tolerate_failure); the old call blocked the whole business scope
+    on the first miss and the 15 s retry loop never ran.
+    """
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    opening = dict(unit_ids=axis_contract.slots_of(request),
+        sets=[False] * 5, auto=False, battle_speed=1)
+    calls = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        calls.append((node, tolerate_failure))
+        if node == 'AXOpeningResume':
+            return dict(native_ok=True, nodes=[])
+        if len([call for call in calls if call[0] == 'AXResumeConfirmed']) == 1:
+            raise native.NativeInputNotSent(dict(native_ok=False), 'axis_runner_node_not_sent')
+        return receipt_detail(dict(page='battle', unit_ids=opening['unit_ids'],
+            sets=[False] * 5, auto=False))
+
+    runner.run = run
+    detail = runner.resume_battle(opening)
+    assert detail['page'] == 'battle'
+    assert calls == [('AXOpeningResume', False), ('AXResumeConfirmed', True),
+        ('AXResumeConfirmed', True)]
 
 
 def test_gauge_release_accepts_an_empty_reset_after_a_tp_grant():
@@ -1242,7 +1793,84 @@ def test_monitor_prefers_a_release_inside_the_recorded_second(calibration, tmp_p
     assert runner.early_releases == []
 
 
-def test_monitor_stops_when_the_release_cannot_bracket_the_recorded_second(calibration, tmp_path):
+def test_monitor_ignores_a_multi_bar_drop_caused_by_a_dim_overlay(calibration, tmp_path):
+    """A dim overlay blanks several TP bars; a real UB reset touches exactly one."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    dim = [0.0] * 5
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(71, ub_fractions=full), ready_tick(70, ub_fractions=full),
+        ready_tick(70, ub_fractions=dim),          # pause-menu close / cut-in dim
+        ready_tick(69, ub_fractions=full), ready_tick(69, ub_fractions=dim),
+        ready_tick(68, ub_fractions=full),         # overlay gone
+        ready_tick(68, ub_fractions=empty),        # the real reset
+        ready_tick(68, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=68, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 68
+    assert runner.hud_artifacts >= 1
+    assert runner.artifact_evidence[0]['drops'] == 5
+    assert runner.release_evidence[0]['drops'] == 1
+
+
+def test_monitor_recovers_a_release_hidden_behind_the_dim_overlay(calibration, tmp_path,
+        monkeypatch):
+    """A queued UB can reset its bar while the screen is dimmed; recover it later."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    dim = [0.0] * 5
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(71, ub_fractions=full),
+        ready_tick(71, ub_fractions=dim),      # the overlay hides the reset
+        ready_tick(71, ub_fractions=dim),
+        ready_tick(70, ub_fractions=empty),    # overlay gone, the bar stays empty
+        ready_tick(70, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 70
+    assert runner.dim_releases[0]['observed_seconds'] == 71
+    assert runner.unconfirmed_steps == []
+    assert any('画面压暗期间确认到发动' in message for message in messages)
+
+
+def test_monitor_does_not_accept_a_dim_frame_without_a_real_reset(calibration, tmp_path):
+    """A dim overlay followed by a refilled bar is not a release."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    dim = [0.0] * 5
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(71, ub_fractions=full),
+        ready_tick(71, ub_fractions=dim),
+        ready_tick(71, ub_fractions=full),
+        ready_tick(70, ub_fractions=full),
+        ready_tick(70, ub_fractions=empty),
+        ready_tick(70, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 70
+    assert runner.dim_releases == []
+    assert runner.hud_artifacts >= 1
+
+
+def test_monitor_accepts_a_release_whose_bracket_crosses_the_recorded_second(calibration, tmp_path):
+    """Only the recorded second counts: the drop bracket must include it."""
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
     display = axis_contract.slots_of(request)
@@ -1251,23 +1879,113 @@ def test_monitor_stops_when_the_release_cannot_bracket_the_recorded_second(calib
     full[slot] = .98
     empty = [.5] * 5
     empty[slot] = .02
-    ticks = iter([ready_tick(70, ub_fractions=full), ready_tick(70, ub_fractions=empty)])
+    # The reset became visible while the countdown was reading 70..71: the drop
+    # bracket includes the recorded 71 s, so it is that second's release.
+    ticks = iter([ready_tick(72, ub_fractions=full), ready_tick(71, ub_fractions=full),
+        ready_tick(70, ub_fractions=empty), ready_tick(70, ub_fractions=empty)])
     runner._poll_tick = lambda: next(ticks)
-    with pytest.raises(RuntimeError,
-            match='axis_runner_miss:ub_release:71:' + str(UNITS[0])):
-        runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 70
+    assert runner.release_evidence[0]['observed'] == 70
+    assert runner.unconfirmed_steps == []
 
 
-def test_monitor_stops_when_the_ub_never_releases_in_time(calibration, tmp_path):
+def test_monitor_stops_when_the_release_is_only_seen_after_the_recorded_second(
+        calibration, tmp_path):
+    """A release read a second late means the axis is out of sync: stop."""
     request = axis_request_for([row(71, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
-    ticks = iter([ready_tick(71, ub_fractions=[.97] * 5),
-        ready_tick(70, ub_fractions=[.97] * 5)])
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(71, ub_fractions=full), ready_tick(70, ub_fractions=full),
+        ready_tick(69, ub_fractions=empty), ready_tick(69, ub_fractions=empty),
+        ready_tick(68, ub_fractions=empty), ready_tick(68, ub_fractions=empty)])
     runner._poll_tick = lambda: next(ticks)
-    with pytest.raises(RuntimeError,
-            match='axis_runner_miss:ub_release:71:' + str(UNITS[0])):
-        runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]),
-            axis_contract.slots_of(request))
+    with pytest.raises(RuntimeError, match='axis_runner_miss:ub_release:71'):
+        runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert runner.late_releases == []
+
+
+def test_monitor_recovers_a_reset_hidden_until_after_the_next_row_target(calibration, tmp_path):
+    """A dim-hidden reset must survive the same-second next row's early give-up.
+
+    2026-11-29 14:16 live: the 51 s reset of 碧（驾驶员）was replaced by "未确认" because
+    the next row's target (50 s) ended the window while the overlay still covered the bar.
+    """
+    request = axis_request_for([row(51, UNITS[0]), row(50, UNITS[1])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    other = display.index(UNITS[1])
+    full = [.5] * 5
+    full[slot] = .98
+    dim = [0.0] * 5
+    empty = [.5] * 5
+    empty[slot] = .02
+    empty[other] = .98
+    ticks = iter([ready_tick(51, ub_fractions=full),
+        ready_tick(51, ub_fractions=dim),   # overlay hides the reset
+        ready_tick(50, ub_fractions=dim),
+        ready_tick(50, ub_fractions=dim),
+        ready_tick(50, ub_fractions=empty),  # overlay gone, the bar stays empty
+        ready_tick(50, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=51, unit_id=UNITS[0],
+        next_target=50, late_floor=49), display)
+    assert tick['remaining_seconds'] == 50
+    assert runner.dim_releases[0]['observed_seconds'] == 51
+    assert runner.unconfirmed_steps == []
+
+
+def test_monitor_keeps_a_dim_candidate_through_a_fading_frame(calibration, tmp_path):
+    """A fading overlay reading must not discard the hidden-release candidate."""
+    request = axis_request_for([row(51, UNITS[0]), row(50, UNITS[1])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    other = display.index(UNITS[1])
+    full = [.5] * 5
+    full[slot] = .98
+    dim = [0.0] * 5
+    fading = [.5] * 5
+    fading[slot] = .5
+    fading[other] = .5
+    empty = [.5] * 5
+    empty[slot] = .02
+    empty[other] = .98
+    ticks = iter([ready_tick(51, ub_fractions=full),
+        ready_tick(51, ub_fractions=dim),     # overlay hides the reset
+        ready_tick(51, ub_fractions=fading),  # overlay still fading
+        ready_tick(50, ub_fractions=empty),   # overlay gone, bar stays empty
+        ready_tick(50, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=51, unit_id=UNITS[0],
+        next_target=50, late_floor=49), display)
+    assert tick['remaining_seconds'] == 50
+    assert runner.dim_releases[0]['observed_seconds'] == 51
+    assert runner.unconfirmed_steps == []
+
+
+def test_monitor_stops_without_a_release_after_the_grace_window(calibration, tmp_path):
+    """A release that never shows up stops the axis: continuing would be wrong."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    ticks = iter([ready_tick(71, ub_fractions=[.97] * 5),
+        ready_tick(70, ub_fractions=[.97] * 5),
+        ready_tick(69, ub_fractions=[.97] * 5),
+        ready_tick(68, ub_fractions=[.97] * 5),
+        ready_tick(68, ub_fractions=[.97] * 5)])
+    runner._poll_tick = lambda: next(ticks)
+    with pytest.raises(RuntimeError, match='axis_runner_miss:ub_release:71'):
+        runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert runner.unconfirmed_steps == [dict(index=0, unit_id=UNITS[0],
+        remaining_seconds=71, observed_seconds=69)]
+    assert runner.late_releases == []
 
 
 def test_monitor_has_no_wall_clock_budget_while_the_countdown_advances(
@@ -1371,12 +2089,59 @@ def test_open_pause_retries_a_swallowed_menu_click(calibration, tmp_path):
 
     runner.run = run
     runner._poll_tick = lambda: ready_tick(55)
+    runner._countdown_moving = lambda **kwargs: True
     waits = iter(['AXPage_paused'])
     runner.wait = lambda names, *, seconds=30: next(waits)
     paused = opening_state(request, sets=[False] * 5, auto=False, speed=1)
     runner._read_opening = lambda: paused
     assert runner._open_pause() == paused
     assert attempts == ['AXOpenMenu', 'AXOpenMenu']
+
+
+def test_read_opening_retries_a_transient_paused_miss(calibration, tmp_path):
+    """2026-11-29 05:14: a read miss is provisional, not a scope-blocking failure."""
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    calls = []
+    reading = dict(unit_ids=[1, 2, 3, 4, 5], sets=[False] * 5, auto=False, battle_speed=2)
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        calls.append((node, tolerate_failure))
+        if len(calls) == 1:
+            raise native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return receipt_detail(reading)
+
+    runner.run = run
+    assert runner._read_opening() == reading
+    assert calls == [('AXOpeningRead', True), ('AXOpeningRead', True)]
+
+
+def test_open_pause_resumes_a_frozen_cutin_then_reads(calibration, tmp_path):
+    """A card stuck dimmed by a paused cut-in: resume briefly, pause, read again."""
+    request = axis_request_for([row(55, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    calls = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        calls.append(node)
+        return dict(native_ok=True, nodes=[])
+
+    runner.run = run
+    runner.tasker.resource.override_pipeline = lambda nodes: True
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    reads = iter([RuntimeError('axis_runner_paused_set_unknown'), dict(page='paused')])
+
+    def read():
+        value = next(reads)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    runner._read_opening = read
+    runner._countdown_moving = lambda **kwargs: True
+    ticks = iter([ready_tick(54), ready_tick(53)])
+    runner._poll_tick = lambda: next(ticks)
+    assert runner._open_pause() == dict(page='paused')
+    assert calls == ['AXOpenMenu', 'AXLeavePause', 'AXOpenMenu']
 
 
 def test_pause_for_user_leaves_an_already_paused_battle(calibration, tmp_path):
@@ -1427,6 +2192,21 @@ def test_stop_pauses_the_battle_and_emits_a_notice(calibration, axis_request, tm
     assert result['paused_for_user'] is True
     assert result['pause'] == dict(attempted=True, paused=True, page='AXPage_battle')
     assert notices and '已暂停战斗' in notices[0][0] and notices[0][1] == 'warn'
+
+
+def test_tick_treats_a_recognition_miss_as_an_unreadable_frame(calibration, tmp_path):
+    """A HUD recognition miss must not block the borrowed context."""
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    calls = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        calls.append((node, tolerate_failure))
+        raise RuntimeError('Borrowed Context stopped or blocked; outcome unknown')
+
+    runner.run = run
+    tick = runner._tick()
+    assert tick['page'] == 'unknown' and tick['remaining_seconds'] is None
+    assert calls == [('AXBattleTick', True)]
 
 
 def test_poll_tick_treats_unreadable_frames_as_transient_then_stops(calibration, tmp_path,
@@ -1548,6 +2328,57 @@ def test_cleanup_presses_next_step_on_the_result_page(calibration, axis_request,
     assert events[1] == ('run', 'AXResultNext')
 
 
+def test_open_pause_freezes_immediately_and_waits_only_on_retry(calibration, axis_request, tmp_path):
+    """The first pause click must not wait for the countdown to tick.
+
+    2026-11-29 09:29 live: waiting for the countdown before the first pause
+    pushed every state apply 1-3 countdown seconds late, the party's UB timing
+    drifted and the axis ended 11/19. Pausing immediately kept every resumed
+    clock equal to its recorded second.
+    """
+    runner = runner_for(calibration, axis_request, tmp_path)
+    calls = []
+    runner._countdown_moving = lambda **kwargs: calls.append('countdown')
+    runner.run = lambda node, **kwargs: calls.append(('run', node)) or dict(native_ok=True, nodes=[])
+    runner.wait = lambda names, *, seconds=30: calls.append(('wait', names[0])) or 'AXPage_paused'
+    state = dict(unit_ids=module.slots_of(axis_request), sets=[True] * 5, auto=False, battle_speed=2)
+    runner._read_opening = lambda: state
+    assert runner._open_pause() is state
+    assert calls == [('run', 'AXOpenMenu'), ('wait', 'AXPage_paused')]
+
+
+def test_open_pause_waits_for_countdown_only_after_a_failed_read(calibration, axis_request, tmp_path):
+    runner = runner_for(calibration, axis_request, tmp_path)
+    calls = []
+    runner._countdown_moving = lambda **kwargs: calls.append('countdown')
+    runner._settle_battle = lambda: calls.append('settle')
+    runner.run = lambda node, **kwargs: dict(native_ok=True, nodes=[])
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    state = dict(unit_ids=module.slots_of(axis_request), sets=[True] * 5, auto=False, battle_speed=2)
+    reads = iter([RuntimeError('axis_runner_paused_set_unknown'), state])
+
+    def read():
+        item = next(reads)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    runner._read_opening = read
+    assert runner._open_pause() is state
+    assert calls.count('countdown') == 1 and calls.count('settle') == 1
+
+
+def test_resume_returns_first_readable_tick_without_waiting_for_auto(calibration, axis_request, tmp_path):
+    """The paused readback already verified AUTO; re-reading it after resume costs clock."""
+    runner = runner_for(calibration, axis_request, tmp_path)
+    runner._param = lambda *args, **kwargs: None
+    runner.run = lambda node, **kwargs: dict(native_ok=True, nodes=[])
+    tick = dict(page='battle', result=False, remaining_seconds=51, auto=None)
+    runner._poll_tick = lambda: tick
+    state = dict(unit_ids=module.slots_of(axis_request), sets=[True] * 5, auto=False, battle_speed=2)
+    assert runner._resume_from_pause(state) is tick
+
+
 def test_startup_reports_a_battle_that_ended_before_the_axis(calibration, axis_request, tmp_path):
     runner = runner_for(calibration, axis_request, tmp_path)
     runner.configure = lambda: None
@@ -1572,8 +2403,13 @@ def test_startup_reports_a_battle_that_ended_before_the_axis(calibration, axis_r
         damage=100, score=200, ratio='1.00%', unconfirmed=[])
     runner.return_to_list = lambda **kwargs: 'AXPage_training_list'
     result = runner.run_startup()
-    assert result['outcome'] == 'stopped'
-    assert result['error'].startswith('axis_runner_battle_finished_early')
+    # The battle ended by itself and the runner still read the result and
+    # returned to the list: a clean finish with an early-end warning, no manual
+    # handling (2026-11-29 unattended-run requirement).
+    assert result['outcome'] == 'complete'
+    assert result.get('error') is None
+    assert result['supported_chain_complete'] is False
+    assert result['early_end']['reason'].startswith('axis_runner_battle_finished_early')
     assert result['result_page']['title'] == 'RESULT' and result['returned_to_list'] is True
     assert result['cleanup'] == dict(attempted=True, page='AXPage_training_list', battle_ended=True)
 
