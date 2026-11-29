@@ -27,6 +27,22 @@ SELECTION_LIMIT = 4096
 AXIS_SELECTION_LIMIT = 64 * 1024
 
 
+def _axis_early_end_clean(report):
+    """True when the battle itself ended before the axis and the runner still
+    read the result and returned to the list (no manual handling needed)."""
+    steps = report.get('steps')
+    if type(steps) is not list or len(steps) != 1 or type(steps[0]) is not dict:
+        return False
+    result = steps[0].get('result')
+    if type(result) is not dict:
+        return False
+    early = result.get('early_end')
+    cleanup = result.get('cleanup')
+    return (type(early) is dict and bool(early.get('reason'))
+            and result.get('error') is None
+            and type(cleanup) is dict and cleanup.get('attempted') is True)
+
+
 def _axis_request(value):
     """Detection only: the request stays data, never authority for this entry."""
     if type(value) is not dict:
@@ -299,7 +315,8 @@ class AlphaEntry(CustomAction):
             finally:
                 native.RUN_DEADLINE.reset(token)
             ok = (report.get('outcome') == 'complete'
-                  and report.get('supported_chain_complete') is True
+                  and (report.get('supported_chain_complete') is True
+                       or _axis_early_end_clean(report))
                   and report.get('daily_complete') is False)
             result.update(outcome=report.get('outcome', 'unknown'), action_success=ok,
                           supported_chain_complete=ok, summary=gui_contract.result_text(report))

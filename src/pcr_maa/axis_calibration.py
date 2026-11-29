@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 INDEX_PATH = 'assets/resource/axis-calibrations/index.json'
-INDEX_SHA256 = 'b41fcad97137498b01d81e1378ad8bc1fe25651d90ce29bb7ef8f31d03c9f30d'
+INDEX_SHA256 = '5562163c4cc5123c45b295d0f54a298326cc9a88175ccb3763bd7323884c4c3a'
 IMAGE_ROOT = 'assets/resource/image'
 HEX = re.compile(r'[0-9a-f]{64}')
 FRAME = (1280, 720)
@@ -27,6 +27,15 @@ ACTION_KEYS = {'challenge', 'start', 'cancel', 'abandon', 'abandon_confirm', 'ch
     'characters_top', 'characters_next'}
 MARKER_ALGORITHMS = ('OCR', 'TemplateMatch')
 CLOCK = re.compile(r'^(?:1[:：][0-5][0-9]|0[:：][0-5][0-9])$')
+# AxisCharacters matches the avatar pack resized to 124/126/128 and keeps only
+# the central band of the box (22%..68% of its height). The largest box and its
+# band decide when an avatar is still recognizable inside the candidate ROI.
+MAX_CHARACTER_BOX = 128
+CHARACTER_BAND = (28, 87)  # int(128*.22), int(128*.68)
+# The live probe measured the game scrolling about 1.19x the drag distance at
+# 700 ms (225 px -> 267, 230 px -> 273, 85 px nudge -> 101); 1.2 is the
+# conservative planning factor for the expected step.
+SCROLL_FACTOR = (6, 5)
 
 
 def _safe(root, relative):
@@ -239,14 +248,13 @@ def _validate(profile, root):
         if type(action) is not dict:
             raise ValueError('axis_calibration_action_invalid')
         if name in ('characters_top', 'characters_next'):
-            if set(action) - {'page', 'begin', 'end', 'duration', 'end_hold', 'post_delay'}:
+            if set(action) != {'page', 'begin', 'distance', 'duration', 'post_delay'}:
                 raise ValueError('axis_calibration_action_invalid')
             if action.get('page') != 'formation':
                 raise ValueError('axis_calibration_action_invalid')
             _roi(action.get('begin'))
-            _roi(action.get('end'))
-            for key in ('duration', 'end_hold', 'post_delay'):
-                if key in action and (type(action[key]) is not int or not 0 <= action[key] <= 5000):
+            for key in ('distance', 'duration', 'post_delay'):
+                if type(action[key]) is not int or not 0 < action[key] <= 5000:
                     raise ValueError('axis_calibration_action_invalid')
         else:
             expected_page = {'challenge': 'boss_detail', 'start': 'formation', 'cancel': 'formation',
@@ -256,7 +264,9 @@ def _validate(profile, root):
                 raise ValueError('axis_calibration_action_invalid')
             _marker(action['label'])
     formation = profile.get('formation')
-    if type(formation) is not dict or set(formation) != {'slots', 'candidates', 'empty', 'top', 'bottom'}:
+    if (type(formation) is not dict
+            or set(formation) != {'slots', 'candidates', 'empty', 'top', 'bottom',
+                                  'row_height', 'nudge'}):
         raise ValueError('axis_calibration_formation_invalid')
     if type(formation['slots']) is not list or len(formation['slots']) != 5:
         raise ValueError('axis_calibration_formation_invalid')
@@ -264,10 +274,61 @@ def _validate(profile, root):
         _roi(slot)
     if type(formation['candidates']) is not list or not 1 <= len(formation['candidates']) <= 8:
         raise ValueError('axis_calibration_formation_invalid')
-    for candidate in formation['candidates']:
-        _roi(candidate)
+    for candidate_roi in formation['candidates']:
+        _roi(candidate_roi)
     for marker in (formation['empty'], formation['top'], formation['bottom']):
         _marker(marker)
+    row_height = formation['row_height']
+    if type(row_height) is not int or not MAX_CHARACTER_BOX <= row_height < FRAME[1]:
+        raise ValueError('axis_calibration_row_height_invalid')
+    nudge = formation['nudge']
+    if type(nudge) is not int or not 0 < nudge < FRAME[1]:
+        raise ValueError('axis_calibration_nudge_invalid')
+    candidate = formation['candidates'][0]
+    cell = candidate[2] // 8
+    if cell <= 0:
+        raise ValueError('axis_calibration_scroll_step_invalid')
+    # An avatar is recognizable while its template band stays inside the scan
+    # ROI, so one scan step must stay inside (ROI height - band height): a longer
+    # step could jump a row from below the scan area to above it between two
+    # samples, and the row would never be matched. The 2026-11-28 clipped-avatar
+    # failure was the same window and the 2026-11-29 speed pass moves the step up
+    # to (but not past) it.
+    matchable = min(roi[3] for roi in formation['candidates']) - (
+        CHARACTER_BAND[1] - CHARACTER_BAND[0])
+    numerator, denominator = SCROLL_FACTOR
+
+    def expected_step(distance):
+        return distance * numerator // denominator
+
+    for action, direction in ((actions['characters_next'], -1), (actions['characters_top'], 1)):
+        # The swipe column runs in the blank gutter between two character cells,
+        # never over a card. The 2026-11-29 live run and the on-device probe
+        # (2026-11-29 00:58) show a slow drag that starts on a card is taken as a
+        # long press while the list scrolls (角色详情 opens), and that the blank
+        # strip left of the grid does not scroll at all.
+        x = action['begin'][0]
+        offset = (x - candidate[0]) % cell
+        if not (candidate[0] <= x < candidate[0] + candidate[2]
+                and MAX_CHARACTER_BOX <= offset < cell):
+            raise ValueError('axis_calibration_scroll_column_invalid')
+        step = expected_step(action['distance'])
+        if step <= 0 or step > matchable:
+            raise ValueError('axis_calibration_scroll_step_invalid')
+        if not 500 <= action['duration'] <= 1000:
+            raise ValueError('axis_calibration_action_invalid')
+        end_y = action['begin'][1] + direction * action['distance']
+        if not 0 <= end_y < FRAME[1]:
+            raise ValueError('axis_calibration_action_invalid')
+    # The small recovery nudge must bring a clipped avatar (at most ~40 px outside
+    # the ROI) fully inside without jumping to the opposite edge.
+    nudge_step = expected_step(nudge)
+    if not 40 <= nudge_step <= 240:
+        raise ValueError('axis_calibration_nudge_invalid')
+    for action, direction in ((actions['characters_next'], -1), (actions['characters_top'], 1)):
+        nudge_end_y = action['begin'][1] + direction * nudge
+        if not 0 <= nudge_end_y < FRAME[1]:
+            raise ValueError('axis_calibration_nudge_invalid')
     samples = profile.get('samples')
     if type(samples) is not list or not 1 <= len(samples) <= 32:
         raise ValueError('axis_calibration_samples_invalid')

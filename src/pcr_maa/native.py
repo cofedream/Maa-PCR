@@ -299,10 +299,14 @@ def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
                                tasker_inited=tasker.inited,
                                task_id=detail.task_id if detail else None,
                                tasker=tasker._context.tasker,
-                               check=lambda: _check_receipt(tasker))
+                               check=lambda: _check_receipt(tasker,
+                                   deadline=not tolerate_failure))
         except BaseException:
             # Includes lazy SDK node-detail failures during receipt conversion.
-            tasker._blocked = True
+            # A tolerated read that returned past its window is not a failure of
+            # the business scope (the caller decides how to use the late read).
+            if not tolerate_failure:
+                tasker._blocked = True
             raise
         # Nested synchronous tasks share owner IDs. No correlated task start/end
         # proof is available here; do not attach sinks to borrowed/RPC proxies.
@@ -359,8 +363,8 @@ def run(tasker, entry, *, reset_hits=(), tolerate_failure=False):
     return receipt
 
 
-def _check_receipt(tasker):
-    if active_now() >= RUN_DEADLINE.get():
+def _check_receipt(tasker, *, deadline=True):
+    if deadline and active_now() >= RUN_DEADLINE.get():
         raise RuntimeError('Receipt deadline exceeded; outcome unknown, no retry')
     if isinstance(tasker, ContextTasker):
         tasker._check_ready()

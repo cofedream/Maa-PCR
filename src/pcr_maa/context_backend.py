@@ -119,6 +119,7 @@ class ContextTasker:
         self._callback_scope = callback_scope
         self._closed = False
         self._blocked = False
+        self._blocked_reason = None
         self._stop_requested = False
         self._stop_request = _StopRequest()
         self.resource = _ContextResource(self)
@@ -165,7 +166,9 @@ class ContextTasker:
             self._callback_scope.check()
         from .native import tasker_blocked
         if self.stop_requested or self._blocked or tasker_blocked(self._context.tasker):
-            raise RuntimeError('Borrowed Context stopped or blocked; outcome unknown, no retry')
+            reason = ('（' + self._blocked_reason + '）') if self._blocked_reason else ''
+            raise RuntimeError('Borrowed Context stopped or blocked; outcome unknown, no retry'
+                + reason)
         if not self.inited:
             raise RuntimeError('Borrowed Context tasker is not initialized')
 
@@ -226,15 +229,27 @@ class ContextTasker:
             with dispatch:
                 detail = self._context.run_task(entry)
             # No post_task, wait, retry, or post_stop-and-wait on this path.
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline and not tolerate_failure:
+                # A tolerated read may return just after its window; the caller's
+                # own loop deadline decides what to do with that (a single late
+                # "battle/paused page" read must not block the whole scope).
                 raise RuntimeError('Context deadline exceeded after synchronous return; outcome unknown')
             if self.stop_requested:
                 raise RuntimeError('Context stop requested; outcome unknown')
             if detail is None:
+                # A tolerated read may come back without a detail (the nested
+                # task failed before any input); the owner treats it as a
+                # provisional miss instead of blocking the business scope.
+                if tolerate_failure:
+                    return None
                 self._blocked = True
+                self._blocked_reason = self._blocked_reason or ('missing task detail: ' + entry)
             elif not detail.status.succeeded and not tolerate_failure:
                 self._blocked = True
+                self._blocked_reason = self._blocked_reason or ('task failed: ' + entry)
             return detail
-        except BaseException:
+        except BaseException as exc:
+            if self._blocked_reason is None:
+                self._blocked_reason = type(exc).__name__ + ': ' + (str(exc) or '')
             self._blocked = True
             raise

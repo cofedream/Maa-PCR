@@ -481,9 +481,31 @@ public static partial class PcrAlphaOwner
         return PcrMuMuDisplay.ParseMapping(activity, input, s.ValidatePhysicalViewport, package, appActivity);
     }
 
+    private static async Task<PcrMuMuDisplay.Mapping> ReadMappingWithRetryAsync(Session s)
+    {
+        // Two adb `dumpsys` reads run every second while the run is live. A long
+        // input action or a battle-load stall can occupy the adb server past the
+        // 5 s read budget (2026-11-29 02:26: "PCR mapping stopped: A task was
+        // canceled." 13 s into the run). A failed read is provisional: re-read a
+        // few times instead of revoking the session. A real mapping/foreground
+        // change still fails every attempt and is stopped by the caller.
+        Exception? error = null;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try { return await ReadMappingAsync(s).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (s.Cancel.IsCancellationRequested) { throw; }
+            catch (Exception read) when (read is InvalidOperationException or OperationCanceledException)
+            {
+                error = read;
+                await Task.Delay(150 + 250 * attempt, s.Cancel.Token).ConfigureAwait(false);
+            }
+        }
+        throw error!;
+    }
+
     private static async Task CheckMappingAsync(Session s)
     {
-        var observed = await ReadMappingAsync(s).ConfigureAwait(false);
+        var observed = await ReadMappingWithRetryAsync(s).ConfigureAwait(false);
         RequireConfigFile(s);
         if (s.Target != null) RequireSelectedTarget(s.Processor.ViewModel!, s.Target, s.Config);
         lock (Gate)

@@ -952,6 +952,12 @@ def _axis_reason(reason, readback=None):
     if reason.startswith('axis_runner_team_recognition_failed'):
         return ('编队选人时无法识别角色，已停止且未继续操作；请确认游戏停在队伍编组页、'
             '角色列表完整可见后重新开始。')
+    if reason.startswith('axis_runner_miss:ub_release'):
+        return ('记录秒没有确认到该角色的 UB 发动；继续执行会让后面的轴整体错位，'
+            '已暂停战斗等待手动处理（不补点、不重试）。')
+    if reason.startswith('axis_runner_state_apply_failed'):
+        return ('暂停菜单里没能确认应用该步的 SET／AUTO；继续执行会让后面的轴整体错位，'
+            '已暂停战斗等待手动处理（不补点、不重试）。')
     for prefix, message in (
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
@@ -1004,11 +1010,46 @@ def summary(report, *, player=False):
                 and result.get('error') is None):
             axis = result.get('axis') or {}
             executed = axis.get('executed') or []
-            return '\n'.join([
+            lines = [
                 '打轴器：五人编队已按保存的站位核对并按需重建，开战并完成开局设置。',
-                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。",
+                f"战斗内已按轴执行 {len(executed)}/{axis.get('total', 0)} 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。"]
+            late = axis.get('late_releases') or []
+            if late:
+                lines.append('其中 ' + str(len(late)) + ' 步比记录秒晚确认到 UB 发动（已按轴继续、不补点）：'
+                    + '、'.join('第 ' + str(step.get('remaining_seconds')) + ' 秒晚 '
+                        + str(max(0, int(step.get('remaining_seconds', 0))
+                              - int(step.get('observed_seconds') or 0))) + ' 秒'
+                        for step in late) + '。')
+            unconfirmed = axis.get('unconfirmed_steps') or []
+            if unconfirmed:
+                lines.append('其中 ' + str(len(unconfirmed)) + ' 步未在记录秒确认到 UB 发动'
+                    '（已按轴继续、不补点）：'
+                    + '、'.join('第 ' + str(step.get('remaining_seconds')) + ' 秒'
+                        for step in unconfirmed) + '。')
+            skips = axis.get('state_skips') or []
+            if skips:
+                lines.append('其中 ' + str(len(skips)) + ' 步的 SET／AUTO 调整未能完成'
+                    '（已按轴继续、不补点）：'
+                    + '、'.join('第 ' + str(step.get('remaining_seconds')) + ' 秒'
+                        for step in skips) + '。')
+            early = result.get('early_end')
+            if isinstance(early, dict) and early.get('reason'):
+                lines.append('战斗在轴走完前结束（已读取结果页并返回列表，无需人工处理）：'
+                    + '轴执行 ' + str(early.get('executed')) + '/'
+                    + str(early.get('total')) + ' 步。')
+            artifacts = axis.get('hud_artifacts') or 0
+            if artifacts:
+                lines.append('另有 ' + str(artifacts) + ' 帧 TP 条读数因画面压暗被忽略'
+                    '（不是 UB 发动，已继续按轴核对）。')
+            dim_releases = axis.get('dim_releases') or []
+            if dim_releases:
+                lines.append('其中 ' + str(len(dim_releases)) + ' 步的 UB 发动在画面压暗期间确认'
+                    '（已按轴继续）：' + '、'.join('第 ' + str(step.get('remaining_seconds'))
+                        + ' 秒' for step in dim_releases) + '。')
+            lines.extend([
                 '结果页：' + _axis_result_text(result.get('result_page')) + '。',
                 _axis_return_text(result)])
+            return '\n'.join(lines)
         reason = str(result.get('error') or result.get('character_error') or '')
         message = _axis_reason(reason, result.get('readback'))
         detail = []

@@ -351,7 +351,9 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_runner_opening_readback_mismatch:auto', '暂停菜单读回不一致'),
     ('axis_runner_battle_speed_unsupported:4', '4 倍速'),
     ('axis_runner_resume_unverified', '恢复战斗后读回不一致'),
-    ('axis_runner_miss:ub_release:71:180601', '仍未释放 UB'),
+    ('axis_runner_miss:ub_release:71:180601', '记录秒没有确认到该角色的 UB 发动'),
+    ('axis_runner_state_apply_failed:3:axis_runner_switch_readback_unverified',
+        '暂停菜单里没能确认应用该步的 SET／AUTO'),
     ('axis_runner_miss:passed_second:44:43', '错过了目标秒'),
     ('axis_runner_battle_finished_early:step=2:remaining=40', '战斗在轴走完前结束'),
     ('axis_runner_axis_stalled:33:34:61.4', '读秒长时间没有变化'),
@@ -391,6 +393,46 @@ def test_axis_success_summary_states_scope_and_continuation():
     assert '战斗内已按轴执行 2/3 步' in text and 'UB' in text
     assert 'RESULT' not in text and '战斗结束' in text
     assert '已点击“下一步”并确认返回训练场列表。' in text
+    assert '已停止' not in text
+
+
+def test_axis_early_end_with_cleanup_counts_as_success():
+    module = __import__('pcr_maa.agent_entry', fromlist=['_axis_early_end_clean'])
+    report = axis_report(dict(outcome='complete', supported_chain_complete=False,
+        error=None, battle_start='sent', cleanup=None,
+        early_end=dict(reason='axis_runner_battle_finished_early:step=11:remaining=None',
+            executed=11, total=19),
+        axis=dict(total=19, executed=[dict(index=i) for i in range(11)]),
+        result_page=dict(page='result', title='RESULT', victory=None,
+            damage=100, score=200, ratio='1.00%', unconfirmed=[]),
+        return_page='AXPage_clan_lobby', returned_to_list=False), outcome='complete')
+    report['steps'][0]['result']['cleanup'] = dict(attempted=True,
+        page='AXPage_clan_lobby', battle_ended=True)
+    assert module._axis_early_end_clean(report) is True
+    text = gui_contract.result_text(report)
+    assert '战斗在轴走完前结束' in text and '无需人工处理' in text
+    assert '已停止' not in text
+    # A failed result read keeps the run a stop, not a success.
+    report['steps'][0]['result']['cleanup'] = None
+    assert module._axis_early_end_clean(report) is False
+
+
+def test_axis_success_summary_reports_late_and_unconfirmed_releases():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+                              battle_start='sent', cleanup=None,
+                              axis=dict(total=3, executed=[dict(index=0), dict(index=1), dict(index=2)],
+                                  ticks=20,
+                                  late_releases=[dict(index=1, remaining_seconds=10,
+                                      observed_seconds=9)],
+                                  unconfirmed_steps=[dict(index=2, remaining_seconds=6,
+                                      observed_seconds=4)]),
+                              result_page=dict(page='result', title='RESULT', victory=None,
+                                  damage=100, score=200, ratio='1.00%', unconfirmed=[]),
+                              returned_to_list=True))
+    text = gui_contract.result_text(report)
+    assert '比记录秒晚确认到 UB 发动' in text and '第 10 秒晚 1 秒' in text
+    assert '未在记录秒确认到 UB 发动' in text and '第 6 秒' in text
+    assert '已按轴继续、不补点' in text
     assert '已停止' not in text
 
 
