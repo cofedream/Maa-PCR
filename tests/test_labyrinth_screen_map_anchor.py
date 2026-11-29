@@ -65,22 +65,25 @@ def test_area_four_character_and_only_illuminated_shop_edge(anchor):
 @pytest.mark.parametrize(('scene', 'actor_origin', 'expected_kinds'), [
     ('dark-fork', (565, 262), []),
     ('lit-fork', (215, 262), ['normal', 'normal']),
-    ('after-battle-event', (215, 162), ['event']),
-    ('centered-after-battle', (565, 162), ['event']),
+    pytest.param('after-battle-event', (215, 162), ['event'], marks=pytest.mark.private_replay),
+    pytest.param('centered-after-battle', (565, 162), ['event'], marks=pytest.mark.private_replay),
 ])
 def test_held_out_saren_fork(anchor, scene, actor_origin, expected_kinds):
     _assert_held_out_map(anchor, 'saren', scene, actor_origin, expected_kinds)
 
 
+@pytest.mark.private_replay
 def test_held_out_labyrista_fork(anchor):
     _assert_held_out_map(anchor, 'labyrista', 'lit-fork', (215, 262), ['normal', 'normal'])
 
 
+@pytest.mark.private_replay
 def test_held_out_labyrista_on_centered_cleared_platform(anchor):
     frame = _fixture_frame('labyrista', 'centered-after-battle')
     assert _occupied(frame, anchor.actors, anchor.front) == ('labyrista', [565, 162, 149, 166])
 
 
+@pytest.mark.private_replay
 @pytest.mark.parametrize(('x', 'y'), [(249, 166), (599, 91)], ids=['saren', 'lit-event'])
 def test_labyrista_inner_does_not_match_another_actor_or_a_lit_event(anchor, x, y):
     frame = _fixture_frame('saren', 'after-battle-event')

@@ -34,6 +34,7 @@ def _bind(image, graph):
         receipt['frame_sha256'] = digest
 
 
+@pytest.mark.private_replay
 def test_occluded_entrance_preserves_frame_local_actor_and_targets():
     image, graph = _weak_entrance()
     _bind(image, graph)
@@ -42,6 +43,7 @@ def test_occluded_entrance_preserves_frame_local_actor_and_targets():
     assert graph['survey']['start'] is None
 
 
+@pytest.mark.private_replay
 @pytest.mark.parametrize('roi', [(242, 205, 96, 30), (242, 555, 96, 30),
                                  (318, 280, 35, 65), (211, 337, 14, 40), (222, 394, 111, 28)])
 def test_both_backgrounds_both_pillars_and_the_deck_are_required(roi):
@@ -52,6 +54,7 @@ def test_both_backgrounds_both_pillars_and_the_deck_are_required(roi):
     assert read_entry_gate(image, graph) is None
 
 
+@pytest.mark.private_replay
 def test_bad_region_ambiguous_actor_and_unproven_fork_get_no_receipt():
     image, graph = _weak_entrance()
     _bind(image, graph)

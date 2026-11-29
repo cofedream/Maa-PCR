@@ -78,6 +78,7 @@ def test_area_one_occupied_start_needs_both_pillars_on_the_same_frame(x):
     assert _observe(image, graph)['start'] is None
 
 
+@pytest.mark.private_replay
 @pytest.mark.parametrize('hidden', [(218, 345, 13, 20), (319, 280, 39, 67),
                                      (222, 394, 135, 37)])
 def test_labyrista_start_requires_exposed_left_corner_far_pillar_and_deck(hidden):
@@ -95,6 +96,7 @@ def test_labyrista_start_requires_exposed_left_corner_far_pillar_and_deck(hidden
     assert _observe(image, graph)['start'] is None
 
 
+@pytest.mark.private_replay
 def test_area_two_pillars_do_not_prove_all_rows_and_require_both_sides():
     path = Path(__file__).parent/'data/labyrinth-labyrista-lit-fork-20261128.png'
     crop = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
@@ -109,6 +111,7 @@ def test_area_two_pillars_do_not_prove_all_rows_and_require_both_sides():
     assert _observe(image, graph)['start'] is None
 
 
+@pytest.mark.private_replay
 @pytest.mark.parametrize('index,x,expected', [(0, 215, 0), (1, 215, None),
                                              (2, 565, 0), (3, 565, None)])
 def test_area_three_natural_and_reentered_gate(index, x, expected):
@@ -132,6 +135,7 @@ def test_area_three_occupied_platform_before_boss_has_no_start_gate():
     assert _observe(image, graph)['start'] is None
 
 
+@pytest.mark.private_replay
 @pytest.mark.parametrize('index, expected', [(0, 0), (1, 0), (2, None)])
 def test_centered_labyrista_with_occluded_near_pillar(index, expected):
     data = Path(__file__).parent/'data'
