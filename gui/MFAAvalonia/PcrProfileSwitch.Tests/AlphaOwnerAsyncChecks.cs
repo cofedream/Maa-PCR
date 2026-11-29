@@ -26,14 +26,14 @@ using Newtonsoft.Json.Linq;
 internal static class AlphaOwnerAsyncChecks
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
-    private const string Activity = """
+    internal const string Activity = """
         Display #0 (activities from top to bottom):
           topResumedActivity=ActivityRecord{fixture u0 com.bilibili.priconne/.MainActivity t1}
           Display: mDisplayId=0 (organized)
             mFocusedApp=ActivityRecord{fixture u0 com.bilibili.priconne/.MainActivity t1}
             mCurrentFocus=Window{fixture u0 com.bilibili.priconne/.MainActivity}
         """;
-    private const string Input = """
+    internal const string Input = """
           FocusedDisplayId: 0
           FocusedApplications:
             displayId=0, name='ActivityRecord{fixture u0 com.bilibili.priconne/.MainActivity t1}'

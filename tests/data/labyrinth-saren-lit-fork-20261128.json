@@ -1,0 +1,21 @@
+{
+  "file": "labyrinth-saren-lit-fork-20261128.png",
+  "source": "CN client, guild 3 difficulty 2, area 1 playable map after closing the route preview. Held out from Saren and platform calibration.",
+  "capture_time": "2026-11-28T18:02:44+08:00",
+  "capture_sha256": "cb979c177432446b9403f26a767f75b650519540f88eb895d72ff3d4d07a6d5b",
+  "normalized_frame_sha256": "f8377c3237537c91a23ee44bec5d69458ef0f99c197672c4719d1f785ba35409",
+  "frame_size": [
+    1280,
+    720
+  ],
+  "crop": [
+    190,
+    147,
+    535,
+    430
+  ],
+  "sha256": "fdc70792eaf240c8c2ea7002b49c0bc3c72241c0281909205eb62f1f35cf4f06",
+  "rgb_pixel_sha256": "7ac487087b03ba441f3a7a41fddde841b100e7c078800c0dffcfaaa9ae01334f",
+  "description": "Saren on the left entrance platform. Both outgoing bridges and both ordinary battle destination platforms are illuminated.",
+  "rights": "Game artwork belongs to its respective rights holders. The crop contains no account or inventory panel."
+}

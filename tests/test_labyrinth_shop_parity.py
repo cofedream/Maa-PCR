@@ -7,6 +7,7 @@ import pytest
 from pcr_maa.labyrinth import shop_execution as shops, autoplay
 from pcr_maa import native
 from pcr_maa.labyrinth.batch import BatchStopped
+from pcr_maa.labyrinth.config import Strategy
 from pcr_maa.labyrinth.scene import Scene
 from pcr_maa.labyrinth.strategies import MARKS, Relic, shop_relic
 from test_labyrinth_reward_shop_upstream import harness
@@ -14,23 +15,26 @@ from test_labyrinth_reward_shop_upstream import harness
 
 def shelf(*, state='exhausted', known=True, allowed=True, balance=1000):
     return dict(state='shop', items=[], balance=balance, stock_state=state,
-        refresh_known=known, refresh_allowed=allowed, words={})
+        refresh_known=known, refresh_allowed=allowed, words={'Refresh':[dict(text='用600更新')] if known else []})
 
 
-def make_shop(monkeypatch, states, *, area=5, start=5, refresh=True, stop=False):
-    batch, stamp = harness(NS(refresh_from_area=start))
+def make_shop(monkeypatch, states, *, area=5, start=5, refresh=True, stop=False, minimum_balance=0,
+              final_shop=False, **strategy):
+    batch, stamp = harness(Strategy.parse(dict(refresh_from_area=start, refresh_min_balance=minimum_balance, **strategy)))
     shop = shops.MaaShop.__new__(shops.MaaShop)
     shop.stamp, shop.tasker, shop.blocked = stamp, NS(), False
     shop.observer, shop.pending, shop.spent = NS(), None, set()
     log, reads, clock = [], [], [0.]
     monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     monkeypatch.setattr(autoplay, '_poll_pause', lambda *args: clock.__setitem__(0, clock[0] + .5))
-    current = [dict(value) for value in states]
+    current = [dict(value) if value is not None else None for value in states]
     def capture():
         value = current.pop(0) if len(current) > 1 else current[0]
         reads.append(value)
         if stop and len(reads) >= 2:
             batch.stopped = lambda: True
+        if value is None:
+            raise BatchStopped('shop_readback_unknown')
         return value, {}
     shop._capture = capture
     def refreshed(*args):
@@ -44,8 +48,47 @@ def make_shop(monkeypatch, states, *, area=5, start=5, refresh=True, stop=False)
         def wait_for(self, *args, **kwargs): return Scene('map', {}, {'area':area})
     shop.scene = Runtime()
     run = lambda: shop.run(batch, 1, area * 10000 + 601, stacks=dict.fromkeys(MARKS, 0),
-        area=area, refresh_shop=refresh)
+        area=area, refresh_shop=refresh, final_shop=final_shop)
     return run, log, reads, clock, shop
+
+
+@pytest.mark.parametrize('balance,minimum,expected', [(800, 0, True), (800, 500, False), (1100, 500, True)])
+@pytest.mark.parametrize('final_shop', [False, True])
+def test_refresh_budget_for_each_shop(monkeypatch, balance, minimum, expected, final_shop):
+    run, actions, _, _, _ = make_shop(monkeypatch, [shelf(balance=balance)],
+        minimum_balance=minimum, final_shop=final_shop)
+    assert run()['refresh_performed'] is expected
+    assert actions == (['refresh', 'leave_shop'] if expected else ['leave_shop'])
+
+
+def test_refresh_minimum_balance_legacy_and_roundtrip():
+    assert Strategy.parse({}).refresh_min_balance == 0
+    for amount in (0, 500, 2**31-1):
+        assert Strategy.parse(Strategy(refresh_min_balance=amount).payload()).refresh_min_balance == amount
+    for invalid in (-1, 2**31, True, 1.2):
+        with pytest.raises(ValueError, match='invalid_refresh_min_balance'):
+            Strategy.parse(dict(refresh_min_balance=invalid))
+
+
+def test_area3_shop_stops_after_two_confirmed_refreshes(monkeypatch):
+    states = [shelf(balance=7000), shelf(balance=6400), shelf(known=False, balance=5800)]
+    run, actions, reads, _, shop = make_shop(monkeypatch, states, area=3, start=3,
+        minimum_balance=5000, shop_refresh_limit=2)
+    shop._refresh = lambda *args: actions.append('refresh')
+    assert run()['refresh_performed']
+    assert actions == ['refresh', 'refresh', 'leave_shop']
+    assert reads == states
+
+
+@pytest.mark.parametrize('rarity', [None, 2])
+def test_area3_shop_skips_relic_below_the_verified_rarity_minimum(monkeypatch, rarity):
+    current = shelf(state='ready')
+    current['items'] = [dict(kind='relic', currency='run_coins', price=300, verified=True,
+        purchasable=True, current_stacks=0, rarity=rarity, relic=dict(relic_id='candidate', mark='加速', bonus=2))]
+    run, actions, _, _, _ = make_shop(monkeypatch, [current], area=3, refresh=False,
+        area3_shop_min_relic_rarity=3)
+    assert run()['purchases'] == []
+    assert actions == ['leave_shop']
 
 
 @pytest.mark.parametrize('start', [1, 4])
@@ -73,6 +116,20 @@ def test_unknown_refresh_or_stock_waits_then_refreshes_without_early_exit(monkey
 def test_disabled_stock_without_titles_recovers_refresh(monkeypatch):
     run, log, _, _, _ = make_shop(monkeypatch, [shelf()])
     assert run()['refresh_performed'] and log[0] == 'refresh'
+
+
+@pytest.mark.parametrize('obstruction', [None, dict(state='complete')])
+@pytest.mark.parametrize('settles', [True, False])
+def test_shop_entry_waits_for_the_previous_dialog_to_clear(monkeypatch, obstruction, settles):
+    states = [obstruction, shelf()] if settles else [obstruction]
+    run, log, reads, clock, shop = make_shop(monkeypatch, states, refresh=False)
+    if settles:
+        assert run()['page'] == 'map'
+        assert reads == states and log == ['leave_shop']
+    else:
+        with pytest.raises(BatchStopped, match='^shop_readback_unknown$'):
+            run()
+        assert clock[0] == 30 and not log and shop.blocked
 
 
 def test_permanently_unknown_stock_stops_in_original_budget_with_zero_inputs(monkeypatch):

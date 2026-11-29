@@ -1,0 +1,132 @@
+{
+  "source": "CN client area 2 entrance, local gameplay frame dated 2026-10-04, character and platform artwork",
+  "original_frame_sha256": "6de008301aeefca4ea604b6a57cf53fd6639a7d48be0bb7b0ccee8ad94b4c3f3",
+  "frame_size": [
+    1280,
+    720
+  ],
+  "assets": [
+    {
+      "file": "actor_pecorine.png",
+      "sha256": "26f1b631c3635991b0d2160a5e6c3cc1556125f97a3748a784c808855d0f9e3a",
+      "crop": [
+        257,
+        278,
+        67,
+        85
+      ]
+    },
+    {
+      "file": "occupied_platform_front.png",
+      "sha256": "929d943ff24e50bb54e2fa258b5c2c8b55c77ca862a264a45cf1c9a643b6136d",
+      "crop": [
+        222,
+        394,
+        135,
+        37
+      ]
+    },
+    {
+      "file": "actor_hiyori.png",
+      "sha256": "aeb3ddb0c1554b52ba86c606d39ba1f707b48c265786f90edcde80fade859f51",
+      "crop": [
+        257,
+        378,
+        67,
+        85
+      ],
+      "source": "CN client area 2 map, local gameplay frame dated 2026-10-22, character artwork",
+      "original_frame_sha256": "f709a0691f9d7ef1300c057740283a452d520c55cec0c34df4208b84c0d34e8b"
+    },
+    {
+      "file": "start_pillar_left.png",
+      "sha256": "38406bca82c45ae338d5b8de9df6fcc0b4222c2f8dfb0df21e27eaf7b16d09eb",
+      "crop": [
+        212,
+        341,
+        31,
+        41
+      ],
+      "source": "CN client area 2 entrance, 2026-10-04, paired START pillars observed after area transition",
+      "original_frame_sha256": "6de008301aeefca4ea604b6a57cf53fd6639a7d48be0bb7b0ccee8ad94b4c3f3"
+    },
+    {
+      "file": "start_pillar_right.png",
+      "sha256": "d21742ffac3aad3c5646c06d394814d46a502defc19677d6e9d20de43596d073",
+      "crop": [
+        320,
+        284,
+        31,
+        72
+      ],
+      "source": "CN client area 2 entrance, 2026-10-04, paired START pillars observed after area transition",
+      "original_frame_sha256": "6de008301aeefca4ea604b6a57cf53fd6639a7d48be0bb7b0ccee8ad94b4c3f3"
+    },
+    {
+      "file": "actor_hiyori_area4.png",
+      "sha256": "1ff04e6a369a5bc51ee3f54abb8902794204cae86d6d97f397a0a768d342178c",
+      "crop": [
+        257,
+        178,
+        67,
+        85
+      ],
+      "source": "CN client area 4 map, 2026-11-02, character artwork",
+      "fixture": "tests/data/labyrinth-map-portal-20261102.png",
+      "original_frame_sha256": "f6b13d2827a37a8f318213d808169e08699b25d45e84456d89ef88dcb196aaa3"
+    },
+    {
+      "file": "alpha_coin.png",
+      "sha256": "0424ee378803b93b961360ccb2c8896c5449523e46a698043bedc8d13277c46e",
+      "crop": [
+        976,
+        19,
+        32,
+        28
+      ],
+      "source": "CN client area 4 map, 2026-11-02, coin icon",
+      "fixture": "tests/data/labyrinth-map-portal-20261102.png",
+      "original_frame_sha256": "f6b13d2827a37a8f318213d808169e08699b25d45e84456d89ef88dcb196aaa3"
+    },
+    {
+      "file": "actor_saren.png",
+      "sha256": "fcfaaae828431e00ad9c3d3b51816153b49fc2430ff218f09bcff99fe44591e1",
+      "crop": [
+        607,
+        278,
+        67,
+        85
+      ],
+      "source": "CN client guild 3 difficulty 2, area 1 opening map, 2026-11-28, Saren artwork",
+      "original_frame_sha256": "95a1f8a5f0a6599649b3e10fbead00fca1b57ad30d241ebb140f8066b9e504d9",
+      "capture_time": "2026-11-28T17:38:55+08:00",
+      "capture_sha256": "403010952fbee56eb3a01f499ac9632a3388cbcd355c40b1f263833d67b5614f",
+      "held_out_fixture": "tests/data/labyrinth-saren-dark-fork-20261128.png"
+    },
+    {
+      "file": "actor_labyrista.png",
+      "sha256": "2e855d473d476a27785e49c54f5c830418981887a571ae6d1b97f866f89399a8",
+      "crop": [
+        257,
+        278,
+        67,
+        85
+      ],
+      "source": "CN client, guild 5 difficulty 3, area 1, 2026-11-28. The red-haired Labyrista sprite was observed on the occupied platform after the opening unit choices. The CN guild selection and master record identify guild 5 as Labyrinth, guild_master_id 106801.",
+      "capture_time": "2026-11-28T19:44:38+08:00",
+      "capture_sha256": "f6b31a01e164bad64bc14fb2a5a98660367f50166ab160968577ff29cb957742",
+      "original_frame_sha256": "77ae03df1c08873236536d427a00a85e9f9269e35b47aa634d88a037204d8f1f",
+      "held_out_fixture": "tests/data/labyrinth-labyrista-lit-fork-20261128.png"
+    },
+    {
+      "file": "boss_dragon_left_foot.png",
+      "sha256": "0354dc4acedea2a5e634932d6c41f02fc5ef38b5df87ed43bfbc3a6944a049d2",
+      "crop": [512, 384, 32, 32],
+      "source": "CN client area 5 map, dragon sprite over the left side of the active boss platform, 2026-11-04.",
+      "original_frame_sha256": "56c48ab59d2536182b8b89e380a0782303491b86e50504fcaca7f5e3803901a3",
+      "held_out_fixture": "tests/data/labyrinth-boss-dragon-20261104-2.png"
+    }
+  ],
+  "privacy": "The crops contain only character, monster, platform, pillar or coin artwork. No player name, identifier, account data, inventory or coin amount is shown.",
+  "rights": "Game imagery belongs to its respective rights holders. These recognition crops carry no separate open-source licence grant."
+}

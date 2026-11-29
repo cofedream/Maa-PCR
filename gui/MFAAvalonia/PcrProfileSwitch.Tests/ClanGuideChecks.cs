@@ -75,6 +75,36 @@ internal static class ClanGuideChecks
         Require(document.ConfirmedFor == null, "import_never_confirms");
         var plan = PcrClanGuide.BuildPlan(document, config, root, now);
         Require((long)plan["source"]!["cid"]! == 42138340822L && (long)plan["reference_damage"]! == 3200000000L, "large_cid_and_damage");
+        var web = Job("web-party", 1, "作者网页");
+        var captureSource = new JObject {
+            ["kind"] = "web_capture", ["region"] = "JP", ["job_id"] = "web-party",
+            ["url"] = "https://example.org/party?id=9#formation", ["image_path"] = imagePath,
+            ["image_sha256"] = PcrClanGuide.Hash(originalImage), ["reference_damage"] = web["reference_damage"]!.DeepClone(),
+            ["settings_origin"] = "author"
+        };
+        web["source"] = captureSource;
+        var captureBundle = new JObject { ["version"] = 1, ["source"] = new JObject { ["kind"] = "web_capture" }, ["jobs"] = new JArray(web) };
+        var capturePath = Path.Combine(root, "web.json");
+        File.WriteAllText(capturePath, captureBundle.ToString(), new UTF8Encoding(false));
+        var captureDoc = Copy(document);
+        PcrClanGuide.Select(captureDoc, capturePath, "web-party");
+        var capturePlan = PcrClanGuide.BuildPlan(captureDoc, config, root, now);
+        Require(JToken.DeepEquals(capturePlan["source"], captureSource) && capturePlan["source"]!["cid"] == null, "author_capture_with_original_region_and_no_video_fields");
+        captureDoc.Job["auto"] = false;
+        Throws(() => PcrClanGuide.BuildPlan(captureDoc, config, root, now), "author_opening_changed");
+        captureDoc.Job["auto"] = true; captureDoc.Job["reference_damage"] = 1;
+        Throws(() => PcrClanGuide.BuildPlan(captureDoc, config, root, now), "capture_damage_changed");
+        captureSource["url"] = "https://user:pass@example.org/party";
+        File.WriteAllText(capturePath, captureBundle.ToString(), new UTF8Encoding(false));
+        Throws(() => PcrClanGuide.Select(captureDoc, capturePath, "web-party"), "capture_credentials_in_url");
+        captureSource.Remove("url"); captureSource["kind"] = "game_capture"; captureSource["region"] = "CN";
+        captureSource["settings_origin"] = "player_trial"; captureBundle["source"]!["kind"] = "game_capture";
+        File.WriteAllText(capturePath, captureBundle.ToString(), new UTF8Encoding(false));
+        PcrClanGuide.Select(captureDoc, capturePath, "web-party");
+        captureDoc.Job["auto"] = false;
+        Require(!(bool)PcrClanGuide.BuildPlan(captureDoc, config, root, now)["auto"]!, "player_trial_opening_can_change");
+        captureDoc.Job["boss"] = 4;
+        Throws(() => PcrClanGuide.BuildPlan(captureDoc, config, root, now), "capture_cannot_retarget_another_boss");
         Require(plan["stars"]!.Values<int>().All(x => x == 5), "missing_guide_stars_use_snapshot_battle_rarity");
         Require(PcrClanGuide.Fingerprint(JObject.Parse("{\"b\":1,\"a\":[true,\"雪\"]}")) == PcrClanGuide.Hash(Encoding.UTF8.GetBytes("{\"a\":[true,\"雪\"],\"b\":1}")), "canonical_ordinal_utf8");
         PcrClanGuide.Save(document, statePath, null, config, root, now, false);
@@ -446,6 +476,7 @@ internal static class ClanGuideChecks
                 "async_account_refresh_does_not_save_or_reconfirm_manual_draft");
         }
         finally { File.WriteAllBytes(snapshotPath, beforeAccountCaseCache); File.WriteAllBytes(statePath, beforeAccountCaseState); }
+        ClanLocalCaptureChecks.Run(root, config, imagePath, snapshotPath, catalog);
         var plans = new JArray(plan, PcrClanGuide.BuildPlan(cross, config, root, now), qsjsPlan, specifiedPlan, timedPlan);
         File.WriteAllText(Path.Combine(root, "managed-plan-cases.json"), plans.ToString(), new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(root, "checks.json"), new JObject { ["checks"] = count, ["synthetic"] = true, ["game_input"] = false, ["original_cache_unchanged"] = true }.ToString(), new UTF8Encoding(false));

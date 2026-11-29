@@ -50,7 +50,7 @@ public static partial class PcrAlphaOwner
         public readonly System.Collections.Generic.HashSet<string> ClanRequests = new(StringComparer.Ordinal);
         public readonly Stopwatch Watch = Stopwatch.StartNew();
         public readonly string Invocation = Guid.NewGuid().ToString("N");
-        public bool Revoked, Started, Appending, Consumed, RawVerified, ConstructionAttempted, CleanupUnconfirmed;
+        public bool Revoked, Started, Appending, Consumed, RawVerificationAttempted, RawVerified, ConstructionAttempted, CleanupUnconfirmed;
         public long Root;
         public string Uuid = "";
         public MaaController? Controller;
@@ -308,6 +308,8 @@ public static partial class PcrAlphaOwner
                 session.Consumed = true; Grants++;
                 var binding = session.Config.Binding();
                 var reply = new JObject { ["ok"] = true, ["fixed_binding"] = true, ["invocation_id"] = session.Invocation,
+                    ["timing_owner_pid"] = Environment.ProcessId,
+                    ["timing_owner_log"] = Path.GetFullPath(Path.Combine("debug", "maafw.log")),
                     ["root_task_id"] = session.Root, ["controller_uuid"] = session.Uuid,
                     ["serial"] = binding["connection"]!["serial"],
                     ["combination"] = session.Selection.DeepClone(), ["execute"] = true,

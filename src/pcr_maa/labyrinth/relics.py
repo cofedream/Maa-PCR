@@ -12,6 +12,7 @@ matches the current selected icon and a new quantity result; the native click
 ACK commits only the input, before that independent business observation.
 """
 from contextlib import contextmanager
+from hashlib import sha256
 from dataclasses import dataclass, replace
 from itertools import product
 import math
@@ -425,6 +426,16 @@ def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, 
     return offers[selected] if selected is not None else None
 
 
+def choose_visible_offer(offers, *, area, priority, **policy):
+    """Rank fully identified on-screen choices without assigning values to unseen marks."""
+    offers, stacks = _validate_offers(offers)
+    if any(offer.identity is None for offer in offers):
+        return None
+    candidates = [Relic(str(offer.slot), offer.mark, offer.bonus) for offer in offers]
+    choice = choose_relic(stacks, candidates, area=area, priority=priority, visible_only=True, **policy)
+    return offers[candidates.index(choice.choice)] if choice is not None else None
+
+
 def _pattern(text):
     # Full/half-width punctuation is the same semantic OCR identity; numbers,
     # names and marks stay exact. No broad "any relic" guard is enabled.
@@ -639,8 +650,9 @@ class RelicStaticIconCapture(CustomRecognition):
             if getattr(image, 'shape', None) is None or tuple(image.shape[:2]) != (720, 1280):
                 return self.AnalyzeResult(miss, dict(trusted=False, reason='frame_unknown'))
             if mode == 'obtained':
-                return self.AnalyzeResult(list(RESULT_ICON_ROI),
-                    self._detail(self.catalog.match(image, RESULT_ICON_ROI)))
+                detail = self._detail(self.catalog.match(image, RESULT_ICON_ROI))
+                detail['frame_sha256'] = sha256(image.tobytes()).hexdigest()
+                return self.AnalyzeResult(list(RESULT_ICON_ROI), detail)
             if mode == 'guard':
                 return self._guard(image, params)
             if mode == 'obtained_guard':
@@ -780,14 +792,15 @@ def relic_obtained(receipt, selected, *, icon=False, static=False, relic_id=None
         raise BatchStopped('relic_result_unknown') from None
     text = _normalized(''.join(w.text for w in item))
     if static:
-        confirmed = _static_obtained_id(_custom_detail(rows.get('LabyRelicObtainedStaticIdentity')),
-                                        relic_id, name)
+        static_detail = _custom_detail(rows.get('LabyRelicObtainedStaticIdentity'))
+        confirmed = _static_obtained_id(static_detail, relic_id, name)
         if confirmed is not None:
             if re.fullmatch(r'.+×1', text) is None:
                 raise BatchStopped('relic_result_mismatch')
             return dict(verified=True, relic_name=_normalized(confirmed['name']),
                         relic_id=confirmed['id'], observed_result_text=text, quantity=1,
-                        inventory_added=True, identity_method='static_icon', native=receipt)
+                        inventory_added=True, identity_method='static_icon',
+                        result_frame=static_detail.get('frame_sha256'), native=receipt)
     identity_method = 'exact_ocr'
     if icon:
         identity = rows['LabyRelicObtainedIdentity']
@@ -902,29 +915,16 @@ class MaaRelicReward:
             raise BatchStopped('relic_input_unknown' if input else 'relic_result_unknown')
         return receipt
 
-    def read_offers(self):
+    def read_offers(self, *, read=None):
+        read = read or self._run
         if self.catalog is None:
-            return relic_offers(self._run('LabyRelicObserved'))
-        return relic_offers(self._run('LabyRelicOffersWithIcons'), with_icons=True)
+            return relic_offers(read('LabyRelicObserved'))
+        return relic_offers(read('LabyRelicOffersWithIcons'), with_icons=True)
 
     def _obtained_receipt(self, batch):
-        from .scene import MaaSceneRuntime, REWARD_CONNECTION_TIMEOUT_SECONDS
-        try:
-            return self._run('LabyRelicObtainedObserved')
-        except BatchStopped as error:
-            if error.args != ('relic_result_unknown',):
-                raise
-        # The click is already journaled. Only observe the pending network transition.
-        batch.checkpoint()
-        scene = MaaSceneRuntime(self.tasker, timings=self.timings)
-        current = scene.observe(probe_kinds=('item_reward',))
-        batch.checkpoint()
-        if current.kind == 'connecting':
-            scene.wait_for(batch, {'item_reward'}, source='relic_reward',
-                           timeout=REWARD_CONNECTION_TIMEOUT_SECONDS, reason='relic_result_unknown')
-        elif current.kind != 'item_reward':
-            raise BatchStopped(current.kind if current.kind in ('date_changed', 'disconnected') else 'relic_result_unknown')
-        return self._run('LabyRelicObtainedObserved')
+        from .scene import read_item_reward_through_connection
+        return read_item_reward_through_connection(self.tasker, self.timings, batch,
+            lambda: self._run('LabyRelicObtainedObserved'), source='relic_reward', reason='relic_result_unknown')
 
     def choose(self, batch, enter_id, reward_id, area, observed_stacks=None, *, locked_focus=None, priority=(), offers=None, on_offers=None, defer_following=False):
         if (type(enter_id) is not int or enter_id <= 0 or type(reward_id) is not str
@@ -1034,7 +1034,7 @@ def map_relic_mark(image,roi):
     return mark if votes[mark]/len(colored)>=.65 else None
 
 
-def map_small_counter(image,roi):
+def map_small_counter(image,roi,*,single_glyph=False):
     """Pinned compact-map 1-3 enclosed white glyphs and original .40/.08 limits."""
     import numpy as np
     x,y,w,h=roi;crop=image[y:y+h,x:x+w,:3]
@@ -1042,6 +1042,9 @@ def map_small_counter(image,roi):
     count,labels,stats,_=cv2.connectedComponentsWithStats(raw,connectivity=4)
     enclosed=[i for i in range(1,count) if stats[i,4]>=2 and stats[i,0]>0 and stats[i,1]>0
         and stats[i,0]+stats[i,2]<w and stats[i,1]+stats[i,3]<h]
+    if single_glyph and (len(enclosed)!=1 or stats[enclosed[0],0]<w//2 or stats[enclosed[0],3]<h//2):
+        # A suffix of a longer inventory count cannot establish the total.
+        return dict(value=None,score=0.,margin=0.)
     normalized=np.zeros((24,24),bool)
     if enclosed:
         selected=max(enclosed,key=lambda i:stats[i,4]);left,top,sw,sh,_=stats[selected]
@@ -1122,15 +1125,17 @@ def _item_body_words(raw):
     return '\n'.join(''.join(word.text for word in _words(dict(filtered=row),RESULT_ITEM_ROI,maximum=8)) for row in rows)
 
 
-def read_map_marks_frame(context,image):
-    """Read the five counters after the caller has verified MAP on this image."""
+def read_map_marks_frame(context,image,*,only_mark=None):
+    """Read the visible counters, optionally limiting numeral OCR to one kind."""
     digits={i:None for i in range(5)};skipped=[]
     for i,(x,y,w,h) in enumerate(MAP_DIGIT_ROIS):
-        if map_relic_mark(image,MAP_MARK_ROIS[i]) is None:
+        mark=map_relic_mark(image,MAP_MARK_ROIS[i])
+        if mark is None or (only_mark is not None and mark!=only_mark):
             skipped.append(i);continue
         cropped=cv2.resize(image[y:y+h,x:x+w],(w*4,h*4),interpolation=cv2.INTER_LINEAR)
         digits[i]=getattr(context.run_recognition('LabyRelicMapDigitScaled',cropped),'raw_detail',None)
-    templates={i:map_small_counter(image,roi) for i,roi in enumerate(MAP_TEMPLATE_DIGIT_ROIS)}
+    templates={i:map_small_counter(image,roi) for i,roi in enumerate(MAP_TEMPLATE_DIGIT_ROIS)
+               if only_mark is None or i not in skipped}
     value=map_relic_values(image,digits,digit_rois=((0,0,128,128),)*5,templates=templates)
     return dict(value,digit_native=digits,digit_templates=templates,digit_ocr_skipped_slots=skipped)
 

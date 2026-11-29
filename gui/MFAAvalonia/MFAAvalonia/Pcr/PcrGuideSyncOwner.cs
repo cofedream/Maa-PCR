@@ -25,8 +25,14 @@ internal static class PcrGuideSyncOwner
     private static Run? current;
     internal static bool IsActive => Volatile.Read(ref current) != null;
     internal static void Stop() { lock (PcrProfileRunGate.StartGate) current?.Cancel.Cancel(); }
-    internal static string? ConfiguredAccountId() => MaaProcessorManager.Instance.TryGetInstance("pcr-labyrinth-v1", out var processor)
-        ? processor.ViewModel?.LabyrinthSettings.ExpectedPlayerId : null;
+    internal static string? ConfiguredAccountId()
+    {
+        if (!MaaProcessorManager.Instance.TryGetInstance("pcr-labyrinth-v1", out var processor)
+            || processor.ViewModel == null) return null;
+        var settings = processor.ViewModel.LabyrinthSettings;
+        settings.EnsureProtocolCredentials();
+        return settings.ExpectedPlayerId;
+    }
 
     internal static JObject Request(PcrGuideInput input, string playerId, string username, string password)
     {
@@ -75,6 +81,7 @@ internal static class PcrGuideSyncOwner
             if (!MaaProcessorManager.Instance.TryGetInstance("pcr-labyrinth-v1", out var processor) || processor.ViewModel == null)
                 throw new InvalidOperationException("请先打开黎明界配置并填写账号资料。");
             var settings = processor.ViewModel.LabyrinthSettings;
+            settings.EnsureProtocolCredentials();
             settings.HideCredentials();
             request = Request(input, settings.ExpectedPlayerId, settings.Username, settings.Password);
             current = run = new Run(vm, token);
@@ -104,7 +111,10 @@ internal static class PcrGuideSyncOwner
                     cancel.Token.ThrowIfCancellationRequested();
                     var inApp = await PcrCaptchaHost.OpenAsync(captcha!.Url);
                     cancel.Token.ThrowIfCancellationRequested();
-                    if (!inApp) captcha.OpenPage(UrlUtilities.OpenUrl);
+                    if (!inApp) {
+                        // Overlay keeps its player-clicked open/copy buttons visible.
+                        try { captcha.OpenPage(UrlUtilities.OpenUrl); } catch { }
+                    }
                     deadline.CancelAfter(TimeSpan.FromSeconds(810));
                     continue;
                 }

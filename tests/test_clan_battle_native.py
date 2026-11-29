@@ -420,11 +420,13 @@ def formation_replay(calibration_v2, plan, tmp_path, monkeypatch):
                 cached_image=np.zeros((720, 1280, 3), np.uint8))), tmp_path, calibration=calibration_v2)
             self.plan, self.support_unit_id = plan, None
             self.page = module.ClanBattlePage(plan, calibration_v2)
-            self.characters = NS(match=lambda image, uid, roi: dict(unit_id=uid, box=[roi[0],roi[1],126,126]))
+            self.characters = NS(match=lambda image, uid, roi: dict(unit_id=uid, box=[roi[0],roi[1],126,126]),
+                may_have_list_portrait=lambda *_: True)
             self.selected, self.inputs, self.readings = [None]*5, [], []
             self.clear_delta, self.add_change, self.final_change, self.full_reads = 1, None, None, 0
 
-        def _reset_list(self, section): pass
+        def _formation_list_state(self):
+            return dict(at_top=True, at_bottom=False, absolute_top=None)
 
         def checkpoint(self): pass  # Synthetic replay has no native tasker.
 
@@ -434,7 +436,8 @@ def formation_replay(calibration_v2, plan, tmp_path, monkeypatch):
                 stars = [None]*5
                 if len(self.selected) == 5 and all(uid is not None for uid in ids):
                     self.full_reads += 1
-                    stars = list(plan['stars'])
+                    star_by_uid = dict(zip(plan['unit_ids'], plan['stars']))
+                    stars = [star_by_uid.get(uid) for uid in ids]
                     if self.full_reads > 1:
                         if self.final_change == 'stars': stars[-1] = None
                         elif self.final_change == 'unit': ids[-1] = 999901
@@ -500,7 +503,7 @@ def test_partial_team_does_not_change_support_path(formation_replay, plan, monke
     port.selected = plan['unit_ids'][:2]
     port.plan = dict(plan, support_mode='specified', support_unit_id=plan['unit_ids'][-1])
     port.support_unit_id = plan['unit_ids'][-1]
-    monkeypatch.setattr(port, '_reset_list', lambda _: (_ for _ in ()).throw(RuntimeError('after_clear')))
+    monkeypatch.setattr(port, '_reset_list', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('after_clear')))
     with pytest.raises(RuntimeError, match='after_clear'):
         port.form_team()
     assert port.inputs == ['CBEditTeam'] * 2
@@ -547,6 +550,21 @@ def test_v2_form_team_final_unknown_or_wrong_party_never_starts(formation_replay
     with pytest.raises(RuntimeError, match=error):
         port.start_and_read(plan)
     assert 'CBStart' not in port.inputs
+
+
+@pytest.mark.parametrize('restore_original', [True, False])
+def test_new_member_readback_also_verifies_previously_selected_ids(formation_replay, plan, monkeypatch, restore_original):
+    first, added, other, *_ = plan['unit_ids']
+    partial = dict(member_count=2, unit_ids=[None, added, None, None, None])
+    settled = dict(partial, unit_ids=[added, first if restore_original else other, None, None, None])
+    frames = iter([partial, settled])
+    monkeypatch.setattr(formation_replay, 'read_team', lambda **kwargs: next(frames))
+    if restore_original:
+        assert formation_replay._read_team_after_edit(1, added_unit_id=added, previous_members=[first]) == settled
+    else:
+        with pytest.raises(RuntimeError, match='add_readback_unknown'):
+            formation_replay._read_team_after_edit(1, added_unit_id=added, previous_members=[first])
+    assert formation_replay.inputs == []
 
 
 
@@ -604,6 +622,23 @@ def test_slow_first_clear_readback_rejects_unexpected_count_without_another_read
     with pytest.raises(RuntimeError, match='clear_readback_unknown'):
         port._read_team_after_edit(1)
     assert reads == [False]
+
+
+@pytest.mark.parametrize('second_count', [0, 1, 2])
+def test_last_clear_with_two_unknown_adjacent_slots_requires_new_empty_read(formation_replay, second_count):
+    port = formation_replay
+    slots = [[60 + i * 146, 538, 136, 136] for i in range(5)]
+    before = [None] * 4 + slots[-1:]
+    ripple = dict(member_count=2, boxes=[None] * 3 + slots[-2:], unit_ids=[None] * 5, stars=[None] * 5)
+    settled = dict(ripple, member_count=second_count, boxes=[None] * (5 - second_count) + slots[:second_count])
+    frames = iter([ripple, settled])
+    port.read_team = lambda **kwargs: next(frames)
+    if second_count == 0:
+        assert port._read_team_after_edit(1, previous_boxes=before) == settled
+    else:
+        with pytest.raises(RuntimeError, match='clear_readback_unknown'):
+            port._read_team_after_edit(1, previous_boxes=before)
+    assert next(frames, None) is None and not port.inputs
 
 
 @pytest.mark.parametrize('settles', [True, False])
@@ -669,7 +704,7 @@ def test_edit_readback_does_not_retry_an_edit_when_animation_never_resolves(plan
 
 @pytest.fixture
 def list_top_replay(tmp_path):
-    def build(positions, *, verified_top=None, direction='top', thumb_lengths=None):
+    def build(positions, *, verified_top=None, verified_bottom=None, direction='top', thumb_lengths=None):
         frames = []
         for index, position in enumerate(positions):
             frame = np.zeros((720, 1280, 3), np.uint8)
@@ -682,16 +717,19 @@ def list_top_replay(tmp_path):
         port = module.NativeClanBattle(NS(controller=NS(cached_image=frames[0])), tmp_path,
             calibration={'version': 2})
         state = dict(index=0, inputs=[], pages=[])
-        def page(section):
-            state['pages'].append(section)
-            port.tasker.controller.cached_image = frames[state['index']]
-            return {}, {}
         def run(node, *, click=False):
+            if node == 'CBFormationList':
+                from pcr_maa.labyrinth.character_recognition import scrollbar
+                assert not click
+                state['pages'].append('formation')
+                frame = frames[state['index']]
+                port.tasker.controller.cached_image = frame
+                return receipt(dict(at_top=state['index'] == verified_top, at_bottom=state['index'] == verified_bottom,
+                    absolute_top=scrollbar(frame, 'battle', include_geometry=True)['absolute_top']))
             assert node == 'CBAction_characters_'+direction and click
             state['inputs'].append(node)
             state['index'] = min(state['index']+1, len(frames)-1)
-        port.read_page, port.run = page, run
-        port._list_hit = lambda section, position: verified_top is not None and state['index'] == verified_top
+        port.run = run
         return port, state
     return build
 
@@ -700,13 +738,13 @@ def test_formation_reset_list_moves_up_until_original_top_is_verified(list_top_r
     port, state = list_top_replay([100, 50, 10], verified_top=2)
     port._reset_list('formation')
     assert state['inputs'] == ['CBAction_characters_top']*2
-    assert state['pages'] == ['formation']*4
+    assert state['pages'] == ['formation']*3
 
 
 def test_formation_reset_list_already_top_sends_no_input(list_top_replay):
     port, state = list_top_replay([10], verified_top=0)
     port._reset_list('formation')
-    assert state['inputs'] == [] and state['pages'] == []
+    assert state['inputs'] == [] and state['pages'] == ['formation']
 
 
 @pytest.mark.parametrize('positions,error,inputs', [
@@ -736,14 +774,15 @@ def test_v2_formation_scans_every_destination_without_exceeding_swipe_budget(for
     port.selected = []
     state = dict(page=0, swipes=0, scans=[])
     target = plan['unit_ids'][0]
-    def reset(section):
+    def reset(section, *, position, find_on_return=None):
         assert section == 'formation'
         state['page'] = 0
-    def next_page(section):
+        return position
+    def next_page(section, *, position):
         assert section == 'formation'
         state['swipes'] += 1
         state['page'] += 1
-        return True
+        return position
     def match(frame, uid, roi):
         if uid == target:
             state['scans'].append(state['page'])
@@ -765,7 +804,6 @@ def test_v2_formation_scans_every_destination_without_exceeding_swipe_budget(for
 
 @pytest.mark.parametrize('stale', [False, True])
 def test_v2_formation_hint_preserves_click_order_and_full_search_fallback(formation_replay, plan, monkeypatch, stale):
-    from pcr_maa.labyrinth import character_recognition
     port = formation_replay
     port.selected = []
     first, second, *rest = plan['unit_ids']
@@ -781,10 +819,10 @@ def test_v2_formation_hint_preserves_click_order_and_full_search_fallback(format
             state['clicks'].append(state['page'])
         return original_run(node, click=click)
 
-    def advance(section):
+    def advance(section, *, position):
         state['page'] += 1
         state['down'] += 1
-        return state['page'] <= 4
+        return port._formation_list_state() if state['page'] <= 4 else False
 
     def match(frame, uid, roi):
         location = 4 if uid == first else 1 if uid == second and (not stale or not port.selected) else 0
@@ -793,13 +831,60 @@ def test_v2_formation_hint_preserves_click_order_and_full_search_fallback(format
 
     port._reset_list = module.NativeClanBattle._reset_list.__get__(port)
     port._next_list, port.characters.match, port.run = advance, match, run
-    port.read_page = lambda section: None
-    port._list_hit = lambda section, position: position == 'top' and state['page'] == 0
-    monkeypatch.setattr(character_recognition, 'scrollbar', lambda *a, **k: {'absolute_top': state['page']})
+    port._formation_list_state = lambda: dict(at_top=state['page'] == 0, at_bottom=False, absolute_top=state['page'])
     port.form_team()
     assert port.selected == [first, second, *rest] and port.inputs == ['CBEditTeam'] * 5
     assert state['clicks'] == [4, 0 if stale else 1, 0, 0, 0]
     assert state['down'] == 4
+
+
+@pytest.mark.parametrize('miss_hint', [False, True])
+def test_own_team_collects_visible_members_and_completes_coarse_miss_with_strict_search(formation_replay, plan, miss_hint):
+    port = formation_replay
+    port.calibration['support_modes'] = ['none']
+    port.plan = dict(plan, switches=[])
+    port.selected = []
+    first, second, third, fourth, fifth = plan['unit_ids']
+    locations = {first: 2, second: 0, third: 1, fourth: 0, fifth: 2}
+    state = dict(page=0, moves=[], clicks=[])
+    original_run = port.run
+    def position():
+        p = state['page']
+        return dict(at_top=p == 0, at_bottom=p == 2, absolute_top=p)
+    def run(node, *, click=False):
+        if node.startswith('CBAction_characters_'):
+            assert click
+            direction = node.rsplit('_', 1)[1]
+            state['moves'].append(direction)
+            state['page'] += 1 if direction == 'next' else -1
+            assert 0 <= state['page'] <= 2
+            return {}
+        if node == 'CBEditTeam':
+            uid = port.tasker.resource.nodes[node]['custom_recognition_param']['unit_id']
+            assert locations[uid] == state['page']
+            state['clicks'].append(uid)
+        return original_run(node, click=click)
+    port.run = run
+    port._formation_list_state = position
+    def match(frame, uid, roi):
+        if not miss_hint and state['page'] == 0 and uid == third:
+            return dict(unit_id=uid, box=[roi[0], roi[1] - 2, 126, 126])
+        if locations[uid] == state['page']:
+            return dict(unit_id=uid, box=[roi[0], roi[1], 126, 126])
+    port.characters.match = match
+    port.characters.may_have_list_portrait = lambda frame, uid, roi: not (miss_hint and uid == third)
+    plan['stars'][:] = [3, 4, 5, 6, 5]
+
+    port.form_team()
+    if miss_hint:
+        assert state['clicks'] == [second, fourth, first, fifth, third]
+        assert state['moves'] == ['next', 'next', 'top', 'top', 'next']
+    else:
+        assert state['clicks'] == [second, fourth, third, first, fifth]
+        assert state['moves'] == ['next', 'next']
+    assert set(port.selected) == set(plan['unit_ids'])
+    assert dict(zip(port.selected, port.readings[-1]['stars'])) == dict(zip(plan['unit_ids'], plan['stars']))
+    assert port.full_reads == 2
 
 
 
@@ -831,16 +916,15 @@ def test_formation_next_swipe_rejects_invalid_timing(calibration_v2, plan, key, 
 
 def test_formation_next_list_requires_actual_downward_scrollbar_progress(list_top_replay):
     port, state = list_top_replay([100, 150], direction='next')
-    assert port._next_list('formation') is True
+    assert port._next_list('formation')['absolute_top'] == 157 + 150
     assert state['inputs'] == ['CBAction_characters_next']
     assert state['pages'] == ['formation']*2
 
 
 def test_formation_next_list_at_original_bottom_sends_no_input(list_top_replay):
-    port, state = list_top_replay([100], direction='next')
-    port._list_hit = lambda section, position: position == 'bottom'
+    port, state = list_top_replay([100], direction='next', verified_bottom=0)
     assert port._next_list('formation') is False
-    assert state['inputs'] == [] and state['pages'] == []
+    assert state['inputs'] == [] and state['pages'] == ['formation']
 
 
 @pytest.mark.parametrize('positions,error,inputs', [
@@ -889,7 +973,7 @@ def test_formation_scroll_accepts_one_actual_pixel_of_progress(list_top_replay, 
     if direction == 'top':
         port._reset_list('formation')
     else:
-        assert port._next_list('formation') is True
+        assert port._next_list('formation')['absolute_top'] == 157 + positions[-1]
     assert state['inputs'] == ['CBAction_characters_'+direction]
 
 
@@ -902,11 +986,11 @@ def test_v2_formation_bottom_clipped_target_is_added_only_after_complete_readbac
     def match(frame, uid, roi):
         box = [roi[0], roi[1]+roi[3]-30, 126, 126] if uid == target and state['page'] == 0 else [roi[0], roi[1], 126, 126]
         return dict(unit_id=uid, box=box)
-    def next_page(section):
+    def next_page(section, *, position):
         assert section == 'formation' and port.inputs == []
         state['next_calls'] += 1
         state['page'] += 1
-        return True
+        return position
     port.characters.match, port._next_list = match, next_page
     port.form_team()
     assert state['next_calls'] == 1
@@ -922,7 +1006,7 @@ def test_v2_formation_bottom_clipped_target_never_adds_without_safe_next_step(fo
     port.characters.match = lambda frame, uid, roi: dict(unit_id=uid,
         box=[roi[0], roi[1]+roi[3]-30, 126, 126])
     calls = []
-    def next_page(section):
+    def next_page(section, *, position):
         calls.append(section)
         if isinstance(next_result, str):
             raise RuntimeError(next_result)
@@ -946,7 +1030,7 @@ def test_v2_formation_other_clipping_or_identity_doubt_never_scrolls_or_adds(for
         elif kind == 'right': x += 5
         return dict(unit_id=999901 if kind == 'wrong_uid' else uid, box=[x, y, 126, 126])
     port.characters.match = match
-    port._next_list = lambda _: pytest.fail('Uncertain candidate must not advance the list')
+    port._next_list = lambda *a, **kw: pytest.fail('Uncertain candidate must not advance the list')
     with pytest.raises(RuntimeError, match='candidate_ambiguous' if kind == 'ambiguous' else 'candidate_clipped'):
         port.form_team()
     assert port.inputs == []
@@ -1859,10 +1943,10 @@ def test_v2_gui25_bottom_boundary_scrolls_before_the_first_add(formation_replay,
     run = port.run
     def match(frame,uid,roi):
         return dict(unit_id=uid,score=score,box=box if uid==132001 and not state['scrolled'] else [224,220,126,126])
-    def next_page(section):
+    def next_page(section, *, position):
         assert section=='formation' and port.inputs==[]
         state.update(scrolled=True,next_calls=state['next_calls']+1)
-        return True
+        return position
     def guarded_run(node,**kwargs):
         if node=='CBEditTeam' and needs_scroll:
             assert state['scrolled'], 'edge candidate must not dispatch an add before scrolling'
@@ -1881,7 +1965,7 @@ def test_v2_gui25_touching_bottom_never_adds_after_failed_scroll(formation_repla
     port.selected = [118101]
     port.calibration['formation']['candidates'] = [[80,153,1120,342]]
     port.characters.match = lambda frame,uid,roi: dict(unit_id=uid,score=.9514822363853455,box=[224,369,126,126])
-    def next_page(section):
+    def next_page(section, *, position):
         assert section=='formation' and port.inputs==[]
         if isinstance(next_result,str): raise RuntimeError(next_result)
         return next_result

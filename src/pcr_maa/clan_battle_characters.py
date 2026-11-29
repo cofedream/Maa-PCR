@@ -29,6 +29,7 @@ class ClanBattleCharacters(GuideTrialCharacters):
         entries, images, _ = load_character_pack()
         self.templates = {uid: [] for uid in self.team}
         self.carry_templates = {uid: [] for uid in self.team}
+        self.list_hint_templates = {uid: [] for uid in self.team}
         for entry, rgb in zip(entries, images):
             uid = int(entry['character_id']) * 100 + 1
             if uid not in self.templates:
@@ -37,7 +38,11 @@ class ClanBattleCharacters(GuideTrialCharacters):
                 icon = cv2.resize(rgb[:, :, ::-1], (size, size))
                 x, y, right, bottom = int(size*.12), int(size*.22), int(size*.82), int(size*.68)
                 bank = self.carry_templates if size < 100 else self.templates
-                bank[uid].append((icon[y:bottom, x:right].copy(), x, y, size))
+                template = icon[y:bottom, x:right].copy()
+                bank[uid].append((template, x, y, size))
+                if size == 126:
+                    self.list_hint_templates[uid].append(cv2.resize(
+                        template, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA))
         if any(not values for values in self.templates.values()):
             raise RuntimeError('clan_battle_character_resources_missing')
         root = Path(__file__).resolve().parents[2] / 'assets/resource/image/guide-trial'
@@ -56,6 +61,16 @@ class ClanBattleCharacters(GuideTrialCharacters):
         candidates = self.calibration.get('formation', {}).get('candidates', [])
         threshold = .85 if self.calibration.get('version') == 2 and list(roi) in candidates else .88
         return super().match(frame, uid, roi, threshold=threshold)
+
+    def may_have_list_portrait(self, frame, uid, roi):
+        """Shortlist optional scroll hints. Only the full-scale matcher can identify a card."""
+        x, y, w, h = roi
+        small = cv2.resize(frame[y:y+h, x:x+w], None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
+        for template in self.list_hint_templates[uid]:
+            scores = cv2.matchTemplate(small, template, cv2.TM_CCOEFF_NORMED)
+            if cv2.minMaxLoc(scores)[1] >= .70:
+                return True
+        return False
 
     def match_carry(self, frame, uid, roi):
         # Only the sampled compact inventory/selection portraits use these scales.
@@ -203,16 +218,21 @@ class ClanBattleCharacters(GuideTrialCharacters):
             frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
         return state
 
-    def read_opening_clock(self, context, image, name, roi):
+    def read_opening_clock(self, context, image, name, roi, alternate_roi=None):
         x, y, width, height = roi
         crop = image[y:y+height, x:x+width]
         scaled = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         gray_scaled = cv2.cvtColor(cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR), cv2.COLOR_GRAY2BGR)
         readings, seconds = [], set()
-        for node, frame, transform in ((name, image, 'original'), (name+'Scaled', scaled, 'crop_2x_cubic'),
-                (name+'Scaled', gray_scaled, 'crop_gray_2x_linear')):
+        variants = [(name, image, 'original'), (name+'Scaled', scaled, 'crop_2x_cubic'),
+                    (name+'Scaled', gray_scaled, 'crop_gray_2x_linear')]
+        if alternate_roi is not None:
+            variants.append((name+'Alternate', image, 'alternate_roi_original'))
+        for node, frame, transform in variants:
             evidence = dict(transform=transform, image_pixel_sha256=hashlib.sha256(frame.tobytes()).hexdigest())
+            if transform == 'alternate_roi_original':
+                evidence['roi'] = list(alternate_roi)
             try:
                 text = self.page.word(context, frame, node, evidence=evidence)
                 if re.fullmatch(r'(?:1[:：]?(?:[0-2][0-9]|30)|0[:：]?[0-5][0-9])', text) is None:
@@ -342,13 +362,17 @@ class ClanBattleCharacters(GuideTrialCharacters):
         mode = params['mode']
         if not spec or self.plan.get('switches') or self.page.current_page != 'battle':
             return None
+        # Reject a still-running HUD before running two OCR checks on it.
+        if not self.page.hit(context, argv.image, 'CBOpening_paused_guards_1'):
+            return None
         if self.page.hit(context, argv.image, 'LabyDisconnect6002Observed'):
             return None
-        if not all(self.page.hit(context, argv.image, f'CBOpening_paused_guards_{i}') for i in range(2)):
+        if not self.page.hit(context, argv.image, 'CBOpening_paused_guards_0'):
             return None
         if not self.page.hit(context, argv.image, 'CBOpeningBoss'):
             return None
-        actual, clock_evidence = self.read_opening_clock(context, argv.image, 'CBOpeningClock', spec['paused_guards'][2]['roi'])
+        actual, clock_evidence = self.read_opening_clock(context, argv.image, 'CBOpeningClock', spec['paused_guards'][2]['roi'],
+            spec.get('paused_clock_alternate_roi'))
         if not 1 <= actual <= 90:
             return None
         state = self.read_paused_controls(context, argv.image, prefix='CBOpening', remaining_seconds=actual)
@@ -404,6 +428,16 @@ class ClanBattleCharacters(GuideTrialCharacters):
             context = same_frame_context(context, argv.image)
             params = json.loads(argv.custom_recognition_param)
             mode = params.get('mode')
+            if mode == 'formation_list':
+                from .labyrinth.character_recognition import scrollbar
+                if self.page.hit(context, argv.image, 'LabyDisconnect6002Observed'):
+                    return None
+                detail = self.page.read(context, argv.image, 'formation')
+                detail.update(
+                    at_top=self.page.hit(context, argv.image, 'CBList_formation_top'),
+                    at_bottom=self.page.hit(context, argv.image, 'CBList_formation_bottom'),
+                    absolute_top=scrollbar(argv.image, 'battle', include_geometry=True)['absolute_top'])
+                return self.AnalyzeResult(box=[0, 0, 1, 1], detail=detail)
             if mode == 'opening_observe':
                 anchor = self.record_opening_frame(argv.image, 'battle')
                 return self.AnalyzeResult(box=[0, 0, 1, 1],

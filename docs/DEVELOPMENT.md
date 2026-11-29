@@ -18,7 +18,7 @@
 
 从 v0.2.0 起，客户端、发布标题和下载文件名统一使用公开版本号。后续修复依次发布为 v0.2.1、v0.2.2。Git 标签沿用 `v` 前缀。每次发布仍须递增清单中的整数 `revision`，供已安装的客户端检查更新和校验补丁。
 
-v0.2.2 使用内部修订号 90。正式 v0.2.1 使用增量包 `Maa-PCR-v0.2.1-to-v0.2.2.patch.zip`。其他受支持的旧版由更新器选择完整包。
+v0.2.8 使用内部修订号 96。正式 v0.2.7 使用增量包 `Maa-PCR-v0.2.7-to-v0.2.8.patch.zip`。其他受支持的旧版由更新器选择完整包。
 
 `scripts/release_baselines.py` 记录当前发布版本、上一版修订号和正式清单的 SHA-256。构建和封版使用 `--release-baseline` 读取同一份配置。Windows 工作流先核对源码版本和基线，再安装构建依赖、运行测试。
 
@@ -104,6 +104,8 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 2026-11-29 严格时序口径（玩家 14:45）：UB 不在记录秒释放即乱轴。`LATE_RELEASE_SECONDS` 收窄为 1（只覆盖显示秒边界与采样延迟），撤销“等到下一个轴节点”的宽限；复位区间跨过记录秒才确认，完全晚于记录秒才看到的复位直接按轴偏离暂停停车；压暗补确认也只接受压暗帧计时在记录秒 ±1 的情况。说明：截图/识别是几十毫秒级，不是瓶颈，今天的问题都在判断逻辑（压暗假确认、压暗候选阈值、放弃边界）。检查：轴/入口 201 项通过。
 
+2026-11-28 公开回归支持按测试文件分片并行（`scripts/verify.py public --jobs N`）：`--jobs` 只对 `public` 生效，按 `tests/` 下的 `test_*.py`／`*_test.py` 贪心分片，每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 增加 `public_jobs` 和各分片步骤；默认串行入口不变。分片权重优先取 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时退回文件大小；4 分片时最大的单个测试文件仍是墙钟下限。并行第一次运行暴露 `tests/test_source_delivery.py` 依赖其他测试先把 `scripts/` 放进 `sys.path`（单跑即 `ModuleNotFoundError: release_baselines`），已改为自己加入。检查：`tests/test_verify.py` 覆盖分片覆盖全部测试文件、耗时权重、部分记录、并发执行与合并记录、`--jobs` 仅用于 public；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261128T143246.472996Z`：8411 passed、404 skipped、233 deselected，4 分片墙钟约 10 分 25 秒）。
+
 ## 日常核销证据的保留
 
 深渊和深域的维护核销会在写入终态前，将步骤报告、关联截图和原生日志一起保存到对应账本的 `result-evidence` 目录。文件按内容摘要命名，写入后刷盘；读取副本时继续核对摘要。普通 `debug` 日志和截图可以过期清理，账本及其证据目录应随私有数据保留。
@@ -120,6 +122,7 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 ```powershell
 python -X utf8 -B scripts/verify.py public
+python -X utf8 -B scripts/verify.py public --jobs 4
 python -X utf8 -B scripts/verify.py gui
 python -X utf8 -B scripts/verify.py all
 ```
@@ -137,6 +140,8 @@ python -X utf8 -B -m pytest tests/test_axis_runner.py::test_form_team_reuses_a_m
 ```
 
 `pyproject.toml` 的 pytest 配置已把 `src` 放进 `pythonpath`，可以直接按文件、`-k` 关键字或节点选择。这些窄范围结果只作开发反馈，不产生 `verify.py` 的整组记录，也不能代替全量 `passed` 结论；涉及 `private_replay` 标记的模块按全量入口的同一过滤运行。GUI 的轴执行契约另有 `PcrProfileSwitch.Tests --axis-only`（`verify.py gui` 会附带运行该模式）。
+
+公开回归也支持按测试文件分片并行，用于缩短本地全量等待：`python -X utf8 -B scripts/verify.py public --jobs 4`。`--jobs N` 只对 `public` 生效：按 `tests/` 下的 `test_*.py`／`*_test.py` 做贪心分片（单个文件不会拆到两个进程），每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 记录 `public_jobs` 和各分片步骤。分片权重优先使用 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时才退回文件大小。墙钟下限是最大的单个测试文件。默认 `--jobs 1` 仍是串行全量，发布记录以完整通过为准；并行不改变测试集合与过滤，只改变执行方式。
 
 入口固定使用所在 checkout 作为源码根目录，不依赖调用方当前目录。通过 `--dotnet` 指定 SDK 可执行文件，通过 `--nuget-cache` 指定已有包缓存；不指定时分别使用 PATH 和 `NUGET_PACKAGES`（未设置则为用户 `.nuget/packages`）。入口不安装依赖、不联网恢复、不打包、不连接设备、不复制到玩家安装。缺依赖时先按锁文件单独准备环境，再重新运行。
 
@@ -172,10 +177,24 @@ if (-not (Test-Path (Join-Path $app 'assets'))) {
 
 ```powershell
 dotnet build gui\MFAAvalonia\MFAAvalonia.Desktop\MFAAvalonia.Desktop.csproj -c Release -r win-x64 -p:Platform=x64 -p:UsedAvaloniaProducts= --no-restore
+if ($LASTEXITCODE -ne 0) { throw 'GUI 编译失败。' }
+if ((Test-Path 'runtime/python/python.exe') -or (Test-Path '.venv/Scripts/python.exe')) {
+    python -X utf8 -B scripts\prepare_dev_native.py
+    if ($LASTEXITCODE -ne 0) { throw 'GUI 的 MaaFramework 原生库准备失败。' }
+}
 Start-Process (Join-Path $app 'MFAAvalonia.exe')
 ```
 
 成功时标题形如 `MFA 任务管理器 Maa-PCR（开发模式） | ... · <分支名>`。编译前先关闭当前 checkout 的 GUI，否则 DLL 被占用。
+
+### 人工验证窗口（WebView2）
+
+黎明界登录需要人工完成官方极验时，程序在主窗口内嵌 WebView2 显示一次性验证页；开发模式同样依赖系统安装的 WebView2 Evergreen 运行时（不随程序分发，仓库只用 NuGet 的 `Microsoft.Web.WebView2` 托管/loader 组件）。
+
+- 内嵌窗口的用户数据目录按顺序选择：`%LOCALAPPDATA%\MaaPCR-WebView2` → `%TEMP%\MaaPCR-WebView2` → `<程序目录>\temp\WebView2`。用计划任务、代理终端或重定向 TEMP 的方式启动时，进程拿到的临时目录可能不可写，导致 WebView2 环境创建失败；上面的顺序会跳过这类目录。
+- 内嵌窗口仍失败时如实回退系统浏览器，并在软件内的回退卡片上保留「在浏览器中打开」「复制验证链接」按钮；验证链接只在玩家主动点击复制时写入剪贴板，后台回退不写剪贴板。
+- 日志出现 `软件内人工验证窗口不可用（阶段 …，异常类型）` 时按阶段排查：`window`=主窗口/原生句柄、`environment`=WebView2 运行时或用户数据目录、`controller`=原生子窗口创建、`show`=遮罩层显示。缺少 Evergreen 运行时只能安装运行时或走浏览器回退。
+- 核对内嵌窗口时建议从资源管理器双击 Release 目录的 `MFAAvalonia.exe`（正常用户上下文），而不是从计划任务/受限终端启动；两种方式都能跑业务，但前者更接近玩家双击启动的环境。
 
 ### 并行运行限制
 

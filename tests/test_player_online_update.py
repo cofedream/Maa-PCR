@@ -3,7 +3,9 @@ from copy import deepcopy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -15,6 +17,19 @@ import pytest
 
 from pcr_maa import player_maintenance as maintenance
 from pcr_maa import player_update as updater
+
+
+def test_inspect_logs_the_modified_program_file(online_case, tmp_path, capsys):
+    player = online_case['player']
+    name = 'src/pcr_maa/player_update.py'
+    source = player / name
+    modified = b'x' * source.stat().st_size
+    source.write_bytes(modified)
+    assert updater.main(['inspect', '--player', str(player), '--archive', str(tmp_path / 'unused.zip')]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result['stage'] == 'inspect' and result['error'] == 'payload_hash_mismatch'
+    assert name in Path(result['log_path']).read_text(encoding='utf-8').splitlines()
+    assert source.read_bytes() == modified
 
 
 def sha(data):
@@ -231,6 +246,48 @@ def test_check_uses_only_own_release_metadata_and_never_downloads_package(online
     result = updater.check_update(online_case['player'], opener=opener)
     assert result['status'] == 'update_available' and result['revision'] == 40
     assert calls == [updater.INDEX_URL]
+    assert_original(online_case)
+
+
+@pytest.mark.parametrize('stage', ['index', 'package'])
+def test_transient_update_connection_reopens_original_url(online_case, monkeypatch, stage):
+    case = online_case
+    regular, _ = fake_opener(case)
+    target = updater.INDEX_URL if stage == 'index' else download_url(case['index']['patches'][0]['name'])
+    requests, delays = [], []
+    monkeypatch.setattr(updater.time, 'sleep', delays.append)
+
+    def opener(request, timeout):
+        if request.full_url == target:
+            requests.append(request)
+            if len(requests) == 1:
+                raise URLError(ssl.SSLEOFError('TLS stream closed'))
+            if len(requests) == 2:
+                raise ConnectionResetError('peer reset')
+        return regular(request, timeout)
+
+    assert updater.download_update(case['player'], opener=opener)['status'] == 'downloaded'
+    assert len(set(requests)) == 3 and len(delays) == 2
+    assert_original(case)
+
+
+@pytest.mark.parametrize('error,attempts', [
+    (URLError(TimeoutError()), 3),
+    (URLError(ssl.SSLCertVerificationError()), 1),
+    (HTTPError(updater.INDEX_URL, 429, 'rate limit', {}, None), 1),
+])
+def test_update_connection_stops_after_expected_attempts(online_case, monkeypatch, error, attempts):
+    requests = []
+    monkeypatch.setattr(updater.time, 'sleep', lambda delay: None)
+
+    def opener(request, timeout):
+        requests.append(request.full_url)
+        raise error
+
+    with pytest.raises(URLError) as raised:
+        updater.check_update(online_case['player'], opener=opener)
+    assert raised.value is error
+    assert requests == [updater.INDEX_URL] * attempts
     assert_original(online_case)
 
 
@@ -454,6 +511,48 @@ def test_prepare_copies_verified_runtime_outside_installation_without_private_fi
     for data in case['private'].values():
         assert data not in copied
     assert_original(case)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 8.3 directory aliases')
+def test_prepare_expands_short_paths_and_keeps_workspace_outside_player(online_case, monkeypatch):
+    from _winapi import GetShortPathName
+    case = online_case
+    player = case['player']
+    temp = case['tmp_path'] / 'Temporary update files'
+    temp.mkdir()
+    monkeypatch.chdir(case['tmp_path'])
+    short_temp = temp.parent / GetShortPathName(temp.name)
+    short_player = player.parent / GetShortPathName(player.name)
+    if short_temp == temp or short_player == player:
+        pytest.skip('8.3 names are disabled on the test volume')
+    archive = case['tmp_path'] / 'update.zip'
+    archive.write_bytes(case['blobs'][case['index']['full']['name']])
+    monkeypatch.setenv('TMPDIR', str(short_temp))
+    monkeypatch.setattr(updater.tempfile, 'tempdir', None)
+
+    worker = updater.prepare_worker(short_player, archive)
+    assert Path(worker['workspace']).parent.parent == temp
+    assert updater.validate_external_worker(player)['workspace'] == worker['workspace']
+    assert updater.validate_external_worker(short_player)['workspace'] == worker['workspace']
+    for internal in (short_player, short_player / 'unused'):
+        with pytest.raises(ValueError, match='updater_requires_external_workspace'):
+            updater.prepare_worker(player, archive, temp_root=internal)
+    assert not (player / 'unused').exists()
+    assert not (player / 'Maa-PCR-update').exists()
+    assert_original(case)
+
+
+def test_update_root_rejects_directory_links_in_ancestors(tmp_path):
+    target = tmp_path / 'ordinary directory'
+    (target / 'child').mkdir(parents=True)
+    alias = tmp_path / 'alias'
+    if os.name == 'nt':
+        from _winapi import CreateJunction
+        CreateJunction(str(target), str(alias))
+    else:
+        alias.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match='unsafe_file_path'):
+        maintenance._root(alias / 'child')
 
 
 def test_prepare_rejects_modified_owned_interpreter_before_launch(online_case):

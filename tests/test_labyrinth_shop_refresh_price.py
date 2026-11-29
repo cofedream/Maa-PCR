@@ -26,13 +26,13 @@ def test_refresh_uses_escalated_600_quote_for_intent_dialog_and_balance():
  before=dict(balance=5540,refresh_allowed=True,words={'Refresh':[word('用600更新')]})
  dialog=dict(state='refresh_confirmation',words={'DialogBody':[word('要消耗阿尔法金币×600更新商店')],'Confirm':[word('确认')]})
  calls=[];shop._probe_state=lambda *a:(dialog,{})
- shop._wait_state=lambda *a:(dict(state='shop',balance=4940,items=[]),{})
+ shop._capture=lambda:(dict(state='shop',balance=4940,items=[]),{})
  shop._input=lambda state,*a,**k:calls.append((state,k.get('price'))) or {'native_ok':True}
  result=shop._refresh(batch,1,50701,before,1)
  assert result['refresh_verified'] is True and result['price']==600
  settled=[e for e in batch.journal.events() if e['state']=='settled' and e['operation'].startswith('shop_refresh')]
  assert [e['price'] for e in settled]==[600,600]
- assert calls==[('refresh',None),('refresh_confirmation',600)]
+ assert calls==[('refresh',600),('refresh_confirmation',600)]
 
 
 def test_refresh_refuses_dialog_price_that_differs_from_visible_quote():
@@ -98,7 +98,7 @@ def test_last_shop_keeps_refreshing_when_stock_has_nothing_purchasable(monkeypat
   elif state=='confirmation':phase[0]='complete';current['balance']-=400
   elif state=='complete':phase[0]='shop';current['items']=[]
   return {'native_ok':True}
- shop._capture=capture;shop._wait_state=lambda *a:capture();shop._input=input_once;shop._refresh=refresh
+ shop._capture=capture;shop._input=input_once;shop._refresh=refresh
  shop.purchase_readback=lambda b,q,c:stamp(operation_id=c['operation_id'],enter_id=q['enter_id'],
   item_id=q['item_id'],price=q['price'],inventory_added=True,native=capture()[0],input_native=c['input_native'])
  monkeypatch.setattr(shops,'_readback',lambda value:value)

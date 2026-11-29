@@ -19,8 +19,8 @@ from maa.custom_recognition import CustomRecognition
 from .. import native
 from .batch import BatchStopped
 from .routes import Route
-from .roles import Context
-from .scene import Scene, OBSERVATION_TIMEOUT_SECONDS
+from .roles import Context, combat_context
+from .scene import CHALLENGE_PAGES, Scene, OBSERVATION_TIMEOUT_SECONDS
 
 _TARGET = 'LabyAutoplayTarget'
 _TARGET_MARKS = 'LabyAutoplayTargetWithMarks'
@@ -788,13 +788,13 @@ class MaaRunActions:
     def _context(self,node=None,*,combat=False):
         defense=self.stacks.get('守备')
         if type(defense) is not int or defense<0:raise BatchStopped('relic_stack_unknown')
-        boss=bool(combat and node.block_type==8)
-        return Context(defense=defense,boss=boss,
-            prefer_single=bool(combat and (boss and self.batch.settings.strategy.prefer_pure_boss_damage_system
-                or node.block_type==3 or getattr(self,'combat_kind',None)=='ex_challenge')),
-            targets=(getattr(self,'encounter_targets',getattr(self.encounter,'targets',1))
-                if combat or (node is not None and node.block_type==5) else 1),
-            effective_ids=tuple(self.effective_ids) if combat else (),encounter=self.encounter if combat else None)
+        targets=(getattr(self,'encounter_targets',getattr(self.encounter,'targets',1))
+                 if combat or (node is not None and node.block_type==5) else 1)
+        if combat:
+            return combat_context(getattr(self.batch.settings,'strategy',None), boss=node.block_type==8,
+                extreme=node.block_type==3 or getattr(self,'combat_kind',None)=='ex_challenge',
+                defense=defense, targets=targets, encounter=self.encounter, effective_ids=self.effective_ids)
+        return Context(defense=defense,targets=targets)
 
     def choose_reward(self,kind,route,node,reward_id):
         if kind=='link_reward':
@@ -994,6 +994,59 @@ class AutoplayRunner:
         self.runtime,self.navigator,self.actions=runtime,navigator,actions
         if runtime is not None:runtime.tasker=tasker
         self.max_steps=max_steps;self.started=False;self.last_scene=None
+        # Local-pref/root result and the in-run UI fallback outcome, if any.
+        self.animation_setting_status=None;self.join_animation_setting_state=None
+
+    def _prepare_join_animation_setting(self,batch,route,scene):
+        """Map-menu fallback for the character-join animation (best effort).
+
+        The local pref/root attempt already ran before the client started.  When
+        it could not confirm "不播放", the map menu exposes the same option.  The
+        flow is calibrated recognition and never guesses; without calibration it
+        logs once and the scene runtime's 30s character-acquisition budget stays
+        the safety net.  A recognised menu/settings page is closed again before
+        the route continues, and only a fresh MAP may continue.
+        """
+        status=getattr(self,'animation_setting_status',None)
+        from .animation_ui import MaaJoinAnimationSetting,needs_ui_fallback
+        if not needs_ui_fallback(status) or scene.kind!='map':return scene
+        adapter=MaaJoinAnimationSetting(self.tasker,self.stamp,timings=batch.timings)
+        if not adapter.available():
+            batch.emit_log('角色加入动画未能在本机确认“不播放”，界面关闭流程尚未校准；本次继续运行。')
+            self.join_animation_setting_state='uncalibrated'
+            return scene
+        try:
+            result=adapter.ensure_off(batch,enter_id=route.enter_id)
+        except BatchStopped as error:
+            reason=error.args[0] if error.args else ''
+            # Only a recognised menu/settings page may be closed again; an
+            # unknown input or unknown frame still stops the batch.
+            if reason in ('join_animation_start_page_unknown','join_animation_pipeline_unavailable'):
+                batch.emit_log('角色加入动画设置页暂时无法识别，跳过本次界面关闭。')
+                self.join_animation_setting_state='unrecognised'
+                return scene
+            if reason in ('join_animation_settings_page_unknown',
+                    'join_animation_setting_state_unknown',
+                    'join_animation_setting_readback_unknown',
+                    'join_animation_return_unknown'):
+                if adapter.recover_to_map(batch,enter_id=route.enter_id):
+                    fresh=self._observe(batch,route)
+                    if fresh.kind=='map':
+                        batch.emit_log('未能确认角色加入动画设置，已退出设置页继续本次任务。')
+                        self.join_animation_setting_state='unconfirmed'
+                        return fresh
+            raise
+        batch.emit_log('已在游戏内把角色加入动画设为“不播放”。' if result=='toggled'
+            else '游戏内角色加入动画已是“不播放”。')
+        self.join_animation_setting_state=result
+        batch.animation_setting_off=True
+        fresh=self._observe(batch,route)
+        if fresh.kind!='map':raise BatchStopped('join_animation_return_unknown')
+        # One invocation usually plays many runs: keep the confirmed client
+        # setting for the later openings instead of opening the menu again.
+        game=getattr(batch.port,'game',None)
+        if game is not None:game.animation_setting_status='already_off'
+        return fresh
 
     def _final_fields(self):
         cursor=getattr(self,'cursor',None)
@@ -1070,8 +1123,11 @@ class AutoplayRunner:
 
     def _action_transition_readback(self,batch,source,allowed):
         from .scene import MaaSceneRuntime
+        team_entry = source.kind in CHALLENGE_PAGES and allowed in ({'team'}, {'team', source.kind})
         source_items=source.kind=='battle_victory' and 'BATTLE_RESULT_REWARD_BANNER' in source.payload.get('anchors',{})
         def arrived(following):
+            if team_entry:
+                return True
             if source.kind=='item_reward' and following.kind=='item_reward':
                 reader=getattr(self.actions,'item_scene',None)
                 if not callable(reader):return False
@@ -1099,7 +1155,23 @@ class AutoplayRunner:
         if waiting:sources={source.kind,'map'}
         fields=dict(source='maa',enter_id=self.actions.enter_id) if acquisition and final is None and not waiting else None
         return MaaSceneRuntime.wait_for(self.runtime,batch,allowed,source=sources,
-            accept=arrived,timeout=20 if waiting else 30,reason='autoplay_readback_unknown',acquisition_fields=fields,final_fields=final)
+            accept=arrived,timeout=20 if waiting else 30,
+            reason='team_entry_unconfirmed' if team_entry else 'autoplay_readback_unknown',
+            acquisition_fields=fields,final_fields=final,confirm_team_entry=team_entry)
+
+    def _enter_team(self, batch, route, node, scene):
+        deadline = min(native.RUN_DEADLINE.get(), native.active_now() + 30)
+        token = native.RUN_DEADLINE.set(deadline)
+        try:
+            fields = dict(block_id=node.block_id)
+            following = self._do(batch, route, scene, 'challenge', {'team', scene.kind}, extra=fields)
+            if following.kind == scene.kind:
+                if native.active_now() >= deadline:
+                    raise BatchStopped('team_entry_unconfirmed')
+                return self._do(batch, route, following, 'challenge', {'team'}, extra=fields)
+            return following
+        finally:
+            native.RUN_DEADLINE.reset(token)
 
     def _node_transition_readback(self,batch,current,target,*,confirmed=False):
         from .scene import MaaSceneRuntime
@@ -1252,6 +1324,7 @@ class AutoplayRunner:
         self.actions.owned=list(dict.fromkeys(roles));self.actions.enter_id=route.enter_id
         try:
             scene=self._observe(batch,route)
+            scene=self._prepare_join_animation_setting(batch,route,scene)
             for _ in range(self.max_steps):
                 batch.checkpoint()
                 node=route.nodes[self.cursor.index]
@@ -1319,7 +1392,7 @@ class AutoplayRunner:
                     if self.cursor.index!=previous:
                         self.confirmed_nodes.append(route.nodes[self.cursor.index].block_id)
                     continue
-                if scene.kind in ('normal_challenge','ex_challenge','boss_challenge'):
+                if scene.kind in CHALLENGE_PAGES:
                     event_combat=node.block_type==5 and scene.kind in ('normal_challenge','ex_challenge')
                     if not event_combat and scene.kind not in _ARRIVALS.get(node.block_type,set()):
                         raise BatchStopped('node_type_conflict')
@@ -1328,7 +1401,7 @@ class AutoplayRunner:
                     self.actions.combat_kind=scene.kind;self.cursor.node_finished=False
                     observe=getattr(self.actions,'observe_encounter',None)
                     if callable(observe):observe(scene,node)
-                    scene=self._do(batch,route,scene,'challenge',{'team'},extra=dict(block_id=node.block_id))
+                    scene=self._enter_team(batch,route,node,scene)
                     continue
                 if scene.kind=='team':
                     try:self.actions.prepare_team(route,node,boss=node.block_type==8)
