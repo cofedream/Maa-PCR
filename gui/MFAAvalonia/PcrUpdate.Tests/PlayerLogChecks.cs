@@ -234,7 +234,7 @@ internal static class PlayerLogChecks
             string AddFrame(string role, int task, int reco)
             {
                 // A complete 1x1 PNG exercises the same verified file path as worker images.
-                var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jqXQAAAAASUVORK5CYII=");
+                var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQIHWNQVlYGAADWAGpAJuMtAAAAAElFTkSuQmCC");
                 var name = $"image-{Guid.NewGuid():N}.png";
                 var path = Path.Combine(folder, name);
                 File.WriteAllBytes(path, bytes);

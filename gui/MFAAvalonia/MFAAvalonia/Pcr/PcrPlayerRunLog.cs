@@ -458,6 +458,8 @@ internal sealed class PcrPlayerRunLog
             lines.Add($"读回原因：{reason}");
         if (Recorded("failure_task") is { } failureTask)
             lines.Add($"失败识别任务：{failureTask}");
+        if (Recorded("last_page") is null && attached.Any(image => (string?)image["role"] == "failure"))
+            lines.Add("停止时的画面见失败原帧。");
         if (Recorded("target_filter") is not null)
             lines.Add($"队伍：{Value("team")}　目标筛选：{Value("target_filter")}　最后读到的筛选：{Value("last_filter")}");
         if (Recorded("wait_ms") is not null || Recorded("wait_note") is not null)
@@ -477,10 +479,16 @@ internal sealed class PcrPlayerRunLog
         lines.AddRange(omitted.Select(image => $"未附 {image["name"]}（{image["reason"]}）"));
         foreach (var key in new[] { "missing_failure", "missing_before" })
             if (Recorded(key) is { } why) lines.Add(why);
-        if (!attached.Any(image => (string?)image["role"] == "failure"))
+        var hasFailure = attached.Any(image => (string?)image["role"] == "failure");
+        var hasBefore = attached.Any(image => (string?)image["role"] == "before");
+        if (Recorded("operation") == "character_filter")
         {
-            if (Recorded("operation") == "character_filter") lines.Add("复现时请附筛选前的队伍页和停住时的画面。");
-            else if (Recorded("operation") == "settlement_next") lines.Add("复现时请附点击「下一步」后停住的画面。");
+            if (!hasBefore) lines.Add("复现时请附筛选前的队伍页。");
+            if (!hasFailure) lines.Add("复现时请附筛选后停住的画面。");
+        }
+        else if (!hasFailure)
+        {
+            if (Recorded("operation") == "settlement_next") lines.Add("复现时请附点击「下一步」后停住的画面。");
             else if (Value("stage") != "未记录") lines.Add("复现时请附停住时的画面和当前进度提示。");
         }
         return string.Join("\n", lines);
