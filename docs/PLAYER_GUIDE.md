@@ -67,9 +67,21 @@ MuMu12 沿用已验证的入口。雷电9 和局域网 ADB 使用通用连接，
 
 还差一队时，先试待验证作业。可以用本机 PCRCalculator 比较先试哪一队。计算器缺少本号养成时会指出缺项，最终按游戏里的实际结果排刀。想保留某一刀，先锁定对应槽位，凑齐后点“保存推荐草案”。保存不会消耗次数；开始正式挑战前还会核对账号、当前 Boss 和普通次数。
 
-开发候选可从已登录的游戏画面开始黎明界常规局。首次测试时，在候选包目录用 PowerShell 运行 `runtime/python/python.exe scripts/install_labyrinth_decision.py` 安装本机决策器。已有上游 v1.0 的 `labyrinth-windows-x64.zip` 时，可加 `--archive` 和文件路径离线安装。[决策器来源和版本](../licenses/local-services/SOURCES.json)
+### 黎明界免协议识屏（试用）
 
-在同一 PowerShell 窗口设置 `$env:PCR_LABYRINTH_SCREEN_CANDIDATE='1'`，再运行 `./MFAAvalonia.exe`。清空区域 3、区域 5 的指定 Boss，点击原来的“开始黎明界”即可按自然出现的 Boss 游玩。这个模式从游戏画面读取本局进度，无需填写协议账号。明确勾选指定 Boss 时会使用原协议流程。识屏常规局仍在做整局对照，正式版沿用已验收的入口。
+v0.2.10 可以从已登录的游戏画面开始黎明界常规局。识屏模式按游戏里自然出现的 Boss 继续，无需填写协议账号。
+
+1. 退出 Maa-PCR，在软件目录打开 PowerShell。首次使用时运行 `./runtime/python/python.exe ./scripts/install_labyrinth_decision.py` 安装本机决策器。已有官方 v1.0 的 `labyrinth-windows-x64.zip` 时，可以加 `--archive` 和 ZIP 路径离线安装。[决策器来源和版本](../licenses/local-services/SOURCES.json)
+2. 在同一个 PowerShell 窗口运行以下两行。环境变量只对从这个窗口启动的软件生效。
+
+   ```powershell
+   $env:PCR_LABYRINTH_SCREEN_CANDIDATE = '1'
+   ./MFAAvalonia.exe
+   ```
+
+3. 在模拟器登录游戏并进入黎明界大厅。在 Maa-PCR 的“黎明界 → 路线条件与策略”取消第三区域和第五区域的全部 Boss 选择。确认页面显示“常规局使用已登录的游戏画面”，再点“开始黎明界”。如果软件提示需要核对账号，在游戏里打开能看到玩家 ID 的菜单，再开始。
+
+选中任一指定 Boss 时，软件会使用协议模式。免协议识屏已实机完成难度 3 的五个区域，连续两局仍待验证。
 
 黎明界商店可设置刷新后至少保留的币数，默认 0。例如设为 500 时，余额 800、刷新报价 600 会跳过刷新。余额达到 1100 且其他刷新条件满足时可以刷新。这项设置也适用于最后一家商店。
 
