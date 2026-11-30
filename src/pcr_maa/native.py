@@ -343,6 +343,8 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
                 pass
     except BaseException as exc:
         exc.native_stop = stop_tasker(tasker)
+        if getattr(exc, 'native_task', None):
+            exc.native_action_started = proof.receipt_proof(exc.native_task[1]).get('action_started') is True
         raise
     finally:
         proof.close()

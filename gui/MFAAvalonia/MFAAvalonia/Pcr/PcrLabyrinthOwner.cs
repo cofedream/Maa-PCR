@@ -220,6 +220,16 @@ internal static class PcrLabyrinthOwner
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(run.Cancel.Token,timeout.Token,startup.Token);
         string? timedStage="validating";
         var stageClock=Stopwatch.StartNew();
+        void RecordStartupFailure(string reason) {
+            if (StartupLabel(timedStage) is not { } label || vm.PlayerLog is not { } log) return;
+            vm.ReceivePlayerLog(feedbackRun,new JObject {
+                ["run_id"]=log.RunId, ["function"]="labyrinth", ["event"]="diagnostic",
+                ["stage"]=timedStage, ["stage_label"]=label, ["reason"]=reason,
+                ["wait_ms"]=(long)stageClock.Elapsed.TotalMilliseconds,
+                ["budget_ms"]=(long)(StartupWait(timedStage)?.TotalMilliseconds ?? 30_000),
+                ["missing_failure"]="启动子阶段没有对应的失败原帧。"
+            });
+        }
         void TrackStartup(string? stage) {
             if (stage==timedStage) return;
             if (StartupLabel(timedStage) is { } previous)
@@ -275,6 +285,7 @@ internal static class PcrLabyrinthOwner
                         continue;
                     }
                     terminalOutcome="worker_no_result";
+                    RecordStartupFailure(terminalOutcome);
                     throw new InvalidOperationException(MissingResult(vm.LabyrinthSettings.Progress,InferenceMode(request),exitCode));
                 }
                 if (!worker.Lines.Reader.TryRead(out var line)) continue;
@@ -401,10 +412,11 @@ internal static class PcrLabyrinthOwner
                 }
             }
         } catch (OperationCanceledException) {
+            startupTimedOut=startup.IsCancellationRequested && !run.Cancel.IsCancellationRequested;
+            if (startupTimedOut) RecordStartupFailure("startup_timeout");
             TrackStartup(null);
             cancelled=true;
             vm.PcrCleanupPending=true;
-            startupTimedOut=startup.IsCancellationRequested && !run.Cancel.IsCancellationRequested;
             var waiting=vm.LabyrinthSettings.Progress.TrimEnd('…');
             vm.LabyrinthSettings.Progress="已请求停止；正在回收执行组件…";
             Trace(vm,vm.LabyrinthSettings.Progress);
