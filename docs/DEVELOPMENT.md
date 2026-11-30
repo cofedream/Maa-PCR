@@ -112,6 +112,8 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 2026-11-29 打轴器界面两处调整（离线验证）：玩家截图指出“战斗倍速”标签与下拉框不在同一水平线。原因是这一行用 `WrapPanel`（`Buttons`）排版，面板会把子元素拉到行高，而 `TextBlock` 的文字贴顶渲染、`ComboBox` 内容居中，于是文字上下错位；现在给标签设 `VerticalAlignment=Center`，两者同一基准线。同时下拉框移除“4 倍速”选项，只保留 1／2 倍速（战斗内每游戏秒轮询无法覆盖 4 倍速，原先只能靠开始前拒绝）；旧配置里存着的 `battle_speed: 4` 在载入页面时按 2 倍速显示（`PcrAxisView.Display` 收敛到最近的可用倍速，不再落到未选中、读回 1 倍速），保存后才写成 2；轴保存与请求校验仍接受 4，兼容旧文档与手工编辑，执行入口的开始前拒绝保留。检查：`dotnet build MFAAvalonia.Desktop` 0 错误；`PcrProfileSwitch.Tests --axis-only` 轴执行契约 165、配置库 96、页面 144、通知 14 项通过（页面检查新增“下拉只有 1／2 倍速”“标签垂直居中”与“旧 4x 载入为 2”三项），渲染的 `axis-view.png` 目视确认对齐；按玩家要求只做针对性轴检查，未跑全量 public／GUI 套件。
 
+2026-11-30 打轴器运行目录与报告骨架迁出日常模块（结构整理，行为不变；离线验证）：上一轮“摘要文案迁出”之后，`axis_runner.run_owned` 仍把报告写到 `.runtime/supported-daily-work/`、用 `supported_daily._atomic_json` 写盘，并按日常报告骨填 `daily_complete`／`selected_modules`／`rewards_final`，是打轴器执行期最后一条反向依赖。现在：①原子 JSON 写入与路径安全检查（`_atomic_json`／`_plain_file`／`_checked_directory`）迁到新模块 `src/pcr_maa/control_io.py`（`atomic_json`／`plain_file`／`checked_directory`），`supported_daily` 保留同名私有别名，公会战／引航等既有调用方与测试无需改动；②打轴器自持运行目录 `axis_runner.RUN_ROOT`（`.runtime/axis-work/`，与 `supported_daily.CONTROL_ROOT` 平级），`agent_entry` 只在轴请求时用它，其它功能仍写日常目录；③轴报告改为自带骨架 `kind=axis_runner`／`run_id`，不再写日常的三个选择／完成字段；`gui_contract.result_text` 按 `kind` 路由到 `axis_report`，`agent_entry` 的成功判定与失败摘要保留条件对轴改用轴请求判断，不再要求 `daily_complete=False`；④`player_maintenance.export_diagnostics` 同时识别 `supported-daily-work` 与 `axis-work` 两个运行族（显式 `run_id`、entry 的 `report_path`、无 entry 时回退取最新），轴报告的 `axis_runner` 步骤名只在轴报告里接受，完成判定对轴不要求 `daily_complete`。旧 `.runtime/supported-daily-work/` 里的历史运行原样保留，读取规则不变。检查：`tests/test_control_io.py` 新增 5 项；轴契约／执行器／入口与 `test_control_io` 共 362 项、诊断导出及 `gui_contract`／`supported_daily` 控制面 277 项通过；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261130T113545.120205Z`：10318 passed、458 skipped、512 deselected、0 失败，4 分片墙钟约 11 分钟）。见[打轴器](PCR_AXIS_RUNNER.md)。
+
 2026-11-28 公开回归支持按测试文件分片并行（`scripts/verify.py public --jobs N`）：`--jobs` 只对 `public` 生效，按 `tests/` 下的 `test_*.py`／`*_test.py` 贪心分片，每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 增加 `public_jobs` 和各分片步骤；默认串行入口不变。分片权重优先取 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时退回文件大小；4 分片时最大的单个测试文件仍是墙钟下限。并行第一次运行暴露 `tests/test_source_delivery.py` 依赖其他测试先把 `scripts/` 放进 `sys.path`（单跑即 `ModuleNotFoundError: release_baselines`），已改为自己加入。检查：`tests/test_verify.py` 覆盖分片覆盖全部测试文件、耗时权重、部分记录、并发执行与合并记录、`--jobs` 仅用于 public；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261128T143246.472996Z`：8411 passed、404 skipped、233 deselected，4 分片墙钟约 10 分 25 秒）。
 
 ## 日常核销证据的保留
@@ -268,6 +270,7 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 
 ## 核心职责
 
+- `control_io.py`：各功能运行目录共用的控制面文件原语——原子写 JSON、目录／文件安全检查；不含业务字段、报告结构或设备访问，运行根目录与报告内容仍由各功能自持。
 - `schedule_onekey.py`：公开入口、当前会话观察、输入守卫与原子账本生命周期。
 - `onekey_page.py`：同帧页面识别、行与设置标签、一次性输入守卫；日期校验继续使用调度模块的同一历史上下文。旧模块的类与常量导入保持兼容。
 - `onekey_flow.py`：九行清点及正常日程后继顺序；只通过调用方的受保护 `send` 执行。

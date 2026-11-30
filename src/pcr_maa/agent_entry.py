@@ -272,6 +272,7 @@ class AlphaEntry(CustomAction):
         """SDK boundary: explicit failure for every exception, no retry or wait."""
         acquired = False
         report = None
+        axis = False
         result = dict(outcome='unknown', action_success=False, daily_complete=False,
                       supported_chain_complete=False, report_path=None)
         try:
@@ -291,7 +292,11 @@ class AlphaEntry(CustomAction):
             if not axis and not gui_contract.build_plan(selection):
                 raise ValueError('empty_selection')
             grant, config = self._authorize(context, task_id, selection)
-            directory = supported_daily.CONTROL_ROOT / ('run-' + uuid4().hex)
+            if axis:
+                from . import axis_runner
+                directory = axis_runner.RUN_ROOT / ('run-' + uuid4().hex)
+            else:
+                directory = supported_daily.CONTROL_ROOT / ('run-' + uuid4().hex)
             result['report_path'] = str(directory / 'report.json')
             from . import native
             token = native.RUN_DEADLINE.set(min(grant.deadline, native.RUN_DEADLINE.get()))
@@ -329,7 +334,7 @@ class AlphaEntry(CustomAction):
             ok = (report.get('outcome') == 'complete'
                   and (report.get('supported_chain_complete') is True
                        or _axis_early_end_clean(report))
-                  and report.get('daily_complete') is False)
+                  and (axis or report.get('daily_complete') is False))
             result.update(outcome=report.get('outcome', 'unknown'), action_success=ok,
                           supported_chain_complete=ok, summary=gui_contract.result_text(report))
         except BaseException as exc:
@@ -342,7 +347,7 @@ class AlphaEntry(CustomAction):
                 failed_states = ('stopped', 'failed', 'interrupted')
                 if (type(report) is dict and report.get('outcome') in failed_states
                         and report.get('supported_chain_complete') is False
-                        and report.get('daily_complete') is False
+                        and (axis or report.get('daily_complete') is False)
                         and type(report.get('steps')) is list
                         and any(type(step) is dict and step.get('status') in failed_states
                                 for step in report['steps'])):

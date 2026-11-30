@@ -14,8 +14,8 @@ from pcr_maa import agent_entry as entry, axis_contract, gui_contract, player_lo
 
 def axis_report(result, outcome='complete'):
     complete = outcome == 'complete'
-    return dict(outcome=outcome, daily_complete=False, supported_chain_complete=complete,
-        selected_modules=['axis_runner'], rewards_final=False,
+    return dict(kind='axis_runner', run_id='run-' + 'a' * 32, outcome=outcome,
+        supported_chain_complete=complete,
         steps=[dict(name='axis_runner', status='complete' if complete else 'stopped',
                     result=result)])
 
@@ -35,6 +35,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, 'CONFIG_PATH', path)
     monkeypatch.setattr(entry, 'LOG_ROOT', tmp_path / 'entries')
     monkeypatch.setattr(supported_daily, 'CONTROL_ROOT', tmp_path / 'reports')
+    from pcr_maa import axis_runner as owned_axis
+    monkeypatch.setattr(owned_axis, 'RUN_ROOT', tmp_path / 'axis-reports')
     owner = NS(inited=True, stopping=False, controller=NS(uuid='synthetic-controller'))
     context = NS(tasker=owner, get_task_job=lambda: NS(job_id=1))
 
@@ -259,6 +261,12 @@ def test_run_dispatches_axis_runner_and_publishes_an_ok_result(dispatch, monkeyp
     assert len(calls) == 1 and calls[0][0] is dispatch.facade
     assert calls[0][1] == dispatch.selection and calls[0][2].name.startswith('run-')
     assert Path(result['report_path']).is_file()
+    # The axis runner owns its run root; the daily chain root stays untouched.
+    assert Path(result['report_path']).parent.parent == dispatch.env.tmp_path / 'axis-reports'
+    assert not (dispatch.env.tmp_path / 'reports').exists()
+    saved = json.loads(Path(result['report_path']).read_text(encoding='utf-8'))
+    assert saved['kind'] == 'axis_runner' and 'daily_complete' not in saved
+    assert 'selected_modules' not in saved
     assert dispatch.events == ['authorize', 'scope_enter', 'business',
                                ('capture', 'complete'), 'scope_exit']
     published = json.loads(dispatch.published[-1].split('info: PCR Alpha ', 1)[1])
