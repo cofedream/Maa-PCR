@@ -153,8 +153,28 @@ def test_run_owned_reports_the_end_mode_of_a_pause_01_run(tmp_path, calibration,
     assert report['outcome'] == 'complete' and report['supported_chain_complete'] is True
     assert report['steps'][0]['result']['end_mode'] == 'pause_01'
     assert report['steps'][0]['result']['pause']['damage'] == 9
+    # Axis-owned report skeleton: the run is identified by kind/run_id and does
+    # not borrow the daily chain's selection/completion fields.
+    assert report['kind'] == 'axis_runner' and report['run_id'] == tmp_path.name
+    assert 'daily_complete' not in report and 'selected_modules' not in report
+    assert 'rewards_final' not in report
     saved = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
     assert saved['request']['end_mode'] == 'pause_01'
+    assert saved['kind'] == 'axis_runner' and saved['run_id'] == tmp_path.name
+
+
+def test_run_owned_does_not_need_the_daily_chain_to_write_its_report(tmp_path, calibration,
+        monkeypatch):
+    from pcr_maa import axis_runner as owned, supported_daily
+    request = request_from_document(document())
+    fake_startup_runner(monkeypatch, calibration, dict(outcome='stopped',
+        supported_chain_complete=False, battle_start='not_sent',
+        error='axis_runner_start_page_invalid:AXPage_home', cleanup=None))
+    monkeypatch.setattr(supported_daily, '_atomic_json',
+                        lambda *args, **kwargs: pytest.fail('axis must not use the daily writer'))
+    report = owned.run_owned(object(), request, tmp_path)
+    assert report['outcome'] == 'stopped' and report['kind'] == 'axis_runner'
+    assert json.loads((tmp_path / 'report.json').read_text(encoding='utf-8')) == report
 
 
 def test_run_owned_counts_a_result_mode_early_end_as_a_clean_finish(tmp_path, calibration,

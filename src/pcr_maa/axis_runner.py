@@ -3,14 +3,20 @@
 The request is rebuilt into the saved-document shape and its confirmation is
 recomputed before any device input. The runner never reads the player's
 document, never retries a failed input and never invents an axis step.
+
+The axis runner owns its run root (``.runtime/axis-work``) and its report shape:
+``kind``/``run_id`` identify the run, ``steps`` stay the shared business-report
+skeleton, and no daily module keeps or projects this report.
 """
-import json
 from pathlib import Path
 
 from . import player_log
 from .axis_calibration import load_calibration
 from .axis_contract import DELAY_UNIT_ID, validate_request
+from .control_io import atomic_json
 
+ROOT = Path(__file__).resolve().parents[2]
+RUN_ROOT = ROOT / '.runtime/axis-work'
 OPERATION = 'axis_runner'
 
 
@@ -25,7 +31,6 @@ def request_summary(request):
 
 
 def run_owned(tasker, request, directory):
-    from .supported_daily import _atomic_json
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     request = validate_request(request)
@@ -51,10 +56,10 @@ def run_owned(tasker, request, directory):
                    and result['cleanup'].get('attempted') is True)
     complete = (result.get('outcome') == 'complete' and not result.get('error')
                 and (result.get('supported_chain_complete') is True or early_clean))
-    report = dict(outcome='complete' if complete else 'stopped', daily_complete=False,
+    report = dict(kind=OPERATION, run_id=directory.name,
+        outcome='complete' if complete else 'stopped',
         supported_chain_complete=complete and result.get('supported_chain_complete') is True,
-        selected_modules=[OPERATION], rewards_final=False,
         steps=[dict(name=OPERATION, status='complete' if complete else 'stopped', result=result)],
         request=summary)
-    _atomic_json(directory / 'report.json', report)
+    atomic_json(directory / 'report.json', report)
     return report

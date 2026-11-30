@@ -48,6 +48,10 @@ config/axis-runner/<16 位编号>.json  单个配置的轴文档（格式见下�
 - 旧版 `config/axis-runner.json` 只在没有 `library.json` 时作为导入来源；首次修改时原样复制为“默认配置”的文档并建立列表，旧文件保留不删。之后再以 `library.json` 为准。
 - 开始任务时只读取当前 `active` 配置；该配置缺少确认摘要、文件缺失或校验失败都会在操作游戏前按 `axis_runner_config_required` 拒绝。
 
+## 运行产物
+
+每次执行在仓库运行目录 `.runtime/axis-work/run-<32 位小写十六进制>/` 下写本次产物（`report.json`、`native/` 下的逐帧证据与计时诊断），与日常／会战／引航链条共用的 `.runtime/supported-daily-work/` 分开；配置仍在 `config/axis-runner/`，不随运行产物移动。`report.json` 自带 `kind: axis_runner` 与本次 `run_id`，诊断导出会同时读取两个运行族，因此旧目录中的历史运行仍可导出。
+
 ## 保存格式
 
 ```json
