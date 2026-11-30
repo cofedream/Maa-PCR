@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
   "status": "passed",
-  "revision": 98,
-  "expected_version": "v0.2.10",
-  "verified_at_utc": "2026-11-29T08:23:43.436371+00:00",
-  "base_release_manifest_sha256": "d0cf5d035c5295818594bf95be3baca49da3d8d58b627b5e50f881634748fba3",
-  "accepted_owned_payload_sha256": "013dcc9e0659438130733a12d9bff04326c61b9d01c04f27f8bd616a58d35528",
-  "accepted_staging_manifest_sha256": "fd4f015e1be05d22b8a6d8e80befd28126f2565a501af4e41fb590d5814c7ff6",
+  "revision": 99,
+  "expected_version": "v0.2.11",
+  "verified_at_utc": "2026-11-30T07:04:28.719557+00:00",
+  "base_release_manifest_sha256": "382498b205de435ee6596acc330eb9a29b24ab642dffa3d41e3c36b0e0e1b730",
+  "accepted_owned_payload_sha256": "07c316d718eb5a83a22459ae21e6f90e547398c6940266ef9c48e73446e29b77",
+  "accepted_staging_manifest_sha256": "5c08766d123941ffae3c595c88d727cb1fa802f7b0a2eb0e87d9e2b836acd190",
   "accepted_ci_artifact": {
     "repository": "shiwandehongbai/Maa-PCR",
-    "run_id": 46234741512,
+    "run_id": 46362086602,
     "run_attempt": 1,
-    "source_commit": "43c47df8694ce102a93b3c0cc4c6938d40c5268a",
-    "artifact_id": 15299914255,
+    "artifact_id": 15352532940,
+    "source_commit": "bb10a2d8a5fd1b7e0de4b0612195d6c2d28d1401",
     "runtime_archive": {
-      "name": "Maa-PCR-v0.2.10-win-x64.zip",
-      "size": 381368145,
-      "sha256": "5f075f10b356f0bade36eef1d56396838aed6a42341458e08f251fd5e9559233"
+      "name": "Maa-PCR-v0.2.11-win-x64.zip",
+      "size": 381368560,
+      "sha256": "8d3cd418c61fe8b6fb7016d5d0fa1a4329e56e6835d95b9bbda474625559fe93"
     }
   },
   "offline_tests_passed": true,
@@ -25,7 +25,7 @@
   "gui_verified": true,
   "clean_build_verified": true,
   "public_tests": {
-    "passed": 10011,
+    "passed": 9944,
     "skipped": 456,
     "failed": 0,
     "errors": 0
@@ -37,40 +37,23 @@
     "errors": 0
   },
   "release_scope": {
-    "maintainer_approved_release_with_live_limits": true,
-    "clan_ordinary_battles_confirmed_in_game": true,
-    "clan_ordinary_remaining": 0,
-    "single_owner_three_verified": false,
-    "clan_defeat_lobby_readback_automatic_verified": false,
-    "remaining_carryover_consumed": false,
-    "labyrinth_screen_candidate": {
-      "difficulty": 3,
-      "areas_cleared": 5,
-      "existing_live_receipt_reused": true,
-      "two_consecutive_clears_verified": false,
-      "experimental_opt_in": true
-    },
-    "official_v029_full_and_delta_upgrade_verified": true,
-    "upgrade_fixture_private_files_per_variant": 13
+    "clan_catalog_version": "202611271353",
+    "clan_catalog_unit_count": 424
   },
   "limits": [
-    "November clan battles were confirmed in the game across two GUI processes. A single uninterrupted three-challenge run remains unverified.",
-    "After the last boss defeat, Maa-PCR confirmed the result and the return input. The subsequent lobby reward and carryover notices blocked automatic final readback. The original pending entry was retained.",
-    "The optional Labyrinth screen path reused a complete five-area difficulty-three live clear. Consecutive live clears and the full set of screen recovery paths remain unverified.",
-    "Upgrade and rollback used isolated copies of the original v0.2.9 release with representative settings and journals."
+    "Account refresh exercised with synthetic account data. No game account or device input.",
+    "Updating the static roster did not certify clan battle automation for a new season."
   ],
   "receipts_sha256": {
-    "r98/main-ci-run": "9ecb0f0b6986dd62621e85fc8da9a19415090ffa20da915e552f656b9de968b2",
-    "r98/main-ci-artifact": "65d374ccf488b2edd48bee3f81b20b9fad6a263a5ad1eaba89d0a48a7345a1b6",
-    "r98/build-receipt": "e4eeccb22e093b8262817194d580e7efb93bc090771b473c485612695a13becb",
-    "r98/source-alignment": "f58b507ec270d0fc85388f5100b27361d79d46f25677f40ba66d657c6cf7d285",
-    "r98/public-tests": "96f8779c28f2b2f5a0a8ec9fed0f6f3e59b32a1fd5fef403da1dbef85ef79606",
-    "r98/bundled-runtime-tests": "e2452df21cdcfc39e0c2fc6c4032d129d79ea5c21c5e8dfe1bc043f17a1766dc",
-    "r98/official-v029-delta-upgrade-and-rollback": "dd0715bbf384a6d70f7d800d726d0d7cc7982a34dde5cad49fa06f8efc2b8550",
-    "r98/official-v029-full-upgrade-and-rollback": "5a67c19da7c55e6f68b53a81d46e416e4821ceebd3ae85b276b782a08ca56c38",
-    "r98/unpublished-work-audit": "941667d7abd28563ba4bfe6ff4cbc7356bc5506140a359188e090f04db660886",
-    "r98/clan-confirmed-result-readback": "64c8bae54a16a23b8a69a051d8d15b010d4f5ed9a1a7445de606307b804ec255",
-    "r98/clan-second-settlement-readback": "39cd03c4240edee1453956f8b31c6ad81f2f9e45d2a1e6c99f2503c44a7c8f8c",
-    "r98/labyrinth-difficulty-three-clear": "02e62946199792ca8c1ada8bf2e8d76c9fec7b7f4b0b137946a5a79475892b24"
+    "r99/ci/CI_BINDING.json": "82d85b8c1ec0af493c62aacfd362ab78dcb3d04d37f4b8604ad991d3f02129fb",
+    "r99/ci/artifact.json": "dae0cc595ab2aa9367cf1051c8648877e9edff3be68230fd6134535d4e23ef80",
+    "r99/ci/jobs.json": "5e697e3ac98ae8589513aeeeaea87be78a089333ca4c193d2dbd0ddf3ada7c65",
+    "r99/ci/public-tests.xml": "3300811cc8dc6f2f0245d42a2b3bc81aba268393685958ac21e50af0fc6b4ec3",
+    "r99/ci/bundled-runtime.xml": "a72a4a4d317e4b2264550149ddacd08ea3e57d7ceb873a14b89fb511ecef64b2",
+    "r99/ci/profile-checks/default.log": "052bb41f0dfb944c250e85a9acca85edd449129d192198af7403debdb1b1fc35",
+    "r99/ci/build/SOURCE_ALIGNMENT.json": "59458e6f2f4d96ecafcfb2440f98a9783e42f115268eb29ee3210d026b65f766",
+    "r99/upgrade-verified/verification.json": "ae513edccbca561f2b5bb57748e0ba8311b8a0bfacd8eb54585dca07e252f924",
+    "r99/upgrade-verified/gui-by-upgrade.json": "6024386fed86db9878ea4fea17c592f2ab303c4d474e9799466d3c326edacb38",
+    "r99/ci-package-synthetic-account.json": "8fda5412b45ffccdf9f37b8f556b7db53cb330d0e8c7278a34aedf6617696849"
   }
 }
