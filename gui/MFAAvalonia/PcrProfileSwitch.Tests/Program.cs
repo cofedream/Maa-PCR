@@ -32,7 +32,7 @@ LabyrinthBossFilterChecks.Run(args[0]);
 // The fourth fixed profile owns only saved data; check it before the interactive fixtures.
 AxisRunnerChecks.Run(args[0], args[1]);
 AxisLibraryChecks.Run(args[0], args[1]);
-if (args.Length == 4 && args[3] == "--axis-only") { AxisViewChecks.Run(args[0], args[1]); AxisNoticeChecks.Run(args[1]); return 0; }
+if (args.Length == 4 && args[3] == "--axis-only") { AxisViewChecks.Run(args[0], args[1]); AxisFileChecks.Run(args[0], args[1]); AxisNoticeChecks.Run(args[1]); return 0; }
 if (args.Length == 4 && args[3] == "--clan-package-fixture") { ClanWorkflowChecks.SeedPackage(args[0], args[1]); return 0; }
 if (args.Length == 4 && args[3] == "--clan-formal-only") { ClanFormalChecks.Run(args[0], args[1]); return 0; }
 if (args.Length == 4 && args[3] == "--clan-formal-start-only") { ClanFormalChecks.Run(args[0], args[1], checkSaveFailures: false); return 0; }

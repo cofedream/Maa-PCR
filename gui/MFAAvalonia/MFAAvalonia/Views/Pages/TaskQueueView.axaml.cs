@@ -124,7 +124,7 @@ public partial class TaskQueueView : UserControl
         }
         else if (vm.IsAxisProfile)
         {
-            if (_pcrAxis?.Content is ScrollViewer axisScroll) axisScroll.Offset = default;
+            if (_pcrAxis?.PageScroll is { } axisScroll) axisScroll.Offset = default;
             PcrAxisHost.BringIntoView();
         }
         else
