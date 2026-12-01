@@ -117,7 +117,7 @@ internal static class AxisFileChecks
         // ---- Markdown card (display only) -----------------------------------
         var card = PcrAxisCard.Markdown(document, catalog, "分享轴 2倍", false, at);
         Check(card.Contains("打轴器轴卡", StringComparison.Ordinal)
-            && card.Contains("未核对（草稿）", StringComparison.Ordinal)
+            && card.Contains("未核对", StringComparison.Ordinal)
             && card.Contains("| 游戏时间 | 剩余 | 触发 | ⑤ | ④ | ③ | ② | ① | AUTO |", StringComparison.Ordinal),
             "card_header_and_table");
         Check(card.Contains("| 1:20 | 80 | " + catalog.NameOf(units[0]) + "（"
@@ -198,7 +198,7 @@ internal static class AxisFileChecks
         var createError = view.TryImportShareCode(code, overwrite: false);
         Check(createError == null && Library().Configs.Count == 1 && Library().ActiveName == "分享轴 2倍",
             "import_new_creates_first_config");
-        Check(Status().Contains("尚未核对", StringComparison.Ordinal), "import_new_reports_unconfirmed_draft");
+        Check(Status().Contains("尚未核对", StringComparison.Ordinal), "import_new_reports_unconfirmed");
         var imported = (PcrAxisDocument)Call("Capture")!;
         Check(PcrAxisRunner.Fingerprint(imported) == PcrAxisRunner.Fingerprint(document),
             "import_new_loads_file_into_editor");
@@ -226,7 +226,8 @@ internal static class AxisFileChecks
             && savedCard.Contains("| 1:20 | 80 |", StringComparison.Ordinal),
             "saved_config_card_renders");
 
-        // 有未保存修改时，再次导入为新配置会先把当前配置存成草稿，再建新配置。
+        // 界面上的“导入”会先询问未保存修改；这里直接调用内部导入，验证被丢弃的是
+        // 内存编辑，旧配置已保存的确认不受影响。
         Call("AddStep", new PcrAxisStep
         {
             RemainingSeconds = 70, UnitId = units[0], Action = PcrAxisRunner.UbAction
@@ -235,7 +236,7 @@ internal static class AxisFileChecks
         Check(secondError == null && Library().Configs.Count == 2 && Library().ActiveName == "分享轴 2倍（2）",
             "import_new_uses_unique_name");
         Check(PcrAxisRunner.Read(PcrAxisLibrarySession.ConfigPath(configDirectory, firstConfigId), out _)
-            .ConfirmedFor == null, "import_new_stashes_current_edit_as_draft");
+            .ConfirmedFor != null, "import_new_keeps_current_saved_config");
 
         // 页面级结束设置不属于分享码，导入/覆盖都不应改动它。
         var endModeSelector = Field<ComboBox>("endModeSelector");
@@ -251,7 +252,7 @@ internal static class AxisFileChecks
         var (activeDocument, _) = Library().ReadActive();
         Check(activeDocument.ConfirmedFor == null
             && PcrAxisRunner.Fingerprint(activeDocument) == PcrAxisRunner.Fingerprint(document),
-            "import_overwrite_replaces_axis_as_draft");
+            "import_overwrite_replaces_axis_as_unconfirmed");
         Check(Library().EndMode == PcrAxisRunner.EndModeResult
             && PcrAxisLibrarySession.Load(configDirectory).EndMode == PcrAxisRunner.EndModeResult,
             "import_keeps_page_level_settings");
@@ -279,7 +280,7 @@ internal static class AxisFileChecks
             "export_dialog_has_no_json_file_option");
         var exportedCard = PcrAxisCard.Markdown(exportedPackage.Document, catalog, exportedPackage.Name,
             false, at);
-        Check(exportedCard.Contains("未核对（草稿）", StringComparison.Ordinal), "exported_card_marks_draft");
+        Check(exportedCard.Contains("未核对", StringComparison.Ordinal), "exported_card_marks_unconfirmed");
         Call("OpenExportDialog");
         Check(Field<Grid>("dialogOverlay").IsVisible, "export_dialog_opens_in_page");
         Call("CloseExchangeDialogs");
