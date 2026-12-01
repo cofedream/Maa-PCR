@@ -1,12 +1,14 @@
 {
   "schema_version": 1,
   "server": "cn-bilibili",
-  "content_version": "202611131613",
+  "content_version": "202611301558",
   "source": {
     "kind": "official_game_database",
-    "url": "https://github.com/wbero/autopcr-db-builder/releases/tag/db-v202611131613",
-    "database_sha256": "c54dccbe32fc91a1c79ba70330d5ca63f21516d6e1cd51af278d2a0586d17016",
-    "version": "202611131613"
+    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202611301558/manifest/masterdata_assetmanifest",
+    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/65/6566aa1ea84a3e62",
+    "asset_sha256": "45fc052fd66921cf4077e4ea611442d4f87c4054ce3b3684364861d68383f03e",
+    "database_sha256": "73b67824b316b9f6a95f589f1453b65b3e559503793f774f2f5ee78070d73b90",
+    "version": "202611301558"
   },
   "units": [
     {"unit_id": 100101, "name": "日和莉"},
@@ -342,6 +344,8 @@
     {"unit_id": 136001, "name": "阿拉克涅"},
     {"unit_id": 136101, "name": "樱"},
     {"unit_id": 136201, "name": "纳娜"},
+    {"unit_id": 136301, "name": "美空（圣诞节）"},
+    {"unit_id": 136401, "name": "优衣（圣诞节）"},
     {"unit_id": 136601, "name": "美杜莎"},
     {"unit_id": 136701, "name": "菈比莉斯塔（阿尔法）"},
     {"unit_id": 136801, "name": "兰法（礼服）"},

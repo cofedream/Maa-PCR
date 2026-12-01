@@ -174,8 +174,9 @@ def test_reward_readback_records_the_failure_boundary_without_input(slow, monkey
 
     kind = {'mismatch': 'shop', 'reward': 'item_reward'}.get(case, 'unknown')
     owner = SettlementOwner(slow, seconds=1, kind=kind)
-    messages = []
+    messages, diagnostics = [], []
     monkeypatch.setattr(player_log, 'text', messages.append)
+    monkeypatch.setattr(player_log, 'wait_failure', lambda **fields: diagnostics.append(fields))
     if case == 'wait_timeout':
         monkeypatch.setattr(autoplay, '_poll_pause', lambda *args: slow.sleep(30))
     view = runtime(owner)
@@ -186,7 +187,7 @@ def test_reward_readback_records_the_failure_boundary_without_input(slow, monkey
 
     if stage is None:
         assert wait().kind == 'item_reward'
-        assert not messages
+        assert not messages and not diagnostics
     else:
         with pytest.raises(scene.BatchStopped, match='^autoplay_readback_unknown$'):
             wait()
@@ -197,6 +198,10 @@ def test_reward_readback_records_the_failure_boundary_without_input(slow, monkey
         assert '已完成观察=1' in message
         assert f'上次观察={kind}（task=41）' in message
         assert ('原生任务=LabySceneObserved（task=42，停止后空闲=是）' in message) is (case == 'native_timeout')
+        details, = diagnostics
+        assert details['last_page'] == kind and details['last_task'] == 41 and details['observations'] == 1
+        assert details['budget_ms'] == 30000
+        assert details['timeout_task'] == (42 if case == 'native_timeout' else None)
     assert len(owner.posts) == 1 + (case == 'native_timeout')
     assert owner.stops == (case == 'native_timeout')
     assert owner.inputs == [] and native.RUN_DEADLINE.get() == float('inf')

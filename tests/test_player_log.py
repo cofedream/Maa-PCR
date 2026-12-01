@@ -308,3 +308,77 @@ def test_labyrinth_failure_frame_takes_precedence_over_previous_picture(tmp_path
     assert np.array_equal(cv2.imdecode(np.fromfile(saved, np.uint8), cv2.IMREAD_COLOR), expected)
     caption = '识别失败原帧' if failure_available else '前序业务画面'
     assert any(caption in r.get('text', '') and saved.name in r['text'] for r in rows)
+
+
+@pytest.mark.parametrize('case', ['filter_returned', 'filter_evicted', 'settlement_timeout'])
+def test_transition_uses_only_its_own_input_and_failure_frames(tmp_path, case):
+    import cv2
+    rows = []
+    settlement = case == 'settlement_timeout'
+    operation = 'settlement_next' if settlement else 'character_filter'
+    page = 'battle_victory' if settlement else 'boss'
+    entry = 'LabySceneActionOnce' if settlement else 'LabyCharactersFilterOnce'
+    player_log.configure(tmp_path, 'e' * 32, 'labyrinth', rows.append)
+    player_log.begin_transition(operation, 'a' * 32, page, ('item_reward',) if settlement else ('boss',))
+    before = np.full((24, 32, 3), 19, np.uint8)
+    failed = np.full_like(before, 97)
+    input_row = dict(task_id=71, reco_id=601, entry=entry, node=entry, hit=True)
+    action = dict(name=entry, success=True, raw=dict(point=[111, 222], output='opaque'))
+    receipt = dict(task_id=71, native_ok=True, nodes=[dict(name=entry, action=action)])
+    player_log.observe(receipt, entry, [(input_row, before)])
+    player_log.transition_confirmed(receipt)
+    if settlement:
+        # An animation action inside the same wait uses the same native entry.
+        player_log.observe(dict(receipt, task_id=72), entry, [(dict(input_row, task_id=72), failed)])
+    read = 'LabySceneObserved' if settlement else 'LabyCharactersFilterStable'
+    failed_row = dict(task_id=73, reco_id=603, entry=read, node=read, hit=False)
+    if case == 'filter_evicted':
+        failed_row['image_reason'] = 'native_image_evicted_or_unavailable'
+    player_log.observe(dict(task_id=73, native_ok=False, nodes=[]), read,
+                       [(failed_row, None if case == 'filter_evicted' else failed)])
+    if settlement:
+        player_log.wait_failure(reason='autoplay_readback_unknown', budget_ms=30000, timeout_task=74,
+                                last_task=72, last_page='unknown')
+    else:
+        player_log.transition_details(stage='filter_stability', target_filter='EFFECTIVE_EFFECT', team=2)
+    player_log.capture(NS(), 'stopped')
+    player_log.flush()
+    diagnostic, = [row for row in rows if row['event'] == 'diagnostic']
+    assert (diagnostic['operation_id'], diagnostic['input_state'], diagnostic['input_task'],
+            diagnostic['click_point']) == ('a' * 32, 'confirmed', 71, [111, 222])
+    assert 'opaque' not in str(diagnostic)
+    images = [row for row in rows if row['event'] == 'image']
+    assert [row['role'] for row in images] == (['failure', 'before'] if case == 'filter_returned' else ['before'])
+    for row in images:
+        got = cv2.imdecode(np.fromfile(next(tmp_path.rglob(row['name'])), np.uint8), cv2.IMREAD_COLOR)
+        assert row['operation_id'] == diagnostic['operation_id']
+        if row['role'] == 'failure':
+            assert (row['task_id'], row['reco_id']) == (73, 603)
+            assert np.array_equal(got, failed)
+        else:
+            assert (row['task_id'], row['reco_id']) == (71, 601)
+            assert np.array_equal(got, before)
+    if case == 'filter_evicted':
+        assert '缓存淘汰' in diagnostic['missing_failure']
+    if settlement:
+        assert diagnostic['timeout_task'] == 74 and diagnostic['last_task'] == 72
+        assert '原生任务超时' in diagnostic['missing_failure']
+
+
+@pytest.mark.parametrize('state', ['not_sent', 'sending_unknown'])
+def test_transition_reports_input_certain_only_with_native_evidence(tmp_path, state):
+    from pcr_maa.native import NativeInputNotSent
+    rows = []
+    player_log.configure(tmp_path, 'e' * 32, 'labyrinth', rows.append)
+    player_log.begin_transition('settlement_next', 'a' * 32, 'battle_victory', ('item_reward',))
+    if state == 'not_sent':
+        error = NativeInputNotSent(dict(task_id=71, input_execution='not_sent'))
+    else:
+        error = RuntimeError('deadline')
+        error.native_task = ('LabySceneActionOnce', 71)
+        error.native_action_started = True
+    player_log.transition_error(error)
+    player_log.capture(NS(), 'stopped')
+    player_log.flush()
+    diagnostic, = [row for row in rows if row['event'] == 'diagnostic']
+    assert diagnostic['input_state'] == state and diagnostic['input_task'] == 71
