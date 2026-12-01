@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "server": "cn-bilibili",
-  "content_version": "202611271353",
+  "content_version": "202611301558",
   "source": {
     "kind": "official_game_database",
-    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202611271353/manifest/masterdata_assetmanifest",
-    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/b5/b55546773f31c997",
-    "asset_sha256": "5edc4ce54a62c91f75abcc652586525f2333a6d8b9e0a277e5ec7b0871926d0c",
-    "database_sha256": "3dee72831d55bcc65102e6a95b43ece9c51e2ba05f2ad8d891f100327ff36861",
-    "version": "202611271353"
+    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202611301558/manifest/masterdata_assetmanifest",
+    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/65/6566aa1ea84a3e62",
+    "asset_sha256": "45fc052fd66921cf4077e4ea611442d4f87c4054ce3b3684364861d68383f03e",
+    "database_sha256": "73b67824b316b9f6a95f589f1453b65b3e559503793f774f2f5ee78070d73b90",
+    "version": "202611301558"
   },
   "units": [
     {"unit_id": 100101, "name": "日和莉"},
