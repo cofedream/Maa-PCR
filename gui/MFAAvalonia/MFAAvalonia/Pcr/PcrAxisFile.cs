@@ -82,7 +82,7 @@ internal static class PcrAxisFile
         if (PcrAxisRunner.Fingerprint(document) != digest)
             throw new InvalidDataException(source + "内容与复制时的摘要不一致（可能已被修改或损坏），请让作者重新复制。");
         PcrAxisRunner.Validate(document, catalog);
-        // 导入的是别人导出的内容，核对摘要一律作废：必须在本机重新“核对并保存轴”。
+        // 导入的是别人导出的内容，核对摘要一律作废：必须在本机重新“核对保存”。
         document.ConfirmedFor = null;
         return new PcrAxisPackage(name, exportedAt, digest, document);
     }

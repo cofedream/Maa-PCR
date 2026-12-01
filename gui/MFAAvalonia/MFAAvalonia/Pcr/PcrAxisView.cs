@@ -190,7 +190,6 @@ public sealed partial class PcrAxisView : UserControl
     private bool startModeBusy;
     private PcrAxisCatalog? catalog;
     private Button saveButton = null!;
-    private Button draftButton = null!;
     private ComboBox configSelector = null!;
     private ComboBox startPageSelector = null!;
     private ComboBox startSceneSelector = null!;
@@ -271,8 +270,8 @@ public sealed partial class PcrAxisView : UserControl
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(BuildSettingsRow());
         root.Children.Add(BuildConfigBar());
-        root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置时，当前未保存的修改会自动暂存为草稿（草稿不能开始任务），删除配置前会要求确认。"));
-        root.Children.Add(Note("选择五人和轴表，核对并保存后开始。开始前按“开始设置”把游戏停在对应页面（魔物详情页面或队伍编组页面）。"));
+        root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置、新建配置或导入前如果有未保存的修改，会先弹窗询问是否核对保存；删除配置前会要求确认。"));
+        root.Children.Add(Note("选择五人和轴表，核对保存后开始。开始前按“开始设置”把游戏停在对应页面（魔物详情页面或队伍编组页面）。"));
         root.Children.Add(Heading("五人队伍"));
         root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
@@ -296,11 +295,11 @@ public sealed partial class PcrAxisView : UserControl
         var sortButton = Button("按剩余秒数整理", SortSteps);
         ToolTip.SetTip(sortButton, "按剩余秒数从大到小重排；同一秒的多行保持现在的先后顺序");
         actions.Children.Add(sortButton);
-        saveButton = Button("核对并保存轴", () => Persist(true));
-        draftButton = Button("暂存草稿", () => Persist(false));
+        saveButton = Button("核对保存", () => Persist(true));
         actions.Children.Add(saveButton);
-        actions.Children.Add(draftButton);
-        actions.Children.Add(Button("重新载入", Reload));
+        var revertButton = Button("还原", Reload);
+        ToolTip.SetTip(revertButton, "放弃当前未保存的修改，重新读取磁盘上的配置和开始／结束设置");
+        actions.Children.Add(revertButton);
         root.Children.Add(actions);
         root.Children.Add(summary);
         root.Children.Add(status);
@@ -377,7 +376,6 @@ public sealed partial class PcrAxisView : UserControl
     private void LoadInitial()
     {
         saveButton.IsEnabled = false;
-        draftButton.IsEnabled = false;
         string? catalogError = null;
         try { catalog = PcrAxisCatalog.Load(repository); }
         catch (Exception ex) { catalog = null; catalogError = "角色目录不可用，不能保存：" + ex.Message; }
@@ -410,7 +408,6 @@ public sealed partial class PcrAxisView : UserControl
         loadedHash = null;
         dirty = false;
         saveButton.IsEnabled = false;
-        draftButton.IsEnabled = false;
         renamePanel.IsVisible = false;
         deletePanel.IsVisible = false;
         try { library = PcrAxisLibrarySession.Load(configDirectory, statePath); }
@@ -450,7 +447,7 @@ public sealed partial class PcrAxisView : UserControl
             Display(new PcrAxisDocument());
             UpdateEditorEnablement();
             RefreshConfigBar();
-            error = "当前配置载入失败，请在下拉框选择其他配置或重新载入：" + ex.Message;
+            error = "当前配置载入失败，请在下拉框选择其他配置或点“还原”：" + ex.Message;
             return false;
         }
     }
@@ -480,9 +477,7 @@ public sealed partial class PcrAxisView : UserControl
 
     private void UpdateEditorEnablement()
     {
-        var enabled = catalog != null && loaded;
-        saveButton.IsEnabled = enabled;
-        draftButton.IsEnabled = enabled;
+        saveButton.IsEnabled = catalog != null && loaded;
     }
 
     private string LoadedStatus()
@@ -490,7 +485,7 @@ public sealed partial class PcrAxisView : UserControl
         if (library?.ActiveName is not { } name) return "还没有配置；点“新建配置”创建第一个打轴器配置。";
         return HasConfirmedPlan
             ? "已载入配置“" + name + "”的已核对保存的轴。"
-            : "已载入配置“" + name + "”的草稿；请选择五人并编辑轴，核对后一次保存。";
+            : "已载入配置“" + name + "”，尚未核对；请选择五人并编辑轴，核对后一次保存。";
     }
 
     // Page-level starting settings sit left of the ending in one row; both are stored
@@ -686,11 +681,11 @@ public sealed partial class PcrAxisView : UserControl
         ToolTip.SetTip(configSelector, "选择要编辑和开始任务的打轴器配置");
         configSelector.SelectionChanged += (_, _) => { if (!configBarBusy) OnConfigSelectionChanged(); };
         line.Children.Add(configSelector);
-        newConfigButton = Button("＋ 新建配置", CreateConfig);
+        newConfigButton = Button("＋ 新建配置", RequestCreateConfig);
         renameConfigButton = Button("重命名", BeginRenameConfig);
         deleteConfigButton = Button("删除", BeginDeleteConfig);
         exportButton = Button("导出", OpenExportDialog);
-        importButton = Button("导入", OpenImportDialog);
+        importButton = Button("导入", RequestOpenImportDialog);
         foreach (var button in new[]
             { newConfigButton, renameConfigButton, deleteConfigButton, exportButton, importButton })
         {
@@ -761,7 +756,7 @@ public sealed partial class PcrAxisView : UserControl
     {
         if (configSelector.SelectedItem is not Choice choice) return;
         if (choice.Value == library?.ActiveId) return;
-        SwitchConfig(choice.Value);
+        RequestSwitchConfig(choice.Value);
     }
 
     private void ResetConfigSelector()
@@ -775,25 +770,21 @@ public sealed partial class PcrAxisView : UserControl
         finally { configBarBusy = false; }
     }
 
-    // Switching away from edited content keeps that content as a draft instead of
-    // silently dropping it. A draft never satisfies the confirmed Start contract.
-    private bool SaveDraftBeforeSwitch()
+    // The config-bar requests that leave the current document ask once when it has
+    // unsaved edits; the answer either confirms the edits or drops them at the switch.
+    internal void RequestSwitchConfig(string id)
     {
-        if (!dirty || !loaded) return true;
-        if (catalog == null)
-        {
-            status.Text = "角色目录不可用，当前修改无法暂存，未切换配置。";
-            return false;
-        }
-        try { Persist(false); }
-        catch (Exception ex)
-        {
-            status.Text = "当前配置的修改暂存失败，未切换：" + ex.Message;
-            return false;
-        }
-        return true;
+        if (library == null || id == library.ActiveId) return;
+        RequestLeaveCurrentConfig(() => SwitchConfig(id), resetSelectorOnCancel: true);
     }
 
+    internal void RequestCreateConfig() => RequestLeaveCurrentConfig(CreateConfig);
+
+    private void RequestOpenImportDialog() => RequestLeaveCurrentConfig(OpenImportDialog);
+
+    // Switching away from edited content drops that content: the only save is the
+    // confirmed one, so the request paths ask first (RequestSwitchConfig), while this
+    // action is the answer after the question (including "不保存并继续").
     internal void CreateConfig()
     {
         if (library == null) throw new InvalidOperationException("配置列表尚未载入，不能新建配置。");
@@ -814,7 +805,6 @@ public sealed partial class PcrAxisView : UserControl
             status.Text = "已新建配置“" + created.Name + "”；选择五人并编辑轴后请核对保存。";
             return;
         }
-        if (!SaveDraftBeforeSwitch()) return;
         var (config, newStamp) = library.Create(library.DefaultNewName(), new PcrAxisDocument(), catalog);
         Display(new PcrAxisDocument());
         loadedHash = newStamp;
@@ -829,11 +819,6 @@ public sealed partial class PcrAxisView : UserControl
     {
         if (library == null || id == library.ActiveId) return;
         CloseExchangeDialogs();
-        if (!SaveDraftBeforeSwitch())
-        {
-            ResetConfigSelector();
-            return;
-        }
         PcrAxisDocument value;
         string stamp;
         try { (value, stamp) = library.Read(id); }
@@ -1025,7 +1010,7 @@ public sealed partial class PcrAxisView : UserControl
 
     internal void Persist(bool confirm)
     {
-        if (!loaded) throw new InvalidOperationException("打轴器配置未成功载入，禁止覆盖。请重新载入。");
+        if (!loaded) throw new InvalidOperationException("打轴器配置未成功载入，禁止覆盖。请点“还原”。");
         if (library == null) throw new InvalidOperationException("打轴器配置列表未载入，不能保存。");
         if (catalog == null) throw new InvalidOperationException("角色目录不可用，不能保存。");
         var value = Capture();
@@ -1034,8 +1019,8 @@ public sealed partial class PcrAxisView : UserControl
         dirty = false;
         RefreshSummary(document);
         status.Text = confirm
-            ? "已核对并保存。"
-            : "草稿已保存，尚未确认执行。";
+            ? "已核对保存。"
+            : "已保存为未核对状态；核对保存后才能开始任务。";
     }
 
     // index is the 0-based position (0 = ①号位, the front/right-most slot).

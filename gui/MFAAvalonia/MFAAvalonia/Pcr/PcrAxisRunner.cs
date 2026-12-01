@@ -506,7 +506,7 @@ public sealed class PcrAxisLibrarySession
         if (latest.IndexStamp != state.IndexStamp
             || latest.LegacyDocumentStamp != state.LegacyDocumentStamp
             || latest.IsLegacy != state.IsLegacy)
-            throw new IOException("打轴器配置已被其他窗口修改，请重新载入；原文件未覆盖。");
+            throw new IOException("打轴器配置已被其他窗口修改；请在打轴器页点“还原”后重试，原文件未覆盖。");
         return latest;
     }
 
@@ -519,7 +519,7 @@ public sealed class PcrAxisLibrarySession
         var bytes = ReadFile(path, "打轴器旧配置");
         var legacyHash = PcrClanGuide.Hash(bytes);
         if (legacyHash != latest.LegacyDocumentStamp)
-            throw new IOException("打轴器配置已被其他窗口修改，请重新载入；原文件未覆盖。");
+            throw new IOException("打轴器配置已被其他窗口修改；请在打轴器页点“还原”后重试，原文件未覆盖。");
         var configPath = ConfigPath(configDirectory, LegacyConfigId);
         JsonHelper.SaveJsonTextAtomicallyOrThrow(configPath, StrictUtf8.GetString(bytes));
         if (PcrClanGuide.Stamp(configPath) != legacyHash)
@@ -548,7 +548,7 @@ public sealed class PcrAxisLibrarySession
         JsonHelper.SaveJsonTextAtomicallyOrThrow(path, json);
         var expected = PcrClanGuide.Hash(Encoding.UTF8.GetBytes(json));
         if (PcrClanGuide.Stamp(path) != expected)
-            throw new IOException("打轴器配置列表写后核对失败，请重新载入。");
+            throw new IOException("打轴器配置列表写后核对失败，请点“还原”后重试。");
         return expected;
     }
 
@@ -565,12 +565,12 @@ public sealed class PcrAxisLibrarySession
     public (PcrAxisDocument Document, string Stamp) Read(string id)
     {
         var config = state.Find(id)
-            ?? throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+            ?? throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
         var path = state.IsLegacy && id == LegacyConfigId
             ? state.LegacyDocumentPath!
             : ConfigPath(configDirectory, id);
         if (!File.Exists(path))
-            throw new InvalidDataException("打轴器配置“" + config.Name + "”的文件缺失，请重新载入或新建。");
+            throw new InvalidDataException("打轴器配置“" + config.Name + "”的文件缺失，请点“还原”或新建。");
         var document = PcrAxisRunner.Read(path, out var stamp);
         return (document, stamp!);
     }
@@ -593,7 +593,7 @@ public sealed class PcrAxisLibrarySession
         var latest = Materialize(ReloadUnderLock());
         state = latest;
         if (latest.Find(id) == null)
-            throw new IOException("打轴器配置已被其他窗口修改，请重新载入；原文件未覆盖。");
+            throw new IOException("打轴器配置已被其他窗口修改；请在打轴器页点“还原”后重试，原文件未覆盖。");
         var path = ConfigPath(configDirectory, id);
         return PcrAxisRunner.Save(document, path, expectedDocumentStamp, confirm, catalog);
     }
@@ -626,7 +626,7 @@ public sealed class PcrAxisLibrarySession
         var latest = Materialize(ReloadUnderLock());
         state = latest;
         var config = latest.Find(id)
-            ?? throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+            ?? throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
         if (latest.Configs.Any(other => other.Id != id
             && string.Equals(other.Name, normalized, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("已有同名打轴器配置，请换一个名称。");
@@ -645,7 +645,7 @@ public sealed class PcrAxisLibrarySession
         var latest = Materialize(ReloadUnderLock());
         state = latest;
         var index = latest.Configs.ToList().FindIndex(config => config.Id == id);
-        if (index < 0) throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+        if (index < 0) throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
         var configs = latest.Configs.ToList();
         configs.RemoveAt(index);
         var active = latest.ActiveId;
@@ -673,11 +673,11 @@ public sealed class PcrAxisLibrarySession
         if (latest.IsLegacy)
         {
             if (id != LegacyConfigId)
-                throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+                throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
             return;
         }
         if (latest.Find(id) == null)
-            throw new InvalidDataException("打轴器配置不存在，请重新载入。");
+            throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
         if (latest.ActiveId == id) return;
         var indexStamp = WriteIndex(latest.Configs, id, latest.EndMode, latest.StartPage, latest.StartScene);
         state = latest with { ActiveId = id, IndexStamp = indexStamp };

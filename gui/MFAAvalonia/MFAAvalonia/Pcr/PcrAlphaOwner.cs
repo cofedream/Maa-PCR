@@ -140,7 +140,7 @@ public static partial class PcrAlphaOwner
         if (processor.InstanceId == PcrAxisRunner.ProfileId)
         {
             if ((string?)selection["kind"] != PcrAxisRunner.Kind)
-                throw new InvalidOperationException("打轴器只运行五人轴配置，请在打轴器页核对并保存轴后开始。" + PcrAxisRunner.ConfigRequired);
+                throw new InvalidOperationException("打轴器只运行五人轴配置，请在打轴器页核对保存后开始。" + PcrAxisRunner.ConfigRequired);
             return;
         }
         if ((string?)selection["kind"] == PcrAxisRunner.Kind)

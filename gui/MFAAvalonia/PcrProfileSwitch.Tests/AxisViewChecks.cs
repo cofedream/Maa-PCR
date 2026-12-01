@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -55,10 +56,13 @@ internal static class AxisViewChecks
             "view_starts_with_empty_config_library");
         var saveButtonField = (Button)viewType
             .GetField("saveButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
-        var draftButtonField = (Button)viewType
-            .GetField("draftButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
-        Check(!saveButtonField.IsEnabled && !draftButtonField.IsEnabled,
-            "view_disables_saving_until_a_config_exists");
+        Check(!saveButtonField.IsEnabled, "view_disables_saving_until_a_config_exists");
+        // The action bar offers exactly the confirmed save and the revert that
+        // discards unsaved edits; the former manual draft button is gone.
+        var actionBar = saveButtonField.GetLogicalParent() as WrapPanel;
+        Check(actionBar?.Children.OfType<Button>().Select(button => button.Content as string)
+                .SequenceEqual(new[] { "＋添加步骤", "按剩余秒数整理", "核对保存", "还原" }) == true,
+            "action_bar_offers_confirm_and_revert_only");
         var configSelector = (ComboBox)viewType
             .GetField("configSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(configSelector.PlaceholderText == "还没有配置，请先新建"
@@ -400,7 +404,7 @@ internal static class AxisViewChecks
             BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view);
         Check(library is { Configs.Count: 1, ActiveId: not null },
             "new_config_becomes_active");
-        Check(saveButtonField.IsEnabled && draftButtonField.IsEnabled, "new_config_enables_saving");
+        Check(saveButtonField.IsEnabled, "new_config_enables_saving");
         var activeId = library!.ActiveId!;
         var activePath = PcrAxisLibrarySession.ConfigPath(configDirectory, activeId);
 
@@ -595,8 +599,8 @@ internal static class AxisViewChecks
                 .GetValue(page)!,
             "fresh_page_load_keeps_confirmed_axis");
 
-        // Multi-config bar: create/rename/select/delete. Switching away from edited
-        // content auto-saves a draft (never a confirmation), and deleting the last
+        // Multi-config bar: create/rename/select/delete. Leaving edited content asks
+        // before switching (confirm-save, drop, or cancel), and deleting the last
         // config returns the page to the empty state.
         var multiRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-multi", Guid.NewGuid().ToString("N"));
         var multiConfig = Path.Combine(multiRoot, "config");
@@ -605,6 +609,19 @@ internal static class AxisViewChecks
             .GetProperty("Library", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target);
         ComboBox SelectorOf(object target) => (ComboBox)viewType
             .GetField("configSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+        Grid OverlayOf(object target) => (Grid)viewType
+            .GetField("dialogOverlay", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+        Button? OverlayButtonOf(object target, string label) => OverlayOf(target)
+            .GetLogicalDescendants().OfType<Button>().FirstOrDefault(button => (button.Content as string) == label);
+        string[] OverlayTextsOf(object target) => OverlayOf(target)
+            .GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text ?? "").ToArray();
+        void ClickInDialog(object target, string label)
+        {
+            (OverlayButtonOf(target, label)
+                ?? throw new InvalidOperationException("axis_view_missing_dialog_button_" + label))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
         var renameConfig = viewType.GetMethod("RenameConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var switchConfig = viewType.GetMethod("SwitchConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var deleteConfig = viewType.GetMethod("DeleteConfig", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -668,7 +685,7 @@ internal static class AxisViewChecks
             "multi_create_config_keeps_start_settings");
         Check(((PcrAxisDocument)capture.Invoke(multiView, null)!).Units.Count == 0,
             "multi_new_config_starts_empty");
-        // A fresh page loads the saved ending, and 重新载入 re-syncs the selector after
+        // A fresh page loads the saved ending, and 还原 re-syncs the selector after
         // another window changed the index.
         var endModePage = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(multiConfig), multiConfig });
         Check(((ComboBox)viewType.GetField("endModeSelector", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -693,17 +710,56 @@ internal static class AxisViewChecks
             "multi_switch_restores_active_config");
         Check(((PcrAxisDocument)capture.Invoke(multiView, null)!).Axis.Count == 1,
             "multi_switch_loads_saved_axis");
-        // Editing and then switching auto-saves the edit as a draft, so the old
-        // confirmation is dropped and the draft is what loads on the next switch.
+        // Leaving a config with unsaved edits asks first: confirm-save and continue,
+        // drop the edit and continue, or cancel and stay.
         toggleOpeningAuto.Invoke(multiView, null);
         Check(!((PcrAxisDocument)capture.Invoke(multiView, null)!).Auto, "multi_dirty_edit_captured");
-        switchConfig.Invoke(multiView, new object?[] { multiSecondId });
-        Check(LibraryOf(multiView)!.ActiveId == multiSecondId, "multi_switch_after_dirty_edit");
-        Check(PcrAxisRunner.Read(multiFirstPath, out _).ConfirmedFor == null,
-            "multi_switch_auto_saves_draft");
-        switchConfig.Invoke(multiView, new object?[] { multiFirstId });
-        Check(!((PcrAxisDocument)capture.Invoke(multiView, null)!).Auto,
-            "multi_switch_loads_auto_saved_draft");
+        object ConfigItem(string id) => ((IEnumerable<object>)SelectorOf(multiView).ItemsSource!)
+            .Single(item => (string)item.GetType().GetProperty("Value")!.GetValue(item)! == id);
+        SelectorOf(multiView).SelectedItem = ConfigItem(multiSecondId);
+        Dispatcher.UIThread.RunJobs();
+        Check(OverlayOf(multiView).IsVisible
+            && OverlayButtonOf(multiView, "核对保存并继续") != null
+            && OverlayButtonOf(multiView, "不保存并继续") != null
+            && OverlayButtonOf(multiView, "取消") != null
+            && OverlayTextsOf(multiView).Any(text => text.Contains("未保存的修改", StringComparison.Ordinal)),
+            "dirty_switch_asks_before_leaving");
+        Check(LibraryOf(multiView)!.ActiveId == multiFirstId, "dirty_switch_waits_for_the_answer");
+        ClickInDialog(multiView, "取消");
+        Check(!OverlayOf(multiView).IsVisible && LibraryOf(multiView)!.ActiveId == multiFirstId
+            && SelectorOf(multiView).SelectedIndex == 0,
+            "dirty_switch_cancel_keeps_active_config");
+        Check(!((PcrAxisDocument)capture.Invoke(multiView, null)!).Auto, "dirty_switch_cancel_keeps_edit");
+        // Dropping the edit leaves the confirmed file untouched and it reloads later.
+        SelectorOf(multiView).SelectedItem = ConfigItem(multiSecondId);
+        Dispatcher.UIThread.RunJobs();
+        ClickInDialog(multiView, "不保存并继续");
+        Check(LibraryOf(multiView)!.ActiveId == multiSecondId, "dirty_switch_discard_changes_config");
+        Check(PcrAxisRunner.Read(multiFirstPath, out _).ConfirmedFor != null,
+            "dirty_switch_discard_keeps_saved_confirmation");
+        SelectorOf(multiView).SelectedItem = ConfigItem(multiFirstId);
+        Check(LibraryOf(multiView)!.ActiveId == multiFirstId
+            && ((PcrAxisDocument)capture.Invoke(multiView, null)!).Auto,
+            "dirty_switch_discard_reloads_saved_axis");
+        // Confirming saves the edit before the switch.
+        toggleOpeningAuto.Invoke(multiView, null);
+        SelectorOf(multiView).SelectedItem = ConfigItem(multiSecondId);
+        Dispatcher.UIThread.RunJobs();
+        ClickInDialog(multiView, "核对保存并继续");
+        Check(LibraryOf(multiView)!.ActiveId == multiSecondId, "dirty_switch_save_changes_config");
+        var savedAfterPrompt = PcrAxisRunner.Read(multiFirstPath, out _);
+        Check(savedAfterPrompt.ConfirmedFor != null && !savedAfterPrompt.Auto,
+            "dirty_switch_save_confirms_edit");
+        // A save that cannot pass 核对 keeps the question open and the config unchanged.
+        toggleOpeningAuto.Invoke(multiView, null);
+        SelectorOf(multiView).SelectedItem = ConfigItem(multiFirstId);
+        Dispatcher.UIThread.RunJobs();
+        ClickInDialog(multiView, "核对保存并继续");
+        Check(OverlayOf(multiView).IsVisible && LibraryOf(multiView)!.ActiveId == multiSecondId
+            && OverlayTextsOf(multiView).Any(text => text.Contains("不能保存", StringComparison.Ordinal)),
+            "dirty_switch_failed_save_stays_on_current_config");
+        ClickInDialog(multiView, "不保存并继续");
+        Check(LibraryOf(multiView)!.ActiveId == multiFirstId, "dirty_switch_discard_after_failed_save");
         deleteConfig.Invoke(multiView, null);
         Check(LibraryOf(multiView)!.Configs.Count == 1 && LibraryOf(multiView)!.ActiveId == multiSecondId,
             "multi_delete_selects_remaining_config");

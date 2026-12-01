@@ -22,7 +22,7 @@ internal static class PcrAxisCard
         builder.Append("# 打轴器轴卡 · 配置「").Append(name).Append("」\n\n");
         builder.Append("导出时间：")
             .Append(exportedAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)).Append('\n');
-        builder.Append("状态：").Append(confirmed ? "已核对保存" : "未核对（草稿）").Append('\n');
+        builder.Append("状态：").Append(confirmed ? "已核对保存" : "未核对").Append('\n');
         builder.Append("五人（游戏内从左到右 ⑤→①）：\n");
         for (var station = 5; station >= 1; station--)
         {
