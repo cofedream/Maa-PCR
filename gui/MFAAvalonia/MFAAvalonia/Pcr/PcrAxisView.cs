@@ -38,37 +38,41 @@ public sealed partial class PcrAxisView : UserControl
         public override string ToString() => Label;
     }
 
+    // One picked slot. The card is deliberately compact and stacks three centred rows
+    // — 排序+图标 / 角色名称 / 角色星级 — so five picks read as one small row instead
+    // of five wide cards, and the name gets its own line.
     private sealed class UnitCard
     {
         public Border Root { get; set; } = null!;
         public Button Header { get; } = new()
         {
-            Padding = new Thickness(2), HorizontalContentAlignment = HorizontalAlignment.Left,
-            HorizontalAlignment = HorizontalAlignment.Stretch, Classes = { "BasicTight" }
+            Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
         };
         public Button Remove { get; } = new()
         {
-            Content = "×", FontSize = 15, Padding = new Thickness(4, 0), IsVisible = false,
+            Content = "×", FontSize = 14, Padding = new Thickness(2, 0), IsVisible = false,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Classes = { "BasicTight" }
         };
         public Image Avatar { get; } = new()
         {
-            Width = 44, Height = 44, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 6, 0), IsVisible = false
+            Width = 40, Height = 40, Stretch = Stretch.Uniform, IsVisible = false
         };
         public TextBlock Name { get; } = new()
         {
-            Text = "未选择角色", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center, MaxWidth = 96
+            Text = "未选择角色", FontSize = 11.5, FontWeight = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 3, 0, 0), MaxWidth = 130
         };
         public TextBlock Order { get; } = new()
         {
-            FontSize = 17, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 3, 0)
+            FontSize = 15, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center
         };
         public NumericUpDown Stars { get; } = new()
         {
-            Minimum = 1, Maximum = 6, Value = 5, Increment = 1, FormatString = "0", MinWidth = 64, Width = 78
+            Minimum = 1, Maximum = 6, Value = 5, Increment = 1, FormatString = "0", MinWidth = 60, Width = 66
         };
         public PcrAxisUnit? Selected { get; set; }
     }
@@ -309,19 +313,20 @@ public sealed partial class PcrAxisView : UserControl
     {
         var card = unitCards[index];
         // The card row reads ⑤④③②① left to right: ①号位 (front-most) is the
-        // right-most slot, matching the in-game formation display.
+        // right-most slot, matching the in-game formation display. Each card stacks
+        // three centred rows — 排序+图标 / 角色名称 / 角色星级 — and stays narrow, so
+        // the five picks fit in one compact strip above the picker.
         var position = unitCards.Length - index;
         card.Order.Text = Circled(position);
         card.Order.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
         card.Name.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiText"));
-        var header = new StackPanel
+        var identity = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 0, VerticalAlignment = VerticalAlignment.Center
+            Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center
         };
-        header.Children.Add(card.Order);
-        header.Children.Add(card.Avatar);
-        header.Children.Add(card.Name);
-        card.Header.Content = header;
+        identity.Children.Add(card.Order);
+        identity.Children.Add(card.Avatar);
+        card.Header.Content = identity;
         AutomationProperties.SetName(card.Header, $"第 {position} 位角色");
         card.Remove.Click += (_, _) =>
         {
@@ -330,19 +335,19 @@ public sealed partial class PcrAxisView : UserControl
         card.Remove.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
         AutomationProperties.SetName(card.Remove, $"移除第 {position} 位角色");
         ToolTip.SetTip(card.Remove, "移除该角色");
-        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(card.Header, 0);
-        Grid.SetColumn(card.Remove, 1);
+        // 排序+图标居中，× 叠在右上角，不占一行的高度。空槽位也保留头像那一行的高度，
+        // 这样同一行里已选和未选的卡片高度一致。
+        var top = new Grid { MinHeight = 40 };
         top.Children.Add(card.Header);
         top.Children.Add(card.Remove);
 
         var details = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 5,
-            Margin = new Thickness(0, 6, 0, 0), VerticalAlignment = VerticalAlignment.Center
+            Orientation = Orientation.Horizontal, Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
         var starLabel = Note("星级");
-        starLabel.FontSize = 12;
+        starLabel.FontSize = 11;
         starLabel.VerticalAlignment = VerticalAlignment.Center;
         details.Children.Add(starLabel);
         details.Children.Add(card.Stars);
@@ -356,11 +361,12 @@ public sealed partial class PcrAxisView : UserControl
 
         var body = new StackPanel { Spacing = 2 };
         body.Children.Add(top);
+        body.Children.Add(card.Name);
         body.Children.Add(details);
         card.Root = new Border
         {
-            Child = body, Width = 220, Padding = new Thickness(8),
-            Margin = new Thickness(0, 0, 8, 8), BorderThickness = new Thickness(1),
+            Child = body, Width = 144, Padding = new Thickness(6),
+            Margin = new Thickness(0, 0, 6, 6), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8)
         };
         card.Root.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiCardBackground"));
