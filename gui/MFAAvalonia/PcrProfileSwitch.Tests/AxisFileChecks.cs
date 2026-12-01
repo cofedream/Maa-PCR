@@ -208,6 +208,24 @@ internal static class AxisFileChecks
         Check(PcrAxisRunner.Read(PcrAxisLibrarySession.ConfigPath(configDirectory, firstConfigId), out _)
             .ConfirmedFor != null, "import_fixture_confirmed");
 
+        // 用页面刚刚保存的“现有配置数据”再走一遍导出/导入：不是另造文档，而是直接
+        // 读取磁盘上的确认配置，生成分享码再解回来，并渲染轴卡。
+        var savedDocument = PcrAxisRunner.Read(
+            PcrAxisLibrarySession.ConfigPath(configDirectory, firstConfigId), out _);
+        Check(savedDocument.ConfirmedFor != null && savedDocument.Units.Count == 5,
+            "saved_config_has_existing_data");
+        var savedPackage = PcrAxisFile.Create(savedDocument, "已保存配置", at);
+        var savedRoundTrip = PcrAxisFile.ParseCode(PcrAxisFile.ToCode(savedPackage), catalog);
+        Check(savedRoundTrip.Document.ConfirmedFor == null
+            && PcrAxisRunner.Fingerprint(savedRoundTrip.Document)
+                == PcrAxisRunner.Fingerprint(savedDocument),
+            "saved_config_share_code_round_trips");
+        var savedCard = PcrAxisCard.Markdown(savedRoundTrip.Document, catalog,
+            savedRoundTrip.Name, false, at);
+        Check(savedCard.Contains("打轴器轴卡", StringComparison.Ordinal)
+            && savedCard.Contains("| 1:20 | 80 |", StringComparison.Ordinal),
+            "saved_config_card_renders");
+
         // 有未保存修改时，再次导入为新配置会先把当前配置存成草稿，再建新配置。
         Call("AddStep", new PcrAxisStep
         {
