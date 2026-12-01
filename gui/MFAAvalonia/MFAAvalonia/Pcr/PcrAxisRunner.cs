@@ -275,15 +275,18 @@ public sealed record PcrAxisConfig(string Id, string Name);
 // Read state of the local axis configuration library: the index names the active
 // config, and each config is one document file. Legacy is true only while an old
 // config/axis-runner.json is being read before the library is first written.
-// EndMode is the page-level ending setting kept in the index; an old index without
-// the field reads as "full", and the value is never part of a document.
+// EndMode/StartPage/StartScene are the page-level settings kept in the index; an
+// old index without those fields reads as "full"/"boss_detail"/"auto", and none of
+// the values is ever part of a document or its confirmation.
 public sealed record PcrAxisLibraryState(
     IReadOnlyList<PcrAxisConfig> Configs,
     string? ActiveId,
     string? IndexStamp,
     string? LegacyDocumentPath,
     string? LegacyDocumentStamp,
-    string EndMode = PcrAxisRunner.EndModeFull)
+    string EndMode = PcrAxisRunner.EndModeFull,
+    string StartPage = PcrAxisRunner.DefaultStartPage,
+    string StartScene = PcrAxisRunner.DefaultStartScene)
 {
     public bool IsLegacy => LegacyDocumentPath != null;
     public PcrAxisConfig? Find(string id) => Configs.FirstOrDefault(config => config.Id == id);
@@ -293,7 +296,7 @@ public sealed record PcrAxisLibraryState(
 // Multi-config library for the axis runner. The previous build stored exactly one
 // config/axis-runner.json; this library keeps that file as an import source and
 // moves to:
-//   config/axis-runner/library.json          (index: active id + id/name list + end_mode)
+//   config/axis-runner/library.json          (index: active id + id/name list + page-level settings)
 //   config/axis-runner/<16 hex id>.json      (the existing document format)
 // Loading alone never writes. The first mutation imports a legacy document as
 // "默认配置" and leaves the old file untouched as a rollback copy. All transitions
@@ -308,7 +311,7 @@ public sealed class PcrAxisLibrarySession
     private const int MaxIndexBytes = 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly HashSet<string> IndexKeys = new(StringComparer.Ordinal)
-        { "version", "active", "configs", "end_mode" };
+        { "version", "active", "configs", "start_page", "start_scene", "end_mode" };
     private static readonly HashSet<string> ConfigKeys = new(StringComparer.Ordinal) { "id", "name" };
 
     private readonly string configDirectory;
@@ -328,6 +331,8 @@ public sealed class PcrAxisLibrarySession
     public string? IndexStamp => state.IndexStamp;
     public bool IsLegacy => state.IsLegacy;
     public string EndMode => state.EndMode;
+    public string StartPage => state.StartPage;
+    public string StartScene => state.StartScene;
 
     public static PcrAxisLibrarySession Load(string configDirectory)
         => Load(configDirectory, PcrAxisRunner.StatePath(configDirectory));
@@ -361,8 +366,9 @@ public sealed class PcrAxisLibrarySession
         {
             var bytes = ReadFile(indexPath, "打轴器配置列表");
             if (bytes.Length > MaxIndexBytes) throw new InvalidDataException("打轴器配置列表超过 1 MiB。");
-            var (configs, active, endMode) = ParseIndex(bytes);
-            return new PcrAxisLibraryState(configs, active, PcrClanGuide.Hash(bytes), null, null, endMode);
+            var (configs, active, endMode, startPage, startScene) = ParseIndex(bytes);
+            return new PcrAxisLibraryState(configs, active, PcrClanGuide.Hash(bytes), null, null, endMode,
+                startPage, startScene);
         }
         if (File.Exists(legacyPath))
         {
@@ -374,7 +380,8 @@ public sealed class PcrAxisLibrarySession
         return new PcrAxisLibraryState(Array.Empty<PcrAxisConfig>(), null, null, null, null);
     }
 
-    private static (List<PcrAxisConfig> Configs, string? ActiveId, string EndMode) ParseIndex(byte[] bytes)
+    private static (List<PcrAxisConfig> Configs, string? ActiveId, string EndMode, string StartPage, string StartScene)
+        ParseIndex(byte[] bytes)
     {
         JObject root;
         try
@@ -402,6 +409,25 @@ public sealed class PcrAxisLibrarySession
             if (endModeToken.Type != JTokenType.String)
                 throw new InvalidDataException("打轴器配置列表的结束设置无效，请保留原文件。");
             endMode = PcrAxisRunner.RequireEndMode((string?)endModeToken, "打轴器配置列表的结束设置");
+        }
+        // The starting page/scene are optional in the index too: an old library without
+        // them reads as 魔物详情页面 + 自动识别 (the old behavior), while a present field
+        // must be one of the known values.
+        var startPage = PcrAxisRunner.DefaultStartPage;
+        var startPageToken = root["start_page"];
+        if (startPageToken != null)
+        {
+            if (startPageToken.Type != JTokenType.String)
+                throw new InvalidDataException("打轴器配置列表的开始页面无效。");
+            startPage = PcrAxisRunner.RequireStartPage((string?)startPageToken, "打轴器配置列表的开始页面");
+        }
+        var startScene = PcrAxisRunner.DefaultStartScene;
+        var startSceneToken = root["start_scene"];
+        if (startSceneToken != null)
+        {
+            if (startSceneToken.Type != JTokenType.String)
+                throw new InvalidDataException("打轴器配置列表的开始场景无效。");
+            startScene = PcrAxisRunner.RequireStartScene((string?)startSceneToken, "打轴器配置列表的开始场景");
         }
         if (root["configs"] is not JArray rows || rows.Count > MaxConfigs)
             throw new InvalidDataException("打轴器配置列表无效。");
@@ -432,7 +458,7 @@ public sealed class PcrAxisLibrarySession
         }
         else if (active == null || !ids.Contains(active))
             throw new InvalidDataException("打轴器当前配置缺失，请保留原文件。");
-        return (configs, active, endMode);
+        return (configs, active, endMode, startPage, startScene);
     }
 
     private static bool IsConfigId(string value)
@@ -499,11 +525,13 @@ public sealed class PcrAxisLibrarySession
         if (PcrClanGuide.Stamp(configPath) != legacyHash)
             throw new IOException("打轴器配置迁移写后核对失败，请重试。");
         var configs = new List<PcrAxisConfig> { new(LegacyConfigId, LegacyConfigName) };
-        var indexStamp = WriteIndex(configs, LegacyConfigId, latest.EndMode);
-        return new PcrAxisLibraryState(configs, LegacyConfigId, indexStamp, null, null, latest.EndMode);
+        var indexStamp = WriteIndex(configs, LegacyConfigId, latest.EndMode, latest.StartPage, latest.StartScene);
+        return new PcrAxisLibraryState(configs, LegacyConfigId, indexStamp, null, null, latest.EndMode,
+            latest.StartPage, latest.StartScene);
     }
 
-    private string WriteIndex(IReadOnlyList<PcrAxisConfig> configs, string? activeId, string endMode)
+    private string WriteIndex(IReadOnlyList<PcrAxisConfig> configs, string? activeId, string endMode,
+        string startPage, string startScene)
     {
         var root = new JObject
         {
@@ -511,7 +539,9 @@ public sealed class PcrAxisLibrarySession
             ["active"] = activeId == null ? JValue.CreateNull() : new JValue(activeId),
             ["configs"] = new JArray(configs.Select(config => new JObject
                 { ["id"] = config.Id, ["name"] = config.Name })),
-            ["end_mode"] = PcrAxisRunner.RequireEndMode(endMode)
+            ["end_mode"] = PcrAxisRunner.RequireEndMode(endMode),
+            ["start_page"] = PcrAxisRunner.RequireStartPage(startPage),
+            ["start_scene"] = PcrAxisRunner.RequireStartScene(startScene)
         };
         var json = JsonConvert.SerializeObject(root, Formatting.Indented);
         var path = IndexPath(configDirectory);
@@ -583,8 +613,9 @@ public sealed class PcrAxisLibrarySession
         var stamp = PcrAxisRunner.Save(draft, ConfigPath(configDirectory, id), null, false, catalog);
         var configs = latest.Configs.ToList();
         configs.Add(new PcrAxisConfig(id, normalized));
-        var indexStamp = WriteIndex(configs, id, latest.EndMode);
-        state = new PcrAxisLibraryState(configs, id, indexStamp, null, null, latest.EndMode);
+        var indexStamp = WriteIndex(configs, id, latest.EndMode, latest.StartPage, latest.StartScene);
+        state = new PcrAxisLibraryState(configs, id, indexStamp, null, null, latest.EndMode,
+            latest.StartPage, latest.StartScene);
         return (new PcrAxisConfig(id, normalized), stamp);
     }
 
@@ -603,7 +634,7 @@ public sealed class PcrAxisLibrarySession
         var configs = latest.Configs
             .Select(other => other.Id == id ? new PcrAxisConfig(other.Id, normalized) : other)
             .ToList();
-        var indexStamp = WriteIndex(configs, latest.ActiveId, latest.EndMode);
+        var indexStamp = WriteIndex(configs, latest.ActiveId, latest.EndMode, latest.StartPage, latest.StartScene);
         state = latest with { Configs = configs, IndexStamp = indexStamp };
         return normalized;
     }
@@ -619,7 +650,7 @@ public sealed class PcrAxisLibrarySession
         configs.RemoveAt(index);
         var active = latest.ActiveId;
         if (active == id) active = configs.Count == 0 ? null : configs[Math.Min(index, configs.Count - 1)].Id;
-        var indexStamp = WriteIndex(configs, active, latest.EndMode);
+        var indexStamp = WriteIndex(configs, active, latest.EndMode, latest.StartPage, latest.StartScene);
         // The index is already durable; a leftover file (or its lock) is ignored by
         // future loads, so a failed cleanup must not report the delete as failed.
         try
@@ -630,7 +661,8 @@ public sealed class PcrAxisLibrarySession
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        state = new PcrAxisLibraryState(configs, active, indexStamp, null, null, latest.EndMode);
+        state = new PcrAxisLibraryState(configs, active, indexStamp, null, null, latest.EndMode,
+            latest.StartPage, latest.StartScene);
     }
 
     public void Select(string id)
@@ -647,7 +679,7 @@ public sealed class PcrAxisLibrarySession
         if (latest.Find(id) == null)
             throw new InvalidDataException("打轴器配置不存在，请重新载入。");
         if (latest.ActiveId == id) return;
-        var indexStamp = WriteIndex(latest.Configs, id, latest.EndMode);
+        var indexStamp = WriteIndex(latest.Configs, id, latest.EndMode, latest.StartPage, latest.StartScene);
         state = latest with { ActiveId = id, IndexStamp = indexStamp };
     }
 
@@ -662,8 +694,24 @@ public sealed class PcrAxisLibrarySession
         var latest = Materialize(ReloadUnderLock());
         state = latest;
         if (latest.EndMode == normalized) return;
-        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, normalized);
+        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, normalized, latest.StartPage, latest.StartScene);
         state = latest with { EndMode = normalized, IndexStamp = indexStamp };
+    }
+
+    // The starting page/scene are page-level settings stored next to the ending: both
+    // are validated before anything is written, a stale session reports that another
+    // window changed the library, and a selection that matches the stored values does
+    // not rewrite the index at all.
+    public void SetStartSettings(string? page, string? scene)
+    {
+        var pageValue = PcrAxisRunner.RequireStartPage(page);
+        var sceneValue = PcrAxisRunner.RequireStartScene(scene);
+        using var gate = AcquireLock();
+        var latest = Materialize(ReloadUnderLock());
+        state = latest;
+        if (latest.StartPage == pageValue && latest.StartScene == sceneValue) return;
+        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, latest.EndMode, pageValue, sceneValue);
+        state = latest with { StartPage = pageValue, StartScene = sceneValue, IndexStamp = indexStamp };
     }
 
     public string DefaultNewName()
@@ -695,6 +743,18 @@ public static class PcrAxisRunner
     public const string EndModePause01 = "pause_01";
     public const string EndModeResult = "result";
     public const string EndModeFull = "full";
+    // Page-level starting settings: the page the game is on when Start begins and the
+    // scene variant it expects. Like the ending they live in the library index and are
+    // sent explicitly in the request; they never enter a document or its fingerprint.
+    public const string StartPageBossDetail = "boss_detail";
+    public const string StartPageFormation = "formation";
+    public const string StartSceneAuto = "auto";
+    public const string StartSceneTraining = "training";
+    public const string StartSceneClanSimulation = "clan_simulation";
+    public const string StartSceneClanFormal = "clan_formal";
+    public const string StartSceneTrainingGround = "training_ground";
+    public const string DefaultStartPage = StartPageBossDetail;
+    public const string DefaultStartScene = StartSceneAuto;
     public const string UbAction = "ub";
     // 0 is not a player unit id: it marks a 跳秒 row whose trigger is the per-row
     // delay_ms instead of a character UB confirmation.
@@ -728,7 +788,7 @@ public static class PcrAxisRunner
     private static readonly HashSet<string> LegacyStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
     private static readonly HashSet<string> RequestKeys = new(StringComparer.Ordinal)
-        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available", "end_mode" };
+        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available", "end_mode", "start_page", "start_scene" };
     private static readonly HashSet<string> RequestUnitKeys = new(StringComparer.Ordinal) { "unit_id", "name" };
     private static readonly HashSet<string> RequestStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit", "delay_ms" };
@@ -738,9 +798,22 @@ public static class PcrAxisRunner
     private static readonly string[] EndModeOrder = { EndModePause01, EndModeResult, EndModeFull };
     private static readonly HashSet<string> EndModeValues = new(StringComparer.Ordinal)
         { EndModePause01, EndModeResult, EndModeFull };
+    // Page dropdown order: 队伍编组页面 first, then 魔物详情页面 (the default, so the
+    // selector defaults to the second entry, matching the old behavior).
+    private static readonly string[] StartPageOrder = { StartPageFormation, StartPageBossDetail };
+    private static readonly HashSet<string> StartPageValues = new(StringComparer.Ordinal)
+        { StartPageFormation, StartPageBossDetail };
+    private static readonly string[] StartSceneOrder =
+        { StartSceneAuto, StartSceneTraining, StartSceneClanSimulation, StartSceneClanFormal, StartSceneTrainingGround };
+    private static readonly HashSet<string> StartSceneValues = new(StringComparer.Ordinal)
+        { StartSceneAuto, StartSceneTraining, StartSceneClanSimulation, StartSceneClanFormal, StartSceneTrainingGround };
 
     public static IReadOnlyList<string> EndModes => EndModeOrder;
+    public static IReadOnlyList<string> StartPages => StartPageOrder;
+    public static IReadOnlyList<string> StartScenes => StartSceneOrder;
     public static bool IsEndMode(string? mode) => mode != null && EndModeValues.Contains(mode);
+    public static bool IsStartPage(string? page) => page != null && StartPageValues.Contains(page);
+    public static bool IsStartScene(string? scene) => scene != null && StartSceneValues.Contains(scene);
     public static string EndModeLabel(string mode) => mode switch
     {
         EndModePause01 => "01暂停",
@@ -761,6 +834,55 @@ public static class PcrAxisRunner
         throw new InvalidDataException(label + "无效，只能为 01暂停、结算页或全流程。");
     }
     public static string RequireEndMode(string? mode) => RequireEndMode(mode, "打轴器结束设置");
+
+    public static string StartPageLabel(string page) => page switch
+    {
+        StartPageFormation => "队伍编组页面",
+        StartPageBossDetail => "魔物详情页面",
+        _ => throw new InvalidDataException("打轴器开始页面无效，只能为队伍编组页面或魔物详情页面。")
+    };
+    public static string StartSceneLabel(string scene) => scene switch
+    {
+        StartSceneAuto => "自动识别",
+        StartSceneTraining => "训练模式",
+        StartSceneClanSimulation => "公会战模拟战",
+        StartSceneClanFormal => "公会战正式战",
+        StartSceneTrainingGround => "大家的训练场",
+        _ => throw new InvalidDataException("打轴器开始场景无效，只能为自动识别、训练模式、公会战模拟战、公会战正式战或大家的训练场。")
+    };
+    // The explanation always explains the current page+scene combination only; the
+    // formal battle carries the unverified/real-challenge-ticket warning.
+    public static string StartDescription(string page, string scene)
+    {
+        var pageValue = RequireStartPage(page);
+        var sceneValue = RequireStartScene(scene);
+        var opening = pageValue == StartPageFormation
+            ? "从队伍编组页面开始（不点“挑战”，直接核对编队）。"
+            : "从魔物详情页面开始（点“挑战”进入编队）。";
+        var sceneText = sceneValue switch
+        {
+            StartSceneAuto => "场景自动识别：训练模式或公会战模拟战。",
+            StartSceneTraining => "场景为团队战训练模式，页面不应有“行会模式”。",
+            StartSceneClanSimulation => "场景为公会战模拟战，页面应有“行会模式”，编队页需为模拟战。",
+            StartSceneClanFormal => "场景为公会战正式战（未实机验证，可能消耗真实挑战次数）。",
+            StartSceneTrainingGround => "场景为“大家的训练场”。",
+            _ => throw new InvalidDataException(
+                "打轴器开始场景无效，只能为自动识别、训练模式、公会战模拟战、公会战正式战或大家的训练场。")
+        };
+        return opening + sceneText;
+    }
+    public static string RequireStartPage(string? page, string label)
+    {
+        if (page != null && StartPageValues.Contains(page)) return page;
+        throw new InvalidDataException(label + "无效，只能为队伍编组页面或魔物详情页面。");
+    }
+    public static string RequireStartPage(string? page) => RequireStartPage(page, "打轴器开始页面");
+    public static string RequireStartScene(string? scene, string label)
+    {
+        if (scene != null && StartSceneValues.Contains(scene)) return scene;
+        throw new InvalidDataException(label + "无效，只能为自动识别、训练模式、公会战模拟战、公会战正式战或大家的训练场。");
+    }
+    public static string RequireStartScene(string? scene) => RequireStartScene(scene, "打轴器开始场景");
 
     public static string StatePath(string configDirectory) => Path.Combine(configDirectory, "axis-runner.json");
     public static string DefaultStatePath => StatePath(AppPaths.ConfigDirectory);
@@ -970,11 +1092,16 @@ public static class PcrAxisRunner
 
     // The ending is an explicit request field with a default: the Start path passes
     // the mode stored in the library index, and every direct caller keeps "full".
+    // The starting page/scene are explicit request fields with defaults: the Start path
+    // passes the values stored in the library index, and every direct caller keeps the
+    // old behavior (boss detail page, automatic scene recognition).
     public static JObject CreateRequest(PcrAxisDocument document, PcrAxisCatalog catalog,
-        string endMode = EndModeFull)
+        string endMode = EndModeFull, string startPage = DefaultStartPage, string startScene = DefaultStartScene)
     {
         Validate(document, catalog);
         var ending = RequireEndMode(endMode);
+        var startingPage = RequireStartPage(startPage);
+        var startingScene = RequireStartScene(startScene);
         if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
             throw new InvalidOperationException("打轴器配置尚未核对保存。" + ConfigRequired);
         var units = new JArray(document.Units.Select(id => new JObject
@@ -995,18 +1122,20 @@ public static class PcrAxisRunner
             ["battle_speed"] = document.BattleSpeed, ["auto"] = document.Auto,
             ["set_by_unit"] = JObject.FromObject(document.SetByUnit ?? new Dictionary<string, bool>()),
             ["axis"] = axis, ["confirmed_for"] = document.ConfirmedFor,
-            ["adapter"] = Adapter, ["execution_available"] = true, ["end_mode"] = ending
+            ["adapter"] = Adapter, ["execution_available"] = true, ["end_mode"] = ending,
+            ["start_page"] = startingPage, ["start_scene"] = startingScene
         };
     }
 
     // Builds the request for an explicit Start from the confirmed document of the
     // active library config (or the legacy single file while the library does not
-    // exist yet) together with the page-level ending stored in the index. Every
-    // failure stays fail-closed with the existing codes.
+    // exist yet) together with the page-level ending and starting settings stored in
+    // the index. Every failure stays fail-closed with the existing codes.
     public static JObject CreateStartRequest(string configDirectory)
     {
-        var (document, catalog, endMode) = ConfirmedLibraryDocument(configDirectory, ResolveRepository());
-        return CreateRequest(document, catalog, endMode);
+        var (document, catalog, endMode, startPage, startScene) =
+            ConfirmedLibraryDocument(configDirectory, ResolveRepository());
+        return CreateRequest(document, catalog, endMode, startPage, startScene);
     }
 
     // Validates a request that came back through the pipeline parameter. Only the
@@ -1027,6 +1156,12 @@ public static class PcrAxisRunner
         if (value["end_mode"]?.Type != JTokenType.String)
             throw new InvalidDataException("打轴器执行请求结束设置无效。");
         var endMode = RequireEndMode((string)value["end_mode"]!, "打轴器执行请求结束设置");
+        if (value["start_page"]?.Type != JTokenType.String)
+            throw new InvalidDataException("打轴器执行请求开始页面无效。");
+        var startPage = RequireStartPage((string)value["start_page"]!, "打轴器执行请求开始页面");
+        if (value["start_scene"]?.Type != JTokenType.String)
+            throw new InvalidDataException("打轴器执行请求开始场景无效。");
+        var startScene = RequireStartScene((string)value["start_scene"]!, "打轴器执行请求开始场景");
         if (value["units"] is not JArray units || units.Count != 5)
             throw new InvalidDataException("打轴器执行请求五人数目无效。");
         var document = new PcrAxisDocument();
@@ -1078,7 +1213,7 @@ public static class PcrAxisRunner
         Validate(document, catalog);
         if (document.ConfirmedFor != Fingerprint(document))
             throw new InvalidDataException("打轴器执行请求确认摘要与内容不符。");
-        var rebuilt = CreateRequest(document, catalog, endMode);
+        var rebuilt = CreateRequest(document, catalog, endMode, startPage, startScene);
         if (!JToken.DeepEquals(rebuilt, value))
             throw new InvalidDataException("打轴器执行请求与已保存的轴不一致。");
         return rebuilt;
@@ -1105,10 +1240,10 @@ public static class PcrAxisRunner
     }
 
     // Reads the active library config (falling back to the legacy single file only
-    // while no library index exists) together with the page-level ending, and
-    // requires the document to be confirmed.
-    private static (PcrAxisDocument Document, PcrAxisCatalog Catalog, string EndMode) ConfirmedLibraryDocument(
-        string configDirectory, string repository)
+    // while no library index exists) together with the page-level ending and starting
+    // settings, and requires the document to be confirmed.
+    private static (PcrAxisDocument Document, PcrAxisCatalog Catalog, string EndMode, string StartPage, string StartScene)
+        ConfirmedLibraryDocument(string configDirectory, string repository)
     {
         PcrAxisCatalog catalog;
         try { catalog = PcrAxisCatalog.Load(repository); }
@@ -1116,16 +1251,20 @@ public static class PcrAxisRunner
         { throw new InvalidOperationException("打轴器角色目录不可用，本次不操作游戏。" + CatalogUnavailable, ex); }
         PcrAxisDocument document;
         string endMode;
+        string startPage;
+        string startScene;
         try
         {
             var session = PcrAxisLibrarySession.Load(configDirectory);
             (document, _) = session.ReadActive();
             endMode = session.EndMode;
+            startPage = session.StartPage;
+            startScene = session.StartScene;
         }
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException)
         { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
         RequireConfirmed(document, catalog);
-        return (document, catalog, endMode);
+        return (document, catalog, endMode, startPage, startScene);
     }
 
     private static void RequireConfirmed(PcrAxisDocument document, PcrAxisCatalog catalog)

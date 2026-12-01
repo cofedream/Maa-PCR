@@ -335,7 +335,11 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_calibration_file_changed', '校准缺失或损坏'),
     ('axis_runner_speed_unsupported:4', '1 倍速或 2 倍速'),
     ('axis_runner_step_seconds_unsupported:86', '85'),
-    ('axis_runner_start_page_invalid:AXPage_home', '训练场或公会战模拟战均可'),
+    ('axis_runner_start_page_invalid:AXPage_home', '按打轴器页的“开始设置”'),
+    ('axis_runner_start_scene_mismatch:training:clan', '起始页与打轴器页“开始设置”里的场景不一致'),
+    ('axis_runner_start_scene_mismatch:clan_formal:training',
+        '起始页与打轴器页“开始设置”里的场景不一致'),
+    ('axis_runner_formal_start_unverified', '未能识别公会战正式战的开始按钮'),
     ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队'),
     ('axis_runner_team_mismatch:formation', '编队无法核对'),
     ('axis_runner_character_not_found:100101', '编队无法核对'),
@@ -463,7 +467,8 @@ def test_axis_success_summary_confirms_the_guild_simulation_return():
                                   damage=100, score=200, ratio='1.00%', unconfirmed=[]),
                               return_page='AXPage_clan_lobby', returned_to_list=False))
     text = gui_contract.result_text(report)
-    assert '已点击“下一步”并确认返回会战页面（本次从公会战模拟战开始）。' in text
+    assert '已点击“下一步”并确认返回会战页面。' in text
+    assert '本次从公会战模拟战开始' not in text
     assert '训练场列表' not in text and '已停止' not in text
 
 

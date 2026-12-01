@@ -732,3 +732,18 @@
   - 01暂停把战斗留在暂停页；任务结束后由用户自行决定继续或放弃，程序不放弃、不点“下一步”。
   - 结算页／01暂停会在结果页收尾，返回列表需要玩家手动点“下一步”。
 - **验证（离线）**：Python `tests/test_axis_contract.py`／`tests/test_axis_runner.py`／`tests/test_axis_agent_entry.py`／`tests/test_gui_contract.py` 共 **392 passed**；新增覆盖请求 `end_mode` 校验与摘要、`AXBattleDamage` 节点只读、真实保存帧伤害读取、`read_tick` 只在 ≤1 秒读伤害、`pause_at_01` 暂停/日志/补读/读不到/战斗先结束/停滞/失败关闭、三种模式 `run_startup` 分派与“提前结束不点下一步”、报告摘要。GUI `dotnet build MFAAvalonia.Desktop` 通过（0 错误），`PcrProfileSwitch.Tests --axis-only` 通过：轴执行契约 165、配置库 96、页面 139、通知 14 项。**待实机**：确认实机 01 秒内能点开菜单并读到伤害合计（1x／2x）、结算页不点下一步、全流程仍能返回列表，以及三种模式下“战斗先结束”的回落路径。
+
+## 开始设置：队伍编组页起点、场景核对与正式战尝试（2026-11-30 离线验证，待实机）
+
+- **需求**（玩家直接要求）：打轴器在“结束设置”左侧添加“开始设置”下拉选项，开始页面分为“队伍编组页面／魔物详情页面”；魔物详情页现在分训练模式、公会战模拟战、公会战正式战等场景（玩家只实机测试过前两个），因此再提供“开始场景”下拉核对。玩家明确选择“公会战正式战允许尝试执行（风险自负）”，文档与检查一并补齐。
+- **界面**：页面顶行改为一个 `WrapPanel`：`开始设置`（粗体）+ 开始页面向下拉 + 开始场景下拉，然后才是 `结束设置` + 结束下拉（开始控件在左）；两个下拉框下方各一行说明，只解释当前选择并随切换更新，正式战说明固定包含“未实机验证、可能消耗真实挑战次数”。切换任一开始设置立即保存并在状态行写“开始设置已保存为…”，不改轴文档/`confirmed_for`。页面静态提示与开跑前的 `PcrSelectionSummary` 同步改为按“开始设置”表述。
+- **存储**：页面级设置存在 `config/axis-runner/library.json` 顶层 `start_page`（`boss_detail`／`formation`，缺省 `boss_detail`）与 `start_scene`（`auto`／`training`／`clan_simulation`／`clan_formal`／`training_ground`，缺省 `auto`）。索引版本仍为 1；未知值/非字符串在载入时拒绝（“打轴器配置列表的开始页面/开始场景无效”）；新建、重命名、切换、删除配置时保持两个值，并发窗口修改按既有 `IOException` 拒绝；`SetStartSettings(page, scene)` 校验后原子写入并读回，值未变化不写盘。两个值都不进入轴文档、不参与文档 `confirmed_for`。
+- **请求契约**：执行请求新增 `start_page`／`start_scene`（都必填，字段集合仍严格封闭；非字符串或未知值分别报 `axis_request_start_page_invalid`／`axis_request_start_scene_invalid`，缺字段仍报 `axis_request_fields_invalid`）。`request_summary` 带上两字段；它们与 `end_mode` 一样只是本次运行数据，不参与摘要重算，也不属于轴文档。GUI 的 `CreateRequest` 默认参数保持 `boss_detail`／`auto`，`CreateStartRequest` 读库里的值，`RequireRequest` 按值重建并做完全相等比较。
+- **执行**（Python `axis_runner_native`）：
+  - **起点**：`boss_detail` 沿用 5 秒起始页扫描（魔物详情页首位），命中其他页面报 `axis_runner_start_page_invalid`；`formation` 把队伍编组页放扫描首位并从编队开始，不点“挑战”、不等待延时确认对话框，命中其他页面报同一错误码（日志写“当前页面不是队伍编组页”）。
+  - **场景核对（只读，不发输入）**：`boss_detail` 用只读节点 `AXClanMode`（“行会模式”，最多读 2 次容错）判定会战/非会战页面；`formation` 用 `AXSimulationMarker`／`AXSimulationStart` 判定模拟战/训练类。`auto` 不校验并沿用自动分流；`training`／`training_ground` 期望非会战页面且编队页不是模拟战；`clan_simulation`／`clan_formal` 期望会战页面，`clan_simulation` 仍要求编队页出现模拟战标记（沿用 `require_clan_simulation`）。实际与所选场景不一致时在发出任何输入前停止：`axis_runner_start_scene_mismatch:<scene>:<actual>`，日志写明“期望…实际…”。
+  - **正式战尝试**：只有 `clan_formal` 才把编队页开始按钮的识别文案从 `START_LABEL` 换成 `FORMAL_START_LABEL = r'^(?:实战|消耗挑战次数|挑战)$'`，跳过“必须为模拟战编队”的门槛，并在开战前写“公会战正式战未实机验证，可能消耗真实挑战次数；遇到未识别页面会停止。”。开始按钮识别不到时以 `axis_runner_formal_start_unverified` 停止，不发开战输入、不重试；后续轴执行、失败暂停/通知/不补点语义、全流程返回会战页面的判定都沿用原链路（`return_to_list(clan=True)`）。
+  - **日志**：起始页按场景写“训练场／团队战训练模式／大家的训练场／公会战模拟战／公会战正式战（未实机验证）魔物详情页”或“队伍编组页：场景”；`formation` 起点不出现“正在点击‘挑战’”。
+- **玩家文案**：`axis_runner_start_page_invalid` 改为提示按“开始设置”停在对应页面；新增 `axis_runner_start_scene_mismatch`、`axis_runner_formal_start_unverified` 两条停止文案；会战返回文案去掉“本次从公会战模拟战开始”（正式战尝试也会返回会战页面）。
+- **验证（离线，功能点）**：Python `tests/test_axis_contract.py`／`tests/test_axis_runner.py`／`tests/test_axis_agent_entry.py` 共 **412 passed**（新增：开始设置字段必填/值域/摘要/不进 fingerprint、boss_detail×五场景匹配与不匹配、formation 直接开始/自动识别/模拟战门槛/训练场景拒绝模拟战、正式战警告与开始按钮未识别错误码、正式战标签只在 formal 请求安装、玩家文案）；GUI 两个构建命令 0 错误，`PcrProfileSwitch.Tests --axis-only` 通过：轴执行契约 **222**、配置库 **122**、页面 **165**、通知 **14**（新增：库字段默认/往返/拒绝/保持，请求携带/校验，页面两下拉位置与默认、切换保存/说明/状态/不动确认摘要）。按要求本轮未跑全量 `scripts/verify.py`，只跑上述功能点回归。
+- **待实机/已知限制**：正式战开始按钮文案“实战／消耗挑战次数／挑战”为推测，正式战是否会弹确认框、是否消耗真实挑战次数均未验证；从队伍编组页直接开始、魔物详情页各场景核对、场景不一致停止都只有离线证据。离线回放与合成帧不能证明这些实机链路成立。

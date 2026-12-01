@@ -371,6 +371,84 @@ internal static class AxisRunnerChecks
         RejectStart(() => PcrAxisRunner.CreateRequest(Valid(), catalog), "unconfirmed_request_rejected",
             PcrAxisRunner.ConfigRequired);
 
+        // The starting page/scene are page-level request fields with defaults
+        // boss_detail/auto. Their value sets, dropdown order, labels and the page+scene
+        // explanation are the same contract the Python side reads.
+        Check(PcrAxisRunner.StartPageBossDetail == "boss_detail"
+            && PcrAxisRunner.StartPageFormation == "formation", "start_page_values");
+        Check(PcrAxisRunner.StartPages.SequenceEqual(new[]
+                { PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartPageBossDetail }),
+            "start_page_dropdown_order");
+        Check(PcrAxisRunner.DefaultStartPage == PcrAxisRunner.StartPageBossDetail
+            && PcrAxisRunner.IsStartPage(PcrAxisRunner.StartPageBossDetail)
+            && PcrAxisRunner.IsStartPage(PcrAxisRunner.StartPageFormation)
+            && !PcrAxisRunner.IsStartPage("detail"), "start_page_default_and_values");
+        Check(PcrAxisRunner.StartSceneAuto == "auto" && PcrAxisRunner.StartSceneTraining == "training"
+            && PcrAxisRunner.StartSceneClanSimulation == "clan_simulation"
+            && PcrAxisRunner.StartSceneClanFormal == "clan_formal"
+            && PcrAxisRunner.StartSceneTrainingGround == "training_ground", "start_scene_values");
+        Check(PcrAxisRunner.StartScenes.SequenceEqual(new[]
+            {
+                PcrAxisRunner.StartSceneAuto, PcrAxisRunner.StartSceneTraining,
+                PcrAxisRunner.StartSceneClanSimulation, PcrAxisRunner.StartSceneClanFormal,
+                PcrAxisRunner.StartSceneTrainingGround
+            }), "start_scene_dropdown_order");
+        Check(PcrAxisRunner.DefaultStartScene == PcrAxisRunner.StartSceneAuto
+            && PcrAxisRunner.StartScenes.All(PcrAxisRunner.IsStartScene)
+            && !PcrAxisRunner.IsStartScene("clan"), "start_scene_default_and_values");
+        Check(PcrAxisRunner.StartPageLabel(PcrAxisRunner.StartPageFormation) == "队伍编组页面"
+            && PcrAxisRunner.StartPageLabel(PcrAxisRunner.StartPageBossDetail) == "魔物详情页面",
+            "start_page_labels");
+        Check(PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneAuto) == "自动识别"
+            && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneTraining) == "训练模式"
+            && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneClanSimulation) == "公会战模拟战"
+            && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneClanFormal) == "公会战正式战"
+            && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneTrainingGround) == "大家的训练场",
+            "start_scene_labels");
+        Check(PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining)
+                .Contains("队伍编组", StringComparison.Ordinal)
+            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTrainingGround)
+                .Contains("魔物详情", StringComparison.Ordinal)
+            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTrainingGround)
+                .Contains("大家的训练场", StringComparison.Ordinal),
+            "start_description_explains_page_and_scene");
+        Check(PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal)
+                .Contains("未实机验证", StringComparison.Ordinal)
+            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
+                .Contains("可能消耗真实挑战次数", StringComparison.Ordinal),
+            "start_description_warns_about_formal_battle");
+        Reject(() => PcrAxisRunner.StartPageLabel("detail"), "start_page_label_rejects_unknown");
+        Reject(() => PcrAxisRunner.StartSceneLabel("training_mode"), "start_scene_label_rejects_unknown");
+        Reject(() => PcrAxisRunner.StartDescription("detail", PcrAxisRunner.StartSceneAuto),
+            "start_description_rejects_unknown_page");
+        Reject(() => PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, "clan"),
+            "start_description_rejects_unknown_scene");
+        Reject(() => PcrAxisRunner.RequireStartPage("detail"), "start_page_require_rejects_unknown");
+        Reject(() => PcrAxisRunner.RequireStartPage(null), "start_page_require_rejects_null");
+        Reject(() => PcrAxisRunner.RequireStartScene("clan"), "start_scene_require_rejects_unknown");
+        Reject(() => PcrAxisRunner.RequireStartScene(null), "start_scene_require_rejects_null");
+        Check((string?)request["start_page"] == PcrAxisRunner.DefaultStartPage
+            && (string?)request["start_scene"] == PcrAxisRunner.DefaultStartScene,
+            "request_defaults_to_boss_detail_and_auto_start");
+        foreach (var page in PcrAxisRunner.StartPages)
+        {
+            foreach (var scene in PcrAxisRunner.StartScenes)
+            {
+                var startRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog,
+                    PcrAxisRunner.EndModeFull, page, scene);
+                Check((string?)startRequest["start_page"] == page
+                    && (string?)startRequest["start_scene"] == scene,
+                    "request_carries_start_settings_" + page + "_" + scene);
+                Check(!JObject.FromObject(requestDocument).ContainsKey("start_page")
+                    && !JObject.FromObject(requestDocument).ContainsKey("start_scene"),
+                    "document_never_carries_start_settings_" + page + "_" + scene);
+            }
+        }
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull, "detail"),
+            "request_rejects_unknown_start_page");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.DefaultStartPage, "clan"), "request_rejects_unknown_start_scene");
+
         // RequireRequest/CreateStartRequest resolve the repository like the production
         // Owner. The test host has no repository binding file, so point that one field
         // at the checkout for these assertions and restore it afterwards.
@@ -411,6 +489,25 @@ internal static class AxisRunnerChecks
             RejectRequest(value => value.Remove("end_mode"), "request_missing_end_mode");
             RejectRequest(value => value["end_mode"] = "bogus", "request_unknown_end_mode");
             RejectRequest(value => value["end_mode"] = 1, "request_non_string_end_mode");
+            RejectRequest(value => value.Remove("start_page"), "request_missing_start_page");
+            RejectRequest(value => value.Remove("start_scene"), "request_missing_start_scene");
+            RejectRequest(value => value["start_page"] = "detail", "request_unknown_start_page");
+            RejectRequest(value => value["start_scene"] = "clan", "request_unknown_start_scene");
+            RejectRequest(value => value["start_page"] = 1, "request_non_string_start_page");
+            RejectRequest(value => value["start_scene"] = true, "request_non_string_start_scene");
+            // Every page/scene combination the GUI can save is canonical and survives
+            // the pipeline round trip unchanged.
+            foreach (var page in PcrAxisRunner.StartPages)
+            {
+                foreach (var scene in PcrAxisRunner.StartScenes)
+                {
+                    var startSettingsRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog,
+                        PcrAxisRunner.EndModeFull, page, scene);
+                    Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)startSettingsRequest.DeepClone()),
+                            startSettingsRequest),
+                        "start_settings_request_round_trips_" + page + "_" + scene);
+                }
+            }
             // A request built with another known ending is still canonical: the Agent
             // receives the ending the GUI saved, and the rebuild keeps it.
             var resultRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeResult);

@@ -179,11 +179,15 @@ public sealed partial class PcrAxisView : UserControl
     private bool displaying;
     private bool configBarBusy;
     private bool endModeBusy;
+    private bool startModeBusy;
     private PcrAxisCatalog? catalog;
     private Button saveButton = null!;
     private Button draftButton = null!;
     private ComboBox configSelector = null!;
+    private ComboBox startPageSelector = null!;
+    private ComboBox startSceneSelector = null!;
     private ComboBox endModeSelector = null!;
+    private TextBlock startNote = null!;
     private TextBlock endModeNote = null!;
     private Button newConfigButton = null!;
     private Button renameConfigButton = null!;
@@ -239,10 +243,10 @@ public sealed partial class PcrAxisView : UserControl
     private StackPanel BuildContent()
     {
         var root = new StackPanel { Spacing = 10 };
-        root.Children.Add(BuildEndModeRow());
+        root.Children.Add(BuildSettingsRow());
         root.Children.Add(BuildConfigBar());
         root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置时，当前未保存的修改会自动暂存为草稿（草稿不能开始任务），删除配置前会要求确认。"));
-        root.Children.Add(Note("选择五人和轴表，核对并保存后开始。开始前把游戏停在目标 BOSS 的魔物详情（挑战）页。"));
+        root.Children.Add(Note("选择五人和轴表，核对并保存后开始。开始前按“开始设置”把游戏停在对应页面（魔物详情页面或队伍编组页面）。"));
         root.Children.Add(Heading("五人队伍"));
         root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
@@ -460,16 +464,39 @@ public sealed partial class PcrAxisView : UserControl
             : "已载入配置“" + name + "”的草稿；请选择五人并编辑轴，核对后一次保存。";
     }
 
-    // Page-level ending setting: it sits above the config bar and is stored in the
-    // library index, so switching it never edits the five-person team or the axis.
-    private Control BuildEndModeRow()
+    // Page-level starting settings sit left of the ending in one row; both are stored
+    // in the library index, so switching them never edits the five-person team, the
+    // axis, or its confirmation.
+    private Control BuildSettingsRow()
     {
         var panel = new StackPanel { Spacing = 5 };
         var line = new WrapPanel();
+        var startLabel = new TextBlock
+        {
+            Text = "开始设置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        line.Children.Add(startLabel);
+        startPageSelector = new ComboBox
+        {
+            MinWidth = 150, VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(startPageSelector, "打轴器开始页面");
+        ToolTip.SetTip(startPageSelector, "开始任务时游戏所在的页面；选择后立即保存，下次开始任务时生效");
+        startPageSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
+        line.Children.Add(startPageSelector);
+        startSceneSelector = new ComboBox
+        {
+            MinWidth = 170, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
+        };
+        AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
+        ToolTip.SetTip(startSceneSelector, "开始任务时期望的场景；选择后立即保存，下次开始任务时生效");
+        startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
+        line.Children.Add(startSceneSelector);
         var label = new TextBlock
         {
             Text = "结束设置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
+            Margin = new Thickness(18, 0, 6, 0)
         };
         line.Children.Add(label);
         endModeSelector = new ComboBox
@@ -481,11 +508,53 @@ public sealed partial class PcrAxisView : UserControl
         endModeSelector.SelectionChanged += (_, _) => { if (!endModeBusy) OnEndModeSelectionChanged(); };
         line.Children.Add(endModeSelector);
         panel.Children.Add(line);
-        // The explanation follows the selected ending instead of listing all three.
+        // Each explanation follows its own current selection instead of listing every
+        // option: the starting note explains page+scene, the ending note the ending.
+        startNote = Note("");
+        panel.Children.Add(startNote);
         endModeNote = Note("");
         panel.Children.Add(endModeNote);
+        RefreshStartSettingsSelectors();
         RefreshEndModeSelector();
         return panel;
+    }
+
+    private void RefreshStartSettingsSelectors()
+    {
+        startModeBusy = true;
+        try
+        {
+            var pageItems = PcrAxisRunner.StartPages
+                .Select(page => new Choice(page, PcrAxisRunner.StartPageLabel(page))).ToList();
+            startPageSelector.ItemsSource = pageItems;
+            var page = library?.StartPage ?? PcrAxisRunner.DefaultStartPage;
+            startPageSelector.SelectedItem = pageItems.FirstOrDefault(item => item.Value == page);
+            startPageSelector.IsEnabled = library != null;
+            var sceneItems = PcrAxisRunner.StartScenes
+                .Select(scene => new Choice(scene, PcrAxisRunner.StartSceneLabel(scene))).ToList();
+            startSceneSelector.ItemsSource = sceneItems;
+            var scene = library?.StartScene ?? PcrAxisRunner.DefaultStartScene;
+            startSceneSelector.SelectedItem = sceneItems.FirstOrDefault(item => item.Value == scene);
+            startSceneSelector.IsEnabled = library != null;
+            startNote.Text = PcrAxisRunner.StartDescription(page, scene);
+        }
+        finally { startModeBusy = false; }
+    }
+
+    private void ResetStartSettingsSelectors()
+    {
+        startModeBusy = true;
+        try
+        {
+            var pageItems = startPageSelector.ItemsSource as IEnumerable<Choice> ?? Array.Empty<Choice>();
+            var page = library?.StartPage ?? PcrAxisRunner.DefaultStartPage;
+            startPageSelector.SelectedItem = pageItems.FirstOrDefault(item => item.Value == page);
+            var sceneItems = startSceneSelector.ItemsSource as IEnumerable<Choice> ?? Array.Empty<Choice>();
+            var scene = library?.StartScene ?? PcrAxisRunner.DefaultStartScene;
+            startSceneSelector.SelectedItem = sceneItems.FirstOrDefault(item => item.Value == scene);
+            startNote.Text = PcrAxisRunner.StartDescription(page, scene);
+        }
+        finally { startModeBusy = false; }
     }
 
     private void RefreshEndModeSelector()
@@ -539,6 +608,33 @@ public sealed partial class PcrAxisView : UserControl
             return;
         }
         status.Text = "结束设置已保存为“" + PcrAxisRunner.EndModeLabel(choice.Value) + "”。";
+        RefreshConfigBar();
+    }
+
+    // The starting page/scene are page-level settings saved together: selecting one
+    // writes the combination through the library index and leaves the document and its
+    // confirmation untouched. A stale library is reported and the selectors fall back
+    // to the still-loaded values.
+    private void OnStartSettingsSelectionChanged()
+    {
+        if (startPageSelector.SelectedItem is not Choice page || startSceneSelector.SelectedItem is not Choice scene)
+            return;
+        if (library == null)
+        {
+            status.Text = "配置列表尚未载入，开始设置未保存。";
+            ResetStartSettingsSelectors();
+            return;
+        }
+        if (page.Value == library.StartPage && scene.Value == library.StartScene) return;
+        try { library.SetStartSettings(page.Value, scene.Value); }
+        catch (Exception ex)
+        {
+            status.Text = "开始设置保存失败：" + ex.Message;
+            ResetStartSettingsSelectors();
+            return;
+        }
+        status.Text = "开始设置已保存为“" + PcrAxisRunner.StartPageLabel(page.Value) + " · "
+            + PcrAxisRunner.StartSceneLabel(scene.Value) + "”。";
         RefreshConfigBar();
     }
 
@@ -620,6 +716,7 @@ public sealed partial class PcrAxisView : UserControl
             }
         }
         finally { configBarBusy = false; }
+        RefreshStartSettingsSelectors();
         RefreshEndModeSelector();
         RefreshSummary();
     }

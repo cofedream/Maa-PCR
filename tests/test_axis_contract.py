@@ -43,7 +43,8 @@ def request(value=None, **changes):
                    set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in document_value['axis']],
         confirmed_for=contract.fingerprint(document_value),
-        adapter=contract.ADAPTER, execution_available=True, end_mode='full')
+        adapter=contract.ADAPTER, execution_available=True, end_mode='full',
+        start_page='boss_detail', start_scene='auto')
     result.update(changes)
     return result
 
@@ -91,6 +92,58 @@ def test_invalid_end_mode_rejected(mode):
 def test_missing_end_mode_is_a_missing_request_field():
     value = request()
     value.pop('end_mode')
+    with pytest.raises(ValueError, match='axis_request_fields_invalid'):
+        contract.validate_request(value)
+
+
+def test_start_settings_are_request_only_and_never_part_of_the_fingerprint():
+    """开始设置 is chosen on the axis page for one run; it is not saved axis data."""
+    saved = document()
+    base = request()
+    assert base['start_page'] == 'boss_detail' and base['start_scene'] == 'auto'
+    for page in contract.START_PAGES:
+        for scene in contract.START_SCENES:
+            value = request(start_page=page, start_scene=scene)
+            canonical = contract.validate_request(value)
+            assert canonical['start_page'] == page
+            assert canonical['start_scene'] == scene
+            assert canonical == value
+            assert contract.document_from_request(canonical) == saved
+            assert canonical['confirmed_for'] == contract.fingerprint(saved)
+            assert contract.fingerprint(saved) == base['confirmed_for']
+    # The two page-level settings do not travel into the saved document or its hash.
+    assert 'start_page' not in contract.DOCUMENT_KEYS
+    assert 'start_scene' not in contract.DOCUMENT_KEYS
+
+
+def test_start_page_and_scene_constants_match_the_shared_spec():
+    assert set(contract.START_PAGES) == {'formation', 'boss_detail'}
+    assert len(set(contract.START_PAGES)) == 2
+    assert contract.START_PAGES[0] == 'boss_detail'
+    assert contract.START_SCENES == ('auto', 'training', 'clan_simulation', 'clan_formal',
+        'training_ground')
+    for key in ('start_page', 'start_scene'):
+        assert key in contract.REQUEST_KEYS
+
+
+@pytest.mark.parametrize('page', ['', 'boss', 'Boss_Detail', 'formation ', 'page', None, 1,
+                                  True, [], {}])
+def test_invalid_start_page_rejected(page):
+    with pytest.raises(ValueError, match='axis_request_start_page_invalid'):
+        contract.validate_request(request(start_page=page))
+
+
+@pytest.mark.parametrize('scene', ['', 'auto ', 'AUTO', 'clanformal', 'formal', 'training-ground',
+                                   None, 1, True, [], {}])
+def test_invalid_start_scene_rejected(scene):
+    with pytest.raises(ValueError, match='axis_request_start_scene_invalid'):
+        contract.validate_request(request(start_scene=scene))
+
+
+@pytest.mark.parametrize('key', ['start_page', 'start_scene'])
+def test_missing_start_setting_is_a_missing_request_field(key):
+    value = request()
+    value.pop(key)
     with pytest.raises(ValueError, match='axis_request_fields_invalid'):
         contract.validate_request(value)
 

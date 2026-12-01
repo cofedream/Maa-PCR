@@ -33,7 +33,7 @@ def document():
                    set_by_unit={str(units[0]): True}, delay_ms=200)])
 
 
-def request_from_document(doc, *, end_mode='full'):
+def request_from_document(doc, *, end_mode='full', start_page='boss_detail', start_scene='auto'):
     names = {str(unit): '角色' + str(unit) for unit in doc['units']}
     request = dict(version=1, kind='axis_runner',
         units=[dict(unit_id=unit, name=names[str(unit)]) for unit in doc['units']],
@@ -46,7 +46,8 @@ def request_from_document(doc, *, end_mode='full'):
                    set_by_unit=dict(step['set_by_unit']), delay_ms=step['delay_ms'])
               for step in doc['axis']],
         confirmed_for=axis_contract.fingerprint(doc), adapter='axis_runner_v1',
-        execution_available=True, end_mode=end_mode)
+        execution_available=True, end_mode=end_mode, start_page=start_page,
+        start_scene=start_scene)
     return axis_contract.validate_request(request)
 
 
@@ -111,6 +112,7 @@ def test_request_fixture_recomputes_confirmation():
     req = request_from_document(doc)
     assert req['confirmed_for'] == axis_contract.fingerprint(doc)
     assert req['end_mode'] == 'full'
+    assert req['start_page'] == 'boss_detail' and req['start_scene'] == 'auto'
     assert axis_contract.slots_of(req) == list(reversed(TEAM))
     assert axis_contract.units_of(req) == TEAM
 
@@ -122,6 +124,53 @@ def test_request_summary_carries_the_end_mode(axis_request):
         summary = request_summary(request_from_document(document(), end_mode=mode))
         assert summary['end_mode'] == mode
         assert summary['confirmed_for'] == axis_request['confirmed_for']
+
+
+def test_request_summary_carries_the_start_settings(axis_request):
+    from pcr_maa.axis_runner import request_summary
+    summary = request_summary(axis_request)
+    assert summary['start_page'] == 'boss_detail' and summary['start_scene'] == 'auto'
+    for page in axis_contract.START_PAGES:
+        for scene in axis_contract.START_SCENES:
+            value = request_summary(request_from_document(document(), start_page=page,
+                start_scene=scene))
+            assert value['start_page'] == page and value['start_scene'] == scene
+            assert value['confirmed_for'] == axis_request['confirmed_for']
+
+
+def test_run_owned_announces_the_configured_start_page(tmp_path, calibration, monkeypatch):
+    from pcr_maa import axis_runner as owned
+    from pcr_maa import axis_runner_native
+    messages = []
+    monkeypatch.setattr(owned, 'load_calibration', lambda: calibration)
+    monkeypatch.setattr(owned.player_log, 'text', lambda message: messages.append(message))
+
+    class Runner:
+        def __init__(self, tasker, directory, request, calibration):
+            self.request = request
+
+        def run_startup(self):
+            return dict(outcome='stopped', supported_chain_complete=False,
+                error='axis_runner_start_page_invalid:AXPage_home', battle_start='not_sent',
+                cleanup=None)
+
+    monkeypatch.setattr(axis_runner_native, 'NativeAxisRunner', Runner)
+    for page, fragment in (('boss_detail', '正在核对魔物详情页'),
+                           ('formation', '正在核对队伍编组页')):
+        messages.clear()
+        request = request_from_document(document(), start_page=page)
+        report = owned.run_owned(object(), request, tmp_path / page)
+        assert messages == ['打轴器：' + fragment + '。']
+        assert report['outcome'] == 'stopped'
+        assert report['request']['start_page'] == page
+        assert report['request']['start_scene'] == 'auto'
+    # A non-executable speed is still refused before the page check.
+    four = document()
+    four['battle_speed'] = 4
+    messages.clear()
+    owned.run_owned(object(), request_from_document(four, start_page='formation'),
+        tmp_path / 'four')
+    assert messages == ['打轴器：战斗内执行只支持 1 倍速或 2 倍速，本次未开始。']
 
 
 def fake_startup_runner(monkeypatch, calibration, startup_result):
@@ -1148,6 +1197,7 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkey
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
     assert result['pause_seconds'] == 89 and result['battle_start'] == 'sent'
+    assert result['start_scene'] == 'auto' and result['start_page'] == 'AXPage_boss_detail'
     assert result['start_variant'] == 'training' and result['return_page'] == 'AXPage_training_list'
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
     assert events[-2:] == ['axis', 'return']
@@ -1224,6 +1274,366 @@ def test_startup_refuses_a_formal_clan_battle_formation(calibration, axis_reques
     assert result['start_variant'] == 'clan_simulation'
     assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
     assert events == ['AXChallenge']
+
+
+# --------------------------------------------------------------------------
+# 开始设置: start page and scene matrix (scripted, no device)
+# --------------------------------------------------------------------------
+BOSS_PAGES = ['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused']
+FORMATION_PAGES = ['AXPage_formation', 'AXPage_battle', 'AXPage_paused']
+
+
+def scene_choose(**hits):
+    """A choose stub keyed by the first requested node name."""
+    def choose(names, *, timeout=10000):
+        return hits.get(names[0], 'AXUnknown')
+    return choose
+
+
+def start_script_runner(calibration, request, tmp_path, *, pages, choose=None):
+    """A runner whose start scan and scene reads are scripted; no device."""
+    runner = runner_for(calibration, request, tmp_path)
+    events = []
+    calls = []
+    waits = []
+    runner.script_waits = waits
+    runner.configure = lambda: events.append('configure')
+    queue = list(pages)
+
+    def wait(names, *, seconds=30):
+        waits.append(tuple(names))
+        return queue.pop(0)
+    runner.wait = wait
+
+    def choose_(names, *, timeout=10000):
+        calls.append(tuple(names))
+        return choose(names) if choose is not None else 'AXUnknown'
+    runner.choose = choose_
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            runner.battle_start = 'sent'
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+    runner.run = run
+    runner.form_team = lambda: dict(member_count=5,
+        unit_ids=axis_contract.slots_of(request))
+    runner.read_clock = lambda: 89
+    opening = dict(unit_ids=axis_contract.slots_of(request), sets=[True] * 5, auto=True,
+        battle_speed=2)
+    runner._read_opening = lambda: dict(opening)
+    runner._apply_opening = lambda state: (opening, [])
+    runner.resume_battle = lambda final: dict(opening)
+    runner.run_axis = lambda resumed: dict(executed=[], total=0, ticks=0)
+    runner.wait_result = lambda **kwargs: result_page_detail()
+    runner.return_to_list = lambda **kwargs: 'AXPage_training_list'
+    return runner, events, calls
+
+
+@pytest.mark.parametrize('scene,page_word', [
+    ('training', '团队战训练模式魔物详情页'),
+    ('training_ground', '大家的训练场魔物详情页')])
+def test_startup_boss_detail_training_scenes_confirm_their_page(calibration, tmp_path,
+        monkeypatch, scene, page_word):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene=scene)
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXUnknown'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_page'] == 'AXPage_boss_detail'
+    assert result['start_scene'] == scene and result['start_variant'] == 'training'
+    assert runner.script_waits[0][0] == 'AXPage_boss_detail'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
+    assert any('已确认起始页（' + page_word + '）。' in message for message in messages)
+    assert not any('公会战模拟战编队' in message for message in messages)
+    # Only the boss-detail scene read is used; no simulation gate is touched.
+    assert all(names[0] == 'AXClanMode' for names in calls)
+
+
+@pytest.mark.parametrize('scene,expected', [
+    ('training', '训练模式'), ('training_ground', '大家的训练场')])
+def test_startup_boss_detail_training_scene_rejects_a_clan_page(calibration, tmp_path,
+        monkeypatch, scene, expected):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene=scene)
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail'], choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_mismatch:' + scene + ':clan'
+    assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
+    assert events == ['configure']
+    assert any('起始页与开始设置不一致（期望 ' + expected + '，实际 会战页面）' in message
+        for message in messages)
+    assert not any('正在点击“挑战”' in message for message in messages)
+
+
+def test_startup_boss_detail_clan_simulation_scene_confirms_the_simulation_page(calibration,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path, pages=BOSS_PAGES,
+        choose=scene_choose(AXClanMode='AXClanMode', AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_scene'] == 'clan_simulation'
+    assert result['start_variant'] == 'clan_simulation'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
+    assert any('已确认起始页（公会战模拟战魔物详情页）。' in message for message in messages)
+    assert any('已确认是公会战模拟战编队。' in message for message in messages)
+
+
+def test_startup_boss_detail_clan_simulation_scene_rejects_a_training_page(calibration,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail'], choose=scene_choose(AXClanMode='AXUnknown'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_mismatch:clan_simulation:training'
+    assert result['inputs'] == [] and events == ['configure']
+    assert any('起始页与开始设置不一致（期望 公会战模拟战，实际 非会战页面）' in message
+        for message in messages)
+
+
+def test_startup_boss_detail_clan_formal_scene_warns_and_runs(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_scene'] == 'clan_formal'
+    assert result['start_variant'] == 'clan_formal'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
+    assert any('已确认起始页（公会战正式战魔物详情页，未实机验证）。' in message
+        for message in messages)
+    assert any(module.FORMAL_START_WARNING in message for message in messages)
+    # 正式战 skips the simulation gate; the warning replaces its confirmation line.
+    assert all(names[0] == 'AXClanMode' for names in calls)
+    assert not any('已确认是公会战模拟战编队。' in message for message in messages)
+
+
+def test_startup_formation_start_does_not_click_challenge_or_wait_formation(calibration,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation', start_scene='training')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_page'] == 'AXPage_formation'
+    assert result['start_scene'] == 'training' and result['start_variant'] == 'training'
+    assert runner.script_waits[0][0] == 'AXPage_formation'
+    assert 'AXChallenge' not in events
+    assert events[:2] == ['configure', 'AXStartBattle']
+    assert any('已确认起始页（队伍编组页：训练模式）。' in message for message in messages)
+    assert any('已进入队伍编组页，正在核对编队。' in message for message in messages)
+    assert not any('正在点击“挑战”' in message for message in messages)
+
+
+def test_startup_formation_auto_detects_the_simulation(calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
+    returns = []
+    runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_scene'] == 'auto' and result['start_variant'] == 'clan_simulation'
+    assert returns == [dict(clan=True)]
+    assert any('已确认起始页（队伍编组页，自动识别：训练模式／公会战模拟战）。' in message
+        for message in messages)
+
+
+def test_startup_formation_auto_falls_back_to_training(calibration, tmp_path, monkeypatch):
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_page='formation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown'))
+    returns = []
+    runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_training_list'
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_variant'] == 'training'
+    assert returns == [dict(clan=False)]
+
+
+@pytest.mark.parametrize('scene,expected', [
+    ('training', '训练模式'), ('training_ground', '大家的训练场')])
+def test_startup_formation_training_scene_rejects_a_simulation_formation(calibration,
+        tmp_path, monkeypatch, scene, expected):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation', start_scene=scene)
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation'], choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_mismatch:' + scene + ':clan_simulation'
+    assert result['inputs'] == [] and events == ['configure'] and 'AXStartBattle' not in events
+    assert any('起始页与开始设置不一致（期望 ' + expected + '，实际 模拟战编队）' in message
+        for message in messages)
+
+
+def test_startup_formation_clan_simulation_scene_uses_the_existing_gate(calibration,
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_simulation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_variant'] == 'clan_simulation'
+    assert events[:3] == ['configure', 'AXStartBattle', 'AXOpenMenu']
+    # The failure keeps the existing error instead of a new mismatch code.
+    failing, failing_events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation'])
+    result = failing.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_clan_battle_not_simulation'
+    assert result['inputs'] == [] and failing_events == ['configure']
+
+
+def test_startup_formation_clan_formal_scene_skips_the_gate_and_warns(calibration,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal')
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['start_scene'] == 'clan_formal'
+    assert result['start_variant'] == 'clan_formal'
+    assert events[:3] == ['configure', 'AXStartBattle', 'AXOpenMenu']
+    assert any('已确认起始页（队伍编组页：公会战正式战，未实机验证）。' in message
+        for message in messages)
+    assert any(module.FORMAL_START_WARNING in message for message in messages)
+    assert not any('AXSimulationMarker' in names for names in calls)
+
+
+def test_startup_formation_wrong_page_keeps_the_formation_refusal(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail'])
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_page_invalid:AXPage_boss_detail'
+    assert result['start_page'] == 'AXPage_boss_detail'
+    assert result['inputs'] == [] and events == ['configure']
+    assert any('当前页面不是队伍编组页，本次未发出任何输入。' in message for message in messages)
+    assert not any('当前页面不是魔物详情页' in message for message in messages)
+
+
+def configure_nodes(calibration, request, tmp_path):
+    """The pipeline nodes a runner installs in configure(), without a device."""
+    runner = runner_for(calibration, request, tmp_path)
+    captured = []
+    runner.tasker.resource = NS(
+        override_pipeline=lambda nodes: captured.append(nodes) or True,
+        register_custom_recognition=lambda *args: True)
+    runner.configure()
+    assert len(captured) == 1
+    return captured[0]
+
+
+@pytest.mark.parametrize('scene', ['auto', 'training', 'clan_simulation', 'training_ground'])
+def test_pipeline_keeps_the_reviewed_start_label_for_non_formal_scenes(calibration, tmp_path,
+        scene):
+    import re
+    request = request_from_document(document(), start_scene=scene)
+    nodes = configure_nodes(calibration, request, tmp_path)
+    assert nodes['AXActionLabel_start']['expected'] == module.START_LABEL
+    assert re.fullmatch(nodes['AXActionLabel_start']['expected'], '实战') is None
+
+
+def test_pipeline_installs_the_formal_start_label_only_for_the_formal_scene(calibration,
+        tmp_path):
+    import re
+    request = request_from_document(document(), start_scene='clan_formal')
+    nodes = configure_nodes(calibration, request, tmp_path)
+    assert nodes['AXActionLabel_start']['expected'] == module.FORMAL_START_LABEL
+    assert re.fullmatch(module.FORMAL_START_LABEL, '实战')
+    assert re.fullmatch(module.FORMAL_START_LABEL, '消耗挑战次数')
+    assert re.fullmatch(module.FORMAL_START_LABEL, '挑战')
+    assert re.fullmatch(module.FORMAL_START_LABEL, '战斗开始') is None
+    assert re.fullmatch(module.FORMAL_START_LABEL, '模拟战开始') is None
+    assert re.fullmatch(module.FORMAL_START_LABEL, '开始模拟战') is None
+
+
+def test_startup_formal_start_button_unrecognised_has_its_own_error(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode'))
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+
+    runner.run = run
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_formal_start_unverified'
+    assert result['battle_start'] == 'not_sent' and result['inputs'] == []
+    assert 'AXOpenMenu' not in events
+    assert any(module.FORMAL_START_UNVERIFIED in message for message in messages)
+
+
+def test_startup_non_formal_start_button_unrecognised_keeps_the_raw_error(calibration,
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_scene='training')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXUnknown'))
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+
+    runner.run = run
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'native_input_not_sent'
+    assert result['battle_start'] == 'not_sent'
+
+
+def test_startup_formation_start_closure_returns_to_the_clan_lobby(calibration, tmp_path,
+        monkeypatch):
+    """formation + clan_formal still uses return_to_list(clan=True) after the axis."""
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES)
+    returns = []
+    runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert returns == [dict(clan=True)]
 
 
 def test_startup_rejects_steps_above_the_executable_window(calibration, tmp_path):

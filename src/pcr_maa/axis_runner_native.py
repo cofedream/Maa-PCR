@@ -17,6 +17,8 @@ from maa.custom_recognition import CustomRecognition
 
 from . import native, player_log
 from .axis_contract import (DELAY_UNIT_ID, END_MODE_FULL, END_MODE_PAUSE_01, END_MODE_RESULT,
+    START_PAGE_FORMATION, START_SCENE_AUTO, START_SCENE_CLAN_FORMAL,
+    START_SCENE_CLAN_SIMULATION, START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND,
     readback_words, slots_of, units_of)
 from .frame_recognition import same_frame_context
 from .labyrinth.character_recognition import load_character_pack, scrollbar
@@ -173,6 +175,21 @@ CLAN_LOBBY_LABELS = (
 # training ground keeps 战斗开始. Only the calibrated label text differs; the
 # clicked point still comes from the calibrated action ROI.
 START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
+# 开始设置 scene clan_formal (未实机验证, the player explicitly accepts that it
+# may spend a real challenge attempt): a guild-battle formal formation start
+# button reads 实战／消耗挑战次数. This label is only ever installed when that
+# scene was chosen for this run; every other scene keeps START_LABEL.
+FORMAL_START_LABEL = r'^(?:实战|消耗挑战次数|挑战)$'
+FORMAL_START_WARNING = '打轴器：公会战正式战未实机验证，可能消耗真实挑战次数；遇到未识别页面会停止。'
+FORMAL_START_UNVERIFIED = ('打轴器：未能识别公会战正式战的开始按钮（该场景未实机验证），'
+    '已停止且未发出开战输入。')
+# 开始设置 player words: the configured scene and the actually-detected variant.
+START_SCENE_LABELS = {START_SCENE_TRAINING: '训练模式',
+    START_SCENE_TRAINING_GROUND: '大家的训练场',
+    START_SCENE_CLAN_SIMULATION: '公会战模拟战',
+    START_SCENE_CLAN_FORMAL: '公会战正式战'}
+START_ACTUAL_LABELS = {'clan': '会战页面', 'training': '非会战页面',
+    'clan_simulation': '模拟战编队'}
 # The guild battle can ask whether to spend extension time before the formation
 # page (2026-11-29 12:27 live: 确认使用延长时间 blocked 挑战 and the start flow
 # stopped with "页面识别超时"). The axis is recorded for the standard 90-second
@@ -1076,6 +1093,9 @@ class NativeAxisRunner:
         self.calibration = calibration
         # 结束设置 for this run only: where the task ends after the axis / battle.
         self.end_mode = request['end_mode']
+        # 开始设置 for this run only: the starting page and the scene to verify.
+        self.start_page = request['start_page']
+        self.start_scene = request['start_scene']
         self.characters = None
         # TP bar thresholds: "a bar reads empty" identifies a release/dim frame,
         # "a bar reads full" proves the gauge had a UB to release.
@@ -1201,6 +1221,11 @@ class NativeAxisRunner:
 
     def configure(self):
         nodes = build_pipeline(self.calibration)
+        # 开始设置 clan_formal: only this explicitly chosen, unverified scene
+        # swaps the formation start label; every other scene keeps the reviewed
+        # simulation/training label (a formal battle must never be started).
+        if self.start_scene == START_SCENE_CLAN_FORMAL:
+            nodes['AXActionLabel_start']['expected'] = FORMAL_START_LABEL
         if self.tasker.resource.override_pipeline(nodes) is False:
             rejected = [name for name in nodes
                         if self.tasker.resource.override_pipeline({name: nodes[name]}) is False]
@@ -1301,13 +1326,93 @@ class NativeAxisRunner:
         """True when the start page is the guild-battle boss detail page.
 
         The guild-battle page shows 行会模式; the training-ground page does not.
-        A read failure stays on the training-ground path: the formation button
-        text still guards the start, so a formal battle is never started.
+        Two reads absorb a transient OCR miss (still read-only), and a read
+        failure stays on the training-ground path: the formation button text
+        still guards the start, so a formal battle is never started.
         """
+        for _ in range(2):
+            try:
+                if self.choose(['AXClanMode']) == 'AXClanMode':
+                    return True
+            except Exception:
+                return False
+        return False
+
+    def _simulation_marker(self):
+        """True when a formation page shows the simulation marker/button."""
         try:
-            return self.choose(['AXClanMode']) == 'AXClanMode'
+            return self.choose(['AXSimulationMarker', 'AXSimulationStart']) in (
+                'AXSimulationMarker', 'AXSimulationStart')
         except Exception:
             return False
+
+    def _start_pages(self):
+        """The 5 s start scan, with the configured 开始页面 checked first."""
+        if self.start_page == START_PAGE_FORMATION:
+            return ['AXPage_formation', 'AXPage_boss_detail', 'AXPage_battle',
+                'AXPage_paused', 'AXPage_abandon', 'AXPage_training_list']
+        return ['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
+            'AXPage_abandon', 'AXPage_training_list']
+
+    def _scene_mismatch(self, actual):
+        """Refuse a start whose detected scene contradicts 开始设置; read-only."""
+        player_log.text('打轴器：起始页与开始设置不一致（期望 '
+            + START_SCENE_LABELS[self.start_scene] + '，实际 '
+            + START_ACTUAL_LABELS[actual] + '），本次未发出任何输入。')
+        raise RuntimeError('axis_runner_start_scene_mismatch:'
+            + self.start_scene + ':' + actual)
+
+    def _boss_detail_start_scene(self):
+        """Classify the boss-detail start page against 开始场景 (read-only)."""
+        scene = self.start_scene
+        clan = self.clan_start()
+        if scene == START_SCENE_AUTO:
+            return clan, ('clan_simulation' if clan else 'training')
+        if scene in (START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND):
+            if clan:
+                self._scene_mismatch('clan')
+            return False, 'training'
+        # clan_simulation / clan_formal: the configured scene needs 行会模式.
+        if not clan:
+            self._scene_mismatch('training')
+        return True, scene
+
+    def _formation_start_scene(self):
+        """Classify a formation-page start against 开始场景 (read-only)."""
+        scene = self.start_scene
+        if scene == START_SCENE_CLAN_SIMULATION:
+            # The existing gate; a failure keeps axis_runner_clan_battle_not_simulation.
+            self.require_clan_simulation()
+            return True, 'clan_simulation'
+        if scene == START_SCENE_CLAN_FORMAL:
+            # The player explicitly accepted the unverified formal-battle risk.
+            return True, 'clan_formal'
+        simulation = self._simulation_marker()
+        if scene == START_SCENE_AUTO:
+            return simulation, ('clan_simulation' if simulation else 'training')
+        if simulation:
+            self._scene_mismatch('clan_simulation')
+        return False, 'training'
+
+    def _boss_detail_start_words(self, clan):
+        """Player words for the confirmed boss-detail start page."""
+        if self.start_scene == START_SCENE_AUTO:
+            return ('已确认起始页（' + ('公会战模拟战' if clan else '训练场')
+                + '魔物详情页）。')
+        return {'training': '已确认起始页（团队战训练模式魔物详情页）。',
+            'training_ground': '已确认起始页（大家的训练场魔物详情页）。',
+            'clan_simulation': '已确认起始页（公会战模拟战魔物详情页）。',
+            'clan_formal': '已确认起始页（公会战正式战魔物详情页，未实机验证）。'}[
+                self.start_scene]
+
+    def _formation_start_words(self):
+        """Player words for the confirmed formation-page start."""
+        return {'training': '已确认起始页（队伍编组页：训练模式）。',
+            'training_ground': '已确认起始页（队伍编组页：大家的训练场）。',
+            'clan_simulation': '已确认起始页（队伍编组页：公会战模拟战）。',
+            'clan_formal': '已确认起始页（队伍编组页：公会战正式战，未实机验证）。',
+            'auto': '已确认起始页（队伍编组页，自动识别：训练模式／公会战模拟战）。'}[
+                self.start_scene]
 
     def require_clan_simulation(self):
         """Refuse any formation input unless this is a simulation formation.
@@ -2758,8 +2863,8 @@ class NativeAxisRunner:
             inputs=[], axis_steps=len(self.request['axis']), team=None, opening=None, actions=[],
             resumed=None, pause_seconds=None, cleanup=None, stars_verified=False,
             axis=None, result_page=None, returned_to_list=False, pause=None,
-            paused_for_user=False, start_page=None, start_variant=None, return_page=None,
-            end_mode=self.end_mode)
+            paused_for_user=False, start_page=None, start_scene=self.start_scene,
+            start_variant=None, return_page=None, end_mode=self.end_mode)
         clan = False
         try:
             speed = self.request['battle_speed']
@@ -2771,8 +2876,7 @@ class NativeAxisRunner:
                         + str(step['remaining_seconds']))
             self.configure()
             try:
-                page = self.wait(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
-                    'AXPage_abandon', 'AXPage_training_list'], seconds=5)
+                page = self.wait(self._start_pages(), seconds=5)
             except RuntimeError as exc:
                 # A page this runner has no calibrated label for (for example the
                 # guild-battle simulation detail) makes the read-only start scan
@@ -2783,36 +2887,58 @@ class NativeAxisRunner:
                     raise RuntimeError('axis_runner_start_page_invalid:AXUnknown') from exc
                 raise
             result['start_page'] = page
-            if page != 'AXPage_boss_detail':
-                player_log.text('打轴器：当前页面不是魔物详情页，本次未发出任何输入。')
-                raise RuntimeError('axis_runner_start_page_invalid:' + page)
-            # The guild-battle simulation detail page and the training-ground
-            # detail page share title and 挑战 button; only the guild one shows
-            # 行会模式. Formal clan-battle pages reach the same formation page,
-            # so the simulation marker is required before any formation input.
-            clan = self.clan_start()
-            result['start_variant'] = 'clan_simulation' if clan else 'training'
-            player_log.text('打轴器：已确认起始页（'
-                + ('公会战模拟战' if clan else '训练场') + '魔物详情页）。')
-            player_log.text('打轴器：正在点击“挑战”，进入队伍编组页。')
-            self.run('AXChallenge', click=True)
-            try:
-                self.wait(['AXPage_formation'], seconds=10)
-            except RuntimeError:
-                # The guild battle can ask whether to spend extension time first;
-                # answer 不使用延长时间 so the axis keeps its standard 90 seconds.
-                if self.choose(['AXPage_extension'], timeout=2000) != 'AXPage_extension':
-                    raise
-                player_log.text('打轴器：检测到“确认使用延长时间”，本次选择不使用延长，按标准 90 秒战斗执行。')
-                self.run('AXExtensionSkip', click=True)
-                self.wait(['AXPage_formation'], seconds=40)
-            player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
-            if clan:
-                self.require_clan_simulation()
-                player_log.text('打轴器：已确认是公会战模拟战编队。')
+            if self.start_page == START_PAGE_FORMATION:
+                if page != 'AXPage_formation':
+                    player_log.text('打轴器：当前页面不是队伍编组页，本次未发出任何输入。')
+                    raise RuntimeError('axis_runner_start_page_invalid:' + page)
+                clan, variant = self._formation_start_scene()
+                result['start_variant'] = variant
+                player_log.text('打轴器：' + self._formation_start_words())
+                player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
+                if self.start_scene == START_SCENE_CLAN_FORMAL:
+                    player_log.text(FORMAL_START_WARNING)
+            else:
+                if page != 'AXPage_boss_detail':
+                    player_log.text('打轴器：当前页面不是魔物详情页，本次未发出任何输入。')
+                    raise RuntimeError('axis_runner_start_page_invalid:' + page)
+                # The guild-battle simulation detail page and the training-ground
+                # detail page share title and 挑战 button; only the guild one shows
+                # 行会模式. Formal clan-battle pages reach the same formation page,
+                # so the simulation marker is required before any formation input
+                # unless the player explicitly chose the unverified formal scene.
+                clan, variant = self._boss_detail_start_scene()
+                result['start_variant'] = variant
+                player_log.text('打轴器：' + self._boss_detail_start_words(clan))
+                player_log.text('打轴器：正在点击“挑战”，进入队伍编组页。')
+                self.run('AXChallenge', click=True)
+                try:
+                    self.wait(['AXPage_formation'], seconds=10)
+                except RuntimeError:
+                    # The guild battle can ask whether to spend extension time first;
+                    # answer 不使用延长时间 so the axis keeps its standard 90 seconds.
+                    if self.choose(['AXPage_extension'], timeout=2000) != 'AXPage_extension':
+                        raise
+                    player_log.text('打轴器：检测到“确认使用延长时间”，本次选择不使用延长，按标准 90 秒战斗执行。')
+                    self.run('AXExtensionSkip', click=True)
+                    self.wait(['AXPage_formation'], seconds=40)
+                player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
+                if clan:
+                    if self.start_scene == START_SCENE_CLAN_FORMAL:
+                        player_log.text(FORMAL_START_WARNING)
+                    else:
+                        self.require_clan_simulation()
+                        player_log.text('打轴器：已确认是公会战模拟战编队。')
             result['team'] = self.form_team()
             player_log.text('打轴器：五人编队已就绪，正在点击“战斗开始”。')
-            self.run('AXStartBattle', click=True)
+            try:
+                self.run('AXStartBattle', click=True)
+            except native.NativeInputNotSent:
+                # 开始设置 clan_formal is not live-verified: an unrecognised start
+                # button is reported as its own stop, never retried.
+                if self.start_scene != START_SCENE_CLAN_FORMAL:
+                    raise
+                player_log.text(FORMAL_START_UNVERIFIED)
+                raise RuntimeError('axis_runner_formal_start_unverified') from None
             self.wait(['AXPage_battle'], seconds=45)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining
