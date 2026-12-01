@@ -5,6 +5,7 @@ The GUI builds this request from the confirmed document of the active config in
 the runner never reads the player's saved document; `confirmed_for` is recomputed
 from the request data before any input. The page-level ``end_mode`` is request
 data for this run only: it is not part of the saved document or its fingerprint.
+The page-level ``start_page``/``start_scene`` are the same kind of request data.
 """
 from copy import deepcopy
 import hashlib
@@ -26,9 +27,23 @@ END_MODE_FULL = 'full'
 END_MODE_RESULT = 'result'
 END_MODE_PAUSE_01 = 'pause_01'
 END_MODES = (END_MODE_FULL, END_MODE_RESULT, END_MODE_PAUSE_01)
+# The page-level "开始设置" only chooses where the run starts; like ``end_mode``
+# it is request data for this run and never part of the saved axis or its
+# fingerprint.
+START_PAGE_BOSS_DETAIL = 'boss_detail'
+START_PAGE_FORMATION = 'formation'
+START_PAGES = (START_PAGE_BOSS_DETAIL, START_PAGE_FORMATION)
+START_SCENE_AUTO = 'auto'
+START_SCENE_TRAINING = 'training'
+START_SCENE_CLAN_SIMULATION = 'clan_simulation'
+START_SCENE_CLAN_FORMAL = 'clan_formal'
+START_SCENE_TRAINING_GROUND = 'training_ground'
+START_SCENES = (START_SCENE_AUTO, START_SCENE_TRAINING, START_SCENE_CLAN_SIMULATION,
+    START_SCENE_CLAN_FORMAL, START_SCENE_TRAINING_GROUND)
 HEX = re.compile(r'[0-9a-f]{64}')
 REQUEST_KEYS = {'version', 'kind', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit',
-    'axis', 'confirmed_for', 'adapter', 'execution_available', 'end_mode'}
+    'axis', 'confirmed_for', 'adapter', 'execution_available', 'end_mode', 'start_page',
+    'start_scene'}
 UNIT_KEYS = {'unit_id', 'name'}
 STEP_KEYS = {'remaining_seconds', 'unit_id', 'name', 'action', 'auto', 'set_by_unit', 'delay_ms'}
 DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit', 'axis')
@@ -86,6 +101,12 @@ def validate_request(value):
     end_mode = value['end_mode']
     if type(end_mode) is not str or end_mode not in END_MODES:
         raise ValueError('axis_request_end_mode_invalid')
+    start_page = value['start_page']
+    if type(start_page) is not str or start_page not in START_PAGES:
+        raise ValueError('axis_request_start_page_invalid')
+    start_scene = value['start_scene']
+    if type(start_scene) is not str or start_scene not in START_SCENES:
+        raise ValueError('axis_request_start_scene_invalid')
     confirmed = value['confirmed_for']
     if type(confirmed) is not str or HEX.fullmatch(confirmed) is None:
         raise ValueError('axis_request_confirmation_invalid')
@@ -142,7 +163,8 @@ def validate_request(value):
     request = dict(version=1, kind=KIND,
         units=[dict(unit_id=unit, name=name) for unit, name in zip(units, names)],
         stars=stars, battle_speed=speed, auto=auto, set_by_unit=set_by_unit, axis=steps,
-        confirmed_for=confirmed, adapter=ADAPTER, execution_available=True, end_mode=end_mode)
+        confirmed_for=confirmed, adapter=ADAPTER, execution_available=True, end_mode=end_mode,
+        start_page=start_page, start_scene=start_scene)
     if fingerprint(document_from_request(request)) != confirmed:
         raise ValueError('axis_request_confirmation_mismatch')
     return request

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import player_log
 from .axis_calibration import load_calibration
-from .axis_contract import DELAY_UNIT_ID, validate_request
+from .axis_contract import DELAY_UNIT_ID, START_PAGE_FORMATION, validate_request
 from .control_io import atomic_json
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,8 @@ def request_summary(request):
         set_by_unit=dict(request['set_by_unit']), axis_steps=len(request['axis']),
         delay_steps=sum(1 for step in request['axis'] if step['unit_id'] == DELAY_UNIT_ID),
         confirmed_for=request['confirmed_for'], adapter=request['adapter'],
-        end_mode=request['end_mode'])
+        end_mode=request['end_mode'], start_page=request['start_page'],
+        start_scene=request['start_scene'])
 
 
 def run_owned(tasker, request, directory):
@@ -44,6 +45,8 @@ def run_owned(tasker, request, directory):
         from .axis_runner_native import NativeAxisRunner
         if request['battle_speed'] not in (1, 2):
             player_log.text('打轴器：战斗内执行只支持 1 倍速或 2 倍速，本次未开始。')
+        elif request['start_page'] == START_PAGE_FORMATION:
+            player_log.text('打轴器：正在核对队伍编组页。')
         else:
             player_log.text('打轴器：正在核对魔物详情页。')
         runner = NativeAxisRunner(tasker, directory / 'native', request, calibration)

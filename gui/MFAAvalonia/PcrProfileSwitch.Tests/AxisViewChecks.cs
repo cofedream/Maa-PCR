@@ -98,6 +98,42 @@ internal static class AxisViewChecks
         Check(!endModeNoteText.Text.Contains("01暂停", StringComparison.Ordinal)
             && !endModeNoteText.Text.Contains("结算页", StringComparison.Ordinal),
             "end_mode_note_does_not_list_other_modes");
+        // 开始设置 sits left of 结束设置 in the same top row: two selectors with the
+        // contract's labels/order, defaulting to 魔物详情页面 + 自动识别.
+        var startPageSelector = (ComboBox)viewType
+            .GetField("startPageSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var startSceneSelector = (ComboBox)viewType
+            .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var startNote = (TextBlock)viewType
+            .GetField("startNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var settingsLine = endModeSelector.GetLogicalParent() as Panel;
+        Check(settingsLine != null
+            && ReferenceEquals(startPageSelector.GetLogicalParent(), settingsLine)
+            && ReferenceEquals(startSceneSelector.GetLogicalParent(), settingsLine)
+            && settingsLine.Children.IndexOf(startPageSelector) < settingsLine.Children.IndexOf(startSceneSelector)
+            && settingsLine.Children.IndexOf(startSceneSelector) < settingsLine.Children.IndexOf(endModeSelector),
+            "start_settings_sit_left_of_end_settings");
+        Check(settingsLine!.Children.OfType<TextBlock>()
+                .Select(text => text.Text).Contains("开始设置"),
+            "start_settings_row_has_bold_label");
+        Check(startPageSelector.ItemsSource is IEnumerable<object> startPageItems
+            && startPageItems.Select(item => item.ToString()).SequenceEqual(new[] { "队伍编组页面", "魔物详情页面" }),
+            "start_page_selector_order_and_labels");
+        Check(startSceneSelector.ItemsSource is IEnumerable<object> startSceneItems
+            && startSceneItems.Select(item => item.ToString())
+                .SequenceEqual(new[] { "自动识别", "训练模式", "公会战模拟战", "公会战正式战", "大家的训练场" }),
+            "start_scene_selector_order_and_labels");
+        Check(startPageSelector.SelectedIndex == 1 && startPageSelector.SelectedItem?.ToString() == "魔物详情页面"
+            && startSceneSelector.SelectedIndex == 0 && startSceneSelector.SelectedItem?.ToString() == "自动识别"
+            && library!.StartPage == PcrAxisRunner.DefaultStartPage
+            && library.StartScene == PcrAxisRunner.DefaultStartScene,
+            "start_settings_default_to_boss_detail_and_auto");
+        Check(startNote.Text == PcrAxisRunner.StartDescription(
+                PcrAxisRunner.DefaultStartPage, PcrAxisRunner.DefaultStartScene),
+            "start_note_explains_the_default_selection");
+        Check(pageRoot!.Children.OfType<TextBlock>()
+                .Any(text => text.Text?.Contains("开始设置", StringComparison.Ordinal) == true),
+            "page_static_hint_uses_start_settings");
         // The picker keeps its filters/search in a narrow left column and limits the
         // candidate grid width so the page can be scrolled beside it.
         var searchBox = (TextBox)viewType
@@ -373,6 +409,47 @@ internal static class AxisViewChecks
                 "saved_view_builds_executable_request");
             Check((string?)startRequest["end_mode"] == PcrAxisRunner.EndModeFull,
                 "saved_view_start_request_defaults_to_full_end_mode");
+            Check((string?)startRequest["start_page"] == PcrAxisRunner.DefaultStartPage
+                && (string?)startRequest["start_scene"] == PcrAxisRunner.DefaultStartScene,
+                "saved_view_start_request_defaults_to_boss_detail_and_auto");
+            // 开始设置 saves immediately too; only the index changes, so the confirmed
+            // document still allows Start and the request keeps the same axis.
+            startPageSelector.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
+                && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
+                "start_page_switch_saves_immediately");
+            Check(((string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
+                    .GetValue(view)!).Contains("开始设置已保存", StringComparison.Ordinal),
+                "start_settings_switch_reports_status");
+            Check(startNote.Text == PcrAxisRunner.StartDescription(
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.DefaultStartScene),
+                "start_note_follows_the_selection");
+            startSceneSelector.SelectedIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
+                && startSceneSelector.SelectedItem?.ToString() == "公会战模拟战"
+                && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.StartSceneClanSimulation,
+                "start_scene_switch_saves_immediately");
+            Check((bool)viewType.GetProperty("HasConfirmedPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(view)!, "start_settings_switch_keeps_confirmed_plan");
+            var startSettingsRequest = PcrAxisRunner.CreateStartRequest(configDirectory);
+            Check((string?)startSettingsRequest["start_page"] == PcrAxisRunner.StartPageFormation
+                && (string?)startSettingsRequest["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
+                && (string?)startSettingsRequest["confirmed_for"] == saved.ConfirmedFor
+                && JToken.DeepEquals(startSettingsRequest["axis"], startRequest["axis"]),
+                "start_settings_switch_changes_only_the_start_settings");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(startSettingsRequest), startSettingsRequest),
+                "start_settings_request_round_trips");
+            startPageSelector.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            startSceneSelector.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Check(PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.DefaultStartPage
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
+                "start_settings_switch_back_to_defaults");
             // 结束设置 saves immediately; only the index changes, so the confirmed
             // document still allows Start and the request keeps the same axis.
             endModeSelector.SelectedIndex = 0;
@@ -536,12 +613,33 @@ internal static class AxisViewChecks
             && LibraryOf(multiView)!.EndMode == PcrAxisRunner.EndModeResult
             && PcrAxisLibrarySession.Load(multiConfig).EndMode == PcrAxisRunner.EndModeResult,
             "multi_end_mode_switch_persists");
+        // The starting settings are page-level too and survive creating a new config.
+        var multiStartPage = (ComboBox)viewType
+            .GetField("startPageSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(multiView)!;
+        var multiStartScene = (ComboBox)viewType
+            .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(multiView)!;
+        Check(multiStartPage.SelectedItem?.ToString() == "魔物详情页面"
+            && multiStartScene.SelectedItem?.ToString() == "自动识别", "multi_start_settings_start_at_defaults");
+        multiStartPage.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
+        multiStartScene.SelectedIndex = 4;
+        Dispatcher.UIThread.RunJobs();
+        Check(multiStartPage.SelectedItem?.ToString() == "队伍编组页面"
+            && multiStartScene.SelectedItem?.ToString() == "大家的训练场"
+            && LibraryOf(multiView)!.StartPage == PcrAxisRunner.StartPageFormation
+            && LibraryOf(multiView)!.StartScene == PcrAxisRunner.StartSceneTrainingGround
+            && PcrAxisLibrarySession.Load(multiConfig).StartPage == PcrAxisRunner.StartPageFormation
+            && PcrAxisLibrarySession.Load(multiConfig).StartScene == PcrAxisRunner.StartSceneTrainingGround,
+            "multi_start_settings_switch_persists");
         createConfig.Invoke(multiView, null);
         var multiSecondId = LibraryOf(multiView)!.ActiveId!;
         Check(multiSecondId != multiFirstId && LibraryOf(multiView)!.Configs.Count == 2,
             "multi_new_config_adds_entry");
         Check(LibraryOf(multiView)!.EndMode == PcrAxisRunner.EndModeResult,
             "multi_create_config_keeps_end_mode");
+        Check(LibraryOf(multiView)!.StartPage == PcrAxisRunner.StartPageFormation
+            && LibraryOf(multiView)!.StartScene == PcrAxisRunner.StartSceneTrainingGround,
+            "multi_create_config_keeps_start_settings");
         Check(((PcrAxisDocument)capture.Invoke(multiView, null)!).Units.Count == 0,
             "multi_new_config_starts_empty");
         // A fresh page loads the saved ending, and 重新载入 re-syncs the selector after
@@ -550,12 +648,20 @@ internal static class AxisViewChecks
         Check(((ComboBox)viewType.GetField("endModeSelector", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(endModePage)!).SelectedItem?.ToString() == "结算页",
             "fresh_view_loads_saved_end_mode");
+        Check(((ComboBox)viewType.GetField("startPageSelector", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(endModePage)!).SelectedItem?.ToString() == "队伍编组页面"
+            && ((ComboBox)viewType.GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(endModePage)!).SelectedItem?.ToString() == "大家的训练场",
+            "fresh_view_loads_saved_start_settings");
         PcrAxisLibrarySession.Load(multiConfig).SetEndMode(PcrAxisRunner.EndModeFull);
         var reload = viewType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic)!;
         reload.Invoke(multiView, null);
         Check(multiEndMode.SelectedItem?.ToString() == "全流程"
             && LibraryOf(multiView)!.EndMode == PcrAxisRunner.EndModeFull,
             "reload_refreshes_end_mode_selector");
+        Check(multiStartPage.SelectedItem?.ToString() == "队伍编组页面"
+            && multiStartScene.SelectedItem?.ToString() == "大家的训练场",
+            "reload_refreshes_start_settings_selectors");
         switchConfig.Invoke(multiView, new object?[] { multiFirstId });
         Check(LibraryOf(multiView)!.ActiveId == multiFirstId,
             "multi_switch_restores_active_config");
