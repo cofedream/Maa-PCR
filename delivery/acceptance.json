@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
   "status": "passed",
-  "revision": 99,
-  "expected_version": "v0.2.11",
-  "verified_at_utc": "2026-11-30T07:04:28.719557+00:00",
-  "base_release_manifest_sha256": "382498b205de435ee6596acc330eb9a29b24ab642dffa3d41e3c36b0e0e1b730",
-  "accepted_owned_payload_sha256": "07c316d718eb5a83a22459ae21e6f90e547398c6940266ef9c48e73446e29b77",
-  "accepted_staging_manifest_sha256": "5c08766d123941ffae3c595c88d727cb1fa802f7b0a2eb0e87d9e2b836acd190",
+  "revision": 100,
+  "expected_version": "v0.2.12",
+  "verified_at_utc": "2026-12-01T04:50:44.057599+00:00",
+  "base_release_manifest_sha256": "f24546fe511203846b7964eaceff7f08056f2732d020a5db1eeb39fb144f9d90",
+  "accepted_owned_payload_sha256": "b9ef660a6e5458d1c0fa12bdc5dea886f9f0000397b191450f366874f62e1fb2",
+  "accepted_staging_manifest_sha256": "c26aa5a1d789ce7d86cb8edbc5c4542cdf1597787f5f99ed7fdedbf52317ff9d",
   "accepted_ci_artifact": {
     "repository": "shiwandehongbai/Maa-PCR",
-    "run_id": 46362086602,
+    "run_id": 46570838477,
     "run_attempt": 1,
-    "artifact_id": 15352532940,
-    "source_commit": "bb10a2d8a5fd1b7e0de4b0612195d6c2d28d1401",
+    "artifact_id": 15452279715,
+    "source_commit": "5c7d2a6d400ef54ab0a4ae0c5e633f950b2ead76",
     "runtime_archive": {
-      "name": "Maa-PCR-v0.2.11-win-x64.zip",
-      "size": 381368560,
-      "sha256": "8d3cd418c61fe8b6fb7016d5d0fa1a4329e56e6835d95b9bbda474625559fe93"
+      "name": "Maa-PCR-v0.2.12-win-x64.zip",
+      "size": 381373888,
+      "sha256": "a34fdf6a5b9b8528d4442e1235f333be7499b6d8ab74572fc7e98e44ca3c5cd3"
     }
   },
   "offline_tests_passed": true,
@@ -25,7 +25,7 @@
   "gui_verified": true,
   "clean_build_verified": true,
   "public_tests": {
-    "passed": 9944,
+    "passed": 9949,
     "skipped": 456,
     "failed": 0,
     "errors": 0
@@ -37,7 +37,7 @@
     "errors": 0
   },
   "release_scope": {
-    "clan_catalog_version": "202611271353",
+    "clan_catalog_version": "202611301558",
     "clan_catalog_unit_count": 424
   },
   "limits": [
@@ -45,15 +45,15 @@
     "Updating the static roster did not certify clan battle automation for a new season."
   ],
   "receipts_sha256": {
-    "r99/ci/CI_BINDING.json": "82d85b8c1ec0af493c62aacfd362ab78dcb3d04d37f4b8604ad991d3f02129fb",
-    "r99/ci/artifact.json": "dae0cc595ab2aa9367cf1051c8648877e9edff3be68230fd6134535d4e23ef80",
-    "r99/ci/jobs.json": "5e697e3ac98ae8589513aeeeaea87be78a089333ca4c193d2dbd0ddf3ada7c65",
-    "r99/ci/public-tests.xml": "3300811cc8dc6f2f0245d42a2b3bc81aba268393685958ac21e50af0fc6b4ec3",
-    "r99/ci/bundled-runtime.xml": "a72a4a4d317e4b2264550149ddacd08ea3e57d7ceb873a14b89fb511ecef64b2",
-    "r99/ci/profile-checks/default.log": "052bb41f0dfb944c250e85a9acca85edd449129d192198af7403debdb1b1fc35",
-    "r99/ci/build/SOURCE_ALIGNMENT.json": "59458e6f2f4d96ecafcfb2440f98a9783e42f115268eb29ee3210d026b65f766",
-    "r99/upgrade-verified/verification.json": "ae513edccbca561f2b5bb57748e0ba8311b8a0bfacd8eb54585dca07e252f924",
-    "r99/upgrade-verified/gui-by-upgrade.json": "6024386fed86db9878ea4fea17c592f2ab303c4d474e9799466d3c326edacb38",
-    "r99/ci-package-synthetic-account.json": "8fda5412b45ffccdf9f37b8f556b7db53cb330d0e8c7278a34aedf6617696849"
+    "r100/ci/CI_BINDING.json": "9fafa94fc24ebfdb59e2b9df3970dbf36c212a794fcc272c24959012a5d0a085",
+    "r100/ci/artifact.json": "22ad141f955de9631445d80ac5d1c6efef9a51111fed0124da7ff38f6244e17d",
+    "r100/ci/jobs.json": "39164f4e1681d1a3892118e1cd5153e4c44ceaca8dd063f6685bf61ef160f690",
+    "r100/ci/public-tests.xml": "d8c415a67760198d16820e19f3d408222f8ed94655f56526e776970dead6aeb7",
+    "r100/ci/bundled-runtime.xml": "2b435a3ac319751f1d669e7a797a0f581854d4bbb9e414b6614d913f9210b3f7",
+    "r100/ci/profile-checks/default.log": "511680203ffb99bc8efccecf6b26849d932cf1fb4643766a102100cfeefd1651",
+    "r100/ci/build/SOURCE_ALIGNMENT.json": "83685ecc359c218df3f1e61b7a25aa27773b3ec8931f668e1ec82edad81b153f",
+    "r100/upgrade-verified/verification.json": "e2ffd7a4bbb35a0c39eec9f390dbe221dcfcfd602dad47b1501c384904518b57",
+    "r100/upgrade-verified/gui-by-upgrade.json": "ade7d04f17184b0e63c6262eb70e8357df39475c97656ed89054d841d67bdefd",
+    "r100/ci-package-synthetic-account.json": "741402f85f7044d960d7d304571bce1ea2b3155ad317372210da54cec524935d"
   }
 }
