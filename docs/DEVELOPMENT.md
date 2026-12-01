@@ -118,6 +118,8 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 2026-11-28 公开回归支持按测试文件分片并行（`scripts/verify.py public --jobs N`）：`--jobs` 只对 `public` 生效，按 `tests/` 下的 `test_*.py`／`*_test.py` 贪心分片，每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 增加 `public_jobs` 和各分片步骤；默认串行入口不变。分片权重优先取 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时退回文件大小；4 分片时最大的单个测试文件仍是墙钟下限。并行第一次运行暴露 `tests/test_source_delivery.py` 依赖其他测试先把 `scripts/` 放进 `sys.path`（单跑即 `ModuleNotFoundError: release_baselines`），已改为自己加入。检查：`tests/test_verify.py` 覆盖分片覆盖全部测试文件、耗时权重、部分记录、并发执行与合并记录、`--jobs` 仅用于 public；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261128T143246.472996Z`：8411 passed、404 skipped、233 deselected，4 分片墙钟约 10 分 25 秒）。
 
+2026-12-01 打轴器保存/切换交互精简（离线验证 + 全量回归）：页面只保留“核对保存”和“还原”两个动作——“核对并保存轴”更名为“核对保存”，“重新载入”改名为“还原”（放弃未保存修改并重读磁盘上的配置与开始／结束设置），删除“暂存草稿”按钮及其静默自动暂存路径（`SaveDraftBeforeSwitch` 删除）。切换配置、新建配置或打开导入弹窗前，如果当前编辑有未保存的修改，会弹窗询问“核对保存并继续／不保存并继续／取消”：保存走核对，轴不完整时保存失败并留在弹窗；选择不保存则丢弃内存修改，磁盘上已有的确认状态不变。导入仍立即写入本机配置（新建或覆盖），只是保持未核对，因此导入弹窗、轴卡和文档里残留的“草稿”措辞一并移除。检查：`PcrProfileSwitch.Tests --axis-only` 轴执行契约 222、配置库 122、页面 179（新增操作栏只有“核对保存／还原”和切换询问的取消、不保存、保存、保存失败四组用例）、轴文件 54、通知 14 项通过；`python -X utf8 -B scripts/verify.py all` 通过（记录 `20261201T143712.780797Z`：public 10378 passed、458 skipped、512 deselected，GUI 全部构建与套件通过，含 profile switch 275、Agent shutdown 56；本机需使用文档规定的 CPython，venv 启动器的 Python 作为子进程会让 Agent TCP 归属检查误判）。已合并当前 `upstream/main`。见[打轴器](PCR_AXIS_RUNNER.md)。
+
 ## 日常核销证据的保留
 
 深渊和深域的维护核销会在写入终态前，将步骤报告、关联截图和原生日志一起保存到对应账本的 `result-evidence` 目录。文件按内容摘要命名，写入后刷盘；读取副本时继续核对摘要。普通 `debug` 日志和截图可以过期清理，账本及其证据目录应随私有数据保留。
