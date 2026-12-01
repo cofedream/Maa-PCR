@@ -2007,6 +2007,11 @@ class MaaCharacters:
                 if expected_roster is not None:arguments['expected_roster']=expected_roster
                 observation,receipt=self.read(batch,page,**arguments)
                 batch.checkpoint()
+                if observation['stable'] and isinstance(receipt, dict):
+                    from .. import player_log
+                    player_log.transition_details(operation='character_filter', last_page=page,
+                                                  last_task=receipt.get('task_id'),
+                                                  last_filter=observation.get('filter'))
                 if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
                 accepted=observation['stable'] and predicate(observation)
                 batch.checkpoint()
@@ -2086,6 +2091,7 @@ class CharacterNavigation:
 
     def move(self,batch,enter_id,page,observation,*,direction=None,filter=None,tab=None,block_id=None):
 
+        from .. import player_log
         params=dict(page=page)
         # Keep the existing owned roster through navigation and feedback.
         if self.roster is not None:params['roster']=list(self.roster)
@@ -2114,7 +2120,14 @@ class CharacterNavigation:
         if block_id is not None:fields['block_id']=block_id
 
         def send(oid):
-            batch.checkpoint();sent=self.characters.run(suffix,params,input=True)[1];batch.checkpoint()
+            batch.checkpoint()
+            if filter is not None:
+                player_log.begin_transition(kind, oid, page, (page,), target_filter=filter,
+                                            team=observation.get('boss_tab'))
+            sent=self.characters.run(suffix,params,input=True)[1]
+            if filter is not None:
+                player_log.transition_confirmed(sent)
+            batch.checkpoint()
             return self.stamp(source='maa',operation_id=oid,**fields,native=sent,input_native=sent,
                 input_action_verified=True,client_page_verified=False)
         import time
@@ -2123,6 +2136,7 @@ class CharacterNavigation:
         try:
             clicked=batch.transaction(kind,fields,send)
             if filter is not None:
+                player_log.transition_details(stage='filter_stability')
                 batch.checkpoint()
                 try:self.characters.run('FilterStable',dict(params,mode='freeze'),input=False)
                 except (BatchStopped,RuntimeError) as error:
@@ -2149,11 +2163,19 @@ class CharacterNavigation:
                 a,b=position(before),position(value)
                 if a is not None or b is not None:return a is not None and b is not None and abs(a-b)<=.02
                 return self.unchanged(before,value)
+            if filter is not None:
+                player_log.transition_details(stage='filter_readback')
             after,receipt=self.characters.wait_for(batch,page,settled,**({'roster':self.roster} if self.roster is not None else {}),
                 **({'expected_roster':self.expected_roster} if self.expected_roster is not None else {}))
             batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,
                 input_native=clicked['input_native'],input_action_verified=True,client_page_verified=True),**fields)
+            if filter is not None:
+                player_log.end_transition()
             return after
+        except RuntimeError as error:
+            if filter is not None:
+                player_log.transition_error(error)
+            raise
         finally:
             if token is not None:native.RUN_DEADLINE.reset(token)
 

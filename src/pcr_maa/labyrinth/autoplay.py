@@ -16,7 +16,7 @@ import time
 import cv2
 import numpy as np
 from maa.custom_recognition import CustomRecognition
-from .. import native
+from .. import native, player_log
 from .batch import BatchStopped
 from .routes import Route
 from .roles import Context, combat_context
@@ -1072,14 +1072,22 @@ class AutoplayRunner:
             allowed=(set(allowed)|{'home'})-{'map'}
         expected=dict(source='maa',enter_id=route.enter_id)
         expected.update(extra or {})
+        tracked = action == 'settlement_next'
         def send(oid):
             batch.checkpoint()
+            if tracked:
+                player_log.begin_transition('settlement_next', oid, scene.kind, allowed,
+                                            source_task=scene.native.get('task_id'))
             clicked=_native_ok(self.runtime.perform(scene,action),action=True)
+            if tracked:
+                player_log.transition_confirmed(clicked)
             return self.stamp(operation_id=oid,**expected,native=clicked,input_native=clicked,
                 input_action_verified=True,client_page_verified=False)
         following=None
         try:clicked=batch.transaction(operation or action,expected,send)
         except BatchStopped as error:
+            if tracked:
+                player_log.transition_error(error)
             cause=error.__cause__
             if (action not in ('close_reward','settlement_next','advance_final_animation','advance_revived_battle','advance_character_animation')
                     or error.args!=('native_input_not_sent',)
@@ -1102,6 +1110,10 @@ class AutoplayRunner:
                 and scene.payload.get('same_frame') is True and scene.payload.get('source')=='maa'
                 and classify_scene(scene.payload.get('anchors',{}))[0]=='unknown' else scene.kind)
             if following.kind not in allowed or following.kind==source_kind:raise
+        except RuntimeError as error:
+            if tracked:
+                player_log.transition_error(error)
+            raise
         cursor=getattr(self,'cursor',None)
         if getattr(cursor,'final_boss_won',False):
             if action=='settlement_next' and scene.kind in ('score_result','final_clear'):
@@ -1109,15 +1121,25 @@ class AutoplayRunner:
             elif action=='close_reward' and scene.kind=='item_reward' and getattr(cursor,'final_settlement_phase','none')=='chest_sequence':
                 cursor.final_settlement_phase='waiting_home';allowed={'home'}
         if following is not None:
+            if tracked:
+                player_log.end_transition()
             self.last_scene=following
             return following
         if action=='confirm_move':
             following=self._node_transition_readback(batch,route.nodes[self.cursor.index],
                 route.nodes[self.cursor.index+1],confirmed=True)
-        else:following=self._action_transition_readback(batch,scene,allowed)
+        else:
+            try:
+                following=self._action_transition_readback(batch,scene,allowed)
+            except RuntimeError as error:
+                if tracked:
+                    player_log.transition_error(error)
+                raise
         batch.observation(self.stamp(operation_id=clicked['operation_id'],**expected,
             page=following.kind,native=following.native,input_native=clicked['input_native'],
             input_action_verified=True,client_page_verified=True),**expected)
+        if tracked:
+            player_log.end_transition()
         self.last_scene=following
         return following
 

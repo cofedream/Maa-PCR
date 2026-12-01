@@ -747,6 +747,17 @@ class MaaSceneRuntime:
                 idle = '是' if error.native_stop.get('idle') is True else '否'
                 native_detail = f'，原生任务={entry}（task={task_id}，停止后空闲={idle}）'
             elapsed = min(failed_at, read_deadline) - started
+            player_log.wait_failure(stage='page_readback', reason=reason, wait_note=stage,
+                                    expected_pages='/'.join(sorted(allowed)),
+                                    source_page='/'.join(sorted(sources)) or None,
+                                    wait_ms=max(0, round(elapsed * 1000)),
+                                    budget_ms=max(0, round((read_deadline - started) * 1000)),
+                                    observations=observations,
+                                    last_page=last_observed.kind if last_observed is not None else None,
+                                    last_task=last_observed.native.get('task_id') if last_observed is not None else None,
+                                    timeout_node=pending[0] if pending else None,
+                                    timeout_task=pending[1] if pending else None,
+                                    native_idle=error.native_stop.get('idle') is True if pending else None)
             player_log.text(f'黎明界页面读回失败（{reason}）：阶段={stage}，'
                             f'起始页={"/".join(sorted(sources)) or "无"}，等待页={"/".join(sorted(allowed))}，'
                             f'等待={elapsed:.1f}/{read_deadline - started:.1f} 秒，'
@@ -838,6 +849,7 @@ class MaaSceneRuntime:
                     if accepted:
                         if acquisition_fields is not None:
                             after=Scene(after.kind,after.native,dict(after.payload,acquisition_driver_advanced=acquisition_clicks>0))
+                        player_log.clear_wait_failure()
                         return after
                 if after.kind not in allowed and after.kind not in sources|{'unknown'}:raise BatchStopped(reason)
                 _poll_pause(self.tasker,batch,'LabySceneTransitionPollSpacing',reason)
