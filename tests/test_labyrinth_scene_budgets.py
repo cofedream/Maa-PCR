@@ -185,26 +185,89 @@ def test_reward_readback_records_the_failure_boundary_without_input(slow, monkey
         return view.wait_for(NS(checkpoint=lambda: None), {'item_reward', 'relic_reward'},
                              source='battle_victory', reason='autoplay_readback_unknown')
 
+    expected_posts, expected_stops = 1, 0
     if stage is None:
         assert wait().kind == 'item_reward'
         assert not messages and not diagnostics
     else:
         with pytest.raises(scene.BatchStopped, match='^autoplay_readback_unknown$'):
             wait()
-        message, = messages
-        assert f'阶段={stage}' in message
-        assert '起始页=battle_victory' in message
-        assert '等待页=item_reward/relic_reward' in message
-        assert '已完成观察=1' in message
-        assert f'上次观察={kind}（task=41）' in message
-        assert ('原生任务=LabySceneObserved（task=42，停止后空闲=是）' in message) is (case == 'native_timeout')
-        details, = diagnostics
+        if case == 'native_timeout':
+            # The stalled frame is stopped and read again once; the retry stalls
+            # too, so the next failure is the one that stops the wait.
+            first, final = messages
+            assert '阶段=单帧取图超时' in first and '已停掉该帧并将重读一帧' in first
+            assert '原生任务=LabySceneObserved（task=42，停止后空闲=是）' in first
+            assert f'阶段={stage}' in final
+            assert '原生任务=LabySceneObserved（task=43，停止后空闲=是）' in final
+            retry_details, details = diagnostics
+            assert retry_details['wait_note'] == '单帧取图超时' and retry_details['timeout_task'] == 42
+            expected_posts, expected_stops = 3, 2
+        else:
+            message, = messages
+            assert f'阶段={stage}' in message
+            details, = diagnostics
+            assert '原生任务=LabySceneObserved' not in message
+        for message in messages:
+            assert '起始页=battle_victory' in message
+            assert '等待页=item_reward/relic_reward' in message
+            assert '已完成观察=1' in message
+            assert f'上次观察={kind}（task=41）' in message
         assert details['last_page'] == kind and details['last_task'] == 41 and details['observations'] == 1
         assert details['budget_ms'] == 30000
-        assert details['timeout_task'] == (42 if case == 'native_timeout' else None)
-    assert len(owner.posts) == 1 + (case == 'native_timeout')
-    assert owner.stops == (case == 'native_timeout')
+        assert details['timeout_task'] == (43 if case == 'native_timeout' else None)
+    assert len(owner.posts) == expected_posts
+    assert owner.stops == expected_stops
     assert owner.inputs == [] and native.RUN_DEADLINE.get() == float('inf')
+
+
+class StallSceneOwner(SlowOwner):
+    """The first observation never finishes; the retried read returns the page."""
+    def __init__(self, clock, *, stalls=1, stop_idle=True):
+        super().__init__(clock, seconds=.5, kind='shop')
+        self.stalls = stalls
+        self.stop_job = Job() if stop_idle else Job(done=False)
+    def post_task(self, entry):
+        if entry == scene.NODE and self.stalls > 0:
+            self.stalls -= 1
+            self.observations.append((native.RUN_DEADLINE.get() - self.clock.now, None))
+            self.job = Job(done=False)
+            self.running = True
+            return Tasker.post_task(self, entry)
+        return super().post_task(entry)
+
+
+def test_page_wait_stops_and_reads_one_stalled_frame_again(slow, monkeypatch):
+    owner = StallSceneOwner(slow)
+    messages = []
+    monkeypatch.setattr(player_log, 'text', messages.append)
+    result = runtime(owner).wait_for(NS(checkpoint=lambda: None), {'shop'}, timeout=30,
+        reason='shop_readback_unknown')
+    assert result.kind == 'shop'
+    first, second = (budget for budget, _ in owner.observations)
+    # The stalled frame spent the product's single-page budget; the retry only
+    # had the rest of the same 30s business wait.
+    assert first == scene.OBSERVATION_TIMEOUT_SECONDS
+    assert second == pytest.approx(30 - scene.OBSERVATION_TIMEOUT_SECONDS)
+    assert owner.stops == 1 and not native.tasker_blocked(owner)
+    assert native.RUN_DEADLINE.get() == float('inf')
+    message, = messages
+    assert '阶段=单帧取图超时' in message and '已停掉该帧并将重读一帧' in message
+    assert '原生任务=LabySceneObserved（task=41，停止后空闲=是）' in message
+
+
+def test_page_wait_never_retries_a_quarantined_owner(slow, monkeypatch):
+    owner = StallSceneOwner(slow, stop_idle=False)
+    messages = []
+    monkeypatch.setattr(player_log, 'text', messages.append)
+    with pytest.raises(scene.BatchStopped, match='^shop_readback_unknown$'):
+        runtime(owner).wait_for(NS(checkpoint=lambda: None), {'shop'}, timeout=30,
+            reason='shop_readback_unknown')
+    assert [budget for budget, _ in owner.observations] == [scene.OBSERVATION_TIMEOUT_SECONDS]
+    assert owner.stops == 1 and native.tasker_blocked(owner)
+    assert native.RUN_DEADLINE.get() == float('inf')
+    message, = messages
+    assert '阶段=原生任务运行超时' in message and '停止后空闲=否' in message
 
 
 @pytest.mark.parametrize('stopped', [False, True])
