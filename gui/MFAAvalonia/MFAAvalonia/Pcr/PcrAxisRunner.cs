@@ -900,6 +900,15 @@ public static class PcrAxisRunner
         stamp = null;
         if (!File.Exists(path)) return new();
         var bytes = PcrGuideData.ReadLocal(Path.GetFullPath(path));
+        var document = ParseDocument(ParseJsonObject(bytes, "打轴器配置"));
+        stamp = PcrClanGuide.Hash(bytes);
+        return document;
+    }
+
+    // Strict JSON object reader shared by the saved document and the exported axis
+    // file: invalid UTF-8, duplicate keys and trailing content are all rejected.
+    internal static JObject ParseJsonObject(byte[] bytes, string label)
+    {
         JObject root;
         try
         {
@@ -907,10 +916,18 @@ public static class PcrAxisRunner
             using var text = new StreamReader(stream, StrictUtf8);
             using var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None, MaxDepth = 32 };
             root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-            if (reader.Read()) throw new InvalidDataException("打轴器配置后有多余内容。");
+            if (reader.Read()) throw new InvalidDataException(label + "后有多余内容。");
         }
         catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
-        { throw new InvalidDataException("打轴器配置格式无效或字段重复，请保留原文件。", ex); }
+        { throw new InvalidDataException(label + "格式无效或字段重复，请保留原文件。", ex); }
+        return root;
+    }
+
+    // Parses one document object that was already read as strict JSON. The axis-file
+    // import reuses this so a saved config and an exported/shared axis are shaped,
+    // version-migrated and validated by exactly the same code.
+    internal static PcrAxisDocument ParseDocument(JObject root)
+    {
         // Interim: a development build stored a per-axis capture_backend (version 3);
         // the scheme now lives in the MAA settings card. Downgrade those documents and
         // drop their stale confirmation.
@@ -934,7 +951,6 @@ public static class PcrAxisRunner
             step.Action ??= "";
         }
         if (document.Version < PcrAxisDocument.CurrentVersion) Migrate(document);
-        stamp = PcrClanGuide.Hash(bytes);
         return document;
     }
 

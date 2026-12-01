@@ -170,6 +170,10 @@ public sealed partial class PcrAxisView : UserControl
     private readonly Border axisFrame = new() { BorderThickness = new Thickness(1, 1, 0, 0) };
     private readonly TextBlock summary = Note("");
     private readonly TextBlock status = Note("");
+    private ScrollViewer pageScroll = null!;
+    private Grid dialogOverlay = null!;
+    private Border dialogCard = null!;
+    internal ScrollViewer PageScroll => pageScroll;
     private bool openingAutoOn = true;
     private PcrAxisDocument document = new();
     private PcrAxisLibrarySession? library;
@@ -232,12 +236,30 @@ public sealed partial class PcrAxisView : UserControl
 
     private Control BuildPage()
     {
-        return new ScrollViewer
+        pageScroll = new ScrollViewer
         {
             Content = BuildContent(),
             Margin = new Thickness(16),
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         };
+        // 导出/导入使用页面内弹窗（半透明遮罩＋居中卡片），不另开系统窗口。
+        dialogCard = new Border
+        {
+            MaxWidth = 660, Padding = new Thickness(16), CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(24)
+        };
+        dialogCard.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiCardBackground"));
+        dialogCard.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
+        var dim = new Border { Background = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0)) };
+        var centre = new Grid { Children = { dialogCard } };
+        dialogOverlay = new Grid { IsVisible = false, Children = { dim, centre } };
+        var layout = new Grid();
+        layout.Children.Add(pageScroll);
+        layout.Children.Add(dialogOverlay);
+        return layout;
     }
 
     private StackPanel BuildContent()
@@ -377,6 +399,7 @@ public sealed partial class PcrAxisView : UserControl
 
     private void Reload()
     {
+        CloseExchangeDialogs();
         loaded = false;
         loadedHash = null;
         dirty = false;
@@ -660,7 +683,10 @@ public sealed partial class PcrAxisView : UserControl
         newConfigButton = Button("＋ 新建配置", CreateConfig);
         renameConfigButton = Button("重命名", BeginRenameConfig);
         deleteConfigButton = Button("删除", BeginDeleteConfig);
-        foreach (var button in new[] { newConfigButton, renameConfigButton, deleteConfigButton })
+        exportButton = Button("导出", OpenExportDialog);
+        importButton = Button("导入", OpenImportDialog);
+        foreach (var button in new[]
+            { newConfigButton, renameConfigButton, deleteConfigButton, exportButton, importButton })
         {
             button.Margin = new Thickness(6, 0, 0, 0);
             button.VerticalAlignment = VerticalAlignment.Center;
@@ -668,6 +694,8 @@ public sealed partial class PcrAxisView : UserControl
         line.Children.Add(newConfigButton);
         line.Children.Add(renameConfigButton);
         line.Children.Add(deleteConfigButton);
+        line.Children.Add(exportButton);
+        line.Children.Add(importButton);
         panel.Children.Add(line);
 
         renameBox = new TextBox { Width = 240, MaxLength = PcrAxisLibrarySession.MaxNameLength };
@@ -709,6 +737,8 @@ public sealed partial class PcrAxisView : UserControl
             newConfigButton.IsEnabled = library != null && configs.Count < PcrAxisLibrarySession.MaxConfigs;
             renameConfigButton.IsEnabled = library?.ActiveId != null;
             deleteConfigButton.IsEnabled = library?.ActiveId != null;
+            importButton.IsEnabled = library != null && catalog != null;
+            exportButton.IsEnabled = catalog != null;
             if (library?.ActiveId == null)
             {
                 renamePanel.IsVisible = false;
@@ -762,6 +792,7 @@ public sealed partial class PcrAxisView : UserControl
     {
         if (library == null) throw new InvalidOperationException("配置列表尚未载入，不能新建配置。");
         if (catalog == null) throw new InvalidOperationException("角色目录不可用，不能新建配置。");
+        CloseExchangeDialogs();
         if (library.ActiveId == null)
         {
             // The first config adopts anything already picked in the blank editor.
@@ -791,6 +822,7 @@ public sealed partial class PcrAxisView : UserControl
     internal void SwitchConfig(string id)
     {
         if (library == null || id == library.ActiveId) return;
+        CloseExchangeDialogs();
         if (!SaveDraftBeforeSwitch())
         {
             ResetConfigSelector();
@@ -872,6 +904,7 @@ public sealed partial class PcrAxisView : UserControl
     {
         if (library?.ActiveId is not { } id)
             throw new InvalidOperationException("当前没有可删除的配置。");
+        CloseExchangeDialogs();
         library.Delete(id);
         renamePanel.IsVisible = false;
         deletePanel.IsVisible = false;
