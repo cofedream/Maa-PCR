@@ -22,6 +22,7 @@ internal sealed class PcrPlayerRunLog
     private static readonly object Gate = new();
     private static readonly Regex Id = new("^[0-9a-f]{32}$");
     private static readonly Regex ImageName = new("^image-[0-9a-f]{32}\\.png$");
+    private static readonly Regex DiagnosticCode = new(@"^[a-zA-Z0-9_./-]{1,1024}$");
     private static readonly HashSet<string> Active = new(StringComparer.OrdinalIgnoreCase);
     // Only closed runs are cached. The worker can publish pictures before the GUI receives their events.
     private static readonly Dictionary<string, long> ClosedRunBytes = new(StringComparer.OrdinalIgnoreCase);
@@ -30,6 +31,8 @@ internal sealed class PcrPlayerRunLog
     private string? version;
     private string? outcome;
     private string? summary;
+    private JObject? diagnostic;
+    private readonly JObject imageEvidence = new();
     private long revision;
     internal string Function { get; }
     internal string RunId { get; }
@@ -178,11 +181,14 @@ internal sealed class PcrPlayerRunLog
     {
         var path = Path.Combine(DirectoryPath, "manifest.json");
         RequireFile(path);
-        File.WriteAllText(path, new JObject { ["schema"] = "pcr-player-log-v1", ["function"] = Function,
+        var manifest = new JObject { ["schema"] = "pcr-player-log-v1", ["function"] = Function,
             ["run_id"] = RunId, ["source"] = Source, ["started_at"] = startedAt?.ToString("O"),
             ["updated_at"] = DateTimeOffset.UtcNow.ToString("O"), ["outcome"] = outcome, ["summary"] = summary,
             ["screenshot_note"] = "截图来源或缺图原因见 events.log，实际随包导出的图片以 ZIP 内文件为准。",
-            ["version"] = version }.ToString(), new UTF8Encoding(false));
+            ["version"] = version };
+        if (diagnostic is not null) manifest["diagnostic"] = diagnostic.DeepClone();
+        if (imageEvidence.HasValues) manifest["image_evidence"] = imageEvidence.DeepClone();
+        File.WriteAllText(path, manifest.ToString(), new UTF8Encoding(false));
     }
     private void ReadManifest()
     {
@@ -199,6 +205,11 @@ internal sealed class PcrPlayerRunLog
         version = Text("version");
         outcome = Text("outcome");
         summary = Limit(Sanitize(Text("summary") ?? ""), 1200).Trim();
+        diagnostic = ReadDiagnostic(manifest["diagnostic"] as JObject);
+        imageEvidence.RemoveAll();
+        if (manifest["image_evidence"] is JObject evidence)
+            foreach (var image in evidence.Properties().Where(item => ImageName.IsMatch(item.Name)).Take(2))
+                if (image.Value is JObject imageData) imageEvidence[image.Name] = ReadImageEvidence(imageData);
         IsFinished = outcome is not null and not "running";
     }
     private static bool Owned(string path) => Path.GetFileName(path) is "manifest.json" or "events.log" or "native.log"
@@ -240,9 +251,9 @@ internal sealed class PcrPlayerRunLog
             foreach (var file in Files(run).ToArray()) { total -= new FileInfo(file).Length; File.Delete(file); }
             if (!Directory.EnumerateFileSystemEntries(run).Any()) Directory.Delete(run);
         }
-        // Keep the most recent diagnostic picture when replacing older frames in a long run.
+        // Discard contextual frames before the failure frame when the run reaches its quota.
         foreach (var picture in Files(DirectoryPath).Where(p => ImageName.IsMatch(Path.GetFileName(p)))
-                     .OrderBy(File.GetLastWriteTimeUtc).ToArray())
+                     .OrderByDescending(ImagePriority).ThenBy(File.GetLastWriteTimeUtc).ToArray())
         {
             if (total <= Quota) break;
             total -= new FileInfo(picture).Length; File.Delete(picture);
@@ -264,6 +275,18 @@ internal sealed class PcrPlayerRunLog
             Append(text, native: kind == "native");
             return kind == "text" ? text : null;
         }
+        if (kind == "diagnostic" && ReadDiagnostic(message) is { } received)
+        {
+            lock (Gate)
+            {
+                if (IsFinished) return null;
+                RequireRegular();
+                diagnostic = received;
+                WriteManifest();
+                Interlocked.Increment(ref revision);
+                Trim(append: true);
+            }
+        }
         if (kind == "image")
         {
             var name = (string?)message["name"] ?? "";
@@ -276,44 +299,199 @@ internal sealed class PcrPlayerRunLog
                 var bytes = File.ReadAllBytes(path);
                 if (!bytes.AsSpan().StartsWith(new byte[] {137,80,78,71,13,10,26,10})
                     || !string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), (string?)message["sha256"], StringComparison.Ordinal)) return null;
+                imageEvidence[name] = ReadImageEvidence(message);
+                while (imageEvidence.Count > 2) imageEvidence.Properties().First().Remove();
+                WriteManifest();
                 Interlocked.Increment(ref revision);
                 Trim();
             }
         }
         return null;
     }
+
+    private static void CopyNumber(JObject from, JObject to, string key)
+    {
+        if (from[key]?.Type == JTokenType.Integer && long.TryParse(from[key]!.ToString(), out var number) && number >= 0)
+            to[key] = number;
+    }
+
+    private static JObject? ReadDiagnostic(JObject? message)
+    {
+        if (message is null) return null;
+        var clean = new JObject();
+        foreach (var key in new[] { "stage", "reason", "operation", "operation_id", "source_page", "expected_pages",
+                                   "last_page", "target_filter", "last_filter", "input_state", "timeout_node" })
+            if (message[key] is JValue { Type: JTokenType.String, Value: string code } && DiagnosticCode.IsMatch(code))
+                clean[key] = code;
+        foreach (var key in new[] { "source_task", "input_task", "last_task", "failure_task", "timeout_task",
+                                   "team", "wait_ms", "budget_ms", "observations" })
+            CopyNumber(message, clean, key);
+        foreach (var key in new[] { "stage_label", "wait_note", "missing_failure", "missing_before" })
+            if (message[key] is JValue { Type: JTokenType.String, Value: string value })
+                clean[key] = Limit(Sanitize(value).Replace('\r', ' ').Replace('\n', ' '), 160);
+        if (message["native_idle"]?.Type == JTokenType.Boolean)
+            clean["native_idle"] = message["native_idle"]!.DeepClone();
+        if (message["click_point"] is JArray { Count: 2 } point &&
+            point.All(p => p.Type == JTokenType.Integer && int.TryParse(p.ToString(), out var n) && n is >= 0 and <= 32767))
+            clean["click_point"] = point.DeepClone();
+        return clean.HasValues ? clean : null;
+    }
+
+    private static JObject ReadImageEvidence(JObject message)
+    {
+        var role = message["role"]?.Type == JTokenType.String ? (string?)message["role"] : null;
+        var image = new JObject { ["role"] = role is "failure" or "before" or "reference" ? role : "unrecorded" };
+        CopyNumber(message, image, "task_id");
+        CopyNumber(message, image, "reco_id");
+        if (message["operation_id"] is JValue { Type: JTokenType.String, Value: string operationId } && Id.IsMatch(operationId))
+            image["operation_id"] = operationId;
+        return image;
+    }
+
+    private int ImagePriority(string path) => (string?)imageEvidence[Path.GetFileName(path)]?["role"] switch
+    {
+        "failure" => 0, "before" => 1, _ => 2
+    };
+
     internal (byte[] Bytes, int PictureCount, long Revision) Export(IReadOnlyCollection<string> pictures, string? notes)
     {
         lock (Gate)
         {
             RequireRegular(); Trim();
             using var output = new MemoryStream();
-            var candidates = Files(DirectoryPath).Where(p => !ImageName.IsMatch(Path.GetFileName(p)) || pictures.Contains(p))
-                .OrderBy(File.GetLastWriteTimeUtc).ToList();
-            var feedback = FeedbackText(notes);
+            var files = Files(DirectoryPath).ToArray();
+            var available = files.Where(p => ImageName.IsMatch(Path.GetFileName(p))).ToArray();
+            var selected = available.Where(pictures.Contains).OrderBy(ImagePriority)
+                .ThenByDescending(File.GetLastWriteTimeUtc).ToArray();
+            var candidates = selected.Take(2).ToList();
+            var manifestPath = Path.Combine(DirectoryPath, "manifest.json");
+            JObject? manifest = null;
+            if (files.Contains(manifestPath))
+                try { manifest = JObject.Parse(File.ReadAllText(manifestPath)); }
+                catch (JsonException) { /* Retain the original malformed manifest for diagnosis. */ }
             // Reserve ZIP headers. Rebuild without older pictures if incompressible input reaches the limit.
             while (true)
             {
                 output.SetLength(0);
+                var attached = new JArray();
                 using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))
                 {
-                    foreach (var path in candidates)
+                    foreach (var path in files.Where(p => !ImageName.IsMatch(Path.GetFileName(p)) && (p != manifestPath || manifest is null)))
                     {
                         var entry = zip.CreateEntry(Path.GetFileName(path), CompressionLevel.Optimal);
                         using var stream = entry.Open();
                         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                         input.CopyTo(stream);
                     }
+                    foreach (var path in candidates)
+                    {
+                        if (!File.Exists(path) || !PcrLogFiles.IsRegularPath(DirectoryPath, path)) continue;
+                        FileStream input;
+                        try { input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+                        catch (FileNotFoundException) { continue; }
+                        catch (DirectoryNotFoundException) { continue; }
+                        using (input)
+                        using (var stream = zip.CreateEntry(Path.GetFileName(path), CompressionLevel.Optimal).Open())
+                            input.CopyTo(stream);
+                        var name = Path.GetFileName(path);
+                        var image = imageEvidence[name]?.DeepClone() as JObject ?? new JObject { ["role"] = "unrecorded" };
+                        image["name"] = name;
+                        attached.Add(image);
+                    }
+                    var attachedNames = attached.Select(image => (string)image["name"]!).ToHashSet();
+                    var omitted = new JArray();
+                    var known = available.Select(Path.GetFileName).Concat(imageEvidence.Properties().Select(p => p.Name))
+                        .Concat(pictures.Select(Path.GetFileName)).Where(name => name is not null && ImageName.IsMatch(name)).Distinct();
+                    foreach (var name in known)
+                    {
+                        if (attachedNames.Contains(name!)) continue;
+                        var path = Path.Combine(DirectoryPath, name!);
+                        var why = !File.Exists(path) || !available.Contains(path) ? "文件未获得或已轮换"
+                            : !pictures.Contains(path) ? "未勾选" : "达到附图数量或 ZIP 大小上限";
+                        omitted.Add(new JObject { ["name"] = name, ["reason"] = why });
+                    }
+                    if (manifest is not null)
+                    {
+                        manifest["exported_images"] = attached;
+                        manifest["omitted_images"] = omitted;
+                        using var metadata = new StreamWriter(zip.CreateEntry("manifest.json", CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
+                        metadata.Write(manifest.ToString());
+                    }
                     using var writer = new StreamWriter(zip.CreateEntry("feedback.txt", CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
-                    writer.Write(feedback);
+                    writer.Write(DiagnosticSummary(attached, omitted) + "\n\n" + FeedbackText(notes));
                 }
                 if (output.Length <= Quota)
-                    return (output.ToArray(), candidates.Count(p => ImageName.IsMatch(Path.GetFileName(p))), revision);
-                var image = candidates.FirstOrDefault(p => ImageName.IsMatch(Path.GetFileName(p)));
-                if (image == null) throw new IOException("诊断包超过 16 MiB，请缩小记录后重试。");
-                candidates.Remove(image);
+                    return (output.ToArray(), attached.Count, revision);
+                if (candidates.Count == 0) throw new IOException("诊断包超过 16 MiB，请缩小记录后重试。");
+                candidates.RemoveAt(candidates.Count - 1);
             }
         }
+    }
+
+    private string DiagnosticSummary(JArray attached, JArray omitted)
+    {
+        string? Recorded(string key) => diagnostic?[key] is { } token
+            ? token.Type == JTokenType.String ? (string?)token : token.ToString(Formatting.None) : null;
+        string Value(string key) => Recorded(key) ?? "未记录";
+        var stage = Recorded("stage_label") ?? (Value("stage") switch
+        {
+            "dispatch" => "发出操作", "page_readback" => "等待后继页面",
+            "filter_stability" => "等待筛选页稳定", "filter_readback" => "核对筛选后的队伍页", _ => Value("stage")
+        });
+        var input = Value("input_state") switch
+        {
+            "not_sent" => "确认未发送", "sending_unknown" => "输入已开始发送，结果未确认",
+            "confirmed" => "输入已确认，后继页面未确认", _ => "未记录"
+        };
+        var operation = Value("operation") switch
+        {
+            "settlement_next" => "战斗结算「下一步」", "character_filter" => "选人筛选", _ => Value("operation")
+        };
+        var error = outcome == "complete" ? "无" : outcome ?? Recorded("reason") ?? "未记录";
+        var lines = new List<string> { "诊断摘要", $"停止阶段：{stage}", $"原错误码：{error}",
+            $"操作：{operation}　输入状态：{input}",
+            $"操作前页面：{Value("source_page")}　期望页面：{Value("expected_pages")}",
+            $"最后确认页面：{Value("last_page")}　最后观察任务：{Value("last_task")}" };
+        if (Recorded("operation") is not null)
+            lines.Add($"操作编号：{Value("operation_id")}　输入任务：{Value("input_task")}　点击坐标：{Value("click_point")}");
+        if (Recorded("reason") is { } reason && reason != outcome)
+            lines.Add($"读回原因：{reason}");
+        if (Recorded("failure_task") is { } failureTask)
+            lines.Add($"失败识别任务：{failureTask}");
+        if (Recorded("last_page") is null && attached.Any(image => (string?)image["role"] == "failure"))
+            lines.Add("停止时的画面见失败原帧。");
+        if (Recorded("target_filter") is not null)
+            lines.Add($"队伍：{Value("team")}　目标筛选：{Value("target_filter")}　最后读到的筛选：{Value("last_filter")}");
+        if (Recorded("wait_ms") is not null || Recorded("wait_note") is not null)
+            lines.Add($"等待说明：{Value("wait_note")}　耗时：{Value("wait_ms")} ms　预算：{Value("budget_ms")} ms　已完成观察：{Value("observations")}");
+        if (Recorded("timeout_task") is not null)
+            lines.Add($"超时任务：{Value("timeout_node")}（{Value("timeout_task")}）　停止后空闲：{Value("native_idle")}");
+        lines.Add("附图");
+        if (attached.Count == 0) lines.Add("无");
+        foreach (var image in attached)
+        {
+            var role = (string?)image["role"] switch
+            {
+                "failure" => "失败原帧", "before" => "操作前原帧", "reference" => "参考画面", _ => "来源未记录"
+            };
+            lines.Add($"{role}　{image["name"]}（任务 {image["task_id"] ?? "未记录"}，识别 {image["reco_id"] ?? "未记录"}）");
+        }
+        lines.AddRange(omitted.Select(image => $"未附 {image["name"]}（{image["reason"]}）"));
+        foreach (var key in new[] { "missing_failure", "missing_before" })
+            if (Recorded(key) is { } why) lines.Add(why);
+        var hasFailure = attached.Any(image => (string?)image["role"] == "failure");
+        var hasBefore = attached.Any(image => (string?)image["role"] == "before");
+        if (Recorded("operation") == "character_filter")
+        {
+            if (!hasBefore) lines.Add("复现时请附筛选前的队伍页。");
+            if (!hasFailure) lines.Add("复现时请附筛选后停住的画面。");
+        }
+        else if (!hasFailure)
+        {
+            if (Recorded("operation") == "settlement_next") lines.Add("复现时请附点击「下一步」后停住的画面。");
+            else if (Value("stage") != "未记录") lines.Add("复现时请附停住时的画面和当前进度提示。");
+        }
+        return string.Join("\n", lines);
     }
     private static string Limit(string text, int limit) => text[..Math.Min(text.Length, limit)];
     internal string RunDetails()

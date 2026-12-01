@@ -50,6 +50,7 @@ internal static class PlayerLogChecks
         var root = Path.Combine(directory, "player-logs"); Directory.CreateDirectory(root);
         CheckConnectionNativeLog(root);
         CheckActiveQuota(Path.Combine(root, "active-quota"));
+        CheckTransitionExports(Path.Combine(root, "transition-exports"));
         var log = Call(null,"Begin",root,"daily","connection")!;
         var path = (string)Property(log,"DirectoryPath")!;
         Call(log,"Append","测试 password=SECRET token=HIDDEN UID:123456789",false);
@@ -212,6 +213,84 @@ internal static class PlayerLogChecks
         Check(text.Contains("正在首次预热文字识别") && text.Contains("强制 CPU") && text.Contains("0x00000025")
             && (string?)JObject.Parse(manifest.ReadToEnd())["outcome"] == "worker_no_result", "no_result_zip_stage_mode_exit");
     }
+    private static void CheckTransitionExports(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (var filter in new[] { false, true })
+        {
+            var operation = filter ? "character_filter" : "settlement_next";
+            var log = Call(null, "Begin", directory, "labyrinth", "task")!;
+            var folder = (string)Property(log, "DirectoryPath")!;
+            var runId = (string)Property(log, "RunId")!;
+            var operationId = new string(filter ? 'b' : 'a', 32);
+            var outcome = filter ? "character_feedback_unknown" : "autoplay_readback_unknown";
+            void Receive(string kind, JObject data)
+            {
+                data["run_id"] = runId;
+                data["function"] = "labyrinth";
+                data["event"] = kind;
+                Call(log, "Receive", data);
+            }
+            string AddFrame(string role, int task, int reco)
+            {
+                // A complete 1x1 PNG exercises the same verified file path as worker images.
+                var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQIHWNQVlYGAADWAGpAJuMtAAAAAElFTkSuQmCC");
+                var name = $"image-{Guid.NewGuid():N}.png";
+                var path = Path.Combine(folder, name);
+                File.WriteAllBytes(path, bytes);
+                Receive("image", new JObject { ["name"] = name, ["role"] = role, ["task_id"] = task, ["reco_id"] = reco,
+                    ["operation_id"] = operationId,
+                    ["sha256"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) });
+                return path;
+            }
+            var before = AddFrame("before", 61, 501);
+            var failure = filter ? AddFrame("failure", 62, 502) : null;
+            Receive("diagnostic", new JObject
+            {
+                ["operation"] = operation, ["operation_id"] = operationId, ["reason"] = outcome,
+                ["stage"] = filter ? "filter_stability" : "page_readback",
+                ["input_state"] = "confirmed", ["input_task"] = 61, ["click_point"] = new JArray(111, 222),
+                ["source_page"] = filter ? "boss" : "battle_victory",
+                ["expected_pages"] = filter ? "boss" : "item_reward/relic_reward",
+                ["last_page"] = filter ? null : "unknown", ["last_task"] = filter ? null : 62,
+                ["failure_task"] = filter ? 62 : null, ["target_filter"] = filter ? "EFFECTIVE_EFFECT" : null,
+                ["team"] = filter ? 2 : null, ["budget_ms"] = filter ? 12000 : 30000,
+                ["wait_ms"] = filter ? 340 : 30000,
+                ["timeout_task"] = filter ? null : 63, ["timeout_node"] = filter ? null : "LabySceneObserved",
+                ["missing_failure"] = filter ? null : "原生任务超时，未取得该任务结束时的识别原帧"
+            });
+            Call(log, "Finish", outcome, null);
+            log = Call(null, "Latest", directory, "labyrinth")!;
+            void Verify(string suffix, string[] selected, int pictureCount, string expected)
+            {
+                var path = Path.Combine(directory, $"{operation}-{suffix}.zip");
+                var result = Export(log, null, selected);
+                File.WriteAllBytes(path, result.Bytes);
+                using var zip = ZipFile.OpenRead(path);
+                var manifest = JObject.Parse(ReadEntry(zip, "manifest.json"));
+                var images = (JArray)manifest["exported_images"]!;
+                var feedback = ReadEntry(zip, "feedback.txt");
+                Check(feedback.StartsWith("诊断摘要\n") && feedback.Contains(outcome) && feedback.Contains(expected)
+                    && feedback.Contains("输入已确认，后继页面未确认") && feedback.Contains("输入任务：61")
+                    && feedback.Contains("点击坐标：[111,222]"), "transition_summary:" + operation + ":" + suffix);
+                Check((string?)manifest["diagnostic"]?["operation_id"] == operationId
+                    && result.PictureCount == pictureCount && images.Count == pictureCount
+                    && images.Select(item => (string?)item["name"]).SequenceEqual(
+                        zip.Entries.Where(entry => entry.Name.EndsWith(".png")).Select(entry => entry.Name)),
+                    "transition_zip_member_identity:" + operation + ":" + suffix);
+                if (pictureCount == 2)
+                    Check((string?)images[0]["role"] == "failure" && (int?)images[0]["task_id"] == 62
+                        && (int?)images[1]["task_id"] == 61 && (int?)images[1]["reco_id"] == 501,
+                        "transition_failure_first:" + operation);
+            }
+            Verify("full", filter ? [before, failure!] : [before], filter ? 2 : 1,
+                filter ? "等待筛选页稳定" : "超时任务：LabySceneObserved（63）");
+            Verify("unchecked", [], 0, "未勾选");
+            File.Delete(before);
+            Verify("rotated", [before], 0, "文件未获得或已轮换");
+        }
+    }
+
     internal static void CheckLabyrinthStartupExport(TaskQueueViewModel vm, string directory, string outcome)
     {
         var bytes = Export(Property(vm, "PlayerLog")!).Bytes;
@@ -239,6 +318,14 @@ internal static class PlayerLogChecks
             && seconds >= (outcome == "startup_timeout" ? 40 : 0), "startup_export_interrupted_stage_duration:" + outcome);
         Check(events.Contains("检查角色加入动画设置等待超时") == (outcome == "startup_timeout"),
             "startup_export_distinguishes_timeout_from_stop:" + outcome);
+        if (outcome == "startup_timeout")
+        {
+            var diagnostic = JObject.Parse(ReadEntry(zip, "manifest.json"))["diagnostic"];
+            var feedback = ReadEntry(zip, "feedback.txt");
+            Check((string?)diagnostic?["stage"] == "animation_probe" && (long?)diagnostic?["budget_ms"] == 45000
+                && feedback.StartsWith("诊断摘要\n停止阶段：检查角色加入动画设置\n原错误码：startup_timeout"),
+                "startup_export_structured_timeout");
+        }
     }
     private static void CheckConnectionNativeLog(string root)
     {
