@@ -202,6 +202,32 @@ internal static class AxisViewChecks
                 && ((Image)cardType.GetProperty("Avatar")!.GetValue(card)!).Source != null,
                 "unit_card_" + index + "_shows_avatar");
         }
+        // 已选角色卡片竖排三行并收窄：排序+图标 / 角色名称 / 角色星级。五行并排只占
+        // 约 750px，名称单独居中一行，不挤在头像行里。
+        for (var index = 0; index < 5; index++)
+        {
+            var card = cards.GetValue(index)!;
+            var cardType = card.GetType();
+            var cardRoot = (Border)cardType.GetProperty("Root")!.GetValue(card)!;
+            var body = cardRoot.Child as StackPanel;
+            var header = (Button)cardType.GetProperty("Header")!.GetValue(card)!;
+            var identity = header.Content as StackPanel;
+            var name = (TextBlock)cardType.GetProperty("Name")!.GetValue(card)!;
+            var stars = (NumericUpDown)cardType.GetProperty("Stars")!.GetValue(card)!;
+            Check(cardRoot.Width == 144 && body is { Children.Count: 3 }
+                && body.Children[0] is Grid top && top.Children.Contains(header)
+                && ReferenceEquals(body.Children[1], name)
+                && body.Children[2] is StackPanel starRow && starRow.Children.Contains(stars)
+                && starRow.HorizontalAlignment == Avalonia.Layout.HorizontalAlignment.Center
+                && identity is { Children.Count: 2 }
+                && ReferenceEquals(identity.Children[0], cardType.GetProperty("Order")!.GetValue(card))
+                && ReferenceEquals(identity.Children[1], cardType.GetProperty("Avatar")!.GetValue(card))
+                && header.HorizontalAlignment == Avalonia.Layout.HorizontalAlignment.Center
+                && name.TextAlignment == Avalonia.Media.TextAlignment.Center
+                && name.HorizontalAlignment == Avalonia.Layout.HorizontalAlignment.Center
+                && stars.Width == 66,
+                "unit_card_" + index + "_stacks_order_icon_name_stars");
+        }
 
         var axisTable = (Grid)viewType.GetField("axisTable", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(axisTable.RowDefinitions.Count == 3, "empty_table_starts_with_header_and_opening_row");
