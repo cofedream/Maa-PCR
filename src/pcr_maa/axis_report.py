@@ -124,11 +124,13 @@ def _reason(reason, readback=None):
         return ('编队选人时无法识别角色，已停止且未继续操作；请确认游戏停在队伍编组页、'
             '角色列表完整可见后重新开始。')
     if reason.startswith('axis_runner_miss:ub_release'):
+        # Whether the battle was actually left paused is reported from the pause
+        # readback (result.paused_for_user), never assumed here.
         return ('记录秒没有确认到该角色的 UB 发动；继续执行会让后面的轴整体错位，'
-            '已暂停战斗等待手动处理（不补点、不重试）。')
+            '需要暂停战斗等待手动处理（不补点、不重试）。')
     if reason.startswith('axis_runner_state_apply_failed'):
         return ('暂停菜单里没能确认应用该步的 SET／AUTO；继续执行会让后面的轴整体错位，'
-            '已暂停战斗等待手动处理（不补点、不重试）。')
+            '需要暂停战斗等待手动处理（不补点、不重试）。')
     for prefix, message in (
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
@@ -152,7 +154,7 @@ def _reason(reason, readback=None):
             ('axis_runner_page_unknown', '页面识别不明，已停止且未继续操作。'),
             ('axis_runner_opening_window_missed', '错过了开局暂停窗口，已停止且不补点。'),
             ('axis_runner_miss:ub_release', '目标角色到记录秒数时仍未释放 UB（AUTO／SET 或 TP 状态不符）；已暂停战斗，等待手动处理。'),
-            ('axis_runner_miss:passed_second', '错过了目标秒，已暂停战斗，等待手动处理。'),
+            ('axis_runner_miss:passed_second', '错过了目标秒，需要暂停战斗，等待手动处理。'),
             ('axis_runner_miss:', '执行过程中错过或未确认某一步，已停止且不补点。'),
             ('axis_runner_battle_finished_early', '战斗在轴走完前结束，已停止且不补点。'),
             ('axis_runner_axis_stalled', '战斗读秒长时间没有变化（疑似卡住或掉线），已停止且不补点。'),

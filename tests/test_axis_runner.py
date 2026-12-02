@@ -574,6 +574,29 @@ def test_battle_read_verifies_resumed_state(calibration, axis_request):
     assert state['remaining_seconds'] == 83
 
 
+def test_battle_read_reports_the_measured_order_for_a_swapped_formation(calibration,
+        axis_request):
+    """A formation whose slot order differs from the saved axis is not a mismatch.
+
+    The saved slots only describe how the axis was recorded; the battle-time gauge
+    mapping has to come from the measured HUD order, otherwise the run would fail
+    after the battle has already started (review issue 5).
+    """
+    doc = document()
+    units = list(doc['units'])
+    units[0], units[4] = units[4], units[0]
+    doc['units'] = units
+    doc['set_by_unit'] = {str(unit): document()['set_by_unit'][str(unit)] for unit in units}
+    swapped = request_from_document(doc)
+    assert axis_contract.slots_of(swapped) != axis_contract.slots_of(axis_request)
+    assert set(axis_contract.slots_of(swapped)) == set(axis_contract.slots_of(axis_request))
+    characters = module.AxisCharacters(swapped, calibration)
+    context = FrameContext(hits={'AXPage_battle'}, words={'AXBattleClock': '1:23'})
+    state = characters.read_battle(context, sample(calibration, 'battle', 'battle-five.png'))
+    assert state['unit_ids'] == axis_contract.slots_of(axis_request)
+    assert state['unit_ids'] != axis_contract.slots_of(swapped)
+
+
 def test_opening_control_requires_expected_state(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     image = sample(calibration, 'paused', 'paused-before.png')
@@ -1417,8 +1440,11 @@ def test_startup_boss_detail_clan_formal_scene_warns_and_runs(calibration, tmp_p
     assert any('已确认起始页（公会战正式战魔物详情页，未实机验证）。' in message
         for message in messages)
     assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # 正式战 skips the simulation gate; the warning replaces its confirmation line.
-    assert all(names[0] == 'AXClanMode' for names in calls)
+    # 正式战 skips the simulation gate but still reads the formation marker
+    # read-only (an identified simulation formation is refused before any input);
+    # the warning replaces the confirmation line.
+    assert any(names[0] == 'AXClanMode' for names in calls)
+    assert any(names[0] == 'AXSimulationMarker' for names in calls)
     assert not any('已确认是公会战模拟战编队。' in message for message in messages)
 
 
@@ -1523,7 +1549,47 @@ def test_startup_formation_clan_formal_scene_skips_the_gate_and_warns(calibratio
     assert any('已确认起始页（队伍编组页：公会战正式战，未实机验证）。' in message
         for message in messages)
     assert any(module.FORMAL_START_WARNING in message for message in messages)
-    assert not any('AXSimulationMarker' in names for names in calls)
+    # The formation page is still checked read-only for a recognised simulation
+    # formation before any party input; an unknown marker keeps the run going.
+    assert any('AXSimulationMarker' in names for names in calls)
+
+
+def test_startup_formation_formal_scene_rejects_a_confirmed_simulation_formation(
+        calibration, tmp_path, monkeypatch):
+    """正式战 with a simulation formation stops before any party/start input."""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal')
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation'],
+        choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_mismatch:clan_formal:clan_simulation'
+    assert result['inputs'] == [] and events == ['configure']
+    assert 'AXStartBattle' not in events
+    assert any(names[0] == 'AXSimulationMarker' for names in calls)
+    assert any('起始页与开始设置不一致（期望 公会战正式战，实际 模拟战编队）' in message
+        for message in messages)
+
+
+def test_startup_boss_detail_formal_scene_rejects_a_confirmed_simulation_formation(
+        calibration, tmp_path, monkeypatch):
+    """The same read-only check runs before form_team on a boss-detail start."""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode',
+            AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_mismatch:clan_formal:clan_simulation'
+    assert events == ['configure', 'AXChallenge']
+    assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
+    assert any('起始页与开始设置不一致（期望 公会战正式战，实际 模拟战编队）' in message
+        for message in messages)
 
 
 def test_startup_formation_wrong_page_keeps_the_formation_refusal(calibration, tmp_path,
@@ -1963,11 +2029,80 @@ def test_axis_stops_when_a_state_apply_fails(calibration, tmp_path):
         raise RuntimeError('axis_runner_pause_unverified')
 
     runner._apply_step_state = apply_step
-    runner._ensure_battle_resumed = lambda: None
     with pytest.raises(RuntimeError, match='axis_runner_state_apply_failed:0'):
         runner.run_axis(resumed_for(request))
     assert runner.state_skips == [
         dict(index=0, remaining_seconds=55, error='axis_runner_pause_unverified')]
+
+
+def test_axis_state_apply_failure_keeps_the_confirmed_pause(calibration, tmp_path):
+    """A failed SET/AUTO apply must not resume the battle it just paused.
+
+    The failure handler re-reads the page and only pauses from a live battle HUD;
+    clicking 返回 here would force a second pause (2026-12 wall-clock review P1).
+    """
+    request = axis_request_for([row(55, UNITS[2], set_by_unit={str(UNITS[0]): True})])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner._monitor_row = lambda row, display: None
+    leaves = []
+    runner._leave_pause = lambda: leaves.append('leave')
+    runner._resume_from_pause = lambda state: pytest.fail('must not resume a paused battle')
+
+    def apply_step(row):
+        raise RuntimeError('axis_runner_opening_readback_mismatch:sets')
+
+    runner._apply_step_state = apply_step
+    with pytest.raises(RuntimeError, match='axis_runner_state_apply_failed:0'):
+        runner.run_axis(resumed_for(request))
+    assert leaves == []
+    assert not hasattr(module.NativeAxisRunner, '_ensure_battle_resumed')
+    assert runner.state_skips == [dict(index=0, remaining_seconds=55,
+        error='axis_runner_opening_readback_mismatch:sets')]
+
+
+def test_stop_after_state_apply_failure_uses_the_paused_readback(calibration, tmp_path,
+        monkeypatch):
+    """The stop report/popup follow the failure handler's paused readback."""
+    messages, notices = [], []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    monkeypatch.setattr(module.player_log, 'notice',
+        lambda message, level='warn': notices.append((message, level)))
+    request = axis_request_for([row(55, UNITS[0], set_by_unit={str(UNITS[1]): True})])
+    runner = runner_for(calibration, request, tmp_path)
+    events = []
+    runner.configure = lambda: events.append('configure')
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            runner.battle_start = 'sent'
+        return dict(native_ok=True, nodes=[])
+    runner.run = run
+    pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
+    runner.wait = lambda names, *, seconds=30: next(pages)
+    runner.form_team = lambda: dict(member_count=5,
+        unit_ids=axis_contract.slots_of(request))
+    runner.read_clock = lambda: 89
+    opening = opening_state(request, sets=[True] * 5, auto=True, speed=2)
+    runner._read_opening = lambda: opening
+    runner._apply_opening = lambda state: (opening, [])
+    runner.resume_battle = lambda final: dict(opening)
+    runner._monitor_row = lambda row, display: None
+
+    def apply_step(row):
+        raise RuntimeError('axis_runner_opening_readback_mismatch:sets')
+
+    runner._apply_step_state = apply_step
+    # The failure handler reads the paused page; it must keep it and not click.
+    runner.choose = lambda names, *, timeout=4000: 'AXPage_paused'
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'].startswith('axis_runner_state_apply_failed:0:')
+    assert result['paused_for_user'] is True
+    assert result['pause'] == dict(attempted=True, paused=True, page='AXPage_paused')
+    assert 'AXLeavePause' not in events
+    assert events.count('AXOpenMenu') == 1
+    assert notices and '已暂停战斗' in notices[0][0] and notices[0][1] == 'warn'
 
 
 def test_axis_skips_the_pause_when_the_row_state_is_unchanged(calibration, tmp_path):
@@ -2377,6 +2512,83 @@ def test_monitor_confirms_the_ub_release_at_the_recorded_second(calibration, tmp
     tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=UNITS[0]), display)
     assert tick['remaining_seconds'] == 71
     assert runner.last_gauge[display.index(UNITS[0])] < .1
+
+
+def test_monitor_waits_for_a_trusted_frame_to_confirm_a_release(calibration, tmp_path):
+    """A washed/unreadable follow-up never confirms a drop on its own."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    washed = [.655] * 5
+    # The drop is in the recorded second, but its confirmation frames are washed
+    # (or unreadable): only the later trusted frame may accept the release.
+    ticks = iter([ready_tick(71, ub_fractions=full),
+        ready_tick(71, ub_fractions=empty),
+        None,
+        ready_tick(71, ub_fractions=washed, gauges_trusted=False),
+        ready_tick(71, ub_fractions=washed, gauges_trusted=False),
+        ready_tick(71, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    tick = runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert tick['remaining_seconds'] == 71
+    assert runner.unconfirmed_steps == []
+    assert runner.release_evidence and runner.release_evidence[0]['previous'] == .98
+
+
+def test_monitor_never_confirms_a_release_from_washed_frames(calibration, tmp_path):
+    """Unreadable/washed frames cannot prove the reset: the row stops unconfirmed."""
+    request = axis_request_for([row(71, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot = display.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(71, ub_fractions=full), ready_tick(71, ub_fractions=empty)]
+        + [washed_tick(70, ub_fractions=[.5] * 5)] * 3
+        + [washed_tick(69, ub_fractions=[.5] * 5)] * 30)
+    runner._poll_tick = lambda: next(ticks)
+    with pytest.raises(RuntimeError, match='axis_runner_miss:ub_release:71'):
+        runner._monitor_row(dict(index=0, remaining_seconds=71, unit_id=UNITS[0]), display)
+    assert runner.release_evidence == []
+    assert runner.unconfirmed_steps == [dict(index=0, unit_id=UNITS[0],
+        remaining_seconds=71, observed_seconds=69)]
+
+
+def test_monitor_leaves_a_same_frame_drop_for_the_second_row(calibration, tmp_path):
+    """Two slots drop on one frame: each same-second row gets its own evidence.
+
+    The first row moves both baselines when it accepts its own drop, so the second
+    row's first tick can no longer show its drop. The recorded frame is handed to
+    it instead, or the same-second chain stops as unconfirmed (review issue 3).
+    """
+    request = axis_request_for([row(55, UNITS[0]), row(55, UNITS[1])])
+    runner = axis_runner(calibration, request, tmp_path)
+    display = axis_contract.slots_of(request)
+    slot0, slot1 = display.index(UNITS[0]), display.index(UNITS[1])
+    full = [.5] * 5
+    full[slot0] = full[slot1] = .98
+    empty = [.5] * 5
+    empty[slot0] = empty[slot1] = .02
+    ticks = iter([ready_tick(55, ub_fractions=full),
+        ready_tick(55, ub_fractions=empty), ready_tick(55, ub_fractions=empty),
+        ready_tick(55, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    first = runner._monitor_row(dict(index=0, remaining_seconds=55, unit_id=UNITS[0]),
+        display)
+    assert first['remaining_seconds'] == 55
+    assert slot1 in runner.pending_drops
+    second = runner._monitor_row(dict(index=1, remaining_seconds=55, unit_id=UNITS[1]),
+        display)
+    assert second['remaining_seconds'] == 55
+    assert runner.unconfirmed_steps == []
+    assert [entry['unit_id'] for entry in runner.release_evidence] == [UNITS[0], UNITS[1]]
 
 
 def test_monitor_ignores_a_transient_flash_in_the_recorded_second(calibration, tmp_path):
@@ -2967,6 +3179,54 @@ def test_state_step_applies_the_absolute_state_and_updates_tracking(calibration,
     assert runner.current_sets == {uid: uid == UNITS[0] for uid in display}
 
 
+def test_state_step_maps_sets_through_the_measured_paused_order(calibration, tmp_path):
+    """SET flags follow the order the paused menu showed, not the saved slots."""
+    request = axis_request_for([row(55, 0, auto=True, delay_ms=200)])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(
+        native_ok=True, nodes=[])
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    measured = list(reversed(axis_contract.slots_of(request)))
+    paused = dict(unit_ids=measured, sets=[False] * 5, auto=False, battle_speed=1)
+    runner._read_opening = lambda: paused
+    final = dict(paused, sets=[uid == UNITS[0] for uid in measured], auto=True)
+    runner._apply_state = lambda state, **params: (final, [dict(control='auto')])
+    runner._resume_from_pause = lambda state: ready_tick(54, auto=True)
+    runner._apply_step_state(dict(auto=True, sets={unit: unit == UNITS[0] for unit in UNITS}))
+    assert runner.current_sets == {uid: uid == UNITS[0] for uid in measured}
+    assert runner.last_applied['flags'] == [uid == UNITS[0] for uid in measured]
+
+
+def test_axis_tracks_gauges_in_the_measured_battle_order(calibration, tmp_path):
+    """The UB gauge slot comes from the measured HUD order, not the saved axis."""
+    request = axis_request_for([row(55, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    measured = list(reversed(axis_contract.slots_of(request)))
+    resumed = dict(unit_ids=measured,
+        sets=[request['set_by_unit'][str(unit)] for unit in measured],
+        auto=request['auto'], battle_speed=request['battle_speed'])
+    slot = measured.index(UNITS[0])
+    full = [.5] * 5
+    full[slot] = .98
+    empty = [.5] * 5
+    empty[slot] = .02
+    ticks = iter([ready_tick(56, ub_fractions=full), ready_tick(55, ub_fractions=empty),
+        ready_tick(55, ub_fractions=empty)])
+    runner._poll_tick = lambda: next(ticks)
+    seen = []
+    monitor = runner._monitor_row
+
+    def recorded(row, display):
+        seen.append(tuple(display))
+        return monitor(row, display)
+
+    runner._monitor_row = recorded
+    evidence = runner.run_axis(resumed)
+    assert seen == [tuple(measured)]
+    assert runner.axis_display == measured
+    assert [entry['index'] for entry in evidence['executed']] == [0]
+
+
 def test_open_pause_retries_a_swallowed_menu_click(calibration, tmp_path):
     request = axis_request_for([row(55, UNITS[0])])
     runner = axis_runner(calibration, request, tmp_path)
@@ -2987,6 +3247,89 @@ def test_open_pause_retries_a_swallowed_menu_click(calibration, tmp_path):
     runner._read_opening = lambda: paused
     assert runner._open_pause() == paused
     assert attempts == ['AXOpenMenu', 'AXOpenMenu']
+
+
+def test_open_pause_never_reclicks_an_unknown_menu_click(calibration, tmp_path):
+    """native_ok=False without proof is an unknown outcome: read, never re-click."""
+    request = axis_request_for([row(55, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    clicks = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        clicks.append(node)
+        raise RuntimeError('axis_runner_input_outcome_unknown:' + node)
+
+    runner.run = run
+    runner.choose = lambda names, *, timeout=4000: 'AXPage_battle'
+    with pytest.raises(RuntimeError, match='axis_runner_pause_unverified'):
+        runner._open_pause()
+    # The page read shows a live battle, so the pause cannot be confirmed and the
+    # click is not re-sent.
+    assert clicks == ['AXOpenMenu']
+
+
+def test_open_pause_uses_an_already_open_menu_after_an_unknown_click(calibration, tmp_path):
+    """An unknown click that did open the menu is confirmed by the page read."""
+    request = axis_request_for([row(55, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    clicks = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        clicks.append(node)
+        raise RuntimeError('axis_runner_input_outcome_unknown:' + node)
+
+    runner.run = run
+    runner.choose = lambda names, *, timeout=4000: 'AXPage_paused'
+    paused = opening_state(request, sets=[False] * 5, auto=False, speed=1)
+    runner._read_opening = lambda: paused
+    assert runner._open_pause() is paused
+    assert clicks == ['AXOpenMenu']
+
+
+def test_open_pause_does_not_reclick_after_a_sent_click_never_shows_the_menu(
+        calibration, tmp_path):
+    """A sent 菜单 click whose paused page never appears is not re-sent either."""
+    request = axis_request_for([row(55, UNITS[0])])
+    runner = axis_runner(calibration, request, tmp_path)
+    calls = []
+    runner.run = lambda node, **kwargs: calls.append(node) or dict(native_ok=True, nodes=[])
+    runner.wait = lambda names, *, seconds=30: (_ for _ in ()).throw(
+        RuntimeError('axis_runner_page_timeout:AXPage_paused'))
+    with pytest.raises(RuntimeError, match='axis_runner_pause_unverified'):
+        runner._open_pause()
+    assert calls == ['AXOpenMenu']
+
+
+def test_pause_at_01_reads_the_page_after_an_unknown_menu_click(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._poll_tick = lambda: ready_tick(1, damage=5)
+    clicks = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        clicks.append(node)
+        raise RuntimeError('axis_runner_input_outcome_unknown:' + node)
+
+    runner.run = run
+    runner.wait = lambda names, *, seconds=30: 'AXPage_paused'
+    assert runner.pause_at_01() == dict(remaining_seconds=1, damage=5, paused=True)
+    assert clicks == ['AXOpenMenu']
+
+
+def test_pause_at_01_does_not_reclick_an_unknown_menu_click(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._poll_tick = lambda: ready_tick(1, damage=5)
+    clicks = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        clicks.append(node)
+        raise RuntimeError('axis_runner_input_outcome_unknown:' + node)
+
+    runner.run = run
+    runner.wait = lambda names, *, seconds=30: (_ for _ in ()).throw(
+        RuntimeError('axis_runner_page_timeout:AXPage_paused'))
+    with pytest.raises(RuntimeError, match='axis_runner_pause_unverified'):
+        runner.pause_at_01()
+    assert clicks == ['AXOpenMenu']
 
 
 def test_read_opening_retries_a_transient_paused_miss(calibration, tmp_path):
@@ -3111,14 +3454,34 @@ def test_poll_tick_treats_unreadable_frames_as_transient_then_stops(calibration,
         runner._poll_tick()
 
 
-def test_run_classifies_a_tolerated_node_miss_as_not_sent(calibration, axis_request, tmp_path,
-        monkeypatch):
+def test_run_classifies_a_tolerated_node_miss_from_its_receipt(calibration, axis_request,
+        tmp_path, monkeypatch):
     runner = runner_for(calibration, axis_request, tmp_path)
+    # A receipt that proves the guarded node failed before any action is the only
+    # retryable class: it carries the failed node and no action record at all.
+    proven = dict(native_ok=False, tasker_inited=True, task_id=7,
+        nodes=[dict(name='AXOpenMenu', completed=False, action=None, recognition={})])
     monkeypatch.setattr(module.native, 'run',
-        lambda tasker, node, **kwargs: dict(native_ok=False, nodes=[]))
+        lambda tasker, node, **kwargs: dict(proven))
     with pytest.raises(module.native.NativeInputNotSent):
         runner.run('AXOpenMenu', click=True, tolerate_failure=True)
+    # A missing/empty receipt cannot prove the recognition failed: unknown outcome,
+    # no retry classification.
+    monkeypatch.setattr(module.native, 'run',
+        lambda tasker, node, **kwargs: dict(native_ok=False, nodes=[]))
+    with pytest.raises(RuntimeError, match='axis_runner_input_outcome_unknown:AXOpenMenu'):
+        runner.run('AXOpenMenu', click=True, tolerate_failure=True)
+    # A recorded action - even a failed one - is not proof that no input started.
+    attempted = dict(native_ok=False, tasker_inited=True, task_id=8,
+        nodes=[dict(name='AXOpenMenu', completed=False,
+            action=dict(name='AXOpenMenu', success=False), recognition={})])
+    monkeypatch.setattr(module.native, 'run',
+        lambda tasker, node, **kwargs: dict(attempted))
+    with pytest.raises(RuntimeError, match='axis_runner_input_outcome_unknown:AXOpenMenu'):
+        runner.run('AXOpenMenu', click=True, tolerate_failure=True)
     # Without the tolerance the strict path cannot prove the outcome.
+    monkeypatch.setattr(module.native, 'run',
+        lambda tasker, node, **kwargs: dict(native_ok=False, nodes=[]))
     with pytest.raises(RuntimeError, match='outcome unknown'):
         runner.run('AXOpenMenu', click=True)
 
