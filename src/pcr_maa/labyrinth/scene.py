@@ -20,6 +20,10 @@ NODE='LabySceneObserved'
 NAME='LabyrinthScene'
 # Full-page OCR can exceed 10s; the caller's shorter business deadline still wins.
 OBSERVATION_TIMEOUT_SECONDS=20
+# A wait may re-read one frame after its native dispatch was stopped and proved
+# idle. The retry repeats only the observation, never an input, and shares the
+# same business deadline.
+SCENE_READ_STALL_RETRIES=1
 REWARD_CONNECTION_TIMEOUT_SECONDS=60
 ITEM_REWARD_TRANSITION_TIMEOUT_SECONDS=12
 _NATIVE_WAIT_DEADLINES = {
@@ -547,7 +551,6 @@ def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT
     _checkpoint(tasker,stopped)
     if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=90:raise ValueError('scene_timeout_invalid')
     timings=timings or Timings()
-    token=native.RUN_DEADLINE.set(min(native.RUN_DEADLINE.get(),native.active_now()+timeout))
     previous=None;scope=_probe_scope(probe_kinds);resource=runtime_resource(tasker) if scope is not None else None
     try:
         if scope is not None:
@@ -558,10 +561,10 @@ def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT
             if expect_idle_home:params['expect_idle_home']=True
             scoped=dict(previous,recognition=dict(recognition,param=dict(recognition['param'],custom_recognition_param=params)))
             if not resource.override_pipeline({NODE:scoped}):raise BatchStopped('scene_probe_install_failed')
-        with timings.measure('page_wait'):receipt=native.run(tasker,NODE)
+        with timings.measure('page_wait'):
+            receipt=native.run_bounded(tasker,NODE,seconds=timeout)
         _checkpoint(tasker,stopped);return scene_readback(receipt)
     finally:
-        native.RUN_DEADLINE.reset(token)
         if previous is not None and not resource.override_pipeline({NODE:previous}):raise BatchStopped('scene_probe_restore_failed')
 
 def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=None):
@@ -695,6 +698,7 @@ class MaaSceneRuntime:
         read_deadline = deadline
         last_observed = None
         observations = 0
+        stalls = 0
         role_connection=('role_reward' in sources or 'free_role_reward' in sources) and acquisition_fields is not None
         animation_off=bool(getattr(batch,'animation_setting_off',False))
         connection_deadline=min(parent_deadline,started+max(timeout,REWARD_CONNECTION_TIMEOUT_SECONDS)) if role_connection else deadline
@@ -732,7 +736,7 @@ class MaaSceneRuntime:
             else ('character_animation',) if animation_off
             else ('unknown','event_animation','character_animation'))
 
-        def log_failure(stage, failed_at, error=None):
+        def log_failure(stage, failed_at, error=None, *, retrying=False):
             last = '无'
             if last_observed is not None:
                 task_id = last_observed.native['task_id']
@@ -740,12 +744,9 @@ class MaaSceneRuntime:
                 anchors = sorted(last_observed.payload.get('anchors', {}))
                 if anchors:
                     last += '，命中标记=' + '/'.join(anchors[:8])
+            transcript = native.stall_transcript(error)
             pending = getattr(error, 'native_task', None)
-            native_detail = ''
-            if pending is not None:
-                entry, task_id = pending
-                idle = '是' if error.native_stop.get('idle') is True else '否'
-                native_detail = f'，原生任务={entry}（task={task_id}，停止后空闲={idle}）'
+            native_detail = f'，{transcript}' if transcript else ''
             elapsed = min(failed_at, read_deadline) - started
             player_log.wait_failure(stage='page_readback', reason=reason, wait_note=stage,
                                     expected_pages='/'.join(sorted(allowed)),
@@ -761,7 +762,8 @@ class MaaSceneRuntime:
             player_log.text(f'黎明界页面读回失败（{reason}）：阶段={stage}，'
                             f'起始页={"/".join(sorted(sources)) or "无"}，等待页={"/".join(sorted(allowed))}，'
                             f'等待={elapsed:.1f}/{read_deadline - started:.1f} 秒，'
-                            f'已完成观察={observations}，上次观察={last}{native_detail}')
+                            f'已完成观察={observations}，上次观察={last}{native_detail}'
+                            + ('，已停掉该帧并将重读一帧' if retrying else ''))
 
         try:
             while True:
@@ -771,7 +773,22 @@ class MaaSceneRuntime:
                 remaining=read_deadline-checked_at
                 if remaining<=0:raise BatchStopped(reason)
                 native.RUN_DEADLINE.set(read_deadline)
-                after=self.observe(timeout=min(timeout,remaining));batch.checkpoint()
+                try:
+                    # One frame keeps the product's single-page budget so that a
+                    # hung dispatch cannot spend the whole business wait; the
+                    # caller's shorter timeout and the parent deadline still win.
+                    after=self.observe(timeout=min(OBSERVATION_TIMEOUT_SECONDS,timeout,remaining))
+                except RuntimeError as error:
+                    if str(error) not in _NATIVE_WAIT_DEADLINES:raise
+                    batch.checkpoint()
+                    if (stalls>=SCENE_READ_STALL_RETRIES
+                            or not native.retry_after_stall(error,self.tasker)
+                            or native.active_now()>=read_deadline):
+                        raise
+                    stalls+=1
+                    log_failure('单帧取图超时',native.active_now(),error,retrying=True)
+                    continue
+                batch.checkpoint()
                 native.RUN_DEADLINE.set(deadline)
                 accept_deadline=read_deadline if after.kind=='joined' else deadline
                 joined_read_deadline=None

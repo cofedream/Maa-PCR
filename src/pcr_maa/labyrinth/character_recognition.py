@@ -2050,10 +2050,7 @@ class MaaCharacters:
                     continue
                 except RuntimeError as error:
 
-                    if error.args not in (('Native task exceeded 90 seconds or inspection deadline',),
-
-                            ('Inspection deadline exceeded before task input',),
-                    ('Context deadline exceeded after synchronous return; outcome unknown',)):raise
+                    if not native.wait_timeout(error):raise
 
                     batch.checkpoint()  # A real Stop takes priority over the read budget.
 
