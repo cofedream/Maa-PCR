@@ -1,5 +1,6 @@
 import json
 import time
+from contextlib import contextmanager
 from threading import Event, RLock
 from contextvars import ContextVar
 from pathlib import Path
@@ -17,12 +18,55 @@ RESOURCE = ROOT / "assets/resource"
 RUNTIME = ROOT / ".runtime"
 RUN_DEADLINE = ContextVar('inspection_deadline', default=float('inf'))
 RUN_CONTROL = ContextVar('owner_run_control', default=None)
+# A bounded wait that ended before its native dispatch completed. Callers convert
+# these into their own business unknown; the cause still carries native_task and
+# native_stop so a read-only caller can decide about one safe retry.
+NATIVE_WAIT_ERRORS = (('Native task exceeded 90 seconds or inspection deadline',),
+                      ('Inspection deadline exceeded before task input',),
+                      ('Context deadline exceeded after synchronous return; outcome unknown',))
 
 
 def active_now():
     """Business budgets exclude only pauses acknowledged at a safe boundary."""
     control = RUN_CONTROL.get()
     return control.now() if control is not None else time.monotonic()
+
+
+@contextmanager
+def bounded(seconds):
+    """Narrow one dispatch to ``seconds``; the owner's outer deadline still wins."""
+    token = RUN_DEADLINE.set(min(RUN_DEADLINE.get(), active_now() + max(0., seconds)))
+    try:
+        yield
+    finally:
+        RUN_DEADLINE.reset(token)
+
+
+def wait_timeout(error):
+    """True when ``error`` is a bounded native wait slot that did not complete."""
+    return isinstance(error, RuntimeError) and error.args in NATIVE_WAIT_ERRORS
+
+
+def stall_transcript(error):
+    """Pending task and stop-idle evidence for a stalled dispatch, or ''."""
+    pending = getattr(error, 'native_task', None)
+    stop = getattr(error, 'native_stop', None)
+    if (type(pending) is not tuple or len(pending) != 2 or not isinstance(pending[0], str)
+            or type(pending[1]) is not int):
+        return ''
+    idle = '是' if isinstance(stop, dict) and stop.get('idle') is True else '否'
+    return f'原生任务={pending[0]}（task={pending[1]}，停止后空闲={idle}）'
+
+
+def retry_after_stall(error, tasker):
+    """One read-only retry is safe only after the stalled dispatch stopped idle.
+
+    The retry repeats a plain observation, never an input. A quarantined owner
+    cannot be reused, and a bare business RuntimeError carries no such evidence.
+    """
+    stop = getattr(error, 'native_stop', None)
+    return (wait_timeout(error) and isinstance(stop, dict) and stop.get('idle') is True
+            and not tasker_blocked(tasker))
 
 
 def setup():
@@ -364,6 +408,12 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
         receipt['input_execution']='not_sent';receipt['native_evidence']=dict(proof)
         raise NativeInputNotSent(receipt)
     return receipt
+
+
+def run_bounded(tasker, entry, *, seconds, reset_hits=(), require_input=False):
+    """``run`` with one dispatch budget; the owner's outer deadline still wins."""
+    with bounded(seconds):
+        return run(tasker, entry, reset_hits=reset_hits, require_input=require_input)
 
 
 def _check_receipt(tasker):
