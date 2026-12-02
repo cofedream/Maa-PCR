@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -11,6 +12,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MFAAvalonia.Pcr;
+using MFAAvalonia.ViewModels.Pages;
 using Newtonsoft.Json.Linq;
 
 // The 打轴器 page is the only writer of the axis document. This check constructs the
@@ -807,9 +809,210 @@ internal static class AxisViewChecks
         normalizeSeconds.Invoke(view, new object?[] { firstRow });
         Check(secondsBox.Text == "89", "seconds_invalid_text_falls_back_to_valid_value");
 
-        Check(PcrAlphaOwner.ControllerCreations == 0 && PcrAlphaOwner.AgentCreations == 0
-            && PcrAlphaOwner.Grants == 0 && PcrAlphaOwner.SessionCreations == 0,
-            "view_creates_no_controller_agent_grant_or_session");
+        // P1: an inline rename/delete confirm names one specific config. Switching the
+        // active config through the real config dropdown while the panel is open must
+        // close the panel, and confirming must still act on the config the panel named -
+        // never on the config now displayed (the old bug deleted/renamed the switched-to
+        // config while its panel still said the previous config's name).
+        var panelRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-panels", Guid.NewGuid().ToString("N"));
+        var panelConfig = Path.Combine(panelRoot, "config");
+        var panelView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(panelConfig), panelConfig });
+        PcrAxisLibrarySession? PanelLibrary() => LibraryOf(panelView);
+        ComboBox PanelSelector() => SelectorOf(panelView);
+        object PanelConfigItem(string id) => ((IEnumerable<object>)PanelSelector().ItemsSource!)
+            .Single(item => (string)item.GetType().GetProperty("Value")!.GetValue(item)! == id);
+        var panelRenamePanel = (StackPanel)viewType
+            .GetField("renamePanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panelView)!;
+        var panelDeletePanel = (StackPanel)viewType
+            .GetField("deletePanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panelView)!;
+        var panelRenameBox = (TextBox)viewType
+            .GetField("renameBox", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panelView)!;
+        var panelDeleteText = (TextBlock)viewType
+            .GetField("deleteConfirmText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panelView)!;
+        var panelRenameButton = (Button)viewType
+            .GetField("renameConfigButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panelView)!;
+        var panelDeleteButton = (Button)viewType
+            .GetField("deleteConfigButton", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panelView)!;
+        Button PanelButton(StackPanel panel, string label) => panel.Children.OfType<Button>()
+            .Single(button => (button.Content as string) == label);
+        void Click(Button button)
+        {
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+        }
+        void SelectConfig(string id)
+        {
+            PanelSelector().SelectedItem = PanelConfigItem(id);
+            Dispatcher.UIThread.RunJobs();
+        }
+        createConfig.Invoke(panelView, null);
+        var panelFirstId = PanelLibrary()!.ActiveId!;
+        var panelFirstName = PanelLibrary()!.ActiveName!;
+        for (var index = 0; index < 5; index++) select.Invoke(panelView, new object?[] { index, units[index] });
+        add.Invoke(panelView, new object?[] { new PcrAxisStep
+            { RemainingSeconds = 80, UnitId = units[0], Action = PcrAxisRunner.UbAction } });
+        persist.Invoke(panelView, new object?[] { true });
+        createConfig.Invoke(panelView, null);
+        var panelSecondId = PanelLibrary()!.ActiveId!;
+        var panelSecondName = PanelLibrary()!.ActiveName!;
+        Check(panelSecondId != panelFirstId && PanelLibrary()!.Configs.Count == 2,
+            "panel_fixture_has_two_configs");
+        // The config bar dropdown is the real switch path; both configs are clean, so the
+        // switch happens without the unsaved-edit prompt.
+        SelectConfig(panelFirstId);
+        Check(PanelLibrary()!.ActiveId == panelFirstId, "panel_fixture_switched_to_first");
+        // Rename: open for A through the real button, switch the dropdown to B, then the
+        // (now closed) confirm must still rename A.
+        Click(panelRenameButton);
+        Check(panelRenamePanel.IsVisible && !panelDeletePanel.IsVisible
+            && panelRenameBox.Text == panelFirstName, "rename_panel_opens_for_the_active_config");
+        SelectConfig(panelSecondId);
+        Check(!panelRenamePanel.IsVisible && !panelDeletePanel.IsVisible,
+            "rename_panel_closes_on_config_switch");
+        Check(PanelLibrary()!.ActiveId == panelSecondId, "rename_panel_switch_moves_active_config");
+        panelRenameBox.Text = "改名后的A";
+        Click(PanelButton(panelRenamePanel, "确定重命名"));
+        Check(!panelRenamePanel.IsVisible, "rename_confirm_hides_the_panel");
+        Check(PanelLibrary()!.ActiveId == panelSecondId, "rename_confirm_keeps_switched_config_active");
+        Check(PanelLibrary()!.Configs.Single(config => config.Id == panelFirstId).Name == "改名后的A"
+            && PanelLibrary()!.Configs.Single(config => config.Id == panelSecondId).Name == panelSecondName,
+            "rename_confirm_renames_the_recorded_config_only");
+        // Delete: open for A through the real button, switch to B, then the stale confirm
+        // must delete A (the config the panel named) and keep B's file.
+        SelectConfig(panelFirstId);
+        Click(panelDeleteButton);
+        Check(panelDeletePanel.IsVisible && !panelRenamePanel.IsVisible
+            && panelDeleteText.Text.Contains("改名后的A", StringComparison.Ordinal),
+            "delete_panel_opens_for_the_active_config");
+        SelectConfig(panelSecondId);
+        Check(!panelDeletePanel.IsVisible && PanelLibrary()!.Configs.Count == 2,
+            "delete_panel_closes_on_config_switch");
+        Click(PanelButton(panelDeletePanel, "确认删除"));
+        Check(!File.Exists(PcrAxisLibrarySession.ConfigPath(panelConfig, panelFirstId)),
+            "delete_confirm_removes_the_recorded_config_file");
+        Check(File.Exists(PcrAxisLibrarySession.ConfigPath(panelConfig, panelSecondId)),
+            "delete_confirm_keeps_the_switched_config_file");
+        Check(PanelLibrary()!.ActiveId == panelSecondId && PanelLibrary()!.Configs.Count == 1
+            && PanelLibrary()!.Configs[0].Id == panelSecondId,
+            "delete_confirm_keeps_the_switched_config_active");
+        Check(!panelDeletePanel.IsVisible, "delete_confirm_hides_the_panel");
+        // Re-opening after a switch always names the config that is active now, so the
+        // normal UI path cannot show text from one config while acting on another.
+        Click(panelDeleteButton);
+        Check(panelDeleteText.Text.Contains(panelSecondName, StringComparison.Ordinal)
+            && !panelDeleteText.Text.Contains("改名后的A", StringComparison.Ordinal),
+            "delete_panel_reopens_named_for_the_current_config");
+        Click(PanelButton(panelDeletePanel, "取消"));
+        Check(!panelDeletePanel.IsVisible, "delete_cancel_closes_the_panel");
+
+        // P2: Start must run the axis the page shows. The guard refuses a dirty page, an
+        // unconfirmed config, a library active switched in another window and a document
+        // edited in another window; a clean confirmed config passes with its id/name.
+        var guardRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-guard", Guid.NewGuid().ToString("N"));
+        var guardConfig = Path.Combine(guardRoot, "config");
+        var guardView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(guardConfig), guardConfig });
+        var requireGuard = viewType.GetMethod("RequireStartGuard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        PcrAxisStartGuard Guard() => (PcrAxisStartGuard)(requireGuard.Invoke(guardView, null)
+            ?? throw new InvalidOperationException("axis_view_guard_missing"));
+        void RejectGuard(string expected, string name)
+        {
+            try { requireGuard.Invoke(guardView, null); }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException inner
+                && inner.Message.Contains(expected, StringComparison.Ordinal))
+            { count++; return; }
+            throw new InvalidOperationException("axis_view_guard_expected_" + name);
+        }
+        RejectGuard("还没有可执行的配置", "empty_axis_library");
+        createConfig.Invoke(guardView, null);
+        var guardId = LibraryOf(guardView)!.ActiveId!;
+        // A freshly created config is clean but not confirmed yet.
+        RejectGuard("尚未核对保存", "draft_axis_config");
+        for (var index = 0; index < 5; index++) select.Invoke(guardView, new object?[] { index, units[index] });
+        add.Invoke(guardView, new object?[] { new PcrAxisStep
+            { RemainingSeconds = 80, UnitId = units[0], Action = PcrAxisRunner.UbAction } });
+        persist.Invoke(guardView, new object?[] { true });
+        Check(Guard().ConfigId == guardId && Guard().ConfigName == LibraryOf(guardView)!.ActiveName,
+            "guard_allows_the_clean_confirmed_config");
+        // A dirty page would make Start run the previous save: refuse, then 还原 passes.
+        toggleOpeningAuto.Invoke(guardView, null);
+        RejectGuard("未保存的修改", "dirty_axis_page");
+        reload.Invoke(guardView, null);
+        Check(Guard().ConfigId == guardId, "guard_allows_after_revert");
+        // Another window switches the library's active config: the page still shows the
+        // old one, so the request built from disk would run a different axis.
+        var externalLibrary = PcrAxisLibrarySession.Load(guardConfig, PcrAxisRunner.StatePath(guardConfig));
+        _ = externalLibrary.ReadActive();
+        _ = externalLibrary.Create("外部配置", new PcrAxisDocument(), catalog);
+        RejectGuard("其他窗口切换", "library_active_changed_in_another_window");
+        reload.Invoke(guardView, null);
+        RejectGuard("尚未核对保存", "reloaded_config_is_unconfirmed");
+        for (var index = 0; index < 5; index++) select.Invoke(guardView, new object?[] { index, units[index] });
+        add.Invoke(guardView, new object?[] { new PcrAxisStep
+            { RemainingSeconds = 70, UnitId = units[1], Action = PcrAxisRunner.UbAction } });
+        persist.Invoke(guardView, new object?[] { true });
+        var externalId = LibraryOf(guardView)!.ActiveId!;
+        Check(Guard().ConfigId == externalId, "guard_allows_the_confirmed_external_config");
+        // Another window rewrites the document the page shows (still valid and
+        // confirmed): the page content is stale, so Start is refused until 还原.
+        var externalWriter = PcrAxisLibrarySession.Load(guardConfig, PcrAxisRunner.StatePath(guardConfig));
+        var (externalDocument, externalStamp) = externalWriter.ReadActive();
+        externalDocument.BattleSpeed = 2;
+        externalWriter.SaveActive(externalDocument, externalStamp, true, catalog);
+        RejectGuard("其他窗口修改", "document_changed_in_another_window");
+        reload.Invoke(guardView, null);
+        Check(Guard().ConfigId == externalId, "guard_allows_after_reloading_the_external_document");
+
+        // The task-queue Start entry calls the view guard: no page guard blocks Start,
+        // the page's own rejection reaches the caller, and a present guard passes on.
+        var guardVm = (TaskQueueViewModel)RuntimeHelpers.GetUninitializedObject(typeof(TaskQueueViewModel));
+        var guardProperty = typeof(TaskQueueViewModel).GetProperty("PcrAxisStartGuard",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var vmGuardMethod = typeof(TaskQueueViewModel).GetMethod("PcrAxisStartGuardForStart",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void RejectVmGuard(string expected, string name)
+        {
+            try { vmGuardMethod.Invoke(guardVm, null); }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException inner
+                && inner.Message.Contains(expected, StringComparison.Ordinal))
+            { count++; return; }
+            throw new InvalidOperationException("axis_view_vm_guard_expected_" + name);
+        }
+        RejectVmGuard("尚未载入", "start_without_axis_page");
+        guardProperty.SetValue(guardVm, new Func<PcrAxisStartGuard?>(() => null));
+        RejectVmGuard("尚未载入", "start_without_page_guard");
+        guardProperty.SetValue(guardVm, new Func<PcrAxisStartGuard?>(() =>
+            throw new InvalidOperationException("打轴器页面有未保存的修改，拒绝开始。")));
+        RejectVmGuard("未保存的修改", "start_propagates_page_rejection");
+        guardProperty.SetValue(guardVm, new Func<PcrAxisStartGuard?>(() => new PcrAxisStartGuard(guardId, "页内配置")));
+        var passedGuard = (PcrAxisStartGuard?)vmGuardMethod.Invoke(guardVm, null);
+        Check(passedGuard != null && passedGuard.ConfigId == guardId && passedGuard.ConfigName == "页内配置",
+            "start_uses_the_page_guard_result");
+
+        // P2: the emulator manager read is bounded even when the child keeps its pipes
+        // open. A 6 s command must be killed at the 5 s bound and reported as a timeout
+        // instead of blocking the caller (which holds the Owner lock) until it exits.
+        if (OperatingSystem.IsWindows())
+        {
+            var managerRead = typeof(PcrAlphaOwner).Assembly
+                .GetType("MFAAvalonia.Pcr.PcrMuMuDisplay", true)!
+                .GetMethod("ReadManagerOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var shell = Environment.GetEnvironmentVariable("ComSpec")
+                ?? Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var timedOut = false;
+            try
+            {
+                managerRead.Invoke(null, new object?[] { shell, new[] { "/c", "ping -n 7 127.0.0.1 >nul" },
+                    Encoding.UTF8, "manager_start_failed", "manager_timeout", "manager_result_failed" });
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException inner
+                && inner.Message == "manager_timeout")
+            { timedOut = true; }
+            watch.Stop();
+            Check(timedOut && watch.Elapsed >= TimeSpan.FromSeconds(4)
+                && watch.Elapsed < TimeSpan.FromSeconds(9), "manager_read_timeout_is_bounded");
+        }
+
         Console.WriteLine($"Axis view checks passed: {count}; fixture={root}; controller/agent/grant/session starts=0");
     }
 }

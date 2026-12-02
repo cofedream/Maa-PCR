@@ -6,6 +6,7 @@ using System.Linq;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using MaaFramework.Binding;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -274,9 +275,11 @@ internal static class PcrMuMuDisplay
 
     // Resolve methods/options once, so the evidence sidecar records exactly the
     // controller the Owner is about to build. The default scheme keeps the
-    // existing Encode|RawWithGzip compatibility pair.
+    // existing Encode|RawWithGzip compatibility pair. verifiedPackage is the axis
+    // Owner's already-checked foreground package (ADB input focus); extras capture
+    // resolves its display by package and must receive that same verified value.
     internal static (AdbScreencapMethods Methods, string Options, string[] Allowed) AxisCapture(
-        string backend, JObject binding, Mapping mapping)
+        string backend, JObject binding, Mapping mapping, string? verifiedPackage = null)
     {
         if (backend == PcrAxisRunner.RawGzipBackend)
             return (StandardCapture, StandardOptions(mapping), new[] { "Encode", "RawWithGzip" });
@@ -286,7 +289,7 @@ internal static class PcrMuMuDisplay
             throw new InvalidOperationException("该截图方案只支持默认显示屏（0）；请改用 raw-gzip 或 encode。");
         var options = StandardOptions(mapping);
         if (backend == PcrAxisRunner.EmulatorExtrasBackend)
-            options = MergeExtras(options, AutoEmulatorExtras(binding, (string)binding["connection"]!["serial"]!));
+            options = MergeExtras(options, AutoEmulatorExtras(binding, (string)binding["connection"]!["serial"]!, verifiedPackage));
         return (methods, options, PcrCaptureBackends.ExpectedMethodNames(backend));
     }
 
@@ -294,7 +297,7 @@ internal static class PcrMuMuDisplay
     // endpoint from the transport itself (adb.exe location/files). MuMu 12 is the
     // tested route; LDPlayer 9 and Androws are pre-configured but untested. An
     // ambiguous or unknown endpoint fails closed before any input.
-    internal static JObject AutoEmulatorExtras(JObject binding, string serial)
+    internal static JObject AutoEmulatorExtras(JObject binding, string serial, string? verifiedPackage = null)
     {
         var adb = (string)binding["connection"]!["adb_path"]!;
         if (!Path.IsPathFullyQualified(adb) || !File.Exists(adb))
@@ -312,13 +315,25 @@ internal static class PcrMuMuDisplay
                 "模拟器原生截图：无法从所选设备识别模拟器（仅支持 MuMu 12／LDPlayer 9／Androws；LDPlayer/Androws 为预配置未测试路径）。"),
             1 => candidates[0] switch
             {
-                "mumu" => MuMuExtras(binding, serial),
+                "mumu" => MuMuExtras(binding, serial, verifiedPackage),
                 "ldplayer" => LDPlayerExtras(binding, serial),
-                _ => AndrowsExtras(binding, serial)
+                _ => AndrowsExtras(binding, serial, verifiedPackage)
             },
             _ => throw new InvalidOperationException(
                 "模拟器原生截图：设备同时匹配多个模拟器特征，无法唯一识别，已在输入前停止。")
         };
+    }
+
+    // Package used by the emulator-native capture to locate the game display. The
+    // axis Owner supplies the foreground package already verified against ADB input
+    // focus; no configured/derived value may silently override it. Other profiles
+    // have no verified foreground and keep the configured package behavior.
+    private static string ExtrasPackage(JObject binding, string? verifiedPackage, string invalid)
+    {
+        var package = verifiedPackage ?? (string?)binding["mumu"]?["app_package"]
+            ?? (string?)binding["controller"]?["app_package"] ?? Package;
+        if (package.Length is < 1 or > 200) throw new InvalidOperationException(invalid);
+        return package;
     }
 
     // MuMu 12 installs its adb under shell/ (new layout) or nx_device/12.0/shell/
@@ -375,23 +390,10 @@ internal static class PcrMuMuDisplay
 
     private static int? LDPlayerVBoxPid(string console, int index)
     {
-        var info = new ProcessStartInfo(console)
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            CreateNoWindow = true, StandardOutputEncoding = Encoding.Latin1
-        };
-        info.ArgumentList.Add("list2");
-        using var process = Process.Start(info)
-            ?? throw new InvalidOperationException("LDPlayer 预配置方案：无法运行 ldconsole.exe（该方案未测试）。");
-        var output = process.StandardOutput.ReadToEnd();
-        _ = process.StandardError.ReadToEnd();
-        if (!process.WaitForExit(5000))
-        {
-            try { process.Kill(true); } catch { }
-            throw new InvalidOperationException("LDPlayer 预配置方案：读取实例列表超时（该方案未测试）。");
-        }
-        if (process.ExitCode != 0 || output.Length is 0 or > 1_000_000)
-            throw new InvalidOperationException("LDPlayer 预配置方案：读取实例列表失败（该方案未测试）。");
+        var output = ReadManagerOutput(console, new[] { "list2" }, Encoding.Latin1,
+            "LDPlayer 预配置方案：无法运行 ldconsole.exe（该方案未测试）。",
+            "LDPlayer 预配置方案：读取实例列表超时（该方案未测试）。",
+            "LDPlayer 预配置方案：读取实例列表失败（该方案未测试）。");
         // list2: index,title,topHandle,bindHandle,androidStarted,pid,vboxPid
         foreach (var raw in output.Split('\n'))
         {
@@ -413,7 +415,7 @@ internal static class PcrMuMuDisplay
 
     // Pre-configured, untested: Androws identifies itself by its install path and
     // only needs the game package in the extras config.
-    internal static JObject AndrowsExtras(JObject binding, string serial)
+    internal static JObject AndrowsExtras(JObject binding, string serial, string? verifiedPackage = null)
     {
         if (!serial.StartsWith("127.0.0.1:", StringComparison.Ordinal)
             && !serial.StartsWith("emulator-", StringComparison.Ordinal))
@@ -425,10 +427,7 @@ internal static class PcrMuMuDisplay
         if (normalized.IndexOf("/Androws/", StringComparison.OrdinalIgnoreCase) < 0
             && normalized.IndexOf("/Tencent/Androws", StringComparison.OrdinalIgnoreCase) < 0)
             throw new InvalidOperationException("Androws 预配置方案：所选 ADB 不是 Androws 安装内的 adb.exe（该方案未测试）。");
-        var package = (string?)binding["mumu"]?["app_package"]
-            ?? (string?)binding["controller"]?["app_package"] ?? Package;
-        if (package.Length is < 1 or > 200)
-            throw new InvalidOperationException("Androws 预配置方案：游戏包名无效（该方案未测试）。");
+        var package = ExtrasPackage(binding, verifiedPackage, "Androws 预配置方案：游戏包名无效（该方案未测试）。");
         return new JObject { ["androws"] = new JObject {
             ["enable"] = true, ["app_package"] = package } };
     }
@@ -458,7 +457,7 @@ internal static class PcrMuMuDisplay
     // Resolve the local MuMu installation and instance that own this adb endpoint.
     // Every failure throws before controller creation, so a wrong/missing SDK or
     // instance never silently falls back to another capture backend.
-    internal static JObject MuMuExtras(JObject binding, string serial)
+    internal static JObject MuMuExtras(JObject binding, string serial, string? verifiedPackage = null)
     {
         const string prefix = "127.0.0.1:";
         if (!serial.StartsWith(prefix, StringComparison.Ordinal)
@@ -492,10 +491,7 @@ internal static class PcrMuMuDisplay
             || row["is_android_started"]?.Type != JTokenType.Boolean || (bool?)row["is_android_started"] != true
             || row["is_process_started"]?.Type != JTokenType.Boolean || (bool?)row["is_process_started"] != true)
             throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例未就绪。");
-        var package = (string?)binding["mumu"]?["app_package"]
-            ?? (string?)binding["controller"]?["app_package"] ?? Package;
-        if (package.Length is < 1 or > 200)
-            throw new InvalidOperationException("emulator-extras 截图方案：游戏包名无效。");
+        var package = ExtrasPackage(binding, verifiedPackage, "emulator-extras 截图方案：游戏包名无效。");
         return new JObject { ["mumu"] = new JObject {
             ["enable"] = true, ["path"] = root, ["lib"] = sdk, ["index"] = index,
             ["app_package"] = package, ["app_cloned_index"] = 0 } };
@@ -519,25 +515,10 @@ internal static class PcrMuMuDisplay
 
     private static JObject MuMuInventory(string manager)
     {
-        var info = new ProcessStartInfo(manager)
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8
-        };
-        info.ArgumentList.Add("info");
-        info.ArgumentList.Add("--vmindex");
-        info.ArgumentList.Add("all");
-        using var process = Process.Start(info)
-            ?? throw new InvalidOperationException("emulator-extras 截图方案：无法启动 MuMuManager。");
-        var output = process.StandardOutput.ReadToEnd();
-        _ = process.StandardError.ReadToEnd();
-        if (!process.WaitForExit(5000))
-        {
-            try { process.Kill(true); } catch { }
-            throw new InvalidOperationException("emulator-extras 截图方案：读取 MuMu 实例信息超时。");
-        }
-        if (process.ExitCode != 0 || output.Length is 0 or > 1_000_000)
-            throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例信息读取失败。");
+        var output = ReadManagerOutput(manager, new[] { "info", "--vmindex", "all" }, Encoding.UTF8,
+            "emulator-extras 截图方案：无法启动 MuMuManager。",
+            "emulator-extras 截图方案：读取 MuMu 实例信息超时。",
+            "emulator-extras 截图方案：MuMu 实例信息读取失败。");
         try
         {
             return JObject.Parse(output, new JsonLoadSettings
@@ -547,6 +528,56 @@ internal static class PcrMuMuDisplay
         {
             throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例信息无法解析。", ex);
         }
+    }
+
+    // Runs one short-lived vendor manager command (MuMuManager / ldconsole) with a hard
+    // 5 second bound. Both pipes are read concurrently while the exit is awaited, so a
+    // child that keeps its pipes open (or hangs) is killed when the bound expires. The
+    // previous shape drained stdout/stderr synchronously before WaitForExit(5000), so a
+    // hung child ignored the timeout entirely - and callers hold the Owner lock while
+    // this runs. On any failure the process is killed and its exit wait is bounded too.
+    private static string ReadManagerOutput(string executable, IReadOnlyList<string> arguments,
+        Encoding? stdoutEncoding, string startFailureMessage, string timeoutMessage, string resultFailureMessage)
+    {
+        var info = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            CreateNoWindow = true, StandardOutputEncoding = stdoutEncoding ?? Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        using var process = Process.Start(info)
+            ?? throw new InvalidOperationException(startFailureMessage);
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            process.WaitForExitAsync(timeout.Token).GetAwaiter().GetResult();
+            var stdout = output.WaitAsync(timeout.Token).GetAwaiter().GetResult();
+            _ = error.WaitAsync(timeout.Token).GetAwaiter().GetResult();
+            if (process.ExitCode != 0 || stdout.Length is 0 or > 1_000_000)
+                throw new InvalidOperationException(resultFailureMessage);
+            return stdout;
+        }
+        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
+        {
+            KillBounded(process);
+            throw new InvalidOperationException(timeoutMessage, ex);
+        }
+        catch
+        {
+            KillBounded(process);
+            throw;
+        }
+    }
+
+    private static void KillBounded(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(true); }
+        catch { }
+        try { process.WaitForExit(5000); }
+        catch { }
     }
 
     internal const string Package = "com.bilibili.priconne";
