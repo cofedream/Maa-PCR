@@ -1,7 +1,7 @@
 # scrcpy / pyscrcpy 作为打轴器取帧链路的可行性调研
 
 > 任务：shared task `task-5`。只读仓库 + 网络资料 + 离线实验；**未连接模拟器/游戏/ADB、未发送输入**。
-> 证据清单：仓库代码 `文件:行号`；外部资料 URL（本次抓取的原始快照在 `.agents/research/axis-perf/scrcpy-sim/raw/`，共 64 个文件；pip 依赖冲突证据 `.agents/research/axis-perf/scrcpy-sim/evidence/pip-pyscrcpy-py313.txt`）。
+> 证据清单：仓库代码 `文件:行号`；外部资料的固定 URL 见 §7（抓取到的第三方原件已于 2026-12-02 移出仓库，来源、版本与许可见 `.agents/research/axis-perf/scrcpy-sim/README.md`）；pip 依赖冲突证据 `.agents/research/axis-perf/scrcpy-sim/evidence/pip-pyscrcpy-py313.txt`。
 > 结论标签：**[已验证]**（源码/元数据/本机可复现）/ **[推测]**（机制推导/估算）/ **[需实机]**（只能上 MuMu 测）。
 
 ## 0. TL;DR（给 lead 与用户的直接回答）
@@ -293,7 +293,7 @@ lead 用 7 张真实校准战斗帧（1280×720）做离线有损仿真（不连
 - [已验证] Python 3.13.16 x64、cv2 5.0.0、numpy 2.4.6、maafw 5.16.1；`import av/adbutils` 失败（`.venv` 未装）。
 - [已验证] `pip install --dry-run --only-binary :all: pyscrcpy` → **ResolutionImpossible**（`pyscrcpy 1.0.1 depends on av<11,>=9`，Python 3.13 无对应 av 轮子）；证据：`.agents/research/axis-perf/scrcpy-sim/evidence/pip-pyscrcpy-py313.txt`。
 - [已验证] PyPI 元数据：av 19.0.2 win_amd64 cp312-abi3 **26.8MB**；adbutils 2.12 win_amd64 3.3MB；pyscrcpy 1.0.1 wheel 48,998B（内含 scrcpy-server.jar 37,139B，`pyscrcpy/core.py:25 VERSION="1.20"`）。
-- [未完成/受限] PyAV 本机安装与 720p H.264 软件解码基准：files.pythonhosted 下载被限速（13 分钟仅 3.8/26.8MB），已放弃；H.264 解码耗时暂无本机实测，报告用 lead 的 JPEG/mp4v 数据作量级参考并标 [推测]。原始抓取（README/源码/issue JSON/三方文档）共 64 个文件在 `.agents/research/axis-perf/scrcpy-sim/raw/`。
+- [未完成/受限] PyAV 本机安装与 720p H.264 软件解码基准：files.pythonhosted 下载被限速（13 分钟仅 3.8/26.8MB），已放弃；H.264 解码耗时暂无本机实测，报告用 lead 的 JPEG/mp4v 数据作量级参考并标 [推测]。本次抓取的 64 个第三方原件（README/源码/issue JSON/三方文档）已移出仓库，固定来源、版本与许可见 `.agents/research/axis-perf/scrcpy-sim/README.md`；逐条 URL 见 §7。
 
 ---
 
