@@ -410,10 +410,10 @@
     "template": "labyrinth/scene/shop_purchase_complete_title.png",
     "rois": [
       [
-        500,
-        163,
-        280,
-        50
+        490,
+        153,
+        300,
+        70
       ]
     ],
     "threshold": 0.7

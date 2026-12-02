@@ -14,7 +14,7 @@ import json,math,re
 import cv2
 import numpy as np
 from maa.custom_recognition import CustomRecognition
-from .. import native
+from .. import native,player_log
 from ..frame_recognition import same_frame_context
 from .batch import BatchStopped
 from .scene import MaaSceneRuntime,SceneRecognition,OBSERVATION_TIMEOUT_SECONDS,_primitive,_box,_checkpoint,runtime_resource,_RULES
@@ -43,6 +43,12 @@ MIN_ENABLED_BUTTON_EVIDENCE=.50
 # click as refused instead of spending the generic 30s readback budget.
 REFRESH_CONFIRM_BUDGET=12.
 REFRESH_LATE_BUDGET=8.
+# Every required shop read keeps the product's single-page observation budget: a
+# live 12.096s recognition (R59) must never be mistaken for a stall. The frame is
+# still bounded so a hung native dispatch cannot consume the whole 30s business
+# wait; after that dispatch is stopped, one read-only frame may be read again.
+SHOP_READ_BUDGET=OBSERVATION_TIMEOUT_SECONDS
+SHOP_READ_STALL_RETRIES=1
 
 def refresh_enabled_evidence(image):
     """Upstream-parity inner-luma evidence for the refresh control, or None.
@@ -483,6 +489,13 @@ def _readback(receipt):
     if type(value) is not dict or value.get('status')!='observed' or value.get('same_frame') is not True:raise BatchStopped('shop_readback_unknown')
     return value
 
+def _report_read_stall(expected,reason,started,observations,stalls,error,retry):
+    detail=native.stall_transcript(error)
+    player_log.text(f'黎明界商店页面读回失败（{reason}）：阶段=单帧取图超时，'
+        f'等待页={expected}，已用时={native.active_now()-started:.1f} 秒，'
+        f'已完成观察={observations}，单帧超时={stalls} 次'
+        +(f'，{detail}' if detail else '')+('，将重读一帧' if retry else '，不再重读'))
+
 class MaaShop:
     def __init__(self,tasker,stamp,*,timings=None):
         self.tasker=tasker;self.stamp=stamp;self.timings=timings or Timings();self.blocked=False;self.pending=None;self.spent=set()
@@ -503,26 +516,50 @@ class MaaShop:
         with self.timings.measure('page_wait'):receipt=native.run(self.tasker,NODE)
         return _readback(receipt),receipt
 
+    def _capture_bounded(self,budget):
+        """One read capped to ``budget``; a stalled native wait is re-raised.
+
+        Unlike ``_capture_once`` (optional refresh transition), a required shop read
+        must keep ``native_task``/``native_stop`` so the caller can tell a stopped,
+        idle owner (one safe read-only retry) from a quarantined one. An unreadable
+        frame stays the legacy ``(None, None)``.
+        """
+        with native.bounded(budget):
+            try:return self._capture()
+            except BatchStopped as error:
+                if error.args!=('shop_readback_unknown',):raise
+                return None,None
+
     def _wait_state(self,batch,expected,*,accept=None,reason='shop_readback_unknown'):
         from .autoplay import _poll_pause
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+30)
         token=native.RUN_DEADLINE.set(deadline)
+        started=native.active_now();observations=0;stalls=0
         try:
             while True:
                 batch.checkpoint()
-                if native.active_now()>=deadline:raise BatchStopped(reason)
-                try:current,receipt=self._capture()
+                checked=native.active_now()
+                if checked>=deadline:raise BatchStopped(reason)
+                try:current,receipt=self._capture_bounded(min(SHOP_READ_BUDGET,deadline-checked))
                 except BatchStopped as error:
                     if error.args!=('shop_readback_unknown',):raise
+                except RuntimeError as error:
+                    if not native.wait_timeout(error):raise
+                    stalls+=1
+                    # Only a dispatch that stopped and proved its owner idle is safe to
+                    # follow with one fresh read-only frame; a quarantined owner is not.
+                    retry=stalls<=SHOP_READ_STALL_RETRIES and native.retry_after_stall(error,self.tasker)
+                    _report_read_stall(expected,reason,started,observations,stalls,error,retry)
+                    if not retry:
+                        batch.checkpoint();raise BatchStopped(reason) from error
                 else:
-                    batch.checkpoint()
-                    if (native.active_now()<deadline and current['state']==expected
-                            and (accept is None or accept(current))):return current,receipt
+                    if current is not None:
+                        batch.checkpoint();observations+=1
+                        if (native.active_now()<deadline and current['state']==expected
+                                and (accept is None or accept(current))):return current,receipt
                 _poll_pause(self.tasker,batch,'LabyShopPollSpacing',reason)
         except RuntimeError as error:
-            if error.args not in (('Native task exceeded 90 seconds or inspection deadline',),
-                    ('Inspection deadline exceeded before task input',),
-                    ('Context deadline exceeded after synchronous return; outcome unknown',)):raise
+            if not native.wait_timeout(error):raise
             batch.checkpoint();raise BatchStopped(reason) from error
         finally:native.RUN_DEADLINE.reset(token)
 
@@ -547,9 +584,7 @@ class MaaShop:
                     if native.active_now()<deadline and current.get('state')==expected:return current,receipt
                 _poll_pause(self.tasker,batch,'LabyShopPollSpacing','shop_readback_unknown')
         except RuntimeError as error:
-            if error.args not in (('Native task exceeded 90 seconds or inspection deadline',),
-                    ('Inspection deadline exceeded before task input',),
-                    ('Context deadline exceeded after synchronous return; outcome unknown',)):raise
+            if not native.wait_timeout(error):raise
             batch.checkpoint();return None,None
         finally:native.RUN_DEADLINE.reset(token)
 
@@ -561,9 +596,7 @@ class MaaShop:
             if error.args!=('shop_readback_unknown',):raise
             return None,None
         except RuntimeError as error:
-            if error.args not in (('Native task exceeded 90 seconds or inspection deadline',),
-                    ('Inspection deadline exceeded before task input',),
-                    ('Context deadline exceeded after synchronous return; outcome unknown',)):raise
+            if not native.wait_timeout(error):raise
             batch.checkpoint();return None,None
         finally:native.RUN_DEADLINE.reset(token)
 
