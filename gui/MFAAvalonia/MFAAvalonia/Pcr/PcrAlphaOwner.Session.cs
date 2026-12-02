@@ -29,6 +29,11 @@ public static partial class PcrAlphaOwner
         public bool ValidatePhysicalViewport { get; init; } = true;
         public PcrMuMuDisplay.Mapping? Mapping;
         public TimeSpan MappingChecked;
+        // The axis profile derives its foreground component from the device readback.
+        // Bind package+activity on the first verified mapping read, then require the
+        // same component per round: a display mapping alone cannot prove the app.
+        public string? ForegroundPackage;
+        public string? ForegroundActivity;
         public Task? MappingWatch;
         public GuiTarget? Target;
         public bool Preparing;

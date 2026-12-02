@@ -203,6 +203,13 @@ public sealed partial class PcrAxisView : UserControl
     private TextBox renameBox = null!;
     private StackPanel deletePanel = null!;
     private TextBlock deleteConfirmText = null!;
+    // The rename/delete buttons open an inline confirm panel. The config the panel was
+    // opened for is captured here, so Confirm* always acts on that exact config even if
+    // the active config changed while the panel was open. RefreshConfigBar (called by
+    // switch/create/delete/reload) closes the panels, but the captured id stays until
+    // the confirm/cancel runs, so a stale click can never hit the newly active config.
+    private string? renameTargetId;
+    private string? deleteTargetId;
     public string StatusText => status.Text ?? "";
     internal PcrAxisCatalog? Catalog => catalog;
     internal PcrAxisLibrarySession? Library => library;
@@ -216,6 +223,50 @@ public sealed partial class PcrAxisView : UserControl
             try { return confirmed == PcrAxisRunner.Fingerprint(document); }
             catch { return false; }
         }
+    }
+
+    // Start lives on the task-queue page, but the axis request is rebuilt from the
+    // library on disk. Before any device work this proves the page still shows exactly
+    // that reviewed config: no unsaved edits, the saved document is confirmed, and the
+    // library's active config and document are unchanged since this page loaded them.
+    // Every failure names the concrete next step (核对保存 / 还原) for the player.
+    internal PcrAxisStartGuard RequireStartGuard()
+    {
+        if (!loaded || library?.ActiveId is not { } activeId)
+            throw new InvalidOperationException(
+                "打轴器还没有可执行的配置，任务尚未开始。请先在打轴器页新建配置、选好五人和轴并点“核对保存”。");
+        var name = library.ActiveName ?? activeId;
+        if (dirty)
+            throw new InvalidOperationException(
+                "打轴器页面上的配置“" + name + "”有未保存的修改，开始会运行上次保存的轴，因此拒绝开始。"
+                + "请先点“核对保存”；如果要放弃修改，请点“还原”后再开始任务。");
+        if (!HasConfirmedPlan)
+            throw new InvalidOperationException(
+                "打轴器页面上的配置“" + name + "”尚未核对保存，不能开始任务。请核对五人和轴后点“核对保存”。");
+        PcrAxisLibrarySession current;
+        try { current = PcrAxisLibrarySession.Load(configDirectory, statePath); }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                "打轴器配置列表载入失败，任务尚未开始：" + ex.Message + " 请在打轴器页点“还原”后重试。", ex);
+        }
+        if (current.ActiveId != activeId)
+            throw new InvalidOperationException(
+                "打轴器配置已在其他窗口切换：页面显示“" + name + "”，配置列表当前启用的是“"
+                + (current.ActiveName ?? "另一个配置") + "”。请在打轴器页点“还原”刷新后再开始任务。");
+        string stamp;
+        try { (_, stamp) = current.Read(activeId); }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                "打轴器配置“" + name + "”读取失败，任务尚未开始：" + ex.Message
+                + " 请在打轴器页点“还原”后重试。", ex);
+        }
+        if (!string.Equals(stamp, loadedHash, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "打轴器配置“" + name + "”已在其他窗口修改，页面还是旧内容，因此拒绝开始。"
+                + "请在打轴器页点“还原”重新载入并核对后再开始任务。");
+        return new PcrAxisStartGuard(activeId, name);
     }
 
     public PcrAxisView() : this(null) { }
@@ -730,6 +781,11 @@ public sealed partial class PcrAxisView : UserControl
         configBarBusy = true;
         try
         {
+            // Any refresh follows a switch/create/delete/reload (or a page-level
+            // settings change): an already-open rename/delete panel may no longer
+            // describe the active config, so it is always closed here.
+            renamePanel.IsVisible = false;
+            deletePanel.IsVisible = false;
             var configs = library?.Configs ?? Array.Empty<PcrAxisConfig>();
             var items = configs.Select(config => new Choice(config.Id, config.Name)).ToList();
             configSelector.ItemsSource = items;
@@ -740,11 +796,6 @@ public sealed partial class PcrAxisView : UserControl
             deleteConfigButton.IsEnabled = library?.ActiveId != null;
             importButton.IsEnabled = library != null && catalog != null;
             exportButton.IsEnabled = catalog != null;
-            if (library?.ActiveId == null)
-            {
-                renamePanel.IsVisible = false;
-                deletePanel.IsVisible = false;
-            }
         }
         finally { configBarBusy = false; }
         RefreshStartSettingsSelectors();
@@ -846,8 +897,9 @@ public sealed partial class PcrAxisView : UserControl
 
     private void BeginRenameConfig()
     {
-        if (library?.ActiveName is not { } name)
+        if (library?.ActiveId is not { } id || library.ActiveName is not { } name)
             throw new InvalidOperationException("当前没有可重命名的配置。");
+        renameTargetId = id;
         renameBox.Text = name;
         renamePanel.IsVisible = true;
         deletePanel.IsVisible = false;
@@ -857,18 +909,31 @@ public sealed partial class PcrAxisView : UserControl
 
     private void ConfirmRenameConfig()
     {
-        if (library?.ActiveId is null) return;
-        RenameConfig(renameBox.Text);
+        if (renameTargetId is not { } id)
+        {
+            renamePanel.IsVisible = false;
+            return;
+        }
+        RenameConfigAt(id, renameBox.Text);
+    }
+
+    private void CancelRenameConfig()
+    {
+        renameTargetId = null;
         renamePanel.IsVisible = false;
     }
 
-    private void CancelRenameConfig() => renamePanel.IsVisible = false;
+    internal void RenameConfig(string? name) => RenameConfigAt(library?.ActiveId, name);
 
-    internal void RenameConfig(string? name)
+    // Renames exactly the config the panel was opened for (or the active one for the
+    // direct call), so a config switch while the panel is open can never rename the
+    // config the user is now looking at.
+    private void RenameConfigAt(string? id, string? name)
     {
-        if (library?.ActiveId is not { } id)
+        if (library == null || id == null)
             throw new InvalidOperationException("当前没有可重命名的配置。");
         var renamed = library.Rename(id, name);
+        renameTargetId = null;
         renamePanel.IsVisible = false;
         RefreshConfigBar();
         status.Text = "已重命名为“" + renamed + "”。";
@@ -876,8 +941,9 @@ public sealed partial class PcrAxisView : UserControl
 
     private void BeginDeleteConfig()
     {
-        if (library?.ActiveName is not { } name)
+        if (library?.ActiveId is not { } id || library.ActiveName is not { } name)
             throw new InvalidOperationException("当前没有可删除的配置。");
+        deleteTargetId = id;
         deleteConfirmText.Text = "确定删除配置“" + name + "”？删除后不可恢复。";
         deletePanel.IsVisible = true;
         renamePanel.IsVisible = false;
@@ -885,22 +951,46 @@ public sealed partial class PcrAxisView : UserControl
 
     private void ConfirmDeleteConfig()
     {
-        DeleteConfig();
+        if (deleteTargetId is not { } id)
+        {
+            deletePanel.IsVisible = false;
+            return;
+        }
+        DeleteConfigAt(id);
+    }
+
+    private void CancelDeleteConfig()
+    {
+        deleteTargetId = null;
         deletePanel.IsVisible = false;
     }
 
-    private void CancelDeleteConfig() => deletePanel.IsVisible = false;
+    internal void DeleteConfig() => DeleteConfigAt(library?.ActiveId);
 
-    internal void DeleteConfig()
+    // Deletes exactly the config the panel was opened for (or the active one for the
+    // direct call). Deleting another config keeps the currently shown document and its
+    // unsaved edits untouched instead of reloading the active config over them.
+    private void DeleteConfigAt(string? id)
     {
-        if (library?.ActiveId is not { } id)
+        if (library == null || id == null)
             throw new InvalidOperationException("当前没有可删除的配置。");
+        var deleted = library.Configs.FirstOrDefault(config => config.Id == id)
+            ?? throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
+        var wasActive = library.ActiveId == id;
         CloseExchangeDialogs();
         library.Delete(id);
+        deleteTargetId = null;
+        if (renameTargetId == id) renameTargetId = null;
         renamePanel.IsVisible = false;
         deletePanel.IsVisible = false;
-        if (!TryLoadActiveFromLibrary(out var activeError)) status.Text = activeError!;
-        else status.Text = LoadedStatus();
+        if (wasActive)
+        {
+            if (!TryLoadActiveFromLibrary(out var activeError)) status.Text = activeError!;
+            else status.Text = LoadedStatus();
+            return;
+        }
+        RefreshConfigBar();
+        status.Text = "已删除配置“" + deleted.Name + "”。";
     }
 
     internal PcrAxisDocument Capture()
@@ -1764,3 +1854,8 @@ public sealed partial class PcrAxisView : UserControl
         return button;
     }
 }
+
+// Snapshot handed from the axis page to the task-queue Start entry: the config the
+// page currently shows and whose saved document it verified as clean and confirmed.
+// The Start entry refuses to run when the page cannot produce this snapshot.
+public sealed record PcrAxisStartGuard(string ConfigId, string ConfigName);

@@ -122,8 +122,8 @@ internal static class CapturePerformanceChecks
         var axisCapture = displayType.GetMethod("AxisCapture", BindingFlags.Static | BindingFlags.NonPublic)!;
         object AxisBinding() => new JObject { ["connection"] = new JObject {
             ["adb_path"] = Path.Combine(layoutRoot, "shell", "adb.exe"), ["serial"] = "127.0.0.1:16384" } };
-        (AdbScreencapMethods Methods, string Options, string[] Allowed) Axis(string backend, object target)
-            => ((AdbScreencapMethods, string, string[]))axisCapture.Invoke(null, [backend, AxisBinding(), target])!;
+        (AdbScreencapMethods Methods, string Options, string[] Allowed) Axis(string backend, object target, string? verified = null)
+            => ((AdbScreencapMethods, string, string[]))axisCapture.Invoke(null, [backend, AxisBinding(), target, verified])!;
         var defaultsAxis = Axis(PcrAxisRunner.RawGzipBackend, mapping);
         Check((defaultsAxis.Methods & AdbScreencapMethods.Encode) != 0
             && (defaultsAxis.Methods & AdbScreencapMethods.RawWithGzip) != 0

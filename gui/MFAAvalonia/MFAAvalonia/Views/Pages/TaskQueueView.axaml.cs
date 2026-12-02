@@ -170,6 +170,7 @@ public partial class TaskQueueView : UserControl
 
     private TaskQueueViewModel? _subscribedViewModel;
     private Func<string?>? _pcrClanGuideConfirmation;
+    private Func<MFAAvalonia.Pcr.PcrAxisStartGuard?>? _pcrAxisStartGuard;
     private MFAAvalonia.Pcr.PcrClanGuideView? _pcrClanGuide;
     private MFAAvalonia.Pcr.PcrAxisView? _pcrAxis;
 
@@ -199,6 +200,8 @@ public partial class TaskQueueView : UserControl
                 _subscribedViewModel.PcrClanGuideConfirmation = null;
                 _subscribedViewModel.PcrClanStartHint = null;
             }
+            if (ReferenceEquals(_subscribedViewModel.PcrAxisStartGuard, _pcrAxisStartGuard))
+                _subscribedViewModel.PcrAxisStartGuard = null;
             _subscribedViewModel.PropertyChanged -= OnTaskQueueViewModelPropertyChanged;
             _subscribedViewModel.SetOptionRequested -= OnSetOptionRequested;
             _subscribedViewModel.TaskItemViewModels.CollectionChanged -= OnTaskItemsCollectionChanged;
@@ -212,6 +215,11 @@ public partial class TaskQueueView : UserControl
                 ? _pcrClanGuide?.ExecutionConfirmationForStart : null;
             _subscribedViewModel.PcrClanGuideConfirmation = _pcrClanGuideConfirmation;
             _subscribedViewModel.PcrClanStartHint = () => _pcrClanGuide?.StartHint;
+            // Start must run the clean, confirmed axis the axis page currently shows;
+            // the page throws an actionable reason when it cannot vouch for that.
+            _pcrAxisStartGuard = () => ReferenceEquals(DataContext, newVm) && IsEffectivelyVisible && newVm.IsAxisProfile
+                ? _pcrAxis?.RequireStartGuard() : null;
+            _subscribedViewModel.PcrAxisStartGuard = _pcrAxisStartGuard;
             if (_pcrClanGuide != null) _pcrClanGuide.ExecutionModeChanged += OnPcrExecutionModeChanged;
             _subscribedViewModel.PropertyChanged += OnTaskQueueViewModelPropertyChanged;
             _subscribedViewModel.SetOptionRequested += OnSetOptionRequested;
