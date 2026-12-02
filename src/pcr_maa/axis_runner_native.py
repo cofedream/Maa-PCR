@@ -102,6 +102,11 @@ GAUGE_COLUMNS = 119
 GAUGE_RELEASE_COLUMNS = 3
 GAUGE_RELEASE_DROP = GAUGE_RELEASE_COLUMNS / GAUGE_COLUMNS
 GAUGE_RELEASE_CONFIRM = .05
+# A splash flash can shorten one gauge reading, so a drop is only accepted after
+# one later TRUSTED frame still reads the boundary low. An unreadable or washed
+# confirmation frame proves nothing and must never confirm a release; the
+# bounded sample exists only to absorb a short overlay, not to lower the bar.
+RELEASE_CONFIRM_READS = 3
 # A long cut-in can leave hundreds of washed frames in a row; the report keeps a
 # bounded sample of them and hud_artifacts carries the real count.
 UNTRUSTED_EVIDENCE_LIMIT = 40
@@ -432,6 +437,45 @@ def _gauge_released(gauge, previous):
     return gauge <= previous - GAUGE_RELEASE_DROP
 
 
+def _guarded_no_input(receipt, node):
+    """Affirmative receipt proof that one guarded dispatch never sent input.
+
+    The axis runner dispatches every click as a single guarded node (a page or
+    character guard plus one action). A recognition miss leaves exactly that node
+    in the receipt with ``completed == False`` and no action record at all: Maa
+    records an action only after it runs, so the click cannot have started. A
+    missing/empty receipt, a different node set, a completed node or any recorded
+    action (even a failed one) proves nothing, so callers must treat it as an
+    unknown outcome instead of re-sending the click.
+    """
+    if type(receipt) is not dict or receipt.get('native_ok') is not False:
+        return False
+    proof = receipt.get('native_evidence')
+    if (type(proof) is dict and proof.get('source') == 'native_task_events'
+            and proof.get('complete') is True and proof.get('started') is True
+            and proof.get('finished') is True and proof.get('recognition_failed') is True
+            and proof.get('action_started') is False):
+        return True
+    if receipt.get('tasker_inited') is not True:
+        return False
+    task_id = receipt.get('task_id')
+    if type(task_id) is not int or task_id <= 0:
+        return False
+    nodes = receipt.get('nodes')
+    if type(nodes) is not list or len(nodes) != 1:
+        return False
+    entry = nodes[0]
+    if type(entry) is not dict or entry.get('name') != node:
+        return False
+    return entry.get('completed') is False and entry.get('action') is None
+
+
+def _input_outcome_unknown(error):
+    """True for the runner's "click may have started" dispatch failure."""
+    return (isinstance(error, RuntimeError)
+            and str(error).startswith('axis_runner_input_outcome_unknown:'))
+
+
 def _detail(receipt):
     try:
         detail = receipt['nodes'][-1]['recognition']['best']['detail']
@@ -711,7 +755,12 @@ class AxisCharacters(CustomRecognition):
             if len(matches) != 1:
                 raise RuntimeError('axis_runner_battle_portrait_unknown:' + str(index))
             members.append(matches[0]['unit_id'])
-        if len(set(members)) != 5 or members != self.slots:
+        # The five characters only have to match as a set: the axis keys steps and
+        # SET states by unit id, and the battle-time display order is measured from
+        # this HUD read (the paused read must agree with it before the axis runs),
+        # so a formation whose slot order differs from the saved axis is not a team
+        # mismatch and no longer fails only after the battle has started.
+        if len(set(members)) != 5 or set(members) != set(self.slots):
             raise RuntimeError('axis_runner_battle_team_mismatch')
         sets = []
         for index in range(5):
@@ -1124,6 +1173,13 @@ class NativeAxisRunner:
         self.readback_failure = None
         # Last UB-gauge reading per display slot; a sharp drop is a UB release.
         self.last_gauge = [None] * 5
+        # Same-frame drops of other slots seen while an earlier row was monitored;
+        # the later same-second row consumes its own record even though its first
+        # tick can no longer show the drop.
+        self.pending_drops = {}
+        # Display order measured from the game for this run (battle HUD order); the
+        # axis maps every gauge slot through it instead of the saved slot order.
+        self.axis_display = []
         self.monitor_trace = []
         self.early_releases = []
         self.late_releases = []
@@ -1250,10 +1306,14 @@ class NativeAxisRunner:
         if record or click:
             self.save_receipt(node, result)
         if result['native_ok'] is not True and tolerate_failure:
-            # A single guarded Click node with no next/on_error can only fail
-            # before its action: the recognition did not hit, so no input was
-            # sent and the executor may retry inside the same target second.
-            raise native.NativeInputNotSent(result, 'axis_runner_node_not_sent')
+            # A failed tolerated dispatch is not proof that no input was sent: a
+            # swallowed click and a missing detail both return a failure receipt.
+            # Retrying is only allowed when this dispatch's own receipt proves the
+            # single guarded node failed before any action; every other outcome is
+            # unknown and the caller has to read the page instead of re-clicking.
+            if _guarded_no_input(result, node):
+                raise native.NativeInputNotSent(result, 'axis_runner_node_not_sent')
+            raise RuntimeError('axis_runner_input_outcome_unknown:' + node)
         if click:
             try:
                 native.require_native_input(result, (node,))
@@ -1378,14 +1438,25 @@ class NativeAxisRunner:
         return True, scene
 
     def _formation_start_scene(self):
-        """Classify a formation-page start against 开始场景 (read-only)."""
+        """Classify a formation-page start against 开始场景 (read-only).
+
+        Every read here happens before the runner sends any formation input, so a
+        wrong scene is refused while the game is still untouched. In particular a
+        正式战 start whose page is a recognised 模拟战 formation is rejected here
+        instead of clearing/rebuilding the party and only stopping at the start
+        button (its formal label never matches 模拟战开始).
+        """
         scene = self.start_scene
         if scene == START_SCENE_CLAN_SIMULATION:
             # The existing gate; a failure keeps axis_runner_clan_battle_not_simulation.
             self.require_clan_simulation()
             return True, 'clan_simulation'
         if scene == START_SCENE_CLAN_FORMAL:
-            # The player explicitly accepted the unverified formal-battle risk.
+            # The player explicitly accepted the unverified formal-battle risk,
+            # but an identified simulation formation is a different battle type:
+            # refuse it before any input rather than treating it as formal.
+            if self._simulation_marker():
+                self._scene_mismatch('clan_simulation')
             return True, 'clan_formal'
         simulation = self._simulation_marker()
         if scene == START_SCENE_AUTO:
@@ -2050,6 +2121,10 @@ class NativeAxisRunner:
         washed_wait = 0
         floor = row.get('late_floor', max(0, target - LATE_RELEASE_SECONDS))
         next_target = row.get('next_target')
+        # An earlier same-second row can have seen this slot drop on the very HUD
+        # frame it saw its own drop on; that row moved the baseline, so this row's
+        # first tick cannot show the drop again. Consume the recorded frame.
+        pending = self._claim_pending_drop(slot, target)
         while True:
             self.checkpoint()
             tick = self._poll_tick()
@@ -2064,7 +2139,7 @@ class NativeAxisRunner:
             gauge = None
             previous = None
             dropped = False
-            previous_frame = None
+            drops = []
             fractions = tick['ub_fractions']
             if tick.get('gauges_trusted') is False:
                 # A washed frame is not a gauge reading: the overlay repaints the
@@ -2083,66 +2158,79 @@ class NativeAxisRunner:
                 if gauge is not None:
                     self.last_gauge[slot] = gauge
                 dropped = _gauge_released(gauge, previous)
-            simultaneous = [index for index in range(len(fractions))
-                if dropped and previous_frame is not None
-                and _gauge_released(fractions[index], previous_frame[index])]
-            if dropped:
-                first = remaining if around is None else min(remaining, around)
-                last = remaining if around is None else max(remaining, around)
-                if first <= target <= last:
-                    # A splash flash can shorten one reading; accept only when the
-                    # confirming read stays low (a real release resets the gauge).
-                    try:
-                        confirmed = self._poll_tick()
-                    except AxisBattleFinished:
-                        raise
-                    if confirmed is not None:
-                        after = confirmed['ub_fractions'][slot]
-                        if after is not None and after >= previous - GAUGE_RELEASE_CONFIRM:
-                            self._trace(confirmed['remaining_seconds'], slot, after,
-                                previous, remaining)
-                            self.last_gauge[slot] = after
+                if previous_frame is not None:
+                    drops = [index for index in range(len(fractions))
+                        if _gauge_released(fractions[index], previous_frame[index])]
+                    self._record_frame_drops(tick, drops, slot, previous_frame,
+                        around, remaining)
+                if dropped:
+                    first = remaining if around is None else min(remaining, around)
+                    last = remaining if around is None else max(remaining, around)
+                    if first <= target <= last:
+                        # A splash flash can shorten one reading; only a later
+                        # TRUSTED frame that stays low confirms the reset. A washed
+                        # or unreadable confirmation frame is proof of nothing.
+                        verdict, confirmed = self._confirm_release(slot, previous)
+                        if verdict == 'recovered':
+                            self._trace(confirmed['remaining_seconds'], slot,
+                                confirmed['ub_fractions'][slot], previous, remaining)
+                            self.last_gauge[slot] = confirmed['ub_fractions'][slot]
                             continue
-                    self._note_release(tick, row, gauge, previous, len(simultaneous))
-                    return tick
-                if first == last == target + EARLY_RELEASE_SECONDS:
-                    # The TP reset can be read one display second before the
-                    # recorded cut-in second. Keep this confirmed release as a
-                    # pending fallback; the recorded second still gets the first
-                    # chance (a flash recovers and is ignored like the in-window
-                    # path), and the pending release is accepted the moment that
-                    # second arrives without one of its own.
-                    try:
-                        confirmed = self._poll_tick()
-                    except AxisBattleFinished:
-                        raise
-                    if confirmed is not None:
-                        after = confirmed['ub_fractions'][slot]
-                        if after is not None and after >= previous - GAUGE_RELEASE_CONFIRM:
-                            self._trace(confirmed['remaining_seconds'], slot, after,
-                                previous, remaining)
-                            self.last_gauge[slot] = after
+                        if verdict == 'released':
+                            self._note_release(tick, row, gauge, previous, len(drops))
+                            return tick
+                        # No trusted frame came back inside the bounded sample: keep
+                        # the drop as this row's candidate and keep polling. Only a
+                        # trusted frame may confirm it; otherwise the row stops as
+                        # unconfirmed when its window closes.
+                        pending = dict(slot=slot, first=first, last=last,
+                            remaining=remaining, around=around, gauge=gauge,
+                            previous=previous, drops=len(drops))
+                        continue
+                    if first == last == target + EARLY_RELEASE_SECONDS:
+                        # The TP reset can be read one display second before the
+                        # recorded cut-in second. Keep this confirmed release as a
+                        # pending fallback; the recorded second still gets the first
+                        # chance (a flash recovers and is ignored like the in-window
+                        # path), and the pending release is accepted the moment that
+                        # second arrives without one of its own.
+                        verdict, confirmed = self._confirm_release(slot, previous)
+                        if verdict == 'recovered':
+                            self._trace(confirmed['remaining_seconds'], slot,
+                                confirmed['ub_fractions'][slot], previous, remaining)
+                            self.last_gauge[slot] = confirmed['ub_fractions'][slot]
                             continue
-                    early = tick
-                    continue
-                if last < target and floor <= first:
-                    # The release played out inside the post-target grace window
-                    # (TP accrual drift); confirm it the same way and apply the
-                    # row's state late instead of stopping the run.
-                    try:
-                        confirmed = self._poll_tick()
-                    except AxisBattleFinished:
-                        raise
-                    if confirmed is not None:
-                        after = confirmed['ub_fractions'][slot]
-                        if after is not None and after >= previous - GAUGE_RELEASE_CONFIRM:
-                            self._trace(confirmed['remaining_seconds'], slot, after,
-                                previous, remaining)
-                            self.last_gauge[slot] = after
+                        if verdict == 'released':
+                            early = tick
+                        continue
+                    if last < target and floor <= first:
+                        # The release played out inside the post-target grace window
+                        # (TP accrual drift); confirm it the same way and apply the
+                        # row's state late instead of stopping the run.
+                        verdict, confirmed = self._confirm_release(slot, previous)
+                        if verdict == 'recovered':
+                            self._trace(confirmed['remaining_seconds'], slot,
+                                confirmed['ub_fractions'][slot], previous, remaining)
+                            self.last_gauge[slot] = confirmed['ub_fractions'][slot]
                             continue
-                    return self._accept_late_release(tick, row, target,
-                        bracket=dict(first=first, last=last, gauge=gauge, previous=previous))
-                # An unrelated release before the recorded second; keep waiting.
+                        if verdict == 'released':
+                            return self._accept_late_release(tick, row, target,
+                                bracket=dict(first=first, last=last, gauge=gauge,
+                                    previous=previous))
+                        continue
+                    # An unrelated release before the recorded second; keep waiting.
+            if (pending is not None and tick.get('gauges_trusted') is not False
+                    and remaining <= target):
+                current = fractions[slot] if slot < len(fractions) else None
+                if current is not None:
+                    if current < pending['previous'] - GAUGE_RELEASE_CONFIRM:
+                        self._note_release(tick, row, current, pending['previous'],
+                            pending.get('drops', 1))
+                        self.last_gauge[slot] = current
+                        return tick
+                    # The bar recovered: the recorded drop was a flash, not this
+                    # row's release.
+                    pending = None
             if early is not None and remaining == target and row.get('early_hold'):
                 # The recorded second itself showed no release of its own, so the
                 # confirmed release one second earlier is this row's. When the
@@ -2172,6 +2260,62 @@ class NativeAxisRunner:
                 washed_wait = 0
             time.sleep(MONITOR_SLEEP)
 
+    def _confirm_release(self, slot, previous):
+        """Classify one gauge drop with a trusted follow-up frame.
+
+        A splash flash can shorten a single reading, so the drop is only accepted
+        when a later trusted frame still reads the boundary low. ``recovered``
+        means the bar came back up (a flash), ``unknown`` means no trusted readable
+        frame arrived inside the bounded sample window. An unreadable or washed
+        confirmation frame is never proof of a release.
+        """
+        for _ in range(RELEASE_CONFIRM_READS):
+            tick = self._poll_tick()
+            if tick is None:
+                continue
+            if tick.get('gauges_trusted') is False:
+                continue
+            fractions = tick.get('ub_fractions') or []
+            after = fractions[slot] if slot < len(fractions) else None
+            if after is None:
+                continue
+            if after < previous - GAUGE_RELEASE_CONFIRM:
+                return 'released', tick
+            return 'recovered', tick
+        return 'unknown', None
+
+    def _record_frame_drops(self, tick, drops, own_slot, previous_frame, around, remaining):
+        """Keep same-frame drops of other slots for their own later row to consume.
+
+        A same-second chain's second row starts after the first row paused/applied
+        its state; by then the gauge baseline has already moved, so its first tick
+        can no longer show its own drop. The frame record (bounded to that frame's
+        bracket) is what lets the later row accept its own release.
+        """
+        if not drops:
+            return
+        first = remaining if around is None else min(remaining, around)
+        last = remaining if around is None else max(remaining, around)
+        fractions = tick['ub_fractions']
+        for index in drops:
+            if index == own_slot or index >= len(fractions):
+                continue
+            gauge = fractions[index]
+            if gauge is None:
+                continue
+            self.last_gauge[index] = gauge
+            self.pending_drops[index] = dict(slot=index, first=first, last=last,
+                remaining=remaining, around=around, gauge=gauge,
+                previous=previous_frame[index], drops=len(drops))
+
+    def _claim_pending_drop(self, slot, target):
+        """Take a recorded same-frame drop of this slot whose bracket owns target."""
+        pending = self.pending_drops.get(slot)
+        if pending is None or not pending['first'] <= target <= pending['last']:
+            return None
+        del self.pending_drops[slot]
+        return pending
+
     def _note_untrusted(self, row, tick, slot):
         """Record a frame whose HUD is washed out instead of a gauge reading.
 
@@ -2197,7 +2341,7 @@ class NativeAxisRunner:
         """Record the frame evidence of every accepted release (diagnostics only)."""
         if gauge is None or previous is None:
             try:
-                index = slots_of(self.request).index(row['unit_id'])
+                index = self.axis_display.index(row['unit_id'])
                 gauge = tick['ub_fractions'][index]
                 previous = self.last_gauge[index]
             except (ValueError, IndexError, KeyError):
@@ -2383,19 +2527,6 @@ class NativeAxisRunner:
             last = tick['remaining_seconds']
             time.sleep(.1)
 
-    def _ensure_battle_resumed(self):
-        """Leave a paused menu after a failed state apply; best effort, no retry."""
-        try:
-            page = self.choose(['AXPage_paused', 'AXPage_battle'], timeout=4000)
-        except RuntimeError:
-            return
-        if page != 'AXPage_paused':
-            return
-        try:
-            self._leave_pause()
-        except RuntimeError:
-            pass
-
     def _countdown_moving(self, *, timeout=8):
         """Wait until the battle countdown advances (no cut-in frozen on screen).
 
@@ -2428,25 +2559,43 @@ class NativeAxisRunner:
         return False
 
     def _open_pause(self):
-        """Pause the battle; a swallowed click or a frozen cut-in is retried."""
-        # Do not pause while a cut-in is on screen: that freezes the dim card and
-        # its SET badge cannot be read. The first attempt pauses immediately after
-        # the release (the axis state must reach the game inside the recorded
-        # countdown second); only a failed read pays the wait below, where the
-        # extra second does not matter any more.
+        """Pause the battle; only a proven no-input click is retried.
+
+        The first attempt pauses immediately after the release (the axis state
+        must reach the game inside the recorded countdown second); only a failed
+        read pays the wait below, where the extra second does not matter any more.
+        A click whose outcome is unknown is never re-sent: the page is read once
+        and the run stops when the pause cannot be confirmed.
+        """
         for attempt in range(PAUSE_MAX_ATTEMPTS):
             if attempt:
                 self._countdown_moving()
             try:
                 self.run('AXOpenMenu', click=True, tolerate_failure=True)
             except native.NativeInputNotSent:
+                # Proven before the click: the guarded recognition missed, so no
+                # input started and the same attempt may be repeated.
                 self._poll_tick()
                 continue
+            except RuntimeError as exc:
+                if not _input_outcome_unknown(exc):
+                    raise
+                # The click may or may not have started. Read the page instead of
+                # pressing 菜单 again: an open menu is usable; anything else stops.
+                page = self.choose(['AXPage_paused', 'AXPage_battle'], timeout=4000)
+                if page != 'AXPage_paused':
+                    raise RuntimeError('axis_runner_pause_unverified') from None
+                try:
+                    return self._read_opening()
+                except RuntimeError:
+                    raise RuntimeError('axis_runner_pause_unverified') from None
             try:
                 self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
             except RuntimeError:
-                self._poll_tick()
-                continue
+                # The click was sent and the paused menu never appeared: the
+                # outcome is unconfirmed, so pressing 菜单 a second time could
+                # double-send input. Fail closed instead.
+                raise RuntimeError('axis_runner_pause_unverified') from None
             try:
                 return self._read_opening()
             except RuntimeError:
@@ -2467,7 +2616,9 @@ class NativeAxisRunner:
         state, actions = self._apply_state(paused, target_auto=row['auto'],
             target_sets=dict(row['sets']), target_speed=None)
         self.set_actions.extend(actions)
-        display = slots_of(self.request)
+        # The paused readback is the authority for the slot order: map each SET
+        # flag through the order the menu showed, not the saved axis order.
+        display = list(state['unit_ids'])
         self.current_auto = state['auto']
         self.current_sets = {uid: flag for uid, flag in zip(display, state['sets'])}
         self.last_applied = dict(actions=list(actions), auto=state['auto'],
@@ -2521,10 +2672,17 @@ class NativeAxisRunner:
 
     def run_axis(self, resumed):
         """Confirm every recorded UB release, then apply that row's state."""
-        display = slots_of(self.request)
+        # The display order is measured from the battle HUD (the paused readback
+        # already had to agree with it before the axis started), never assumed from
+        # the saved axis slot order: a party whose slots are arranged differently
+        # still maps every UB row to the right gauge instead of failing after the
+        # battle has begun.
+        display = list(resumed['unit_ids'])
+        self.axis_display = display
         self.current_auto = resumed['auto']
         self.current_sets = {uid: flag for uid, flag in zip(display, resumed['sets'])}
         self.last_gauge = [None] * len(display)
+        self.pending_drops = {}
         self.early_releases = []
         self.late_releases = []
         self.unconfirmed_steps = []
@@ -2571,10 +2729,12 @@ class NativeAxisRunner:
                             + ' SET／AUTO 调整未能完成（' + reason
                             + '）；继续执行会让后面的轴全错，正在暂停战斗等待手动处理。')
                         self.last_applied = None
-                        try:
-                            self._ensure_battle_resumed()
-                        except Exception:
-                            pass
+                        # Keep the confirmed paused state: _open_pause only raises
+                        # after it either proved the menu open or could not confirm
+                        # it. The run's failure handler (pause_for_user) re-reads
+                        # the page and only clicks 菜单 from a live battle HUD, so
+                        # resuming here would add a 返回 click and force a second
+                        # pause (and could leave the battle running unpaused).
                         raise RuntimeError('axis_runner_state_apply_failed:'
                             + str(row.get('index')) + ':' + reason) from exc
                     if self.last_applied is not None:
@@ -2693,17 +2853,23 @@ class NativeAxisRunner:
         """Click 菜单 on the 01-second frame and confirm the paused menu.
 
         The click is sent once: a guard that hit and clicked but did not show the
-        paused menu stops the run instead of pressing 菜单 again. Only a
-        recognition miss that proves no input started is retried.
+        paused menu stops the run instead of pressing 菜单 again, and a click with
+        an unknown outcome is never re-sent either (only a proven no-input miss is
+        retried). The page is still read after an unknown outcome so an opened menu
+        is accepted rather than needlessly stopping the run.
         """
         for attempt in range(3):
             self.checkpoint()
             try:
                 self.run('AXOpenMenu', click=True, tolerate_failure=True)
-                break
             except native.NativeInputNotSent:
                 if attempt == 2:
                     raise RuntimeError('axis_runner_pause_unverified') from None
+                continue
+            except RuntimeError as exc:
+                if not _input_outcome_unknown(exc):
+                    raise
+            break
         try:
             hit = self.wait(['AXPage_paused'], seconds=PAUSE_SECONDS)
         except RuntimeError:
@@ -2846,6 +3012,15 @@ class NativeAxisRunner:
                         self.run('AXOpenMenu', click=True, tolerate_failure=True)
                     except native.NativeInputNotSent:
                         continue
+                    except RuntimeError as exc:
+                        if not _input_outcome_unknown(exc):
+                            raise
+                        # The click may have started; read the page instead of
+                        # re-sending it. The readback decides the popup.
+                        page = self.choose(['AXPage_paused', 'AXPage_battle'], timeout=3000)
+                        evidence['page'] = page
+                        evidence['paused'] = page == 'AXPage_paused'
+                        return evidence
                     try:
                         evidence['paused'] = (self.wait(['AXPage_paused'],
                             seconds=PAUSE_SECONDS) == 'AXPage_paused')
@@ -2925,6 +3100,12 @@ class NativeAxisRunner:
                 if clan:
                     if self.start_scene == START_SCENE_CLAN_FORMAL:
                         player_log.text(FORMAL_START_WARNING)
+                        # The 正式战 choice skips the simulation gate, but a
+                        # formation that is positively identified as the simulation
+                        # variant is not the requested battle type. Reject it
+                        # read-only before any party/start input.
+                        if self._simulation_marker():
+                            self._scene_mismatch('clan_simulation')
                     else:
                         self.require_clan_simulation()
                         player_log.text('打轴器：已确认是公会战模拟战编队。')

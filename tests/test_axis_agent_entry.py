@@ -382,6 +382,33 @@ def test_axis_failure_summary_maps_player_reason(reason, fragment):
     assert '失败' not in text
 
 
+@pytest.mark.parametrize('reason', [
+    'axis_runner_miss:ub_release:71:180601',
+    'axis_runner_miss:passed_second:44:43',
+    'axis_runner_state_apply_failed:3:axis_runner_switch_readback_unverified'])
+def test_axis_failure_summary_does_not_claim_a_pause_that_was_not_read_back(reason):
+    """The pause claim comes from result.paused_for_user, not from the error code.
+
+    A failed run whose pause could not be confirmed must not tell the player the
+    battle is paused: it is reported as possibly still running instead.
+    """
+    report = axis_report(dict(outcome='stopped', error=reason, battle_start='sent',
+                              cleanup=None, paused_for_user=False), outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert '需要暂停战斗等待手动处理' in text or '需要暂停战斗，等待手动处理' in text
+    assert '已暂停战斗' not in text
+    assert '战斗可能仍在运行' in text
+
+
+def test_axis_failure_summary_reports_a_read_back_pause():
+    report = axis_report(dict(outcome='stopped',
+        error='axis_runner_miss:ub_release:71:180601', battle_start='sent',
+        cleanup=None, paused_for_user=True), outcome='stopped')
+    text = gui_contract.result_text(report)
+    assert '已暂停战斗并发送弹窗通知' in text
+    assert '战斗可能仍在运行' not in text
+
+
 def test_axis_readback_summary_names_the_differing_control():
     report = axis_report(dict(outcome='stopped',
         error='axis_runner_opening_readback_mismatch:battle_speed', battle_start='sent',
