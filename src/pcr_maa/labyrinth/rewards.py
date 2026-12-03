@@ -114,7 +114,7 @@ class MaaRoleReward:
 
     def choose_free(self,batch,enter_id,reward_id,acquired,*,defer_joined=False):
         """Pinned event-free planner: highest rated visible unowned role, then actual invitation."""
-        from .character_recognition import CharacterNavigation
+        from .character_recognition import CharacterNavigation,SELECTION_CONFIRMATION_TIMEOUT_SECONDS
         if type(enter_id) is not int or enter_id<=0 or not isinstance(reward_id,str) or not reward_id:
             raise BatchStopped('role_reward_identity_required')
         key=(enter_id,reward_id)
@@ -151,7 +151,8 @@ class MaaRoleReward:
                 return self.stamp(operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True)
             clicked=batch.transaction('event_free_role_select',fields,send)
             current,receipt=chars.wait_for(batch,'opening',lambda v:v['count']==len(after)
-                and v.get('required_count')==required and set(v['selected'])<=set(after))
+                and v.get('required_count')==required and set(v['selected'])<=set(after),
+                timeout=SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
             batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,native=receipt,
                 input_native=clicked['input_native'],selection_verified=True),**fields)
             selected=after

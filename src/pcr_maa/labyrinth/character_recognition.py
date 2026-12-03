@@ -42,6 +42,24 @@ CONFIDENCE=.35
 
 RIVAL_MARGIN=.045
 
+# One full-card read (page anchors, filter/count OCR and every visible portrait)
+# is capped at this single-identity budget.  It stays the default of read().
+READ_TIMEOUT_SECONDS=12
+
+# A selection confirmation needs consecutive frames: the counter updates, the
+# selection badge is drawn and the same business selection repeats.  The v0.2.9
+# player log 072ac9b6 took 3 s, 7 s and 3 s for those three reads, so the old
+# shared 12 s wait killed the last in-flight read although the screen already
+# showed a valid 3/3 selection.  Only the post-selection confirmations use this
+# longer budget; motion readback keeps its original 12 s deadline, and a shorter
+# parent deadline or Stop still take priority.
+SELECTION_CONFIRMATION_TIMEOUT_SECONDS=30
+
+# A confirmation may re-issue exactly one read-only observation when a native
+# dispatch overran its slot and the owner stopped idle.  The retry repeats no
+# input, shares the same deadline, and a second stall stops the batch.
+CHARACTER_READ_STALL_RETRIES=1
+
 ATTRIBUTE_HUES={'FIRE':.021,'DARK':.729,'LIGHT':.104,'WIND':.271,'WATER':.604}
 
 VIEWPORTS={'opening':(40,179,1200,404),'battle':(40,153,1200,344),
@@ -1996,32 +2014,71 @@ class MaaCharacters:
 
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+timeout)
 
-        while True:
+        observations=0
 
-            if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
+        last=None
 
-            token=native.RUN_DEADLINE.set(deadline)
+        stalls=0
 
-            try:
-                arguments=dict(roster=roster,stable=False,**({'members_only':True} if members_only else {}))
-                if expected_roster is not None:arguments['expected_roster']=expected_roster
-                observation,receipt=self.read(batch,page,**arguments)
-                batch.checkpoint()
-                if observation['stable'] and isinstance(receipt, dict):
-                    from .. import player_log
-                    player_log.transition_details(operation='character_filter', last_page=page,
-                                                  last_task=receipt.get('task_id'),
-                                                  last_filter=observation.get('filter'))
+        def report(error,*,retrying=False):
+            from .. import player_log
+            reason=str(error)
+            if reason not in ('character_feedback_unknown','character_readback_unknown','character_stability_unknown'):return
+            summary='无'
+            if type(last) is dict:
+                selected=last.get('selected') or ()
+                summary=f"count={last.get('count')}，已识别选中={len(selected)}"
+            transcript=native.stall_transcript(getattr(error,'__cause__',None))
+            pending=f'，{transcript}' if transcript else ''
+            player_log.text(f'黎明界选人确认未完成（{reason}）：已完成观察={observations}，最后一次 {summary}{pending}'
+                            +('，将重读一帧。' if retrying else '。'))
+
+        try:
+
+            while True:
+
                 if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
-                accepted=observation['stable'] and predicate(observation)
-                batch.checkpoint()
-                if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
-                if accepted:return observation,receipt
-            finally:native.RUN_DEADLINE.reset(token)
+
+                token=native.RUN_DEADLINE.set(deadline)
+
+                try:
+
+                    arguments=dict(roster=roster,stable=False,**({'members_only':True} if members_only else {}))
+                    if expected_roster is not None:arguments['expected_roster']=expected_roster
+                    observation,receipt=self.read(batch,page,**arguments)
+                    observations+=1;last=observation
+                    batch.checkpoint()
+                    if observation['stable'] and isinstance(receipt, dict):
+                        from .. import player_log
+                        player_log.transition_details(operation='character_filter', last_page=page,
+                                                      last_task=receipt.get('task_id'),
+                                                      last_filter=observation.get('filter'))
+                    if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
+                    accepted=observation['stable'] and predicate(observation)
+                    batch.checkpoint()
+                    if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
+                    if accepted:return observation,receipt
+
+                except BatchStopped as error:
+                    # One read-only frame may be re-issued after the stalled
+                    # dispatch stopped idle; input is never repeated.
+                    cause=getattr(error,'__cause__',None)
+                    if (stalls>=CHARACTER_READ_STALL_RETRIES or cause is None
+                            or not native.retry_after_stall(cause,self.tasker)
+                            or native.active_now()>=deadline):raise
+                    stalls+=1
+                    report(error,retrying=True)
+                    continue
+
+                finally:native.RUN_DEADLINE.reset(token)
+
+        except BatchStopped as error:
+            report(error)
+            raise
 
 
 
-    def read(self,batch,page,*,roster=None,expected_roster=None,stable=True,timeout=12,expected_role=None,members_only=False):
+    def read(self,batch,page,*,roster=None,expected_roster=None,stable=True,timeout=READ_TIMEOUT_SECONDS,expected_role=None,members_only=False):
 
         import time
 
