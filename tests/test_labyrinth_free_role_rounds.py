@@ -21,6 +21,22 @@ REFLOW_PICKERS = {
 }
 
 
+@pytest.mark.parametrize('before,after,accepted', [
+    (['a', 'A', 'b', 'B', 'c'], ['a', 'b', None, 'c'], False),
+    (['a', 'A', 'b', 'B', 'c'], ['a', 'b', 'c'], True),
+    (['a', 'A', 'b', 'c'], ['a', 'b', 'c'], True),
+])
+def test_reflow_confirms_every_invitee_visible_before_dispatch(before, after, accepted):
+    invited = {'A', 'B'}
+
+    def cards(roles, selected=()):
+        return [dict(character_id=role, trusted=role is not None,
+                     selected=role in selected, box=[82 + 141 * index, 189, 130, 130])
+                for index, role in enumerate(roles)]
+
+    assert rewards._picker_selection_removed(cards(before, invited), cards(after), invited) is accepted
+
+
 class ChoiceImprints:
     def __init__(self, following='next', joined=('1071', '1088')):
         self.following = following

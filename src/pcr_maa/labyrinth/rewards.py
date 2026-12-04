@@ -120,13 +120,16 @@ def _adjacent_picker_cards(left, right):
 
 
 def _picker_selection_removed(before, after, invited):
-    """Verify a selected run vanished between the same two candidates."""
+    """Verify removal of the invited cards visible before the invitation."""
+    # The recognizer only marks a character ID trusted if it is unique in the frame.
     previous = {card['character_id']: i for i, card in enumerate(before) if card['trusted']}
     following = {card['character_id']: i for i, card in enumerate(after) if card['trusted']}
+    visible = invited.intersection(previous)
     anchors = [role for role in previous if role in following]
-    if anchors != [role for role in following if role in previous]:
+    if not visible or anchors != [role for role in following if role in previous]:
         return False
 
+    verified = set()
     for left, right in zip(anchors, anchors[1:]):
         if following[right] != following[left] + 1:
             continue
@@ -135,8 +138,8 @@ def _picker_selection_removed(before, after, invited):
         if (removed and all(card['trusted'] and card['selected'] and card['character_id'] in invited for card in removed)
                 and all(_adjacent_picker_cards(a, b) for a, b in zip(span, span[1:]))
                 and _adjacent_picker_cards(after[following[left]], after[following[right]])):
-            return True
-    return False
+            verified.update(card['character_id'] for card in removed)
+    return verified == visible
 
 
 class MaaRoleReward:

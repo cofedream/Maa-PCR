@@ -573,7 +573,7 @@
           "sha256": "e7da2292dc287a47f8884ed646060e2d01ad7ae61a17ceadb338d73c4ac8db10"
         }
       ],
-      "local_sha256": "ac6567d488faf6fb06ba6774dda93b1f7dacbba40d6152d4024f9c4054509614",
+      "local_sha256": "e87e431a9ddef26ed99558c13d4e415c6cf752d8090d1e528a50c5a45825842c",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true
     },
@@ -8788,7 +8788,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/rewards.py",
-      "local_sha256": "ac6567d488faf6fb06ba6774dda93b1f7dacbba40d6152d4024f9c4054509614",
+      "local_sha256": "e87e431a9ddef26ed99558c13d4e415c6cf752d8090d1e528a50c5a45825842c",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
