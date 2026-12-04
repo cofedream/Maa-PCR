@@ -219,6 +219,7 @@ bash scripts/linux-gui-dev.sh          # 增量构建并启动（默认）
 bash scripts/linux-gui-dev.sh build    # 只构建
 bash scripts/linux-gui-dev.sh run      # 只启动
 bash scripts/linux-gui-dev.sh setup    # 只检查环境并安装 SDK
+bash scripts/linux-gui-dev.sh check-running  # 只检查预览是否在运行（自检用）
 ```
 
 脚本只写 `.runtime/`：

@@ -29,6 +29,7 @@ usage() {
   build    只增量构建并装配 .runtime/linux-gui
   run      只启动已构建的程序
   setup    只检查环境并安装固定版本的 .NET SDK
+  check-running  只检查预览是否在运行（自检/测试用；运行中退出码 1）
   -h, --help  显示本说明
 
 约束：
@@ -150,6 +151,14 @@ main() {
             check_deps
             ensure_sdk
             info "环境就绪：$SDK_DIR"
+            ;;
+        check-running)
+            check_arch
+            if pid=$(running_pid); then
+                printf 'running %s\n' "$pid"
+                exit 1
+            fi
+            printf 'idle\n'
             ;;
         -h | --help)
             usage
