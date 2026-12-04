@@ -229,6 +229,8 @@ bash scripts/linux-gui-dev.sh check-running  # 只检查预览是否在运行（
 - 产物在 `.runtime/linux-gui`，脚本在其中生成指向仓库根的 `pcr-repository.txt`，并链接 `interface.json` 与 `assets`；
 - 构建或启动前会检查同一产物目录的程序是否仍在运行；单实例模式下须先正常关闭旧窗口。
 
+建议用当前桌面用户运行；以 root 构建或启动会让 `.runtime` 下的 SDK、配置和日志归属 root，之后普通用户可能无法覆盖。
+
 成功标志：标题 `MFA 任务管理器 Maa-PCR（开发模式） | ...`。
 
 ### 可用范围与已知限制

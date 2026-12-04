@@ -21,6 +21,12 @@ info() { printf '==> %s\n' "$*"; }
 warn() { printf '警告：%s\n' "$*" >&2; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
+warn_if_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        warn "以 root 运行会把 .runtime 下的文件写成 root 所有；建议用当前桌面用户。"
+    fi
+}
+
 usage() {
     cat <<'EOF'
 用法：bash scripts/linux-gui-dev.sh [命令]
@@ -132,21 +138,25 @@ run() {
 main() {
     case "${1:-all}" in
         all)
+            warn_if_root
             check_arch
             check_deps
             build
             run
             ;;
         build)
+            warn_if_root
             check_arch
             check_deps
             build
             ;;
         run)
+            warn_if_root
             check_arch
             run
             ;;
         setup)
+            warn_if_root
             check_arch
             check_deps
             ensure_sdk
