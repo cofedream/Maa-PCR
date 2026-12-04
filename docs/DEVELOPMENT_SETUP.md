@@ -239,7 +239,7 @@ bash scripts/linux-gui-dev.sh setup    # 只检查环境并安装 SDK
 - 内嵌验证码窗口依赖 WebView2，只能回退系统浏览器或不可用；
 - 检查更新和安装更新使用 Windows PowerShell 链路。
 
-启动日志中的 `PluginMgr ... native/plugins` 和「跨平台数据解密失败」是正常噪音。运行数据在 `.runtime/linux-gui/config`、`.runtime/linux-gui/logs`，与 Windows 安装隔离。
+启动日志中的 `PluginMgr ... native/plugins` 和「跨平台数据解密失败」是正常噪音。运行数据在 `.runtime/linux-gui/pcr-alpha-v1/config`、`.runtime/linux-gui/logs`，与 Windows 安装隔离。
 
 ### 改动生效
 

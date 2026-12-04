@@ -5,7 +5,10 @@
 # Windows 仍是唯一发布与验收环境；GUI 契约检查必须继续在 Windows 上运行。
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# 解析实际路径：从符号链接或别名 checkout 调用时，/proc/<pid>/exe 的比较
+# 也必须落在同一物理路径上，否则运行中的预览挡不住重新构建。
+SCRIPT=$(readlink -f "${BASH_SOURCE[0]}")
+ROOT=$(cd "$(dirname "$SCRIPT")/.." && pwd -P)
 RID=linux-x64
 PLATFORM=x64
 BUILD="$ROOT/.runtime/linux-build"
@@ -73,10 +76,12 @@ ensure_sdk() {
 }
 
 running_pid() {
-    local pid exe
+    local pid exe expected
+    expected=$(readlink -f "$APP_EXE" 2>/dev/null || true)
+    [ -n "$expected" ] || expected=$APP_EXE
     for pid in $(pgrep -x MFAAvalonia 2>/dev/null || true); do
         exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
-        if [ "$exe" = "$APP_EXE" ]; then
+        if [ "$exe" = "$expected" ]; then
             echo "$pid"
             return 0
         fi
@@ -109,7 +114,7 @@ build() {
     ln -sfn ../../assets "$APP/assets"
     printf '%s\n' "$ROOT" > "$APP/pcr-repository.txt"
     info "构建完成：$APP"
-    info "运行数据在 $APP/{config,logs}，与 Windows 安装互不影响"
+    info "运行数据在 $APP/{pcr-alpha-v1/config,logs}，与 Windows 安装互不影响"
 }
 
 run() {
