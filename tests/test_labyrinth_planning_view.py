@@ -24,6 +24,7 @@ class PlanningPort(ScreenGamePort):
         self.stop = lambda: False
         self.reads, self.guards, self.clicks, self.plans = [], [], [], []
         self.progress, self._latest, self._issued = {}, None, None
+        self._observations_since_history_trim = 0
         self.last_game_view = None
         pipeline = {}
 

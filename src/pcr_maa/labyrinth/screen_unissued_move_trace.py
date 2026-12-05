@@ -191,3 +191,144 @@ def read_unissued_move(app_root, store, binding, *, checkpoint):
                     region=seen['region'],source_block_id=seen['block_id'],
                     target_block_id=target.get('block_id'),entry=_MOVE,node_id=node_id,sdk_sha256=digest,native_evidence=native))
     return found[0] if len(found) == 1 else None
+
+
+def _stopped_sdk(path, serial, seen, graph, target):
+    raw = _content(path, 32 * 1024**2)
+    if (b'[Logger] Close log' not in raw[-32768:]
+            or seen['frame'].encode() not in raw):
+        return None
+    serial_bytes = json.dumps(serial, ensure_ascii=True).encode()
+    if b'[args_=["-s",' + serial_bytes + b',' not in raw:
+        return None
+    # Maa's ADB controller may report the address without punctuation.
+    uuids = {serial}
+    if re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}:[0-9]+', serial):
+        uuids.add(re.sub(r'[.:]', '', serial))
+
+    lines = raw.splitlines()
+    events = []
+    source = seen['map_read_id']
+    source_marker = f'"task_id":{source}'.encode()
+    process = None
+    for index, line in enumerate(lines):
+        if b'MaaNS::EventDispatcher::notify] !!!OnEventNotify!!!' not in line:
+            continue
+        if not events and source_marker not in line:
+            continue
+        match = _EVENT.search(line)
+        if not match:
+            if events:
+                return None
+            continue
+        event, row = match[1].decode('ascii'), json.loads(match[2])
+        if not events and not (event == 'Node.PipelineNode.Succeeded'
+                               and row.get('task_id') == source and _same_graph(row, graph)):
+            continue
+        owner = re.search(rb'\[Px\d+\]', line)
+        if not owner or process is not None and owner[0] != process:
+            return None
+        process = owner[0]
+        if (event.startswith('Node.Action.')
+                or event.startswith('Controller.Action.') and row.get('action') not in ('Screencap', 'screencap')
+                or (row.get('action_details') or {}).get('action') not in (None, 'DoNothing')):
+            return None
+        events.append((index, event, row))
+    tasks = [(index, event, row.get('entry'), row.get('task_id'), row.get('uuid'), row.get('hash'))
+             for index, event, row in events if event.startswith('Tasker.Task.')]
+    if len(tasks) < 5 or len(tasks) % 2 != 1:
+        return None
+    completed, begun, ended = tasks[:3]
+    move, uuid, device_hash = begun[3:]
+    success, starting = 'Tasker.Task.Succeeded', 'Tasker.Task.Starting'
+    if (completed[1:] != (success, _MAP, source, uuid, device_hash)
+            or begun[1:3] != (starting, _MOVE) or ended[1:] != (success, _MOVE, move, uuid, device_hash)
+            or uuid not in uuids or not isinstance(device_hash, str) or not device_hash
+            or type(move) is not int or move <= source):
+        return None
+    previous = move
+    for begin_stop, end_stop in zip(tasks[3::2], tasks[4::2]):
+        stop = begin_stop[3]
+        if (begin_stop[1:] != (starting, 'MaaTaskerPostStop', stop, uuid, device_hash)
+                or end_stop[1:] != (success, 'MaaTaskerPostStop', stop, uuid, device_hash)
+                or type(stop) is not int or stop <= previous):
+            return None
+        previous = stop
+
+    recognition = [(index, event, row) for index, event, row in events
+                   if row.get('task_id') == move and event.startswith('Node.Recognition.')]
+    nodes = [(event, row) for _, event, row in events if row.get('task_id') == move
+             and event.startswith('Node.PipelineNode.')]
+    if (len(recognition) != 2 or [event for _, event, _ in recognition]
+            != ['Node.Recognition.Starting', 'Node.Recognition.Succeeded']
+            or [event for event, _ in nodes] != ['Node.PipelineNode.Starting']):
+        return None
+    (reco_start, _, first), (reco_end, _, final) = recognition
+    reco, node = first.get('reco_id'), nodes[0][1].get('node_id')
+    found = (((final.get('reco_details') or {}).get('detail') or {}).get('best') or {}).get('detail') or {}
+    native_target = {key: val for key, val in target.items() if key != 'block_id'}
+    if (first.get('name') != _MOVE or final.get('name') != _MOVE or nodes[0][1].get('name') != _MOVE
+            or type(reco) is not int or reco <= 0 or final.get('reco_id') != reco
+            or type(node) is not int or node <= 0 or found.get('region') != seen['region']
+            or found.get('node') != native_target or not begun[0] < reco_start < reco_end < ended[0]):
+        return None
+
+    # The stop operation is allocated while this recognition is still running,
+    # then completes as the very next owned task. A later shutdown is insufficient.
+    stop_id = tasks[3][3]
+    requested = None
+    for line in lines[reco_start + 1:reco_end]:
+        context = re.search(rb'\[Px\d+\]\[Tx\d+\]', line)
+        if not context or not context[0].startswith(process):
+            continue
+        if b'[MaaTaskerPostStop] [tasker=true] | enter' in line:
+            requested = context[0]
+        if requested == context[0] and (f'::Context::create] [id={stop_id}] [tasker=true]'.encode()) in line:
+            break
+    else:
+        return None
+    if not any(f'need_to_stop [pretask.name={_MOVE}] [task_id_={move}]'.encode() in line
+               for line in lines[reco_end + 1:ended[0]]):
+        return None
+    return move, reco, node, stop_id, sha256(raw).hexdigest()
+
+
+def read_stopped_move(app_root, store, binding, *, checkpoint):
+    """Return unique native proof that a pending move was stopped before acting."""
+    if (not isinstance(binding, dict) or store.binding != binding
+            or not isinstance(binding.get('device'), str) or not binding['device']):
+        return None
+    try:
+        pending = store.pending
+        action, seen = pending['action'], pending['before']
+        graph = seen['map']
+        target = next(node for node in graph['nodes'] if node['id'] == action['target'])
+        if (action['type'] != 'move' or seen.get('handler') != 'map' or seen.get('scene') != 'map'
+                or not _digest(seen.get('frame')) or seen['frame'] != graph.get('frame_sha256')
+                or seen.get('region') != graph.get('region') or type(seen.get('map_read_id')) is not int
+                or seen['map_read_id'] <= 0 or action['target'] not in seen['choices']
+                or target.get('active') is not True or target.get('kind') != action['kind']):
+            return None
+    except (IndexError, KeyError, TypeError, StopIteration):
+        return None
+    found = []
+    for owner in _runs(Path(app_root) / '.runtime/labyrinth-work/runs'):
+        checkpoint()
+        path = owner / 'native/maa/maafw.log'
+        if not path.is_file() or not path.resolve().is_relative_to(owner.resolve()):
+            continue
+        try:
+            result = _stopped_sdk(path, binding['device'], seen, graph, target)
+        except (AttributeError, KeyError, ValueError, TypeError, OSError, BatchStopped):
+            continue
+        if result:
+            move, reco, node, stop, digest = result
+            native = dict(source='native_task_events', entry=_MOVE, task_id=move, node_id=node,
+                          recognition_id=reco, started=True, finished=True, failed=False,
+                          recognition_failed=False, action_started=False, complete=True, non_input_actions=[])
+            found.append(dict(reason='operator_stop_before_input', run_id=store.run_id, operation_id=pending['id'],
+                              binding=binding, owner_run=owner.name, map_read_id=seen['map_read_id'],
+                              source_frame=seen['frame'], region=seen['region'], target=action['target'],
+                              target_kind=action['kind'], entry=_MOVE, task_id=move, node_id=node,
+                              recognition_id=reco, stop_task_id=stop, sdk_sha256=digest, native_evidence=native))
+    return found[0] if len(found) == 1 else None

@@ -3,6 +3,9 @@ import re
 from time import perf_counter
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
 from maa.custom_recognition import CustomRecognition
 
 from pcr_maa import native
@@ -108,3 +111,44 @@ def test_weak_digit_requires_a_single_matching_glyph_and_exact_native_box():
     assert hud._corroborated_badge(observation(dict(word, text='2')), one, roi) is None
     assert hud._corroborated_badge(observation(dict(word, box=[173, 654, 25, 22])), one, roi) is None
     assert hud._corroborated_badge(observation(word), fourteen, roi) is None
+
+
+@pytest.mark.parametrize('candidate,mask_word,colour_word,other_digit,partial_roi,expected', [
+    ('7', '7', '7', False, False, 7),
+    ('7', '7', '1', False, False, None),
+    ('1', '7', '7', False, False, None),
+    ('HP', '7', '7', False, False, None),
+    ('7', '7', '7', True, False, None),
+    ('7', '7', '7', False, True, None),
+])
+def test_badge_rim_bridge_requires_a_complete_corroborated_digit(candidate, mask_word, colour_word,
+                                                                 other_digit, partial_roi, expected):
+    roi = hud._FIELDS['unit_count'][2]
+    x, y = roi[:2]
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    crop = image[y - 1:y + 23, x - 16:x + 26]
+    crop[:, 12:25] = 245
+    crop[6, 25:28] = 150
+    crop[6:8, 28:36] = 220
+    for row in range(8, 19):
+        left = 34 - (row - 8) // 2
+        crop[row, left:left + 2] = 220
+    if other_digit:
+        crop[6:19, 26] = 220
+
+    def result(word, box):
+        item = dict(text=word, box=box, score=.9)
+        return SimpleNamespace(hit=True, raw_detail={'all': [item], 'filtered': [item]}, reco_id=1)
+
+    expected_node = hud._PREFIX + 'Units'
+    crops = iter((mask_word, colour_word))
+
+    def recognize(node, source, override):
+        assert node == expected_node
+        box = override[node]['roi']
+        assert box == [0, 0, source.shape[1], source.shape[0]]
+        return result(next(crops), box)
+
+    context = SimpleNamespace(run_recognition=recognize)
+    first_box = [*roi[:2], roi[2] - 1, roi[3]] if partial_roi else roi
+    assert hud._read_badge(context, image, 'unit_count', result(candidate, first_box)) == expected

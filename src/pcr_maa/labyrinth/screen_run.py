@@ -160,6 +160,10 @@ def _advance(saved, action, before, after):
     if kind == 'start_battle':
         updated['battle_started'] = True
         updated.pop('last_boss_victory', None)
+    if kind == 'retry_battle':
+        updated['battle_started'] = False
+        updated['move_target'] = dict(saved['move_target'], boss_retry_count=action['retry'],
+                                      boss_retry_failed_teams=action['failed_teams'])
     move = updated.get('move_target') or {}
     if (kind == 'battle_next' and action.get('stage') == 'win' and before.get('handler') == 'battle'
             and before.get('scene') == 'battle_victory' and before.get('can_advance') is True
@@ -244,7 +248,8 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                      link_navigation=None, restored_link_home=None, event_navigation=None,
                      restored_event_home=None, restored_relic_home=None, restored_shop_exit_home=None,
                      relic_navigation=None, restored_relic_reward_home=None,
-                     restored_inventory_home=None, unissued_move_trace=None, reconcile_only=False, initial_map=None):
+                     restored_inventory_home=None, unissued_move_trace=None, reconcile_only=False, initial_map=None,
+                     event_join_followup=None):
     """Persist before dispatch. Resume a pending input by observing its result only."""
     started = clock()
     interval = settings.strategy.response_interval_ms / 1000
@@ -254,10 +259,21 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
     last_grant_observation = None
     last_map = initial_map if initial_map and initial_map.get('scene') == 'map' else None
     planning_view = None
+    trim_history = getattr(port, 'trim_native_history', None)
     moved_at = None
     first_source = None
+    previous_event_join = None
     saved = store.state
     pending = store.pending
+    # A recovered start can explain a result but cannot authorize a new retry.
+    dispatched_boss_start = None
+    owns_boss_retry = False
+    if event_join_followup is not None and (not isinstance(event_join_followup, dict)
+            or event_join_followup.get('operation_id') != (pending or {}).get('id')
+            or event_join_followup.get('run_id') != store.run_id
+            or event_join_followup.get('revision') != store.revision
+            or event_join_followup.get('binding') != current_binding):
+        raise BatchStopped('screen_old_run_resume_unknown')
     first_map = last_map if not pending else None
     if first_map is not None:
         # A closed encounter already recorded its return frame. The new read
@@ -288,6 +304,7 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                 game = f"{store.run_id}:{goal.guild_id}:{store.completed.get(str(goal.guild_id), 0)}"
                 saved['decision_run_id'] = int(sha256(game.encode('ascii')).hexdigest()[:7], 16) + 1
         reused = planning_view is not None
+        fresh = first_map is None and not reused
         if first_map is not None:
             # The owner already matched this on-screen tile to the settled run.
             # Plan from that frame; dispatch still checks the live target.
@@ -299,6 +316,8 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             context = pending['action'] if pending else saved.get('last_action') or {}
             observe_frame(dict(seen, observing_action=context.get('type')))
         stage = seen['scene']
+        if stage not in ('battle', 'battle_defeat', 'unknown'):
+            owns_boss_retry = False
         watching_battle = owns_battle_start(saved, pending['action'] if pending else None)
         previous_map = None if reused else last_map
         if stage == 'map':
@@ -317,6 +336,13 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             last_stage = stage
             if stage not in ('team', 'unknown'):
                 last_plan_note = None
+        # Full-screen skills can hide the HUD while the same battle is playing.
+        # They share the battle deadline; alternating frames never extend it.
+        idle_limit = 300 if stage == 'battle' or watching_battle and stage == 'unknown' else 35
+        can_trim = (trim_history is not None and fresh and pending is None
+                    and (stage != 'map' or not resuming_map)
+                    and (stage not in ('battle', 'unknown') or watching_battle)
+                    and now - last_activity < idle_limit)
         if pending:
             action, before = pending['action'], pending['before']
             if restored_inventory_home is not None:
@@ -370,6 +396,11 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                 matched = False
             else:
                 matched = port.reconcile(action, before, seen)
+            if matched and action['type'] == 'retry_battle':
+                from .screen_battle import boss_retry_action
+
+                matched = (bool(current_binding) and current_binding == store.binding
+                           and action == boss_retry_action(before, saved, settings.strategy))
             if unissued_move_trace is not None and action['type'] == 'move':
                 # A closed native task with no input cannot explain an arrival on another tile.
                 matched = False
@@ -413,9 +444,24 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             grant_receipt = None
             link_receipt = None
             event_join = event_receipt = None
+            event_11122_join = None
             area_receipt = None
             shop_exit = None
             move = saved.get('move_target') or {}
+            if action['type'] == 'close_joined' and move.get('kind') == 'event':
+                from .screen_encounters import event_11122_followup, event_11122_initial
+                if (stage == 'joined' or event_join_followup is not None) and event_11122_initial(saved, pending):
+                    matched = False
+                    first_join = (previous_event_join[1] if previous_event_join
+                                  and previous_event_join[0] == pending['id'] else None)
+                    previous_event_join = (pending['id'], seen) if stage == 'joined' else None
+                    if not reconcile_only and bool(current_binding) and current_binding == store.binding:
+                        event_11122_join = event_11122_followup(saved, pending, first_join, seen)
+                        if event_11122_join and event_join_followup is not None and any(
+                                event_join_followup.get(key) != event_11122_join[key] for key in
+                                ('operation_id', 'offer_frame', 'initial_joined_frame', 'visible_unit_ids')):
+                            raise BatchStopped('screen_pending_readback_unknown')
+                        matched = event_11122_join is not None
             if matched and stage == 'map' and (action['type'], move.get('kind')) in (
                     ('close_relic', 'relic'), ('shop_leave_confirm', 'shop')):
                 origin_region = (move.get('map') or {}).get('region')
@@ -488,6 +534,13 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             if matched:
                 restored_move_home = first_source = None
                 updated = _advance(saved, action, before, seen)
+                if event_11122_join:
+                    # Keep visible portraits as known members until the normal map flow verifies the roster.
+                    owned = updated.pop('owned_unit_ids', None)
+                    if owned is not None:
+                        updated['known_unit_ids'] = owned
+                    updated['move_target'] = dict(move, event_11122_join=event_11122_join)
+                    event_join_followup = previous_event_join = None
                 if event_join:
                     updated['move_target'] = dict(updated['move_target'], event_join=event_join)
                 if event_receipt:
@@ -554,6 +607,8 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                                     completed=store.completed)
                 else:
                     store.settle(updated, completed_guild=guild, departure_receipt=receipt)
+                owns_boss_retry = action['type'] == 'start_battle' and pending['id'] == dispatched_boss_start
+                dispatched_boss_start = None
                 saved, pending = updated, None
                 last_activity = now
                 planning_view = _planning_view(port, seen, landed=bool(joined_receipt or link_receipt or event_receipt),
@@ -595,11 +650,13 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                     and type(seen.get('ticket_count')) is int and seen['ticket_count'] == 0
                     and not saved.get('actual_guild_id') and not saved.get('external_run')):
                 raise BatchStopped('screen_no_tickets')
+            action = None
             if ready:
                 port.set_progress(dict(saved, pending=None, pending_action=None))
-                action = port.choose_action(seen, saved, decision)
-            else:
-                action = None
+                # Clearing the cache discards this planning frame. Read again
+                # through the ordinary wait path and keep its existing deadline.
+                if not (can_trim and trim_history()):
+                    action = port.choose_action(seen, saved, decision)
             if action is not None and (not isinstance(action, dict) or not isinstance(action.get('type'), str)):
                 raise BatchStopped('screen_action_invalid')
             if reused and (not action or action.get('type') !=
@@ -607,6 +664,11 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                 # Inventory, dialogs and all other operations take a new observation.
                 continue
             if action is not None:
+                if action['type'] == 'retry_battle':
+                    if current_binding != store.binding:
+                        raise BatchStopped('screen_account_changed')
+                    if not owns_boss_retry:
+                        raise BatchStopped('screen_battle_defeated')
                 if action.get('plan_note') and action['plan_note'] != last_plan_note:
                     last_plan_note = action['plan_note']
                     log(last_plan_note)
@@ -617,11 +679,17 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                     moved_at = clock()
                 last_map = None
                 from ..native import NativeInputNotSent
+                from .screen_formation import FormationRoleNotVisibleBeforeInput
                 try:
-                    port.dispatch(action, seen)
-                except NativeInputNotSent as error:
-                    if not store.settle_guard_miss(dict(run_id=store.run_id,
-                            operation_id=pending['id'], binding=current_binding, native=error.receipt)):
+                    native_receipt = port.dispatch(action, seen)
+                except (NativeInputNotSent, FormationRoleNotVisibleBeforeInput) as error:
+                    bound = dict(run_id=store.run_id, operation_id=pending['id'], binding=current_binding)
+                    if isinstance(error, FormationRoleNotVisibleBeforeInput):
+                        settled = store.settle_formation_preflight_rejection(dict(
+                            bound, reason='formation_role_not_visible_before_input', preflight=error.preflight))
+                    else:
+                        settled = store.settle_guard_miss(dict(bound, native=error.receipt))
+                    if not settled:
                         raise
                     log('点击前的画面校验未通过，已核实没有发送操作，将重新识别。')
                     pending = None
@@ -630,11 +698,17 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
                         raise BatchStopped('screen_observation_unknown')
                     sleep(interval)
                     continue
+                if (action['type'] == 'start_battle' and action.get('page') == 'boss'
+                        and current_binding == store.binding and isinstance(native_receipt, dict)
+                        and native_receipt.get('native_ok') is True):
+                    from ..result_checkpoint import action_completed
+
+                    entry = port.characters.namespace + 'StartOnce'
+                    task_id = native_receipt.get('task_id')
+                    if type(task_id) is int and task_id > 0 and action_completed(native_receipt, entry):
+                        dispatched_boss_start = pending['id']
                 last_activity = clock()
                 continue
-        # Full-screen skills can hide the HUD while the same battle is playing.
-        # They share the battle deadline; alternating frames never extend it.
-        idle_limit = 300 if stage == 'battle' or watching_battle and stage == 'unknown' else 35
         if now - last_activity >= idle_limit:
             if last_grant_observation is not None and pending and pending['action'].get('await_reward') == 'relic_or_map':
                 facts = last_grant_observation
@@ -645,6 +719,8 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             reason = 'screen_pending_readback_unknown' if pending else 'screen_observation_unknown'
             log(f'当前画面为 {stage}，未能确认下一步，已保留现场。')
             raise BatchStopped(reason)
+        if stage == 'unknown' and can_trim:
+            trim_history()
         sleep(interval)
     store.finish()
     return dict(outcome='complete', batch_complete=True, completed=store.completed)

@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import cv2
+import numpy as np
 import pytest
 
 from pcr_maa import native
@@ -166,3 +167,25 @@ def test_shared_grid_keeps_clipped_rows_for_each_viewport(saved, page, selected)
     boxes = cr.detect_grid(frame, (vx, vy, vw, vh), card_size=size, pitch=pitch, row_pitch=row_pitch)
     target = min(boxes, key=lambda box: abs(box[0]-80)+abs(box[1]-bottom))
     assert abs(target[0]-80) <= 2 and abs(target[1]-bottom) <= 2
+
+
+@pytest.mark.parametrize(('columns', 'rows'), [
+    (8, ((240, 360), (375, 497))),
+    (7, ((240, 360), (375, 497))),
+    (8, ((240, 497),)),
+])
+def test_clipped_boss_grid_requires_full_columns_and_visible_row_boundaries(columns, rows):
+    frame = np.full((720, 1280, 3), 255, dtype=np.uint8)
+    for col in range(columns):
+        x = 82 + 141 * col
+        for start, end in rows:
+            frame[start:end, x:x+130] = (105, 170, 245)
+            if col >= 2:
+                # Only the first two columns are solid from edge to edge.
+                frame[start+7:start+32, x+55:x+78] = 255
+                frame[end-26:end-6, x+30:x+50] = 255
+
+    boxes = cr.detect_grid(frame, cr.VIEWPORTS['boss'], row_pitch=145)
+    expected = tuple((82 + col * 141, y, 130, 130)
+                     for y in (230, 375) for col in range(8)) if columns == 8 and len(rows) == 2 else ()
+    assert boxes == expected
