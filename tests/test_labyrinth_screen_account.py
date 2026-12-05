@@ -1,12 +1,15 @@
 import os
 from pathlib import Path
+import socket
 from types import SimpleNamespace
 
 import pytest
 
+from pcr_maa import native
 from pcr_maa.labyrinth import screen_account as account
 from pcr_maa.labyrinth.batch import BatchStopped
 from pcr_maa.labyrinth.game_session import game_session_pipeline, logged_navigation_pipeline
+from pcr_maa.replay import SavedImages
 
 
 def test_logged_navigation_does_not_require_an_expected_uid_or_install_login():
@@ -16,6 +19,50 @@ def test_logged_navigation_does_not_require_an_expected_uid_or_install_login():
     assert 'LabyClientResumeHomeDepartOnce' not in nodes
     for name, node in nodes.items():
         assert known_account[name] == node
+
+
+def test_open_main_menu_uses_the_crystal_only_on_the_guarded_adventure_page(tmp_path, monkeypatch):
+    def deny(*args, **kwargs):
+        pytest.fail('saved-frame navigation may not connect to a device or network')
+
+    monkeypatch.setattr(socket.socket, 'connect', deny)
+    monkeypatch.setattr(native, 'RUNTIME', tmp_path/'native')
+    root = Path(__file__).resolve().parents[1]
+    sample = root/'assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/samples/adventure.png'
+    normal = native.read_image(sample)
+    hidden_label = normal.copy()
+    hidden_label[650:720, 1130:1280] = 245
+    missing_crystal = hidden_label.copy()
+    missing_crystal[628:653, 1162:1201] = 245
+    other_page = hidden_label.copy()
+    other_page[240:420, 600:1180] = 245
+    resource = native.load_resource(cpu_only=True)
+    assert resource.override_pipeline(logged_navigation_pipeline())
+    target = 'LabyClientOpenMainMenuOnce'
+    for frame, expected, uses_crystal in (
+        (normal, True, False),
+        (hidden_label, True, True),
+        (missing_crystal, False, False),
+        (other_page, False, True),
+    ):
+        controller = SavedImages([[frame]])
+        tasker = native.bind(resource, controller)
+        try:
+            if uses_crystal:
+                assert not native.run(tasker, 'LabyClientMainMenuButtonText')['native_ok']
+                assert native.run(tasker, 'LabyClientMainMenuButtonCrystal')['native_ok']
+            receipt = native.run(tasker, target, reset_hits=(target,))
+            assert receipt['native_ok'] is expected and not controller.swipes
+            if expected:
+                (x, y), = controller.clicks
+                if uses_crystal:
+                    assert 1165 <= x < 1198 and 631 <= y < 650
+                else:
+                    assert 1130 <= x < 1280 and 650 <= y < 720
+            else:
+                assert not controller.clicks
+        finally:
+            native.stop_tasker(tasker)
 
 
 @pytest.mark.parametrize(('page', 'first_steps'), [
@@ -47,6 +94,62 @@ def test_unknown_in_run_does_not_exit_or_reuse_account(monkeypatch):
     monkeypatch.setattr(account, '_click', lambda *args: pytest.fail('unexpected input'))
     with pytest.raises(BatchStopped, match='screen_account_requires_logged_menu'):
         account.read_account_id(port)
+
+
+@pytest.mark.parametrize('pending_start', [False, True])
+@pytest.mark.parametrize('result', ['ordinary', 'unclassified_defeat', 'revival', 'ongoing', 'victory'])
+def test_cold_start_readback_does_not_claim_account_from_ordinary_defeat(tmp_path, pending_start, result):
+    from pcr_maa.labyrinth.config import Settings
+    from pcr_maa.labyrinth.screen_port import ScreenGamePort, _handler
+    from pcr_maa.labyrinth.screen_run_store import ScreenRunStore
+
+    binding = dict(server='cn', device='test-device', account_id=123)
+    settings = Settings.parse(dict(version=1, difficulty=5, goals=[dict(guild_id=1, clears=1)]))
+    store = ScreenRunStore(tmp_path, binding, settings.payload())
+    action = dict(type='start_battle', page='boss', tables=[['1001'], ['1002'], ['1003']])
+    before = dict(scene='team', handler='battle', page='boss', team_mode='boss', tab=3,
+                  selected=['1003'], frame='a' * 64)
+    state = dict(run_id=store.run_id, challenge_kind='boss_challenge', battle_started=not pending_start)
+    if not pending_start:
+        state.update(last_action=action, last_before=before,
+                     last_after=dict(scene='battle', handler='battle', frame='b' * 64))
+    store.update(state)
+    if pending_start:
+        store.begin(action, before)
+    raw = store.path.read_bytes()
+    view = dict(scene='battle_defeat', handler='battle', frame='e' * 64)
+    if result == 'ordinary':
+        view.update(ordinary_retry_verified=True, revival_result=False)
+    elif result == 'revival':
+        view['revival_result'] = True
+    elif result == 'ongoing':
+        view['scene'] = 'battle'
+    elif result == 'victory':
+        view['scene'] = 'battle_victory'
+
+    class Port:
+        tasker = None
+        stop = staticmethod(lambda: False)
+        _prepare = staticmethod(_handler)
+        set_progress = ScreenGamePort.set_progress
+        reconcile = ScreenGamePort.reconcile
+        progress = {}
+
+        def observe(self):
+            return view
+
+        def dispatch(self, *args):
+            pytest.fail('cold account proof must send no input')
+
+    port = Port()
+    if result in ('ordinary', 'unclassified_defeat'):
+        with pytest.raises(BatchStopped, match='^screen_old_run_resume_unknown$'):
+            account.read_formation_continuation(port, tmp_path, tmp_path, 'cn', 'test-device')
+    else:
+        continuation = account.read_formation_continuation(port, tmp_path, tmp_path, 'cn', 'test-device')
+        assert continuation['observed'] == view and continuation['binding'] == binding
+    assert not port.progress
+    assert store.path.read_bytes() == raw
 
 
 def test_stopped_before_navigation(monkeypatch):

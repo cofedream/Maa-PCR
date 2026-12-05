@@ -1,7 +1,18 @@
 {
-  "origin": "1280x720 CN client, November 28, 2026. Screen controls for viewing the map from the empty starting party and temporarily returning to the active-run home.",
+  "origin": "1280x720 CN client screenshots of Adventure and controls for viewing the map or returning to the active-run home.",
   "rights": "Game UI artwork belongs to its original rights holders.",
   "templates": {
+    "adventure_menu_crystal.png": {
+      "source": "assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/samples/adventure.png",
+      "source_sha256": "25965ce2eccdf2ccd5193f17b7f8aac0f401aa60f6485ac470b1fc08ba6d94f7",
+      "crop_xywh": [
+        1165,
+        631,
+        33,
+        19
+      ],
+      "sha256": "84f7efc976ecaa7cfa52d093c234cdc755e3ff7a3754912a99c74b163c0b1ae1"
+    },
     "first_area.png": {
       "source": "guild3-first-map-stable.png",
       "source_sha256": "2fdc4a65d092b88e3d3d9fc9cda3d3f91e4426bda4e393d2d56d5770c53276c9",

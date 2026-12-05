@@ -143,9 +143,9 @@ def read_account_id(port):
     return screen_account.read_account_id(port)
 
 
-def restore_after_identity(port, progress, pending):
+def restore_after_identity(port, progress, pending, *, stopped_move=False):
     from . import screen_account
-    return screen_account.restore_after_identity(port, progress, pending)
+    return screen_account.restore_after_identity(port, progress, pending, stopped_move=stopped_move)
 
 
 def observe(port, scene):

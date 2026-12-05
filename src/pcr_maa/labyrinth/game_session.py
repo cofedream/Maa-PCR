@@ -107,7 +107,16 @@ def logged_navigation_pipeline():
     # These menu labels and targets were independently sampled. Menu's bottom
     # adventure word does not pass complete-word OCR, so the sampled icon target
     # is guarded by the two complete Main Menu anchors, never a residual '险'.
-    nodes['LabyClientMainMenuButton']=_label('^主菜单$',[1130,650,150,70])
+    nodes['LabyClientMainMenuButtonText']=_label('^主菜单$',[1130,650,150,70])
+    # The 新内容 badge can replace the footer label. The exposed crystal tip
+    # stays in the same position and supplies its own measured click box.
+    nodes['LabyClientMainMenuButtonCrystal']=dict(recognition='TemplateMatch',
+        template=['labyrinth/screen_account/adventure_menu_crystal.png'],
+        roi=anchors.search_window((1165,631,33,19),3),threshold=.95,
+        action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
+    nodes['LabyClientMainMenuButton']=dict(recognition='Or',
+        any_of=['LabyClientMainMenuButtonText','LabyClientMainMenuButtonCrystal'],
+        action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
     for name,text,roi in _MENU_LABELS:nodes[name]=_label('^'+text+'$',roi)
     menu=[name for name,_,_ in _MENU_LABELS]
     nodes[_PAGES['menu']]=dict(recognition='And',all_of=menu,

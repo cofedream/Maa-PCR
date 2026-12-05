@@ -519,6 +519,11 @@ def detect_grid(frame,viewport,*,card_size=130,pitch=141,row_pitch=141,max_colum
 
     rows=_bands(np.sort(scores,axis=0)[-2:].mean(axis=0),vy,card_size)
 
+    if not rows and viewport == VIEWPORTS['boss'] and len(usable) == len(columns) == max_columns:
+        # Two nearly solid columns can saturate the peak projection on a clipped
+        # boss grid. Confirm the row boundaries across the measured columns.
+        rows = _bands(np.median(scores, axis=0), vy, card_size)
+
     normalized=[]
 
     for a,z in rows:

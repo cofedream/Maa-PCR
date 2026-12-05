@@ -1054,6 +1054,7 @@
     "src/pcr_maa/labyrinth/screen_event_battle_trace.py",
     "src/pcr_maa/labyrinth/screen_event_choice.py",
     "src/pcr_maa/labyrinth/screen_event_gold.py",
+    "src/pcr_maa/labyrinth/screen_event_join_trace.py",
     "src/pcr_maa/labyrinth/screen_event_navigation.py",
     "src/pcr_maa/labyrinth/screen_event_navigation_store.py",
     "src/pcr_maa/labyrinth/screen_event_recovery.py",

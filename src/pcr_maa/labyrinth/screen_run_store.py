@@ -353,10 +353,7 @@ class ScreenRunStore:
         self._issued_intent = operation_id
         return operation_id
 
-    def settle_guard_miss(self, action_receipt):
-        """Clear only this dispatch's click intent after a proven native recognition miss."""
-        from ..native import NativeInputNotSent, require_native_input
-
+    def _matching_guard_intent(self, action_receipt):
         pending = self._row['pending']
         if (not pending or pending['id'] != self._issued_intent or self.reconcile_only or self.goal_switch
                 or not isinstance(action_receipt, dict) or action_receipt.get('operation_id') != pending['id']
@@ -364,6 +361,21 @@ class ScreenRunStore:
                 or type(action_receipt['binding'].get('account_id')) is not int
                 or self._row['binding'] != self._binding or type(self._binding.get('account_id')) is not int
                 or self._binding['account_id'] <= 0):
+            return None
+        return pending
+
+    def _record_guard_miss(self, pending, action_receipt):
+        receipts = dict(self._row.get('guard_miss_receipts', {}))
+        receipts[pending['id']] = dict(original=pending, evidence=action_receipt)
+        self._commit(pending=None, guard_miss_receipts=receipts)
+        return True
+
+    def settle_guard_miss(self, action_receipt):
+        """Clear only this dispatch's click intent after a proven native recognition miss."""
+        from ..native import NativeInputNotSent, require_native_input
+
+        pending = self._matching_guard_intent(action_receipt)
+        if pending is None:
             return False
         action, before = pending['action'], pending['before']
         if (action.get('type') == 'move' and before.get('scene') == 'map' and before.get('handler') == 'map'
@@ -372,6 +384,10 @@ class ScreenRunStore:
         elif (action.get('type') == 'enter_challenge' and action.get('challenge_kind') == 'normal_challenge'
               and before.get('scene') == 'normal_challenge' and before.get('handler') == 'battle'
               and before.get('can_challenge') is True):
+            entry = 'LabySceneActionOnce'
+        elif (action.get('type') == 'retry_battle' and before.get('scene') == 'battle_defeat'
+              and before.get('handler') == 'battle' and before.get('ordinary_retry_verified') is True
+              and before.get('revival_result') is not True):
             entry = 'LabySceneActionOnce'
         else:
             return False
@@ -397,10 +413,27 @@ class ScreenRunStore:
             return False
         else:
             return False
-        receipts = dict(self._row.get('guard_miss_receipts', {}))
-        receipts[pending['id']] = dict(original=pending, evidence=action_receipt)
-        self._commit(pending=None, guard_miss_receipts=receipts)
-        return True
+        return self._record_guard_miss(pending, action_receipt)
+
+    def settle_formation_preflight_rejection(self, action_receipt):
+        """Retire this live intent only for a coherent read that barred input."""
+        from .screen_formation import role_missing_before_input
+
+        pending = self._matching_guard_intent(action_receipt)
+        if (pending is None or action_receipt.get('reason') != 'formation_role_not_visible_before_input'
+                or not role_missing_before_input(pending['action'], pending['before'], action_receipt.get('preflight'))):
+            return False
+        return self._record_guard_miss(pending, action_receipt)
+
+    def stopped_move_recovery_ready(self):
+        """Check a stopped move's admission against the original local journal."""
+        from .screen_move_resume import stopped_move_admission
+
+        admission = stopped_move_admission(self.state, self.pending)
+        if admission is None:
+            return False
+        _, joined_operation = admission
+        return joined_operation is None or _joined_operation(self._row) == joined_operation
 
     def settle_unissued_move(self, evidence):
         """Persist a cold-start rejection corroborated by the original SDK log and current game."""
@@ -409,7 +442,11 @@ class ScreenRunStore:
         pending = self._row['pending']
         if (not pending or self.reconcile_only or self.goal_switch or self.finished or not isinstance(evidence, dict)
                 or evidence.get('operation_id') != pending['id'] or evidence.get('run_id') != self.run_id
-                or evidence.get('resolution') != 'native_guard_not_sent_source_reobserved'):
+                or evidence.get('resolution') not in ('native_guard_not_sent_source_reobserved',
+                                                      'operator_stop_before_input_source_reobserved')):
+            raise BatchStopped('screen_pending_unresolved')
+        if (evidence['resolution'] == 'operator_stop_before_input_source_reobserved'
+                and not self.stopped_move_recovery_ready()):
             raise BatchStopped('screen_pending_unresolved')
         maps = evidence.get('maps')
         if (not isinstance(maps, list) or len(maps) != 2

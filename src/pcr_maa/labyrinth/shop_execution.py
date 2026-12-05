@@ -23,6 +23,7 @@ from .relics import Word,_attribute,RelicIconCapture,THRESHOLD,relic_catalog
 from .timing import Timings
 
 NODE='LabyShopStateObserved';NAME='LabyrinthShop'
+_QUOTE_PREVIEW_NODE = 'LabyShopQuotePreviewObserved'
 # Keep every conflicting page; scoped recognition short-circuits missing anchors.
 _EXIT_PAGES=frozenset(_RULES)
 X=(56,441,825)
@@ -85,6 +86,7 @@ _READS={
  'Refresh':(r'^(?:用[0-9,， ]+)?(?:更新|刷新)(?:商店)?$',[330,615,250,70]),
  'DialogBody':(r'.+',[310,145,650,340]),
  'Confirm':(r'^确认$',[430,420,450,190]),
+ 'QuoteBalance':(r'^(持有阿尔法金币|[0-9][0-9,， ]*)$',[350,480,585,53]),
 }
 for i,x in enumerate(X):
     # The right-hand NEW badge is outside the item title.
@@ -125,6 +127,7 @@ def shop_pipeline():
     nodes={f'LabyShopRead_{key}':dict(recognition='OCR',expected=pattern,roi=roi,threshold=.8,
         action='DoNothing',next=[],pre_delay=0,post_delay=0) for key,(pattern,roi) in _READS.items()}
     nodes[NODE]=dict(recognition='Custom',custom_recognition=NAME,roi=[0,0,1280,720],action='DoNothing',next=[],timeout=4000,pre_delay=0,post_delay=0)
+    nodes[_QUOTE_PREVIEW_NODE] = dict(nodes[NODE], custom_recognition_param=dict(quote_preview=True))
     nodes['LabyShopSelectedIconCapture']=dict(recognition='Custom',custom_recognition='LabyShopSelectedIconCapture',action='DoNothing',next=[],timeout=1500,pre_delay=0,post_delay=0)
     nodes['LabyShopConfirmedIcon']=dict(recognition='Custom',custom_recognition='LabyShopSelectedIconCapture',custom_recognition_param=dict(mode='obtained'),action='DoNothing',next=[],timeout=1500,pre_delay=0,post_delay=0)
     nodes['LabyShopConfirmedIconNative']=dict(recognition='TemplateMatch',template='LabyShopSelectedIcon.png',roi=[0,0,80,80],method=5,threshold=THRESHOLD,action='DoNothing',next=[],timeout=1500,pre_delay=0,post_delay=0)
@@ -169,17 +172,9 @@ def refresh_dialog_balance(observation):
         return None
     return _dialog_amount(observation.get('words', {}).get('DialogBody', ()), '持有阿尔法金币')
 
-def paid_details_match(reading, quote, *, require_all=False):
-    """Reject a different named purchase or debit on a visible completion receipt."""
-    gold, price, name = quote.get('gold'), quote.get('price'), quote.get('name')
-    if type(gold) is not int or type(price) is not int or not 0 < price <= gold or not isinstance(name, str) or not name:
-        return False
-    body = reading.get('words', {}).get('DialogBody', ())
+def _balance_pair_matches(body, gold, price, *, require_all):
     if not isinstance(body, (tuple, list)) or any(not isinstance(w, dict)
             or not isinstance(w.get('text'), str) or not _box(w.get('box')) for w in body):
-        return False
-    purchases = [_normalized(w['text']).rstrip('。.') for w in body if _normalized(w['text']).startswith('购买了')]
-    if (purchases or require_all) and purchases != ['购买了' + _normalized(name)]:
         return False
     labels = [w for w in body if _normalized(w['text']) in ('阿尔法金币', '持有阿尔法金币')]
     if not labels:
@@ -197,6 +192,23 @@ def paid_details_match(reading, quote, *, require_all=False):
         return _integer(values[0]['text']) == gold and _integer(values[1]['text']) == gold - price
     except (BatchStopped, ValueError):
         return False
+
+
+def quote_preview_balance_matches(reading, gold, price):
+    return _balance_pair_matches(reading.get('words', {}).get('QuoteBalance', ()), gold, price,
+                                 require_all=True)
+
+
+def paid_details_match(reading, quote, *, require_all=False):
+    """Reject a different named purchase or debit on a visible completion receipt."""
+    gold, price, name = quote.get('gold'), quote.get('price'), quote.get('name')
+    if type(gold) is not int or type(price) is not int or not 0 < price <= gold or not isinstance(name, str) or not name:
+        return False
+    body = reading.get('words', {}).get('DialogBody', ())
+    if not _balance_pair_matches(body, gold, price, require_all=require_all):
+        return False
+    purchases = [_normalized(w['text']).rstrip('。.') for w in body if _normalized(w['text']).startswith('购买了')]
+    return not (purchases or require_all) or purchases == ['购买了' + _normalized(name)]
 
 def _is_exit_confirmation(title, body, words):
     return (title == '商店确认' and len(words.get('Confirm', ())) == 1 and '退出商店' in body
@@ -374,6 +386,8 @@ class ShopRecognition(CustomRecognition):
             return self.AnalyzeResult(None,dict(status='unknown',reason='shop_dialog_incomplete',words=words))
         param=json.loads(argv.custom_recognition_param or '{}')
         guard=param if type(param) is dict else {}
+        if state == 'confirmation' and guard.get('quote_preview') is True:
+            words['QuoteBalance'] = read('QuoteBalance')
         dialog_evidence={}
         if state=='confirmation' and self.icon_capture is not None and self.icon_capture.icon is not None:
             match=context.run_recognition('LabyShopConfirmedIcon',argv.image)
@@ -395,7 +409,7 @@ class ShopRecognition(CustomRecognition):
             except BatchStopped:
                 pass
         if not qualified_modal:
-            words.update({key:read(key) for key in _READS if key not in words})
+            words.update({key:read(key) for key in _READS if key != 'QuoteBalance' and key not in words})
         if not qualified_modal and not words['Balance']:
             # Small zero glyphs need the same field enlarged before native detection.
             x,y,w,h=_READS['Balance'][1]
@@ -480,9 +494,9 @@ class ShopRecognition(CustomRecognition):
                     if captured is None or not captured.hit:return self.AnalyzeResult(None,payload)
         return self.AnalyzeResult([0,0,1280,720],dict(payload,status='observed'))
 
-def _readback(receipt):
+def _readback(receipt, entry=NODE):
     if receipt.get('native_ok') is not True or receipt.get('tasker_inited') is not True or type(receipt.get('task_id')) is not int:raise BatchStopped('shop_readback_unknown')
-    nodes=receipt.get('nodes');node=next((n for n in nodes or [] if n.get('name')==NODE and n.get('completed') is True),None)
+    nodes=receipt.get('nodes');node=next((n for n in nodes or [] if n.get('name')==entry and n.get('completed') is True),None)
     raw=node.get('recognition') if node else None
     if type(raw) is not dict or set(raw)!={'all','filtered','best'} or type(raw['filtered']) is not list or len(raw['filtered'])!=1 or raw['all']!=raw['filtered'] or raw['best']!=raw['filtered'][0]:raise BatchStopped('shop_readback_unknown')
     value=raw['best'].get('detail')
@@ -515,6 +529,11 @@ class MaaShop:
     def _capture(self):
         with self.timings.measure('page_wait'):receipt=native.run(self.tasker,NODE)
         return _readback(receipt),receipt
+
+    def _capture_quote_preview(self):
+        with self.timings.measure('page_wait'):
+            receipt = native.run(self.tasker, _QUOTE_PREVIEW_NODE)
+        return _readback(receipt, _QUOTE_PREVIEW_NODE), receipt
 
     def _capture_bounded(self,budget):
         """One read capped to ``budget``; a stalled native wait is re-raised.

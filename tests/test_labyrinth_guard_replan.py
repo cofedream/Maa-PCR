@@ -88,3 +88,63 @@ def test_fresh_move_reobserves_only_after_proven_native_noninput(tmp_path, monke
     else:
         assert str(stopped.value) == 'screen_observation_unknown' and now[0] >= 35
         assert saved['pending'] is None and not port.clicks and len(attempts) > 1
+
+
+@pytest.mark.parametrize('scenario', ['operator_stop', 'no_stop', 'sdk_stop_only', 'input_started',
+                                     'incomplete_events', 'task_mismatch', 'entry_mismatch',
+                                     'node_has_action', 'non_input_action', 'failed_task'])
+def test_native_move_stop_preserves_pending(tmp_path, monkeypatch, scenario):
+    settings = Settings((Goal(3, 1),))
+    store = ScreenRunStore(tmp_path, BINDING, settings.payload())
+    store.update(dict(actual_guild_id=3, owned_unit_ids=[102501, 114501, 130801], owned_relic_ids=[40003],
+                      gold=2000, entry_tickets=43))
+    before = lit_branch('a' * 64, 61, 1)
+    port = PlanningPort(monkeypatch, settings, [before])
+    stopped, attempts = False, []
+    port.stop = lambda: stopped
+
+    def guard(tasker, entry, *, reset_hits, require_input):
+        nonlocal stopped
+        assert tasker is port.tasker and entry == screen_map._MOVE and reset_hits == (entry,) and require_input
+        pending = store.pending
+        attempts.append(pending['id'])
+        task_id = 200008692
+        evidence_entry = 'unrelated_task' if scenario == 'entry_mismatch' else entry
+        evidence = native._InputEvidence(tasker, evidence_entry)
+        evidence.sinks = [None, None]  # Both native event streams were registered.
+        task = {'task_id': task_id, 'entry': evidence_entry}
+        reco = dict(task, reco_id=17, name=entry)
+        evidence.event('Tasker.Task.Starting', task)
+        evidence.event('Node.Recognition.Starting', reco)
+        stopped = scenario not in ('no_stop', 'sdk_stop_only')
+        tasker.stopping = scenario == 'sdk_stop_only'
+        if scenario != 'incomplete_events':
+            evidence.event('Node.Recognition.Succeeded', reco)
+        if scenario in ('input_started', 'non_input_action'):
+            action_type = 'Click' if scenario == 'input_started' else 'DoNothing'
+            action = dict(task, action_id=18, name=entry)
+            evidence.event('Node.Action.Starting', action)
+            evidence.event('Node.Action.Succeeded', dict(action, action_details={
+                'success': True, 'action_id': 18, 'name': entry, 'action': action_type,
+            }))
+        task_ok = scenario != 'failed_task'
+        evidence.event('Tasker.Task.Succeeded' if task_ok else 'Tasker.Task.Failed', task)
+        nodes = [{'action': {'name': entry, 'success': False}}] if scenario == 'node_has_action' else []
+        receipt = dict(tasker_inited=True, task_id=task_id + (scenario == 'task_mismatch'), native_ok=task_ok,
+                       nodes=nodes, native_evidence=evidence.receipt_proof(task_id))
+        native.require_native_input(receipt, (entry,), proof_entry=entry)
+
+    monkeypatch.setattr(native, 'run', guard)
+    with pytest.raises(RuntimeError) as caught:
+        run_screen_batch(port, None, store, settings, account_id=UID, current_binding=BINDING,
+                         checkpoint=lambda: None)
+    if scenario == 'operator_stop':
+        assert isinstance(caught.value, BatchStopped) and str(caught.value) == 'stopped'
+        assert caught.value.__cause__.receipt['task_id'] == 200008692
+    else:
+        assert not isinstance(caught.value, BatchStopped)
+        assert str(caught.value) == 'Native input outcome unknown; no retry'
+    saved = json.loads(store.path.read_bytes())
+    assert attempts == [saved['pending']['id']] and port.reads == [before['frame']]
+    assert saved['pending']['before']['frame'] == before['frame']
+    assert not saved.get('guard_miss_receipts') and not port.clicks
