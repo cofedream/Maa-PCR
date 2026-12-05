@@ -7,15 +7,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+# The CN master 202611131613 column layout lives in map_layout so the protocol
+# autoplay shares one measured source of truth instead of a second table.
+from .map_layout import LAYOUT_VERSION, REGION_COLUMNS as _REGION_COLUMNS, ROW_Y as _ROW_Y
 
-# CN master 202611131613, labyrinth_block_position (block_num, block_index,
-# pos_y), relative to the UI's platform line at y=410. The offset is measured
-# on the displayed map; camera panning changes x only.
-LAYOUT_VERSION = '202611131613'
-_ROW_Y = ((395,), (295, 495), (220, 395, 570), (185, 335, 485, 635))
 # labyrinth_map_bg_data (area_id, column). Only applicable after START and all
 # intervening adjacent columns have been independently registered.
-_REGION_COLUMNS = (6, 7, 7, 8, 8)
 _ART = Path(__file__).resolve().parents[3] / 'assets/resource/image/labyrinth'
 _BODY = {'normal': 'normal_battle', 'ex': 'ex_battle', 'link': 'link',
          'event': 'event', 'relic': 'relic', 'shop': 'shop'}

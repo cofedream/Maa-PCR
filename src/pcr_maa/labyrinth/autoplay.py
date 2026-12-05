@@ -18,6 +18,7 @@ import numpy as np
 from maa.custom_recognition import CustomRecognition
 from .. import native, player_log
 from .batch import BatchStopped
+from .direct_positioning import locate_fixed
 from .routes import Route
 from .roles import Context, combat_context
 from .scene import CHALLENGE_PAGES, Scene, OBSERVATION_TIMEOUT_SECONDS
@@ -500,6 +501,100 @@ class NodePixels:
             if best is None or score>best[1]:best=(name,score,color)
         return best if best is not None and best[1]>=.28 and best[2]>=.75 else None
 
+    def verify_slot(self,image,kind,left,top,margin=30):
+        """Accept the expected active node only inside one fixed slot window.
+
+        Same independent evidence as ``collect`` (masked NCC, colour,
+        activation, type support), restricted to the slot hint so a fixed
+        coordinate table never needs a full-frame scan. Any disagreement returns
+        None and the caller falls back to the full scan.
+        """
+        if (type(image) is not np.ndarray or image.shape!=(720,1280,3)
+                or type(kind) is not int or kind not in (2,3,4,5,6,7)):return None
+        templates=[template for template in self.templates if template[1]==kind]
+        if not templates:return None
+        width=max(template[5].shape[1] for template in templates)
+        height=max(template[5].shape[0] for template in templates)
+        x0,y0=max(0,left-margin),max(0,top-margin)
+        x1,y1=min(1280,left+width+margin),min(720,top+height+margin)
+        if x1-x0<width or y1-y0<height:return None
+        crop=image[y0:y1,x0:x1]
+        lights,gradients=self._features(crop)
+        best=None
+        for name,typ,template,mask,interior,light,gradient in templates:
+            h,w=light.shape
+            scores=np.maximum(cv2.matchTemplate(lights,light,cv2.TM_CCOEFF_NORMED,mask=interior),
+                cv2.matchTemplate(gradients,gradient,cv2.TM_CCOEFF_NORMED,mask=interior))
+            scores[~np.isfinite(scores)]=-1
+            _,score,_,(x,y)=cv2.minMaxLoc(scores)
+            if score<(.20 if kind==3 else .60 if 'inactive' in name else .40):continue
+            node=crop[y:y+h,x:x+w];a,b=round(.30*h),round(.78*h);opaque=mask[a:b]
+            if np.count_nonzero(opaque)<40:continue
+            color=1-float(np.mean(np.abs(node[a:b].astype(np.float32)-template[a:b].astype(np.float32))[opaque]))/255
+            blue,green,red=cv2.split(node.astype(np.int16))
+            cyan=(blue>=180)&(green>=150)&(blue-red>=55)&(green-red>=25)
+            purple=(red>=220)&(blue>=160)&(red-green>=70)&(blue-green>=30)
+            cyan_ratio=float(np.mean(cyan));purple_ratio=float(np.mean(purple))
+            coverage=float(np.mean(np.mean(cyan,axis=1)>=.08))
+            cyan_ratio*=min(1,coverage/.30)
+            platform=((blue>=190)&(green>=140)&(red<=170)&(blue-red>=45))[round(h*.65):round(h*.94)]
+            platform_ratio=float(np.mean(platform))
+            active=('inactive' not in name and
+                    ((cyan_ratio>=.12 and coverage>=.30) or platform_ratio>=.20)
+                    or kind==3 and purple_ratio>=.035)
+            if not active:continue
+            semantic=self._semantic(node)
+            corrected=(self._type_support(crop,lights,gradients,[x,y,w,h],semantic)
+                if semantic is not None and semantic!=kind else None)
+            # collect() floors an active candidate at .40 and colours it at .75;
+            # the fixed slot additionally needs the target's own type evidence.
+            if score<.40 or color<.75:continue
+            if not (semantic in (None,kind) or corrected is not None):continue
+            if kind==4 and semantic is None:continue
+            detected_kind=semantic if corrected is not None else kind
+            detected_name,own_score,own_color=corrected or (name,float(score),color)
+            candidate=dict(box=[x0+x,y0+y,w,h],block_type=detected_kind,active=True,
+                score=float(score),type_score=own_score,color_score=own_color,
+                template=detected_name,platform_cyan_ratio=platform_ratio,
+                cyan_row_coverage=coverage,purple_glow=purple_ratio)
+            if best is None or candidate['score']>best['score']:best=candidate
+        return best
+
+    def verify_boss_slot(self,image,left,top,margin=40):
+        """Accept a 首领 nameplate only inside one fixed platform window."""
+        if type(image) is not np.ndarray or image.shape!=(720,1280,3):return None
+        matches=[]
+        for anchor,template in ((self.boss_anchor_active,'boss_nameplate.png'),
+                                (self.boss_anchor_inactive,'boss_nameplate_inactive.png')):
+            if anchor is None:continue
+            rgb,mask,light,gradient,interior=anchor
+            h,w=light.shape
+            x0,y0=max(0,left-margin),max(0,top-margin)
+            x1,y1=min(1280,left+w+margin),min(720,top+h+margin)
+            if x1-x0<w or y1-y0<h:continue
+            crop=image[y0:y1,x0:x1]
+            lights,gradients=self._features(crop)
+            channels=[cv2.matchTemplate(frame,ref,cv2.TM_CCOEFF_NORMED,mask=interior)
+                for frame,ref in ((lights,light),(gradients,gradient))]
+            scores=np.maximum(*channels)
+            scores[(np.minimum(*channels)<.35)|~np.isfinite(scores)]=-1
+            _,score,_,(x,y)=cv2.minMaxLoc(scores)
+            if score<.80:continue
+            actual=crop[y:y+h,x:x+w]
+            color=1-float(np.mean(np.abs(actual[1:-1:2,1:-1:2].astype(np.float32)-
+                rgb[1:-1:2,1:-1:2].astype(np.float32))))/255
+            if color<.75:continue
+            matches.append(dict(box=[x0+x,y0+y,w,h],block_type=8,active=True,
+                score=float(score),color_score=color,template=template))
+        if not matches:return None
+        best=max(matches,key=lambda match:match['score'])
+        cx,cy=best['box'][0]+best['box'][2]/2,best['box'][1]+best['box'][3]/2
+        for match in matches:
+            if match is best:continue
+            if (abs(cx-(match['box'][0]+match['box'][2]/2))>=30
+                    or abs(cy-(match['box'][1]+match['box'][3]/2))>=30):return None
+        return best
+
     def collect(self,image):
         if type(image) is not np.ndarray or image.shape!=(720,1280,3): raise BatchStopped('map_frame_unknown')
         lights,gradients=self._features(image)
@@ -623,15 +718,26 @@ class RouteTargetRecognition(CustomRecognition):
             index=self.route.nodes.index(self.current)
             target=self.route.nodes[index+1] if index+1<len(self.route.nodes) else None
             final_boss=getattr(self.pixels,'final_boss',None)
-            columns=(final_boss(argv.image) if target is not None and target.block_type==8
-                and callable(final_boss) else self.pixels.collect(argv.image))
-            if self.timings is None:view=route_viewport(self.route,self.current,columns)
+            # Fixed-slot fast path: the map page pins the next column, so the
+            # protocol row alone addresses the slot. The slot is only accepted
+            # with the same active/type/colour evidence the full scan needs, and
+            # every disagreement falls back to the unchanged full scan below.
+            fixed=locate_fixed(self.pixels,self.route,self.current,argv.image)
+            if fixed is not None:
+                columns=[];bound=fixed
+                view=dict(target=bound,columns={},direction=0)
             else:
-                with self.timings.measure('strategy'):
-                    view=route_viewport(self.route,self.current,columns)
-            bound=view['target']
+                columns=(final_boss(argv.image) if target is not None and target.block_type==8
+                    and callable(final_boss) else self.pixels.collect(argv.image))
+                if self.timings is None:view=route_viewport(self.route,self.current,columns)
+                else:
+                    with self.timings.measure('strategy'):
+                        view=route_viewport(self.route,self.current,columns)
+                bound=view['target']
             detail=dict(status='target_observed' if bound else 'target_not_visible',area=self.current.area,
-                frame_pixel_sha256=sha256(argv.image.tobytes()).hexdigest(),columns=columns,target=bound,viewport=view)
+                frame_pixel_sha256=sha256(argv.image.tobytes()).hexdigest(),columns=columns,target=bound,
+                viewport=view,scan='fixed_slot' if fixed is not None else 'full_scan',
+                fixed_slot=fixed.get('slot') if fixed is not None else None)
             if mode=='read' and params.get('read_marks') is True:
                 from .relics import read_map_marks_frame
                 detail['map_marks']=read_map_marks_frame(context,argv.image)
