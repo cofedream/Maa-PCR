@@ -182,9 +182,8 @@ CLAN_LOBBY_LABELS = (
 START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
 # 开始设置 scene clan_formal (未实机验证, the player explicitly accepts that it
 # may spend a real challenge attempt): a guild-battle formal formation start
-# button reads 实战／消耗挑战次数. This label is only ever installed when that
-# scene was chosen for this run; every other scene keeps START_LABEL.
-FORMAL_START_LABEL = r'^(?:实战|消耗挑战次数|挑战)$'
+# button must read 实战 or 消耗挑战次数. 挑战 is shared with other game pages.
+FORMAL_START_LABEL = r'^(?:实战|消耗挑战次数)$'
 FORMAL_START_WARNING = '打轴器：公会战正式战未实机验证，可能消耗真实挑战次数；遇到未识别页面会停止。'
 FORMAL_START_UNVERIFIED = ('打轴器：未能识别公会战正式战的开始按钮（该场景未实机验证），'
     '已停止且未发出开战输入。')
@@ -1439,7 +1438,7 @@ class NativeAxisRunner:
             self._scene_mismatch('clan_simulation')
         if variant != 'clan_formal':
             player_log.text('打轴器：无法从编队页确认是公会战正式战编队（未读到模拟战标记，'
-                '也未读到正式战开始按钮），本次未发出任何输入；请停在正式战编队页后重试。')
+                '也未读到正式战开始按钮）。未发送编队或开战输入，请停在正式战编队页后重试。')
             raise RuntimeError('axis_runner_start_scene_unverified:clan_formal:unknown')
 
     def _start_pages(self):
