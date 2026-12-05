@@ -3,8 +3,8 @@
 Extracted from the autoplay state machine: the full-frame ``collect`` scan and
 the fixed-slot local recheck must apply the same independent evidence (masked
 NCC, colour, activation, type support), so both live here with one template
-cache. This module only reads 1280x720 BGR frames and shipped templates; it
-knows nothing about routes, cursors or native tasks.
+cache and one candidate policy. This module only reads 1280x720 BGR frames and
+shipped templates; it knows nothing about routes, cursors or native tasks.
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from .batch import BatchStopped
+from .map_layout import BOSS_ANCHOR_SPECS
 
 _TYPES = {'normal_battle':2,'ex_battle':3,'link':4,'event':5,'relic':6,'shop':7,'boss':8}
 # Measured inactive node-body floor. Live area-5 scenery cleared the inactive
@@ -36,6 +37,164 @@ _BOTTOM_ALIAS_HEIGHT = .78
 # four workers on a 6-core/12-thread host with bit-identical scores; more workers
 # only saturated memory bandwidth.
 _SCAN_WORKERS = min(4, os.cpu_count() or 1)
+# Upstream ignores the artificial alpha-boundary edges: the template interior is
+# the alpha mask after a 3x3 cross erosion, and the same kernel is used for every
+# node body and 首领 nameplate crop.
+_CROSS = np.array([[0,1,0],[1,1,1],[0,1,0]],np.uint8)
+
+
+def features(image):
+    """Luminance plus |central dx|+|central dy|; the two masked-NCC channels."""
+    b,g,r=cv2.split(image.astype(np.int32))
+    light=((r*299+g*587+b*114+500)//1000).astype(np.float32)
+    gradient=np.zeros(light.shape,np.float32)
+    gradient[1:-1,1:-1]=np.abs(light[1:-1,2:]-light[1:-1,:-2])+np.abs(light[2:,1:-1]-light[:-2,1:-1])
+    return light,gradient
+
+
+def interior_of(mask):
+    """Template interior after the pinned cross erosion of its alpha mask."""
+    return cv2.erode(mask.astype(np.uint8),_CROSS)
+
+
+def masked_ncc(lights,gradients,light,gradient,interior):
+    """Per-pixel max of the masked luminance/gradient NCC for one template."""
+    scores=np.maximum(cv2.matchTemplate(lights,light,cv2.TM_CCOEFF_NORMED,mask=interior),
+        cv2.matchTemplate(gradients,gradient,cv2.TM_CCOEFF_NORMED,mask=interior))
+    scores[~np.isfinite(scores)]=-1
+    return scores
+
+
+def anchor_scores(lights,gradients,anchor):
+    """One 首领 nameplate's masked NCC map; both channels must agree at .35.
+
+    The anchors are UI glyphs, so a boss sprite never occludes them, but a
+    region that only one channel likes is still not a nameplate.
+    """
+    rgb,mask,light,gradient,interior=anchor
+    channels=[cv2.matchTemplate(frame,ref,cv2.TM_CCOEFF_NORMED,mask=interior)
+        for frame,ref in ((lights,light),(gradients,gradient))]
+    scores=np.maximum(*channels)
+    scores[(np.minimum(*channels)<.35)|~np.isfinite(scores)]=-1
+    return scores
+
+
+def colour_score(actual,expected,*,opaque=None,stride=1):
+    """1 - mean absolute per-channel difference / 255 over the sampled pixels.
+
+    ``opaque`` restricts the node-body band to its opaque pixels; ``stride=2``
+    samples every other row/column as the pinned 首领 anchor check does.
+    """
+    if stride>1:
+        actual=actual[1:-1:stride,1:-1:stride]
+        expected=expected[1:-1:stride,1:-1:stride]
+    difference=np.abs(actual.astype(np.float32)-expected.astype(np.float32))
+    if opaque is not None: difference=difference[opaque]
+    return 1-float(np.mean(difference))/255
+
+
+def match_floor(kind,name):
+    """Cheapest masked-NCC score worth scoring for one template.
+
+    Upstream EX has one shared template and its purple fallback; inactive
+    bodies only need the .60 candidate floor (the .75 body floor applies later).
+    """
+    return .20 if kind==3 else .60 if kind==8 or 'inactive' in name else .40
+
+
+def activation_evidence(name,kind,blue,green,red,h,w):
+    """Cyan/purple/platform activation ratios and the active decision.
+
+    These ratios describe actual pixels, never the expected route node type.
+    """
+    cyan=(blue>=180)&(green>=150)&(blue-red>=55)&(green-red>=25)
+    purple=(red>=220)&(blue>=160)&(red-green>=70)&(blue-green>=30)
+    cyan_ratio=float(np.mean(cyan));purple_ratio=float(np.mean(purple))
+    coverage=float(np.mean(np.mean(cyan,axis=1)>=.08))
+    cyan_ratio*=min(1,coverage/.30)
+    platform=((blue>=190)&(green>=140)&(red<=170)&(blue-red>=45))[round(h*.65):round(h*.94)]
+    platform_ratio=float(np.mean(platform))
+    # Maa's existing B-server platform calibration is independent of route/type
+    # and survives the pale initial NORMAL frame. The gap .08..20 is unknown;
+    # only the measured positive band may supplement upstream's cyan rails.
+    platform_active=platform_ratio>=.20
+    active=(kind==8 or ('inactive' not in name and
+            ((cyan_ratio>=.12 and coverage>=.30) or platform_active))
+            or kind==3 and purple_ratio>=.035)
+    return dict(cyan_ratio=cyan_ratio,purple_ratio=purple_ratio,coverage=coverage,
+        platform_ratio=platform_ratio,platform_active=platform_active,purple=purple,
+        cyan=cyan,active=active)
+
+
+def ex_activation(blue,green,red,purple,h,w):
+    """Upstream EX purple-rail fallback for an active EX candidate.
+
+    Sparse purple rails still require the independent monster/platform checks;
+    this is the only acceptance path that may rescue a score below the .40
+    active floor, so ``verify_slot`` keeps it out of the fixed-slot policy.
+    """
+    cb,cg,cr=(v[round(h*.10):round(h*.52),round(w*.22):round(w*.78)] for v in (blue,green,red))
+    lb,lg,lr=(v[round(h*.65):round(h*.94),round(w*.10):round(w*.90)] for v in (blue,green,red))
+    side=max(8,w*18//100);lower=h*68//100
+    rails=np.concatenate((purple[:lower,:side],purple[:lower,-side:]),axis=1)
+    activation=np.zeros_like(purple);activation[:,:side]=True;activation[:,-side:]=True;activation[lower:]=True
+    # Upstream purple score samples activation rails/platform, not the animated
+    # monster and background inside the body.
+    return (float(np.mean(purple[activation]))>=.06
+        and float(np.mean((cr>=140)&(cb>=90)&(cr-cg>=45)&(cb-cg>=10)))>=.15
+        and float(np.mean((lr>=140)&(lb>=90)&(lr-lg>=45)&(lb-lg>=10)))>=.25
+        and float(np.mean((cr>=100)&(cr-cg>=30)&(cr-cb>=10)))>=.10
+        and float(np.mean(rails))>=.035 and float(np.mean(purple[lower:]))>=.030
+        and float(np.mean(np.mean(rails,axis=1)>=.04))>=.22)
+
+
+def semantic_of(crop):
+    """The upstream independent active-icon color decision tree."""
+    h,w=crop.shape[:2]
+    center=crop[round(h*.10):round(h*.52),round(w*.22):round(w*.78)]
+    low=crop[round(h*.65):round(h*.94),round(w*.10):round(w*.90)]
+    b,g,r=cv2.split(center.astype(np.int16))
+    ratio=lambda value:float(np.mean(value))
+    cyan=ratio((b>=150)&(g>=110)&(b-r>=35))
+    dark=ratio(np.maximum(np.maximum(b,g),r)<95)
+    red=ratio((r>=100)&(r-g>=30)&(r-b>=10))
+    magenta=ratio((r>=140)&(b>=90)&(r-g>=45)&(b-g>=10))
+    yellow=ratio((r>=140)&(g>=100)&(b<110)&(r-b>=60))
+    green=ratio((g>=90)&(g-r>=20)&(g-b>=-30))
+    lb,lg,lr=cv2.split(low.astype(np.int16))
+    lower=ratio((lr>=140)&(lb>=90)&(lr-lg>=45)&(lb-lg>=10))
+    if lower>=.20 and magenta>=.10 and red>=.08:return 3
+    if magenta>=.30 and lower<.15:return 4
+    if green>=.30 and green>magenta*2:return 7
+    if lower>=.20:return 4
+    if magenta>=.12 and cyan>=.10:return 4
+    if yellow>=.10:return 5
+    if cyan>=.30 and dark<.15:return 6
+    if dark>=.15 and red>=.015:return 2
+    return None
+
+
+def type_support(templates,image,lights,gradients,box,kind):
+    """Pinned upstream classifyNode type-structure check for one inferred type.
+
+    Independent active color may correct geometry only with the inferred type's
+    own structural/color support; returns ``(name, score, colour)`` or None.
+    """
+    x,y,width,height=box
+    best=None
+    for name,typ,template,mask,interior,light,gradient in templates:
+        if typ!=kind or ('inactive' in name and typ not in (3,8)):continue
+        h,w=light.shape
+        xs=np.clip(np.arange(w)*(width-1)//(w-1),1,width-2)+x
+        ys=np.clip(np.arange(h)*(height-1)//(h-1),1,height-2)+y
+        score=max(float(cv2.matchTemplate(frame[ys[:,None],xs],ref,
+            cv2.TM_CCOEFF_NORMED,mask=interior)[0,0])
+            for frame,ref in ((lights,light),(gradients,gradient)))
+        if not math.isfinite(score):continue
+        crop=image[ys[:,None],xs];a,b=round(.30*h),round(.78*h)
+        color=colour_score(crop[a:b],template[a:b],opaque=mask[a:b])
+        if best is None or score>best[1]:best=(name,score,color)
+    return best if best is not None and best[1]>=.28 and best[2]>=.75 else None
 
 
 class NodePixels:
@@ -67,8 +226,8 @@ class NodePixels:
                 mask=body[:,:,3]>=128 if body.shape[2]==4 else np.ones(rgb.shape[:2],bool)
                 # Upstream ignores artificial alpha-boundary edges, and compares
                 # both luminance and |central dx|+|central dy| with masked NCC.
-                interior=cv2.erode(mask.astype(np.uint8),np.array([[0,1,0],[1,1,1],[0,1,0]],np.uint8))
-                light,gradient=self._features(rgb)
+                interior=interior_of(mask)
+                light,gradient=features(rgb)
                 self.templates.append((name,kind,rgb,mask,interior,light,gradient))
         # Boss (8) has no mandatory node-body template: the retired
         # node_boss_yellow/dragon card crops never matched live 720p frames, and
@@ -84,16 +243,82 @@ class NodePixels:
         # mistake them for map-node templates. A missing anchor only disables
         # that state, never final_boss itself.
         self.boss_anchor_active=self.boss_anchor_inactive=None
-        for name,attribute in (('boss_nameplate.png','boss_anchor_active'),
-                               ('boss_nameplate_inactive.png','boss_anchor_inactive')):
-            path=Path(root)/name
+        for spec,attribute in ((BOSS_ANCHOR_SPECS[0],'boss_anchor_active'),
+                               (BOSS_ANCHOR_SPECS[1],'boss_anchor_inactive')):
+            path=Path(root)/spec['template']
             if not path.is_file():continue
             image=cv2.imdecode(np.frombuffer(path.read_bytes(),np.uint8),cv2.IMREAD_UNCHANGED)
             if image is None or image.ndim!=3 or image.shape[2]!=4:raise BatchStopped('node_resource_invalid')
             rgb=image[:,:,:3];mask=image[:,:,3]>=128
-            light,gradient=self._features(rgb)
-            interior=cv2.erode(mask.astype(np.uint8),np.array([[0,1,0],[1,1,1],[0,1,0]],np.uint8))
+            light,gradient=features(rgb)
+            interior=interior_of(mask)
             setattr(self,attribute,(rgb,mask,light,gradient,interior))
+
+    @staticmethod
+    def _features(image):
+        return features(image)
+
+    @staticmethod
+    def _frame_scores(lights,gradients,template):
+        """One template's full-frame masked NCC map; pure per-frame computation."""
+        _,_,_,_,interior,light,gradient=template
+        return masked_ncc(lights,gradients,light,gradient,interior)
+
+    @staticmethod
+    def _semantic(crop):
+        return semantic_of(crop)
+
+    def _type_support(self,image,lights,gradients,box,kind):
+        return type_support(self.templates,image,lights,gradients,box,kind)
+
+    def _classify(self,image,lights,gradients,template,score,x,y,*,slot):
+        """One accepted candidate from a scored template match, or None.
+
+        ``image`` is the frame the coordinates refer to: the whole scan frame for
+        ``collect`` or the small window crop for ``verify_slot``. Both paths share
+        the evidence pipeline; they differ only in the pinned policy this method
+        keeps explicit: ``slot`` requires an active target and the active colour
+        gate, while the full scan also accepts mapped inactive bodies and the
+        calibrated EX purple fallback.
+        """
+        name,kind,rgb,mask,interior,light,gradient=template
+        h,w=light.shape
+        crop=image[y:y+h,x:x+w]
+        a,b=round(.30*h),round(.78*h)
+        opaque=mask[a:b]
+        if np.count_nonzero(opaque)<40:return None
+        color=colour_score(crop[a:b],rgb[a:b],opaque=opaque)
+        blue,green,red=cv2.split(crop.astype(np.int16))
+        evidence=activation_evidence(name,kind,blue,green,red,h,w)
+        active=evidence['active']
+        if slot and not active:return None
+        semantic=semantic_of(crop) if active and kind!=8 else None
+        ex_fallback=False
+        if not slot and kind==3 and semantic==3:
+            ex_fallback=ex_activation(blue,green,red,evidence['purple'],h,w)
+        corrected=(type_support(self.templates,image,lights,gradients,[x,y,w,h],semantic)
+            if semantic is not None and semantic!=kind else None)
+        if slot:
+            # The fixed slot must never accept anything the full scan would not:
+            # active floor .40 + active colour .75, and no score rescue.
+            accepted=(score>=.40 and color>=.75)
+        else:
+            floor=.40 if active or kind in (3,8) else _INACTIVE_NODE_SCORE
+            threshold=.62 if ex_fallback else .75 if active else .84
+            accepted=((score>=floor or ex_fallback) and color>=threshold)
+        # Pinned classifyNode 528-530: an active LINK needs its own independent
+        # LINK type; scenery with unknown type is not LINK.
+        accepted=(accepted and (semantic in (None,kind) or corrected is not None)
+            and (not active or kind!=4 or semantic is not None))
+        if not accepted:return None
+        detected_kind=semantic if corrected is not None else kind
+        detected_name,own_score,own_color=corrected or (name,float(score),color)
+        return dict(box=[x,y,w,h],block_type=detected_kind,active=bool(active),
+            score=float(score),type_score=own_score,color_score=own_color,
+            cyan_glow=evidence['cyan_ratio'],purple_glow=evidence['purple_ratio'],
+            platform_cyan_ratio=evidence['platform_ratio'],cyan_row_coverage=evidence['coverage'],
+            activation_basis='lower_platform_cyan' if evidence['platform_active'] else 'upstream_rails',
+            template=detected_name,score_method='upstream opaque-interior gradient/luminance NCC')
 
     def final_boss(self,image):
         """Final Boss locator over every optional locked/unlocked nameplate anchor.
@@ -105,15 +330,14 @@ class NodePixels:
         to its measured platform box, so the shared preview click (center x,
         32% height) stays on the nameplate exactly as before.
         """
-        anchors=[(self.boss_anchor_active,'boss_nameplate.png',.75,False,(-72,-31,203,141)),
-                 (self.boss_anchor_inactive,'boss_nameplate_inactive.png',.75,False,(-73,-28,204,119))]
+        anchors=((self.boss_anchor_active,BOSS_ANCHOR_SPECS[0]),
+                 (self.boss_anchor_inactive,BOSS_ANCHOR_SPECS[1]))
         if self.boss_anchor_active is None and self.boss_anchor_inactive is None:return []
         features=self._features(image)
         matches=[]
-        for anchor,template,minimum_color,purple_fallback,output in anchors:
+        for anchor,spec in anchors:
             if anchor is not None:
-                matches.extend(self._final_boss_anchor(image,features,anchor,template,
-                    minimum_color,purple_fallback,output))
+                matches.extend(self._final_boss_anchor(image,features,anchor,spec))
         unique=[]
         for match in sorted(matches,key=lambda m:m['score'],reverse=True):
             x,y,w,h=match['box'];cx,cy=x+w/2,y+h/2
@@ -125,27 +349,24 @@ class NodePixels:
         # preview click (center x, 32% height) lands on the nameplate area.
         return [[unique[0]]] if len(unique)==1 else []
 
-    def _final_boss_anchor(self,image,features,anchor,template,minimum_color,purple_fallback,output=None):
+    def _final_boss_anchor(self,image,features,anchor,spec):
         """Locate one 首领 nameplate state with its tight, alpha-masked glyph crop.
 
         The nameplate is UI, so a boss sprite never occludes it: the unlocked
         anchor scored 1.0000 across the live animated frames and .9816-.9818 on
         the boss-sprite frames where the retired platform crop fell to
-        .8495-.8714. Both anchors use the .75 colour gate: unlocked .8655-.8948
-        (occluded .7918-.8068) versus locked .9450-.9711, while the cross-state
-        colours stay at .6421-.6986 and are rejected. ``output`` expands the
-        nameplate match back to the measured platform box so the click point
-        and the route geometry are unchanged.
+        .8495-.8714. The table's .75 colour gate separates unlocked
+        .8655-.8948 (occluded .7918-.8068) from locked .9450-.9711, while the
+        cross-state colours stay at .6421-.6986 and are rejected. ``spec``
+        expands the nameplate match back to the measured platform box so the
+        click point and the route geometry are unchanged.
         """
         rgb,mask,light,gradient,interior=anchor
         h,w=light.shape
         lights,gradients=features
         left,right=round(1280*.10),round(1280*.98)
         top,bottom=round(720*.40),round(720*.76)
-        channels=[cv2.matchTemplate(frame[top:bottom,left:right],ref,
-            cv2.TM_CCOEFF_NORMED,mask=interior) for frame,ref in ((lights,light),(gradients,gradient))]
-        scores=np.maximum(*channels)
-        scores[(np.minimum(*channels)<.35)|~np.isfinite(scores)]=-1
+        scores=anchor_scores(lights[top:bottom,left:right],gradients[top:bottom,left:right],anchor)
         candidates=[]
         for _ in range(8):
             _,score,_,(px,py)=cv2.minMaxLoc(scores)
@@ -156,8 +377,7 @@ class NodePixels:
         matches=[]
         for score,x,y in candidates:
             actual=image[y:y+h,x:x+w]
-            color=1-float(np.mean(np.abs(actual[1:-1:2,1:-1:2].astype(np.float32)-
-                rgb[1:-1:2,1:-1:2].astype(np.float32))))/255
+            color=colour_score(actual,rgb,stride=2)
             cx=x+w/2
             def band(x1,x2,y1,y2):
                 a,b=math.floor(cx+w*x1+.5),math.floor(cx+w*x2+.5)
@@ -166,81 +386,13 @@ class NodePixels:
                 blue,green,red=cv2.split(image[c:d+1:3,a:b+1:3].astype(np.int16))
                 return float(np.mean((red>=130)&(blue>=140)&(red-green>=30)&(blue-green>=35)))
             purple=min(band(-1.35,-.95,-.7,2.6),band(.95,1.35,-.7,2.6),band(-.8,.8,2,3))
-            if color>=minimum_color or purple_fallback and score>=.80 and purple>=.20:
-                if output is None:box=[x,y,w,h]
-                else:
-                    dx,dy,width,height=output
-                    box=[x+dx,y+dy,width,height]
-                matches.append(dict(box=box,block_type=8,active=True,score=score,
+            if color>=spec['minimum_colour'] or spec['purple_fallback'] and score>=.80 and purple>=.20:
+                dx,dy,width,height=spec['expansion']
+                matches.append(dict(box=[x+dx,y+dy,width,height],block_type=8,active=True,score=score,
                     color_score=color,purple_glow=purple,
-                    template=template,activation_basis='boss_nameplate_anchor',
+                    template=spec['template'],activation_basis='boss_nameplate_anchor',
                     score_method='anchored masked gradient/luminance NCC'))
         return matches
-
-    @staticmethod
-    def _features(image):
-        b,g,r=cv2.split(image.astype(np.int32))
-        light=((r*299+g*587+b*114+500)//1000).astype(np.float32)
-        gradient=np.zeros(light.shape,np.float32)
-        gradient[1:-1,1:-1]=np.abs(light[1:-1,2:]-light[1:-1,:-2])+np.abs(light[2:,1:-1]-light[:-2,1:-1])
-        return light,gradient
-
-    @staticmethod
-    def _frame_scores(lights,gradients,template):
-        """One template's full-frame masked NCC map; pure per-frame computation."""
-        _,_,_,_,interior,light,gradient=template
-        scores=np.maximum(
-            cv2.matchTemplate(lights,light,cv2.TM_CCOEFF_NORMED,mask=interior),
-            cv2.matchTemplate(gradients,gradient,cv2.TM_CCOEFF_NORMED,mask=interior))
-        scores[~np.isfinite(scores)]=-1
-        return scores
-
-    @staticmethod
-    def _semantic(crop):
-        # The upstream independent active-icon color decision tree. These
-        # ratios describe actual pixels, never the expected route node type.
-        h,w=crop.shape[:2]
-        center=crop[round(h*.10):round(h*.52),round(w*.22):round(w*.78)]
-        low=crop[round(h*.65):round(h*.94),round(w*.10):round(w*.90)]
-        b,g,r=cv2.split(center.astype(np.int16))
-        ratio=lambda value:float(np.mean(value))
-        cyan=ratio((b>=150)&(g>=110)&(b-r>=35))
-        dark=ratio(np.maximum(np.maximum(b,g),r)<95)
-        red=ratio((r>=100)&(r-g>=30)&(r-b>=10))
-        magenta=ratio((r>=140)&(b>=90)&(r-g>=45)&(b-g>=10))
-        yellow=ratio((r>=140)&(g>=100)&(b<110)&(r-b>=60))
-        green=ratio((g>=90)&(g-r>=20)&(g-b>=-30))
-        lb,lg,lr=cv2.split(low.astype(np.int16))
-        lower=ratio((lr>=140)&(lb>=90)&(lr-lg>=45)&(lb-lg>=10))
-        if lower>=.20 and magenta>=.10 and red>=.08:return 3
-        if magenta>=.30 and lower<.15:return 4
-        if green>=.30 and green>magenta*2:return 7
-        if lower>=.20:return 4
-        if magenta>=.12 and cyan>=.10:return 4
-        if yellow>=.10:return 5
-        if cyan>=.30 and dark<.15:return 6
-        if dark>=.15 and red>=.015:return 2
-        return None
-
-    def _type_support(self,image,lights,gradients,box,kind):
-        # Pinned upstream classifyNode: independent active color may correct
-        # geometry only with the inferred type's own structural/color support.
-        x,y,width,height=box
-        best=None
-        for name,typ,template,mask,interior,light,gradient in self.templates:
-            if typ!=kind or ('inactive' in name and typ not in (3,8)):continue
-            h,w=light.shape
-            xs=np.clip(np.arange(w)*(width-1)//(w-1),1,width-2)+x
-            ys=np.clip(np.arange(h)*(height-1)//(h-1),1,height-2)+y
-            score=max(float(cv2.matchTemplate(frame[ys[:,None],xs],ref,
-                cv2.TM_CCOEFF_NORMED,mask=interior)[0,0])
-                for frame,ref in ((lights,light),(gradients,gradient)))
-            if not math.isfinite(score):continue
-            crop=image[ys[:,None],xs];a,b=round(.30*h),round(.78*h)
-            color=1-float(np.mean(np.abs(crop[a:b].astype(np.float32)-
-                template[a:b].astype(np.float32))[mask[a:b]]))/255
-            if best is None or score>best[1]:best=(name,score,color)
-        return best if best is not None and best[1]>=.28 and best[2]>=.75 else None
 
     def verify_slot(self,image,kind,left,top,margin=30):
         """Accept the expected active node only inside one fixed slot window.
@@ -262,42 +414,14 @@ class NodePixels:
         crop=image[y0:y1,x0:x1]
         lights,gradients=self._features(crop)
         best=None
-        for name,typ,template,mask,interior,light,gradient in templates:
+        for template in templates:
+            name,kind,_,_,_,light,_=template
             h,w=light.shape
-            scores=np.maximum(cv2.matchTemplate(lights,light,cv2.TM_CCOEFF_NORMED,mask=interior),
-                cv2.matchTemplate(gradients,gradient,cv2.TM_CCOEFF_NORMED,mask=interior))
-            scores[~np.isfinite(scores)]=-1
-            _,score,_,(x,y)=cv2.minMaxLoc(scores)
-            if score<(.20 if kind==3 else .60 if 'inactive' in name else .40):continue
-            node=crop[y:y+h,x:x+w];a,b=round(.30*h),round(.78*h);opaque=mask[a:b]
-            if np.count_nonzero(opaque)<40:continue
-            color=1-float(np.mean(np.abs(node[a:b].astype(np.float32)-template[a:b].astype(np.float32))[opaque]))/255
-            blue,green,red=cv2.split(node.astype(np.int16))
-            cyan=(blue>=180)&(green>=150)&(blue-red>=55)&(green-red>=25)
-            purple=(red>=220)&(blue>=160)&(red-green>=70)&(blue-green>=30)
-            cyan_ratio=float(np.mean(cyan));purple_ratio=float(np.mean(purple))
-            coverage=float(np.mean(np.mean(cyan,axis=1)>=.08))
-            cyan_ratio*=min(1,coverage/.30)
-            platform=((blue>=190)&(green>=140)&(red<=170)&(blue-red>=45))[round(h*.65):round(h*.94)]
-            platform_ratio=float(np.mean(platform))
-            active=('inactive' not in name and
-                    ((cyan_ratio>=.12 and coverage>=.30) or platform_ratio>=.20)
-                    or kind==3 and purple_ratio>=.035)
-            if not active:continue
-            semantic=self._semantic(node)
-            corrected=(self._type_support(crop,lights,gradients,[x,y,w,h],semantic)
-                if semantic is not None and semantic!=kind else None)
-            # collect() floors an active candidate at .40 and colours it at .75;
-            # the fixed slot additionally needs the target's own type evidence.
-            if score<.40 or color<.75:continue
-            if not (semantic in (None,kind) or corrected is not None):continue
-            if kind==4 and semantic is None:continue
-            detected_kind=semantic if corrected is not None else kind
-            detected_name,own_score,own_color=corrected or (name,float(score),color)
-            candidate=dict(box=[x0+x,y0+y,w,h],block_type=detected_kind,active=True,
-                score=float(score),type_score=own_score,color_score=own_color,
-                template=detected_name,platform_cyan_ratio=platform_ratio,
-                cyan_row_coverage=coverage,purple_glow=purple_ratio)
+            _,score,_,(x,y)=cv2.minMaxLoc(self._frame_scores(lights,gradients,template))
+            if score<match_floor(kind,name):continue
+            candidate=self._classify(crop,lights,gradients,template,float(score),x,y,slot=True)
+            if candidate is None:continue
+            candidate['box']=[x0+x,y0+y,w,h]
             if best is None or candidate['score']>best['score']:best=candidate
         return best
 
@@ -305,8 +429,8 @@ class NodePixels:
         """Accept a 首领 nameplate only inside one fixed platform window."""
         if type(image) is not np.ndarray or image.shape!=(720,1280,3):return None
         matches=[]
-        for anchor,template in ((self.boss_anchor_active,'boss_nameplate.png'),
-                                (self.boss_anchor_inactive,'boss_nameplate_inactive.png')):
+        for anchor,spec in ((self.boss_anchor_active,BOSS_ANCHOR_SPECS[0]),
+                            (self.boss_anchor_inactive,BOSS_ANCHOR_SPECS[1])):
             if anchor is None:continue
             rgb,mask,light,gradient,interior=anchor
             h,w=light.shape
@@ -315,18 +439,12 @@ class NodePixels:
             if x1-x0<w or y1-y0<h:continue
             crop=image[y0:y1,x0:x1]
             lights,gradients=self._features(crop)
-            channels=[cv2.matchTemplate(frame,ref,cv2.TM_CCOEFF_NORMED,mask=interior)
-                for frame,ref in ((lights,light),(gradients,gradient))]
-            scores=np.maximum(*channels)
-            scores[(np.minimum(*channels)<.35)|~np.isfinite(scores)]=-1
-            _,score,_,(x,y)=cv2.minMaxLoc(scores)
+            _,score,_,(x,y)=cv2.minMaxLoc(anchor_scores(lights,gradients,anchor))
             if score<.80:continue
-            actual=crop[y:y+h,x:x+w]
-            color=1-float(np.mean(np.abs(actual[1:-1:2,1:-1:2].astype(np.float32)-
-                rgb[1:-1:2,1:-1:2].astype(np.float32))))/255
+            color=colour_score(crop[y:y+h,x:x+w],rgb,stride=2)
             if color<.75:continue
             matches.append(dict(box=[x0+x,y0+y,w,h],block_type=8,active=True,
-                score=float(score),color_score=color,template=template))
+                score=float(score),color_score=color,template=spec['template']))
         if not matches:return None
         best=max(matches,key=lambda match:match['score'])
         cx,cy=best['box'][0]+best['box'][2]/2,best['box'][1]+best['box'][3]/2
@@ -345,75 +463,24 @@ class NodePixels:
         with ThreadPoolExecutor(max_workers=_SCAN_WORKERS,thread_name_prefix='labyrinth-node-scan') as pool:
             score_maps=list(pool.map(lambda template:self._frame_scores(lights,gradients,template),visible))
         proposals=[]
-        for (name,kind,template,mask,interior,light,gradient),scores in zip(visible,score_maps):
-            h,w=gradient.shape
+        for template,scores in zip(visible,score_maps):
+            name,kind,_,mask,_,light,_=template
+            h,w=light.shape
+            # The opaque-body test is template-only, so it can stop the whole
+            # peak scan before the first match.
+            if np.count_nonzero(mask[round(.30*h):round(.78*h)])<40:continue
             for _ in range(24):
                 _,score,_,location=cv2.minMaxLoc(scores)
                 # Upstream EX has one shared template and its purple fallback.
-                if score<(.20 if kind==3 else .60 if kind==8 or 'inactive' in name else .40): break
+                if score<match_floor(kind,name):break
                 x,y=location
-                crop=image[y:y+h,x:x+w]
-                a,b=round(.30*h),round(.78*h)
-                opaque=mask[a:b]
-                if np.count_nonzero(opaque)<40: break
-                color=1-float(np.mean(np.abs(crop[a:b].astype(np.float32)-template[a:b].astype(np.float32))[opaque]))/255
-                blue,green,red=cv2.split(crop.astype(np.int16))
-                cyan=(blue>=180)&(green>=150)&(blue-red>=55)&(green-red>=25)
-                purple=(red>=220)&(blue>=160)&(red-green>=70)&(blue-green>=30)
-                cyan_ratio=float(np.mean(cyan));purple_ratio=float(np.mean(purple))
-                coverage=float(np.mean(np.mean(cyan,axis=1)>=.08))
-                cyan_ratio*=min(1,coverage/.30)
-                platform=((blue>=190)&(green>=140)&(red<=170)&(blue-red>=45))[round(h*.65):round(h*.94)]
-                platform_ratio=float(np.mean(platform))
-                # Maa's existing B-server platform calibration is independent
-                # of route/type and survives the pale initial NORMAL frame.
-                # The gap .08..20 is unknown; only the measured positive band
-                # may supplement upstream's whole-body cyan rails.
-                platform_active=platform_ratio>=.20
-                active=(kind==8 or ('inactive' not in name and
-                        ((cyan_ratio>=.12 and coverage>=.30) or platform_active))
-                        or kind==3 and purple_ratio>=.035)
-                semantic=self._semantic(crop) if active and kind!=8 else None
-                ex_fallback=False
-                if kind==3 and semantic==3:
-                    cb,cg,cr=(v[round(h*.10):round(h*.52),round(w*.22):round(w*.78)] for v in (blue,green,red))
-                    lb,lg,lr=(v[round(h*.65):round(h*.94),round(w*.10):round(w*.90)] for v in (blue,green,red))
-                    side=max(8,w*18//100);lower=h*68//100
-                    rails=np.concatenate((purple[:lower,:side],purple[:lower,-side:]),axis=1)
-                    activation=np.zeros_like(purple);activation[:,:side]=True;activation[:,-side:]=True;activation[lower:]=True
-                    # Upstream purple score samples activation rails/platform,
-                    # not the animated monster and background inside the body.
-                    # Sparse purple rails still require the independent monster/platform checks.
-                    ex_fallback=(float(np.mean(purple[activation]))>=.06
-                        and float(np.mean((cr>=140)&(cb>=90)&(cr-cg>=45)&(cb-cg>=10)))>=.15
-                        and float(np.mean((lr>=140)&(lb>=90)&(lr-lg>=45)&(lb-lg>=10)))>=.25
-                        and float(np.mean((cr>=100)&(cr-cg>=30)&(cr-cb>=10)))>=.10
-                        and float(np.mean(rails))>=.035 and float(np.mean(purple[lower:]))>=.030
-                        and float(np.mean(np.mean(rails,axis=1)>=.04))>=.22)
-                threshold=.62 if ex_fallback else .75 if active else .84
-                corrected=None
-                if semantic is not None and semantic!=kind:
-                    corrected=self._type_support(image,lights,gradients,[x,y,w,h],semantic)
-                # Pinned classifyNode 528-530: an active LINK needs its own
-                # independent LINK type; scenery with unknown type is not LINK.
-                floor=.40 if active or kind in (3,8) else _INACTIVE_NODE_SCORE
-                accepted=((score>=floor or ex_fallback) and color>=threshold
-                        and (semantic in (None,kind) or corrected is not None)
-                        and (not active or kind!=4 or semantic is not None))
-                if accepted:
-                    detected_kind=semantic if corrected is not None else kind
-                    detected_name,own_score,own_color=corrected or (name,float(score),color)
-                    proposals.append(dict(box=[x,y,w,h],block_type=detected_kind,active=bool(active),
-                        score=float(score),type_score=own_score,color_score=own_color,
-                        cyan_glow=cyan_ratio,purple_glow=purple_ratio,
-                        platform_cyan_ratio=platform_ratio,cyan_row_coverage=coverage,
-                        activation_basis='lower_platform_cyan' if platform_active else 'upstream_rails',
-                        template=detected_name,score_method='upstream opaque-interior gradient/luminance NCC'))
-                px,py=location
+                candidate=self._classify(image,lights,gradients,template,float(score),x,y,slot=False)
                 # Only an accepted crop owns its neighborhood. A rejected NCC
                 # maximum must leave nearby independently valid crops searchable.
-                if accepted:scores[max(0,py-70):py+71,max(0,px-70):px+71]=-1
-                else:scores[py,px]=-1
+                if candidate is not None:
+                    proposals.append(candidate)
+                    scores[max(0,y-70):y+71,max(0,x-70):x+71]=-1
+                else:scores[y,x]=-1
         # Pinned classifier priority: a glowing active crop survives a higher
         # scoring inactive/shifted crop; distinct neighboring rows stay apart.
         nodes=[]
@@ -431,4 +498,3 @@ class NodePixels:
             else: columns[-1].append(n)
         for column in columns: column.sort(key=lambda n:n['box'][1]+n['box'][3]/2)
         return columns
-

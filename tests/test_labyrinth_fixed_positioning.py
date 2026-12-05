@@ -45,6 +45,19 @@ def pixels():
     return NodePixels()
 
 
+@pytest.fixture(scope='module')
+def full_scan(pixels):
+    """Cached collect() per frame: the independent evidence a slot must repeat."""
+    cache = {}
+
+    def nodes(name):
+        if name not in cache:
+            cache[name] = [node for column in pixels.collect(frame(name)) for node in column]
+        return cache[name]
+
+    return nodes
+
+
 class _SlotPixels:
     """Minimal pixel API: a fixed-slot candidate or None; ``collect`` is separate."""
 
@@ -119,6 +132,29 @@ def test_measured_next_column_slots_are_accepted(pixels, case):
                                              current, frame(frame_name))
     assert result is not None and result['box'] == expected
     assert click_point(result['box']) == CLICKS[SLOTS.index(case)]
+
+
+@pytest.mark.parametrize('case', [case for case in SLOTS if case[3][4] != 8],
+                         ids=[case[0] for case in SLOTS if case[3][4] != 8])
+def test_fixed_slot_only_repeats_the_full_scan_evidence(pixels, full_scan, case):
+    """A fixed slot may never accept a crop the full scan does not also emit.
+
+    The full scan can pick a different body alias for the same node (the box
+    height follows the winning template), so the shared evidence is the active
+    type at the measured box top-left.
+    """
+    label, frame_name, current, target, column, expected = case
+    current, target = node(*current), node(*target)
+    result = direct_positioning.locate_fixed(pixels, route(current, target, [node(*n) for n in column]),
+                                             current, frame(frame_name))
+    assert result is not None
+    kind = target.block_type
+    matches = [node_ for node_ in full_scan(frame_name)
+               if node_['active'] and node_['block_type'] == kind
+               and abs(node_['box'][0] - expected[0]) <= 2
+               and abs(node_['box'][1] - expected[1]) <= 2]
+    assert matches, f'{label}: fixed slot accepted without full-scan evidence'
+    assert matches[0]['box'][:2] == result['box'][:2]
 
 
 def test_inactive_next_node_is_never_accepted_from_its_slot(pixels):
