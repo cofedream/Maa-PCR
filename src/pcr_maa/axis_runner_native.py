@@ -1406,6 +1406,42 @@ class NativeAxisRunner:
         except Exception:
             return False
 
+    def _formal_formation_state(self):
+        """Read-only classification of the formation page for the formal scene.
+
+        Returns 'clan_simulation' when the simulation marker/button is recognised,
+        'clan_formal' only when the formal start-button label is recognised, and
+        'unknown' when neither can be read. A generic formation page alone is not
+        formal evidence: the game can be on a simulation (or any other) formation.
+        """
+        try:
+            hit = self.choose(['AXSimulationMarker', 'AXSimulationStart'], timeout=3000)
+        except Exception:
+            hit = None
+        if hit in ('AXSimulationMarker', 'AXSimulationStart'):
+            return 'clan_simulation'
+        try:
+            hit = self.choose(['AXActionLabel_start'], timeout=3000)
+        except Exception:
+            hit = None
+        return 'clan_formal' if hit == 'AXActionLabel_start' else 'unknown'
+
+    def _require_formal_formation(self):
+        """Refuse any formation input unless this page is positively the formal one.
+
+        The formal scene skips the simulation gate, so it needs its own read-only
+        evidence (the formal start-button label) before the party is cleared or
+        rebuilt. A recognised simulation formation is a scene mismatch; a page we
+        cannot prove is formal stops here as unverified, with no input sent.
+        """
+        variant = self._formal_formation_state()
+        if variant == 'clan_simulation':
+            self._scene_mismatch('clan_simulation')
+        if variant != 'clan_formal':
+            player_log.text('打轴器：无法从编队页确认是公会战正式战编队（未读到模拟战标记，'
+                '也未读到正式战开始按钮），本次未发出任何输入；请停在正式战编队页后重试。')
+            raise RuntimeError('axis_runner_start_scene_unverified:clan_formal:unknown')
+
     def _start_pages(self):
         """The 5 s start scan, with the configured 开始页面 checked first."""
         if self.start_page == START_PAGE_FORMATION:
@@ -1453,10 +1489,10 @@ class NativeAxisRunner:
             return True, 'clan_simulation'
         if scene == START_SCENE_CLAN_FORMAL:
             # The player explicitly accepted the unverified formal-battle risk,
-            # but an identified simulation formation is a different battle type:
-            # refuse it before any input rather than treating it as formal.
-            if self._simulation_marker():
-                self._scene_mismatch('clan_simulation')
+            # but the page must still prove it is a formal formation before any
+            # party input: a recognised simulation formation is refused, and an
+            # unreadable/generic formation page stops as unverified.
+            self._require_formal_formation()
             return True, 'clan_formal'
         simulation = self._simulation_marker()
         if scene == START_SCENE_AUTO:
@@ -3100,12 +3136,9 @@ class NativeAxisRunner:
                 if clan:
                     if self.start_scene == START_SCENE_CLAN_FORMAL:
                         player_log.text(FORMAL_START_WARNING)
-                        # The 正式战 choice skips the simulation gate, but a
-                        # formation that is positively identified as the simulation
-                        # variant is not the requested battle type. Reject it
-                        # read-only before any party/start input.
-                        if self._simulation_marker():
-                            self._scene_mismatch('clan_simulation')
+                        # Same read-only formal-formation proof as the formation-page
+                        # entry: no party input until the formal start label is read.
+                        self._require_formal_formation()
                     else:
                         self.require_clan_simulation()
                         player_log.text('打轴器：已确认是公会战模拟战编队。')
