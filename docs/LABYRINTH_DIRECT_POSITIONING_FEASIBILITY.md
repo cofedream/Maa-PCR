@@ -333,7 +333,7 @@
 
 2026-12-05 实现后的状态：
 
-- 槽位唯一命中与框误差：**已满足**（15 张帧逐格复核 + 28 项离线测试，§10.3）。
+- 槽位唯一命中与框误差：**已满足**（15 张帧逐格复核 + 32 项离线测试，§10.3）。
 - 负例回退/不点击：**已满足**（未激活目标、2 节点同类型、局部失败、点击帧换页、非地图页都不点，§10.3）。
 - 实机 A/B 每节点耗时/确认框/到达节点/停止原因：**已满足**——2026-12-05 难度 5 一局完整通关：31 次移动中 30 次固定槽位、1 次回退，31/31 确认框原生成功，同类型错节点 0、无异常停止（§10.6）。
 - 1080p：**未满足**，记为后续缺口（§10.7）。
@@ -381,7 +381,7 @@
 - **水平锚点**：当前列框左 ≈215（中心 290），下一列框左 `NEXT_COLUMN_LEFT=565`（中心 ≈640），列距 350。Boss 平台槽 `BOSS_PLATFORM_BOX=(539,366,203,141)`，首领名牌左上 = 平台框 + `(72,31)`。
 - **定位**：[`direct_positioning.locate_fixed`](../src/pcr_maa/labyrinth/direct_positioning.py) 只在协议能直接给出目标时尝试槽位：同区域、`target.column == current.column + 1`、`target.block_id in current.next_ids`、列节点数 1–3、row 合法。3 节点列按 row3=上/row2=中/row1=下只验期待槽；1 节点列只验中间槽；2 节点列两槽都验，要求目标类型“整列唯一命中”，同类型成对或都不命中都返回 None。Boss 只验固定平台槽附近的“首领”名牌。
 - **局部复核证据**：[`NodePixels.verify_slot`](../src/pcr_maa/labyrinth/autoplay.py) 在小 ROI 内复用与全图 `collect` 相同的候选判定：masked NCC（亮度/梯度两通道取大）+ 颜色门 + 平台/青色 `active` 判定 + `_semantic` 类型修正 + `_type_support`；阈值与 `collect` 相同（active 底分 .40、颜色 .75）。`verify_boss_slot` 复用两套首领名牌锚点，要求 NCC ≥.80、颜色 ≥.75 且锚点展开后的平台框在 ±40px 内。
-- **回退**：`locate_fixed` 返回 None 时 `RouteTargetRecognition.analyze` 完全走原路径（`collect` / `final_boss` + `route_viewport`），错误码、停止原因和确认框校验不变。页面守卫（`probe_kinds=sorted(_RULES)`）在快路径之前、每个读帧和点击帧都照常执行；点击帧仍重新取帧、重新识别，不复用上一次的 box。
+- **回退与页面守卫**：`locate_fixed` 返回 None 时 `analyze` 完全走原路径（`collect` / `final_boss` + `route_viewport`），错误码、停止原因和确认框校验不变。**读帧**先用窄页面守卫 `probe_kinds=('map',)`（`scene._probe_scope` 仍强制检查 battle/team/map/move_confirmation/home，所以盖在地图页上的“移动目标确认”仍会被识别）；非地图、区域不符或槽位未命中时立即回退全量守卫，与旧行为一致。**点击帧始终保持全量守卫**并重新取帧、重新识别，不复用上一次的 box——因此读帧的页面判断只决定“是否尝试一次点击”，不可能把输入发到未识别页面。
 - **观测字段**：识别 `detail` 新增 `scan: fixed_slot|full_scan` 和 `fixed_slot`（`count/row/visual/score/color/template` 或 `kind=boss`），随原生回执写入 `transactions.jsonl`，用于验收统计。没有新增玩家设置项；内部性能改动按仓库惯例始终生效，回退本身就是安全阀。
 
 ### 10.2 与 §5 草案的差异
@@ -394,8 +394,8 @@
 ### 10.3 离线验收
 
 - **15 张已提交 1280×720 帧**逐格复核：下一列锚点 564–567（中心 ≈640）、列距 349–353；3 节点行框顶 83–86 / 258–261 / 433–436；2 节点 153/357；1 节点 254；Boss 平台 [539,366,203,141]。下一列偏差 ≤3px（+2 列 inactive 长模板最多 12px，不影响目标列）。各帧的“下一列”槽位与点击点见 10.4 表。
-- 新增 [`tests/test_labyrinth_fixed_positioning.py`](../tests/test_labyrinth_fixed_positioning.py) 28 项：14 个逐帧槽位正例（框与点击点精确固定）、未激活目标拒绝、2 节点同类型回退、3 节点只验期待槽、局部失败回退全图、快路径不调用 `collect`、原生离线 locate+preview 真实帧点击（(640,313)/(640,309)/(640,411)）、Boss 不调用 `final_boss`、非地图页不点击、`read_marks` 不触发全图扫描、点击帧换页不点击。
-- 全部 `tests/test_labyrinth_*.py`（`-m "not private_replay"`）：**3633 passed、187 skipped**（该轮为 26 项版本；最终公开回归见附录 A）。
+- 新增 [`tests/test_labyrinth_fixed_positioning.py`](../tests/test_labyrinth_fixed_positioning.py) 32 项：14 个逐帧槽位正例（框与点击点精确固定）、未激活目标拒绝、2 节点同类型回退、3 节点只验期待槽、局部失败回退全图、快路径不调用 `collect`、原生离线 locate+preview 真实帧点击（(640,313)/(640,309)/(640,411)）、Boss 不调用 `final_boss`、非地图页不点击、`read_marks` 不触发全图扫描、点击帧换页不点击、读帧窄守卫命中/未命中回退、`labyrinth-map-move-confirm-20261205.png` 上窄守卫识别为 `move_confirmation` 且不移动/不点击。
+- 全部 `tests/test_labyrinth_*.py`（`-m "not private_replay"`）：**3633 passed、187 skipped**（该轮为 26 项版本；现测试文件 32 项；最终公开回归见附录 A）。
 
 ### 10.4 同帧 A/B（离线，真实 Maa 管线）
 
@@ -410,19 +410,38 @@
 | 区域 5 较后，下一列 EX 在最下 | 3288 | 1571 | 2786 | 1163 | 6075 | 2733 | 55.0% |
 | 区域 3 Boss 页，下一列 Boss | 1843 | 1466 | 1483 | 1012 | 3326 | 2479 | 25.5% |
 
-对照：同一 checkout 改动前的 2026-12-05 13:16 实跑 `maafw.log` 中两次 `LabyrinthAutoplayTarget` 回调为 3729/3820ms，与离线旧 read 3.1–3.4s 同量级。可见固定槽位把普通节点的全图 `collect`（1.4–2.2s/次）换成 3–36ms 的槽位复核，单节点识别时间约减半；Boss 原本已用便宜的名牌锚点，所以增益只有约四分之一。剩余的固定开销主要是每次读帧前的全场景页面确认（10.5）。
+对照：同一 checkout 改动前的 2026-12-05 13:16 实跑 `maafw.log` 中两次 `LabyrinthAutoplayTarget` 回调为 3729/3820ms，与离线旧 read 3.1–3.4s 同量级。可见固定槽位把普通节点的全图 `collect`（1.4–2.2s/次）换成 3–36ms 的槽位复核，单节点识别时间约减半；Boss 原本已用便宜的名牌锚点，所以增益只有约四分之一。
 
-### 10.5 页面确认（剩余固定开销）与被否决的收窄
+2026-12-05 增设读帧页面确认收窄（10.5）后，同样 6 帧再测（同条件、3 次取中位）：
 
-每次读帧前的全场景探测实测：地图帧中位 **1113ms**，其中 OCR 1048ms（16 次）、模板 41ms（23 次），空探测派发 51.6ms。收窄测量：
+| 场景 | 收窄前 read | 收窄后 read | click（未变） | 收窄后每节点 | 相对收窄前 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 区域 2 起点 3 节点 | 1520 | 659 | 1162 | 1822 | −31% |
+| 区域 4 起点 1 节点商店 | 1416 | 658 | 1014 | 1672 | −33% |
+| 区域 2 两节点列 | 1824 | 759 | 1264 | 2023 | −37% |
+| 区域 3 起点 3 普通 | 2001 | 710 | 1265 | 1975 | −41% |
+| 区域 5 较后 EX | 1571 | 658 | 1064 | 1722 | −37% |
+| 区域 3 Boss 页 | 1466 | 659 | 1012 | 1672 | −33% |
 
-| 收窄方式 | 中位 | 相对 | 等价性 |
+即相对最初“两次全图扫描”（每节点 5677–6500ms）累计降到 1672–2023ms（Boss 1672ms），约 −70%。读帧 254ms 级的页面确认取代 1.0s 级全量探测是这次增益的来源（10.5）。
+
+### 10.5 页面确认：读帧收窄，点击帧保留全量
+
+每次读帧前的页面确认原本是全量探测（地图帧中位 1113ms，其中 OCR 1048ms/16 次、模板 41ms/23 次）。2026-12-05 采到“移动目标确认”弹窗盖在地图页上的真实帧（`tests/data/labyrinth-map-move-confirm-20261205.png`）后做了收窄测量：
+
+| 探测方式 | 正常地图页中位 | 相对 | 移动目标确认页 |
 | --- | ---: | ---: | --- |
-| `probe_kinds=sorted(_RULES)`（现状） | 1113ms | — | 基线 |
-| 地图 + 20 个弹窗/结果页规则 | 911ms | −18% | 非等价：shop/relic 等页面身份丢失 |
-| `{'map'}`（强制 5 规则） | 254.5ms | −77% | 19 张 map/boss 帧的 kind/area 完全一致、非地图帧不会误判为 map；但**弹窗盖在地图页上**没有已保存帧样本，无法证明不会被当成地图 |
+| `probe_kinds=sorted(_RULES)`（旧） | 1014–1115ms | — | 306ms，`move_confirmation` 0.995 |
+| `probe_kinds=('map',)`（`_probe_scope` 强制 battle/team/map/move_confirmation/home） | **254–255ms** | −75%～−77% | 306ms，`move_confirmation` 0.995 |
 
-本轮结论：保留全量页面守卫，只采纳可证明等价的收窄。依据是仓库“不盲点固定位置、失败即停”的既有约束：地图页上的弹窗若被漏判，会在错误的页面上点击。后续若要再提速，需要先采一张“弹窗盖在地图页”的帧，再单独设计约 15ms 的 map+area 专用守卫和遮挡检查。
+两种探测在 19 张 map/boss 帧上的 kind/area 一致；新采的“移动目标确认盖地图”帧在两种探测下都判为 `move_confirmation`（不是 map），说明被强制集覆盖的弹窗不会漏判成地图。据此把**读帧**的页面确认收窄为 `probe_kinds=('map',)`：
+
+- 读帧窄守卫判为地图且区域相符 → 走固定槽位；槽位复核失败 → 立即回退全量守卫（`sorted(_RULES)`）再按旧路径 `collect`，行为与旧代码一致。
+- 非地图（含 `move_confirmation`、数据连接、日期变更、断线、战斗/队伍/主页）或区域不符 → 回退全场景探测，返回原来的 `scene_changed` 详情。
+- **点击帧不改**：始终全量守卫并重新取帧识别，点击坐标只来自点击帧。因此读帧即使把某个未覆盖的弹窗误判成地图，也只会多尝试一次（随后被点击帧的全量守卫拦下），不会把输入发到错误页面。
+- 对不支持固定槽位的像素对象（测试替身等）自动保持旧的全量守卫，不改变既有测试语义。
+
+验收边界：该收窄发生在 §10.6 完整实跑之后；点击帧守卫未变，实跑的输入决策证据仍然有效；读帧收窄由上面的帧测量和 32 项离线测试覆盖，未再跑整局。剩余风险见 10.7 第 2 项。
 
 ### 10.6 实机 A/B 记录
 
@@ -443,7 +462,7 @@
 ### 10.7 剩余缺口
 
 1. **1080p**：表只存 720 坐标，由 Maa 统一下采样；真实 1080p 帧的槽位与点击落点未验证。固定槽位失败会回退全图扫描，最坏结果是慢而不是点错。
-2. **页面确认收窄**（10.5）：需补“弹窗盖地图”帧。
+2. **点击帧页面确认收窄**（10.5）：读帧已收窄；点击帧仍保留全量守卫，因为它才决定输入。要进一步降低，需要为“非强制集弹窗盖地图”（如遗物效果、奖励弹窗）采帧，并证明窄守卫不会把它们误判成地图。
 3. **2 节点列的 row 对应关系**：**已结案**（§10.6：`row2`=上、`row1`=下；实现本身不依赖）。
 4. **Boss 增益有限**（25%）：原名牌锚点已便宜，进一步提速同样受限于页面确认。
 5. **停稳时序曲线**：未测毫秒曲线，用“本帧局部复核命中”代替。
@@ -476,8 +495,8 @@
 - 2026-12-05 实现复核与同帧 A/B（本机离线，`SavedImages` + 真实 Maa 管线）：
   - 15 张已提交 720p map/boss 帧逐格槽位复核：下一列锚点 564–567、列距 349–353px；3 节点行框顶 83–86 / 258–261 / 433–436；2 节点 153/357；1 节点 254；Boss [539,366,203,141]；下一列偏差 ≤3px。
   - 同帧 A/B（预热 1 次，每变体 3 次取中位；单位 ms，见 §10.4 表）：普通节点 read 3.1–3.4s → 1.4–2.0s，click 2.4–3.2s → 1.1–1.4s；Boss read 1.84s → 1.47s。
-  - 页面确认探测：地图帧 39 次原生识别 = 16 次 OCR + 23 次模板，中位 1113ms（OCR 1048ms）；`probe_kinds={'map'}`（强制 5 规则）254.5ms；19 张 map/boss 帧的 kind/area 与全量一致，非地图帧不会误判为 map；弹窗盖地图帧无样本。
-  - 测试：`tests/test_labyrinth_fixed_positioning.py` 28 项；`tests/test_labyrinth_*.py`（`not private_replay`）3633 passed / 187 skipped（28 项版本中的前 26 项计入该轮；另 2 项安全回归单独通过）；`scripts/verify.py public --jobs 4` 通过（最终 4 分片：10029 passed / 463 skipped）。
+  - 页面确认探测：地图帧 39 次原生识别 = 16 次 OCR + 23 次模板，中位 1113ms（OCR 1048ms）；`probe_kinds=('map',)`（`_probe_scope` 强制 battle/team/map/move_confirmation/home）254–255ms；19 张 map/boss 帧的 kind/area 与全量一致。2026-12-05 补采“移动目标确认盖地图”帧（`labyrinth-map-move-confirm-20261205.png`，sha256 `e2e7263d0d72462fea30287ca6081bd31c056a0eafd3b83ac7b0822028397ba0`）：全量与窄探测都判 `move_confirmation`（0.995），不是 map；读帧因此收窄，点击帧保留全量。
+  - 测试：`tests/test_labyrinth_fixed_positioning.py` 32 项；`tests/test_labyrinth_*.py`（`not private_replay`）3633 passed / 187 skipped（该轮为 26 项版本；其余为后续读帧收窄与安全回归）；`scripts/verify.py public --jobs 4` 通过（最终 4 分片：10033 passed / 463 skipped）。
   - 离线 A/B 原始输出与测量脚本在本机 `.runtime/direct-check/`，未入库。
 - 2026-12-05 完整实机 A/B（MuMu 12、1280×720、B 服协议、难度 5，账本 `4fa0b475f3cb49da8f71c4fd15ce2d69`，15:40:16–16:31:42）：开局筛选 67 次后接受 `enter_id=14922`；31 次移动 30 次固定槽位、1 次回退（开局第一张地图）；`node_move_confirm` 31/31 原生成功；点击链只在 4 处区域切换节点断开，同类型错节点 0；目标识别回调 63 次（fixed 60 / full 2 / 无标签 1），中位 2185ms、p10 1974、p90 2423、max 6560；对照改动前 2026-12-05 13:16 实跑同类回调 3729/3820ms（n=2）。2 节点列实跑确认 `row2`=上、`row1`=下；Boss 2 次（区域 3 与最终 Boss）点击 (640,411)、名牌 NCC 1.000；`outcome=complete`、`completed={1:1}`、`batch_complete=true`。账本、诊断、玩家日志在本机 `.runtime/labyrinth-work/`、`.runtime/player-logs/labyrinth/`，未入库。
 - 微基准、合成缩放与离线检测框均为本机离线数字，不含页面等待、动画和真实输入。
@@ -495,5 +514,7 @@
 - 像素标定现状：[`movement_execution.py`](../src/pcr_maa/labyrinth/movement_execution.py)
 - 不猜坐标的政策示例：[`animation_ui.py`](../src/pcr_maa/labyrinth/animation_ui.py)
 - 固定 ROI 先例：[`relics.py`](../src/pcr_maa/labyrinth/relics.py)
+
+
 
 

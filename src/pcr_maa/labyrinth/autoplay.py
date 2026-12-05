@@ -700,13 +700,31 @@ class RouteTargetRecognition(CustomRecognition):
         try:
             if self.stopped() or context.tasker.stopping or self.route is None: return None
             from .scene import NODE,_RULES
-            # Short-circuit anchor rules, retaining every overlay that can cover MAP.
-            scene=context.run_recognition(NODE,argv.image,
-                {NODE:dict(custom_recognition_param=dict(probe_kinds=sorted(_RULES)))})
-            raw=_detail(scene.raw_detail) if scene is not None and scene.hit else None
             params=json.loads(argv.custom_recognition_param or '{}')
             mode=params.get('mode','read')
+            # A read frame only needs positive map evidence. scene._probe_scope
+            # always adds the forced overlay set (battle/team/map/
+            # move_confirmation/home), so a move-confirmation dialog that covers
+            # MAP is still detected on the read frame. The click frame below keeps
+            # the full guard, so a read can decide to try a slot but never put
+            # input on an unexpected page; a fast-slot miss re-probes in full.
+            fast_guard=callable(getattr(self.pixels,'verify_slot',None))
+            narrowed=('map',) if mode=='read' and fast_guard else sorted(_RULES)
+            scene=context.run_recognition(NODE,argv.image,
+                {NODE:dict(custom_recognition_param=dict(probe_kinds=narrowed))})
+            raw=_detail(scene.raw_detail) if scene is not None and scene.hit else None
             if type(raw) is not dict:return None
+            fixed=None;slot_checked=False
+            if (fast_guard and mode=='read' and raw.get('kind')=='map'
+                    and raw.get('payload',{}).get('area')==self.current.area):
+                slot_checked=True
+                fixed=locate_fixed(self.pixels,self.route,self.current,argv.image)
+                if fixed is None:
+                    # Restore the original full page guard for every miss path.
+                    scene=context.run_recognition(NODE,argv.image,
+                        {NODE:dict(custom_recognition_param=dict(probe_kinds=sorted(_RULES)))})
+                    raw=_detail(scene.raw_detail) if scene is not None and scene.hit else None
+                    if type(raw) is not dict:return None
             if raw.get('kind')!='map' or raw.get('payload',{}).get('area')!=self.current.area:
                 if mode=='read':
                     # Unexpected pages keep the original full scene/control receipt.
@@ -722,7 +740,8 @@ class RouteTargetRecognition(CustomRecognition):
             # protocol row alone addresses the slot. The slot is only accepted
             # with the same active/type/colour evidence the full scan needs, and
             # every disagreement falls back to the unchanged full scan below.
-            fixed=locate_fixed(self.pixels,self.route,self.current,argv.image)
+            if fixed is None and not slot_checked:
+                fixed=locate_fixed(self.pixels,self.route,self.current,argv.image)
             if fixed is not None:
                 columns=[];bound=fixed
                 view=dict(target=bound,columns={},direction=0)

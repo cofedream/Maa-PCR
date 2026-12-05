@@ -15,6 +15,7 @@ from pcr_maa.replay import SavedImages
 from test_labyrinth_character_port import offline
 from test_labyrinth_node_pixels import map_route
 from test_labyrinth_recognition_perf_r50 import SceneContext
+from types import SimpleNamespace as NS
 
 
 DATA = Path(__file__).with_name('data')
@@ -304,3 +305,77 @@ def test_native_changed_click_frame_never_reuses_the_fixed_slot(tmp_path, monkey
         assert not controller.clicks and not controller.swipes
     finally:
         assert native.wait_job(tasker.post_stop(), seconds=10).succeeded
+
+
+def test_read_uses_the_narrow_map_guard_and_stops_after_a_slot_hit():
+    route_value = map_route()
+    pixels = _SlotPixels(lambda kind, left, top: dict(box=[left, top, 144, 168], block_type=kind,
+        active=True, score=.9, color_score=.9, template='fake'))
+    callback = autoplay.RouteTargetRecognition(pixels)
+    callback.route, callback.current = route_value, route_value.nodes[0]
+    context = SceneContext(set(scene._RULES['map'][0]) | {'AREA'})
+    context.texts['AREA'] = str(route_value.nodes[0].area)
+    result = callback.analyze(context, NS(image=np.zeros((720, 1280, 3), np.uint8),
+        custom_recognition_param=json.dumps(dict(mode='read'))))
+    assert result.detail['status'] == 'target_observed'
+    assert result.detail['scan'] == 'fixed_slot'
+    assert context.scopes == [dict(probe_kinds=('map',))]
+
+
+def test_read_falls_back_to_the_full_page_guard_after_a_slot_miss():
+    route_value = map_route()
+    pixels = _SlotPixels()
+    collected = []
+    pixels.collect = lambda image: (collected.append(image),
+        [[dict(block_type=2, active=True, box=[400, 400, 100, 100])]])[1]
+    callback = autoplay.RouteTargetRecognition(pixels)
+    callback.route, callback.current = route_value, route_value.nodes[0]
+    context = SceneContext(set(scene._RULES['map'][0]) | {'AREA'})
+    context.texts['AREA'] = str(route_value.nodes[0].area)
+    callback.analyze(context, NS(image=np.zeros((720, 1280, 3), np.uint8),
+        custom_recognition_param=json.dumps(dict(mode='read'))))
+    assert context.scopes[0] == dict(probe_kinds=('map',))
+    assert context.scopes[1]['probe_kinds'] == sorted(scene._RULES)
+    assert collected
+
+
+def test_move_confirmation_over_map_is_detected_by_the_narrow_guard(tmp_path, monkeypatch, offline):
+    image = frame('labyrinth-map-move-confirm-20261205.png')
+    monkeypatch.setattr(native, 'RUNTIME', tmp_path / 'native')
+    controller = SavedImages([[image]])
+    resource = native.load_resource()
+    tasker = native.bind(resource, controller)
+    try:
+        runtime = MaaSceneRuntime(tasker)
+        narrow = runtime.observe(probe_kinds=('map',))
+        full = runtime.observe(probe_kinds=sorted(scene._RULES))
+        assert narrow.kind == full.kind == 'move_confirmation'
+    finally:
+        assert native.wait_job(tasker.post_stop(), seconds=10).succeeded
+
+
+def test_native_move_confirmation_over_map_never_moves_or_clicks(tmp_path, monkeypatch, offline):
+    image = frame('labyrinth-map-move-confirm-20261205.png')
+    current = node(20401, 2, 4, 1, 7, (20503, 20502, 20501))
+    target = node(20502, 2, 5, 2, 3)
+    route_value = route(current, target, [node(20503, 2, 5, 3, 2), node(20502, 2, 5, 2, 3),
+        node(20501, 2, 5, 1, 2)])
+    pixels = NodePixels()
+    pixels.collect = lambda image: pytest.fail('a move-confirmation page must not scan the map')
+    monkeypatch.setattr(native, 'RUNTIME', tmp_path / 'native')
+    controller = SavedImages([[image]])
+    resource = native.load_resource()
+    tasker = native.bind(resource, controller)
+    try:
+        MaaSceneRuntime(tasker)
+        navigator = MaaNodeNavigator(tasker, pixels=pixels)
+        detail, _ = navigator.locate(route_value, current)
+        assert detail['status'] == 'scene_changed'
+        assert detail['scene']['kind'] == 'move_confirmation'
+        assert not controller.clicks and not controller.swipes
+        with pytest.raises(autoplay.BatchStopped):
+            navigator.preview(route_value, current)
+        assert not controller.clicks and not controller.swipes
+    finally:
+        assert native.wait_job(tasker.post_stop(), seconds=10).succeeded
+
