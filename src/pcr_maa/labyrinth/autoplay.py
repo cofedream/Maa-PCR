@@ -17,6 +17,7 @@ from .direct_positioning import locate_fixed
 from .node_pixels import NodePixels
 # Re-exported so existing callers/tests keep reading the measured floor here.
 from .node_pixels import _INACTIVE_NODE_SCORE as _INACTIVE_NODE_SCORE
+from .route_geometry import column_nodes, edge_declared, next_node
 from .routes import Route
 from .roles import Context, combat_context
 from .scene import CHALLENGE_PAGES, Scene, OBSERVATION_TIMEOUT_SECONDS
@@ -112,16 +113,15 @@ def route_viewport(route,current,columns):
     inside a mapped column is a recognition gap, never a request to pan away.
     """
     if type(route) is not Route or current not in route.nodes:raise BatchStopped('route_cursor_unknown')
-    index=route.nodes.index(current)
-    if index+1>=len(route.nodes):return dict(target=None,columns={},direction=0)
-    target=route.nodes[index+1]
+    target=next_node(route,current)
+    if target is None:return dict(target=None,columns={},direction=0)
     if target.area!=current.area or target.block_type==1:return dict(target=None,columns={},direction=0)
-    if target.block_id not in current.next_ids:raise BatchStopped('route_edge_unknown')
-    logical={}
-    for node in route.full_map:
-        if node.area==current.area and node.block_type!=1 and node.column>=current.column-1:
-            logical.setdefault(node.column,[]).append(node)
-    for rows in logical.values():rows.sort(key=lambda n:-n.row)
+    if not edge_declared(current,target):raise BatchStopped('route_edge_unknown')
+    # The same (area, column) grouping and top-to-bottom row order the fixed-slot
+    # path counts, so both read paths bind against one route geometry.
+    logical_columns=sorted({node.column for node in route.full_map
+        if node.area==current.area and node.block_type!=1 and node.column>=current.column-1})
+    logical={column:list(column_nodes(route,current.area,column)) for column in logical_columns}
     visual=[]
     for column in columns or []:
         rows=[v for v in column if type(v) is dict and v.get('block_type') in range(2,9)

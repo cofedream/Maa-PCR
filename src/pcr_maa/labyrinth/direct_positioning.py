@@ -10,24 +10,11 @@ clicked without pixel evidence.
 """
 from .map_layout import (BOSS_NAMEPLATE_OFFSET,BOSS_PLATFORM_BOX,NEXT_COLUMN_LEFT,
     PLATFORM_OFFSET,row_platforms,visual_index)
+from .route_geometry import can_move,column_nodes,next_node
 
 SLOT_MARGIN = 30
 BOSS_MARGIN = 40
 _PROTOCOL_COUNTS = (1,2,3)
-
-
-def _target(route,current):
-    try:index=route.nodes.index(current)
-    except (AttributeError,ValueError):return None
-    if type(index) is not int or index+1>=len(route.nodes):return None
-    return route.nodes[index+1]
-
-
-def _column_count(route,area,column):
-    counted=0
-    for node in route.full_map:
-        if node.area==area and node.column==column and node.block_type!=1:counted+=1
-    return counted
 
 
 def locate_fixed(pixels,route,current,image):
@@ -36,14 +23,14 @@ def locate_fixed(pixels,route,current,image):
     The caller must already know the frame is the current area's map page; this
     function only proves the slot, never the page.
     """
-    target=_target(route,current)
-    if target is None or target.area!=current.area or target.block_type==1:return None
-    if target.column!=current.column+1 or target.block_id not in current.next_ids:return None
+    target=next_node(route,current)
+    if target is None or not can_move(current,target):return None
+    if target.column!=current.column+1:return None
     if getattr(image,'shape',None)!=(720,1280,3):return None
     if target.block_type==8:return _boss_target(pixels,route,target,current,image)
     verify=getattr(pixels,'verify_slot',None)
     if not callable(verify):return None
-    count=_column_count(route,target.area,target.column)
+    count=len(column_nodes(route,target.area,target.column))
     if count not in _PROTOCOL_COUNTS:return None
     expected=visual_index(count,target.row)
     if expected is None:return None
@@ -72,7 +59,7 @@ def locate_fixed(pixels,route,current,image):
 def _boss_target(pixels,route,target,current,image):
     verify=getattr(pixels,'verify_boss_slot',None)
     if not callable(verify):return None
-    if _column_count(route,target.area,target.column)!=1:return None
+    if len(column_nodes(route,target.area,target.column))!=1:return None
     x,y,w,h=BOSS_PLATFORM_BOX
     dx,dy=BOSS_NAMEPLATE_OFFSET
     anchor=verify(image,x+dx,y+dy,BOSS_MARGIN)
