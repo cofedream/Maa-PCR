@@ -86,7 +86,6 @@ _READS={
  'Refresh':(r'^(?:用[0-9,， ]+)?(?:更新|刷新)(?:商店)?$',[330,615,250,70]),
  'DialogBody':(r'.+',[310,145,650,340]),
  'Confirm':(r'^确认$',[430,420,450,190]),
- 'QuoteBalance':(r'^(持有阿尔法金币|[0-9][0-9,， ]*)$',[350,480,585,53]),
 }
 for i,x in enumerate(X):
     # The right-hand NEW badge is outside the item title.
@@ -94,6 +93,9 @@ for i,x in enumerate(X):
     _READS[f'Attribute{i}']=(r'.+',[x+113,272,202,43])
     _READS[f'Price{i}']=(r'^[0-9][0-9,， ]*$',[x+43,326,126,42])
     _READS[f'Buy{i}']=(r'^购买$',[x+177,320,195,61])
+
+_QUOTE_BALANCE_READ = (r'^(持有阿尔法金币|[0-9][0-9,， ]*)$',[350,480,585,53])
+
 
 def _normalized(text):
     return re.sub(r'\s+','',text).translate(str.maketrans({'（':'(', '）':')','：':':','＋':'+','，':','}))
@@ -125,7 +127,7 @@ def _refresh_within_budget(current, price, minimum_balance):
 
 def shop_pipeline():
     nodes={f'LabyShopRead_{key}':dict(recognition='OCR',expected=pattern,roi=roi,threshold=.8,
-        action='DoNothing',next=[],pre_delay=0,post_delay=0) for key,(pattern,roi) in _READS.items()}
+        action='DoNothing',next=[],pre_delay=0,post_delay=0) for key,(pattern,roi) in dict(_READS, QuoteBalance=_QUOTE_BALANCE_READ).items()}
     nodes[NODE]=dict(recognition='Custom',custom_recognition=NAME,roi=[0,0,1280,720],action='DoNothing',next=[],timeout=4000,pre_delay=0,post_delay=0)
     nodes[_QUOTE_PREVIEW_NODE] = dict(nodes[NODE], custom_recognition_param=dict(quote_preview=True))
     nodes['LabyShopSelectedIconCapture']=dict(recognition='Custom',custom_recognition='LabyShopSelectedIconCapture',action='DoNothing',next=[],timeout=1500,pre_delay=0,post_delay=0)
@@ -139,7 +141,8 @@ def _words(detail,key):
     if type(raw) is not dict:return []
     values=raw.get('filtered')
     if type(values) is not list or not 1<=len(values)<=12:return []
-    roi=_READS[key][1];out=[]
+    roi = (_QUOTE_BALANCE_READ if key == 'QuoteBalance' else _READS[key])[1]
+    out=[]
     for word in values:
         if type(word) is not dict or type(word.get('text')) is not str or not _box(word.get('box')):return []
         score=word.get('score')
@@ -409,7 +412,7 @@ class ShopRecognition(CustomRecognition):
             except BatchStopped:
                 pass
         if not qualified_modal:
-            words.update({key:read(key) for key in _READS if key != 'QuoteBalance' and key not in words})
+            words.update({key:read(key) for key in _READS if key not in words})
         if not qualified_modal and not words['Balance']:
             # Small zero glyphs need the same field enlarged before native detection.
             x,y,w,h=_READS['Balance'][1]

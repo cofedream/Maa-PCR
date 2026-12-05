@@ -237,7 +237,7 @@
           "sha256": "03f9a2f1d572fd8164e33ddf7b93f4b10b0d12dae91bfd1ee2b86470dac1cf57"
         }
       ],
-      "local_sha256": "6d4dc39af66804e3cb3e2e9da43acc1297a64adfa1d56792806eab334dc9b3a5",
+      "local_sha256": "0eb279c2bb28c1681c88c16efe74589429bf4d4552e3c240e319d85f07c67ffd",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true,
       "upstream_updates": [
@@ -276,7 +276,7 @@
           "sha256": "689293e2a9d7ca87d8fc19ba26b4f7939d4a628b4f19828ac6f50c2ceea41b9c"
         }
       ],
-      "local_sha256": "67f9f7bf88799d10caca3da2413ffe20974a93fc8c58b71c9d70f81baa9d4dab",
+      "local_sha256": "bbb2b9feafbd7cab902a8d55407197c530de1315bdf5cc72cdd095972d713cb0",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true,
       "upstream_updates": [
@@ -8873,7 +8873,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/scene.py",
-      "local_sha256": "6d4dc39af66804e3cb3e2e9da43acc1297a64adfa1d56792806eab334dc9b3a5",
+      "local_sha256": "0eb279c2bb28c1681c88c16efe74589429bf4d4552e3c240e319d85f07c67ffd",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -8885,7 +8885,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/shop_execution.py",
-      "local_sha256": "67f9f7bf88799d10caca3da2413ffe20974a93fc8c58b71c9d70f81baa9d4dab",
+      "local_sha256": "bbb2b9feafbd7cab902a8d55407197c530de1315bdf5cc72cdd095972d713cb0",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },

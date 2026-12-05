@@ -654,9 +654,9 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
     if target is True and click_offset is not None:nodes['LabySceneActionOnce']['target_offset']=click_offset
     if not tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_install_failed'))
     timings=timings or Timings()
+    input_proof = {'require_input': True} if action == 'retry_owned_boss' else {}
     with timings.measure('page_wait'):
-        receipt=native.run(tasker,'LabySceneActionOnce',reset_hits=('LabySceneActionOnce',),
-                           require_input=action=='retry_owned_boss')
+        receipt=native.run(tasker,'LabySceneActionOnce',reset_hits=('LabySceneActionOnce',),**input_proof)
     _checkpoint(tasker,stopped)
     found=next((n for n in receipt.get('nodes',[]) if n.get('name')=='LabySceneActionOnce' and n.get('completed') is True),None)
     if receipt.get('native_ok') is not True or found is None or found.get('action',{}).get('success') is not True:raise BatchStopped('scene_input_unknown')
