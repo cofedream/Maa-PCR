@@ -9,7 +9,9 @@ import numpy as np
 
 # The CN master 202611131613 column layout lives in map_layout so the protocol
 # autoplay shares one measured source of truth instead of a second table.
-from .map_layout import LAYOUT_VERSION, REGION_COLUMNS as _REGION_COLUMNS, ROW_Y as _ROW_Y
+from .map_layout import (COLUMN_PITCH, LAYOUT_VERSION, PLATFORM_OFFSET,
+                         REGION_COLUMNS as _REGION_COLUMNS, ROW_Y as _ROW_Y,
+                         boss_platform_offset)
 
 # labyrinth_map_bg_data (area_id, column). Only applicable after START and all
 # intervening adjacent columns have been independently registered.
@@ -110,8 +112,8 @@ def _gate(image, row, region, actor_template):
 def _layouts(nodes):
     # The glyph top differs by at most 12 px between the regular-platform
     # crops (the shortest and clipped templates share their original top).
-    heights = sorted(row['box'][1] + (29 if row['active'] else 25)
-                     if row.get('kind') == 'boss' else row['box'][1]+134
+    heights = sorted(row['box'][1] + boss_platform_offset(row['active'])
+                     if row.get('kind') == 'boss' else row['box'][1]+PLATFORM_OFFSET
                      for row in nodes)
     return [layout for layout in _ROW_Y if any(
         all(abs(measured-slot) <= 17 for measured, slot in zip(heights, slots))
@@ -139,7 +141,8 @@ def _single(image, region, row, start):
     cx = round(x+w/2)
     # A large boss sprite can cover the upper row. Positive background texture
     # at the lower slot alone contradicts every legal three-row layout.
-    slots = [('lower', 570)] if kind == 'boss' else [('lower', 570), ('upper', 220)]
+    slots = ([('lower', _ROW_Y[2][2])] if kind == 'boss'
+             else [('lower', _ROW_Y[2][2]), ('upper', _ROW_Y[2][0])])
     if all(_background(image, source+'_'+side, cx, y) for side, y in slots):
         return source
     return None
@@ -154,7 +157,7 @@ def _right_column_x(image, groups, group, current):
     for previous in groups[-2]:
         px, _, pw, _ = previous['box']
         pitch = center-round(px+pw/2)
-        if 344 <= pitch <= 356 and _has_deck(image, previous, current):
+        if COLUMN_PITCH-6 <= pitch <= COLUMN_PITCH+6 and _has_deck(image, previous, current):
             return center+pitch
     return None
 
@@ -222,7 +225,8 @@ def survey(image, graph):
                 next_x = _right_column_x(image, groups, group, graph['current'])
                 if next_x is not None and all(
                         _background(image, source+'_beyond_'+name, next_x, y)
-                        for name, y in (('one', 395), ('two', 295), ('four', 185))):
+                        for name, y in (('one', _ROW_Y[0][0]), ('two', _ROW_Y[1][0]),
+                                        ('four', _ROW_Y[3][0]))):
                     result['end'] = row['id']
         if complete:
             result['columns'].append([r['id'] for r in group])
