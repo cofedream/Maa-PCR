@@ -377,12 +377,22 @@
 
 ### 10.1 实现结构
 
-- **槽位表唯一真源**：[`map_layout.py`](../src/pcr_maa/labyrinth/map_layout.py)。CN master 行槽 `ROW_Y`、`LAYOUT_VERSION`、`REGION_COLUMNS` 从 [`screen_map_survey.py`](../src/pcr_maa/labyrinth/screen_map_survey.py) 移入并由其重新导出，screen 模式行为不变。普通节点框顶 = 平台线 − 134；协议列最多 3 节点，`visual_index(count,row)=count-row`（`row` 从下往上）。
+- **槽位表唯一真源**：[`map_layout.py`](../src/pcr_maa/labyrinth/map_layout.py)。CN master 行槽 `ROW_Y`、`LAYOUT_VERSION`、`REGION_COLUMNS` 从 [`screen_map_survey.py`](../src/pcr_maa/labyrinth/screen_map_survey.py) 移入并由其重新导出，screen 模式行为不变。该模块同时拥有平台几何：普通/Boss 体框相对平台线的偏移（active 29、inactive 25）、Boss 体框尺寸（203×141 / 204×119）、首领名牌锚点表 `BOSS_ANCHOR_SPECS`、由 `ROW_Y` 派生的屏幕槽位与 `COLUMN_PITCH` 搜索窗。普通节点框顶 = 平台线 − 134；协议列最多 3 节点，`visual_index(count,row)=count-row`（`row` 从下往上）。
 - **水平锚点**：当前列框左 ≈215（中心 290），下一列框左 `NEXT_COLUMN_LEFT=565`（中心 ≈640），列距 350。Boss 平台槽 `BOSS_PLATFORM_BOX=(539,366,203,141)`，首领名牌左上 = 平台框 + `(72,31)`。
-- **定位**：[`direct_positioning.locate_fixed`](../src/pcr_maa/labyrinth/direct_positioning.py) 只在协议能直接给出目标时尝试槽位：同区域、`target.column == current.column + 1`、`target.block_id in current.next_ids`、列节点数 1–3、row 合法。3 节点列按 row3=上/row2=中/row1=下只验期待槽；1 节点列只验中间槽；2 节点列两槽都验，要求目标类型“整列唯一命中”，同类型成对或都不命中都返回 None。Boss 只验固定平台槽附近的“首领”名牌。
-- **局部复核证据**：[`NodePixels.verify_slot`](../src/pcr_maa/labyrinth/autoplay.py) 在小 ROI 内复用与全图 `collect` 相同的候选判定：masked NCC（亮度/梯度两通道取大）+ 颜色门 + 平台/青色 `active` 判定 + `_semantic` 类型修正 + `_type_support`；阈值与 `collect` 相同（active 底分 .40、颜色 .75）。`verify_boss_slot` 复用两套首领名牌锚点，要求 NCC ≥.80、颜色 ≥.75 且锚点展开后的平台框在 ±40px 内。
+- **定位**：[`direct_positioning.locate_fixed`](../src/pcr_maa/labyrinth/direct_positioning.py) 只在协议能直接给出目标时尝试槽位：同区域、`target.column == current.column + 1`、`target.block_id in current.next_ids`、列节点数 1–3、row 合法（这三条路由不变量来自 [`route_geometry.py`](../src/pcr_maa/labyrinth/route_geometry.py)，与 `route_viewport` 共用）。3 节点列按 row3=上/row2=中/row1=下只验期待槽；1 节点列只验中间槽；2 节点列两槽都验，要求目标类型“整列唯一命中”，同类型成对或都不命中都返回 None。Boss 只验固定平台槽附近的“首领”名牌。
+- **局部复核证据**：[`NodePixels.verify_slot`](../src/pcr_maa/labyrinth/node_pixels.py) 在小 ROI 内复用与全图 `collect` 相同的候选判定：masked NCC（亮度/梯度两通道取大）+ 颜色门 + 平台/青色 `active` 判定 + `_semantic` 类型修正 + `_type_support`。两条路径现在走同一个 `_classify` 策略（§10.1.1），固定槽位策略是显式子集：目标必须 active、底分 .40、颜色 .75，且不接受全图 `collect` 的 EX 分数兜底（只会更严，不会多接受）。`verify_boss_slot` 读取同一张 `BOSS_ANCHOR_SPECS` 表的两套首领名牌锚点，要求 NCC ≥.80、颜色 ≥.75 且锚点展开后的平台框在 ±40px 内。
 - **回退与页面守卫**：`locate_fixed` 返回 None 时 `analyze` 完全走原路径（`collect` / `final_boss` + `route_viewport`），错误码、停止原因和确认框校验不变。**读帧**先用窄页面守卫 `probe_kinds=('map',)`（`scene._probe_scope` 仍强制检查 battle/team/map/move_confirmation/home，所以盖在地图页上的“移动目标确认”仍会被识别）；非地图、区域不符或槽位未命中时立即回退全量守卫，与旧行为一致。**点击帧始终保持全量守卫**并重新取帧、重新识别，不复用上一次的 box——因此读帧的页面判断只决定“是否尝试一次点击”，不可能把输入发到未识别页面。
 - **观测字段**：识别 `detail` 新增 `scan: fixed_slot|full_scan` 和 `fixed_slot`（`count/row/visual/score/color/template` 或 `kind=boss`），随原生回执写入 `transactions.jsonl`，用于验收统计。没有新增玩家设置项；内部性能改动按仓库惯例始终生效，回退本身就是安全阀。
+
+#### 10.1.1 验收后的共用模块抽取（2026-12-05，行为不变）
+
+验收通过后再做了一次内部重构，把“同一规则的两份实现”收敛为单一真源，阈值、回退路径和停止原因都未改：
+
+- `NodePixels` 与模板常量从 `autoplay.py` 迁到 [`node_pixels.py`](../src/pcr_maa/labyrinth/node_pixels.py)；全图 `collect` 与固定槽位 `verify_slot`、首领名牌 `final_boss`/`verify_boss_slot` 共用同一组原语（`features`、`interior_of`、`masked_ncc`、`anchor_scores`、`colour_score`、`activation_evidence`、`ex_activation`、`semantic_of`、`type_support`）和同一个候选策略 `_classify`。此前 `verify_slot` 是逐行复制的第二套实现，已遗漏 `collect` 的 EX 紫轨兜底，并把颜色门固定为 .75；重构后差异变成 `_classify` 的显式 `slot` 参数。
+- `map_layout.py` 补上剩余几何（active/inactive Boss 偏移与尺寸、`BOSS_ANCHOR_SPECS`、`ROW_Y` 派生槽位、`COLUMN_PITCH±6`），`screen_map_survey.py`/`screen_map_rails.py` 不再硬编码 134/29/25/203×141。
+- 新增 [`route_geometry.py`](../src/pcr_maa/labyrinth/route_geometry.py)：`next_node`/`edge_declared`/`can_move`/`column_nodes`，`route_viewport` 与 `locate_fixed` 不再各自实现“下一节点/同区前向边/同列节点”。
+
+行为证据：新旧实现差分比对——20 张已提交 720p 地图/Boss 帧上 `collect`、`final_boss` 输出完全一致，2880 次 `verify_slot`、360 次 `verify_boss_slot` 一致；400 组随机协议图与视觉列的 `route_viewport`、600 次 `locate_fixed` 一致；另在 `tests/test_labyrinth_fixed_positioning.py` 增加“固定槽位只重复全图证据”一致性测试（每个被接受的槽位必须能在同帧 `collect` 中找到同类型、同框顶左的 active 节点）。
 
 ### 10.2 与 §5 草案的差异
 
@@ -394,8 +404,8 @@
 ### 10.3 离线验收
 
 - **15 张已提交 1280×720 帧**逐格复核：下一列锚点 564–567（中心 ≈640）、列距 349–353；3 节点行框顶 83–86 / 258–261 / 433–436；2 节点 153/357；1 节点 254；Boss 平台 [539,366,203,141]。下一列偏差 ≤3px（+2 列 inactive 长模板最多 12px，不影响目标列）。各帧的“下一列”槽位与点击点见 10.4 表。
-- 新增 [`tests/test_labyrinth_fixed_positioning.py`](../tests/test_labyrinth_fixed_positioning.py) 32 项：14 个逐帧槽位正例（框与点击点精确固定）、未激活目标拒绝、2 节点同类型回退、3 节点只验期待槽、局部失败回退全图、快路径不调用 `collect`、原生离线 locate+preview 真实帧点击（(640,313)/(640,309)/(640,411)）、Boss 不调用 `final_boss`、非地图页不点击、`read_marks` 不触发全图扫描、点击帧换页不点击、读帧窄守卫命中/未命中回退、`labyrinth-map-move-confirm-20261205.png` 上窄守卫识别为 `move_confirmation` 且不移动/不点击。
-- 全部 `tests/test_labyrinth_*.py`（`-m "not private_replay"`）：**3633 passed、187 skipped**（该轮为 26 项版本；现测试文件 32 项；最终公开回归见附录 A）。
+- 新增 [`tests/test_labyrinth_fixed_positioning.py`](../tests/test_labyrinth_fixed_positioning.py) 45 项（验收时 32 项，验收后补 13 个“固定槽位只重复全图证据”用例）：14 个逐帧槽位正例（框与点击点精确固定）、未激活目标拒绝、2 节点同类型回退、3 节点只验期待槽、局部失败回退全图、快路径不调用 `collect`、原生离线 locate+preview 真实帧点击（(640,313)/(640,309)/(640,411)）、Boss 不调用 `final_boss`、非地图页不点击、`read_marks` 不触发全图扫描、点击帧换页不点击、读帧窄守卫命中/未命中回退、`labyrinth-map-move-confirm-20261205.png` 上窄守卫识别为 `move_confirmation` 且不移动/不点击。
+- 全部 `tests/test_labyrinth_*.py`（`-m "not private_replay"`）：**3633 passed、187 skipped**（该轮为 26 项版本；现测试文件 45 项；最终公开回归见附录 A）。
 
 ### 10.4 同帧 A/B（离线，真实 Maa 管线）
 
@@ -505,6 +515,12 @@
   - 同帧 A/B（预热 1 次，每变体 3 次取中位；单位 ms，见 §10.4 表）：普通节点 read 3.1–3.4s → 1.4–2.0s，click 2.4–3.2s → 1.1–1.4s；Boss read 1.84s → 1.47s。
   - 页面确认探测：地图帧 39 次原生识别 = 16 次 OCR + 23 次模板，中位 1113ms（OCR 1048ms）；`probe_kinds=('map',)`（`_probe_scope` 强制 battle/team/map/move_confirmation/home）254–255ms；19 张 map/boss 帧的 kind/area 与全量一致。2026-12-05 补采“移动目标确认盖地图”帧（`labyrinth-map-move-confirm-20261205.png`，sha256 `e2e7263d0d72462fea30287ca6081bd31c056a0eafd3b83ac7b0822028397ba0`）：全量与窄探测都判 `move_confirmation`（0.995），不是 map；读帧因此收窄，点击帧保留全量。
   - 测试：`tests/test_labyrinth_fixed_positioning.py` 32 项；`tests/test_labyrinth_*.py`（`not private_replay`）3633 passed / 187 skipped（该轮为 26 项版本；其余为后续读帧收窄与安全回归）；`scripts/verify.py public --jobs 4` 通过（最终 4 分片：10033 passed / 463 skipped）。
+- 2026-12-05 验收后共用模块抽取（行为不变，§10.1.1）：
+  - `NodePixels` 与模板常量迁入 [`node_pixels.py`](../src/pcr_maa/labyrinth/node_pixels.py)；全图 `collect` 与固定槽位 `verify_slot` 共用一个 `_classify` 策略（固定槽位是 active、底分 .40、颜色 .75、无 EX 分数兜底的显式子集），`final_boss`/`verify_boss_slot` 共用 `map_layout.BOSS_ANCHOR_SPECS` 锚点表。
+  - `map_layout.py` 补齐 active/inactive Boss 平台偏移（29/25）、Boss 体框尺寸（203×141 / 204×119）、`ROW_Y` 派生槽位和 `COLUMN_PITCH±6`；`screen_map_survey.py`/`screen_map_rails.py` 改为引用，不再硬编码。
+  - 新增 [`route_geometry.py`](../src/pcr_maa/labyrinth/route_geometry.py)：`next_node`/`edge_declared`/`can_move`/`column_nodes`，`route_viewport` 与 `locate_fixed` 共用，各自保留原错误码与回退。
+  - 新旧差分：20 张已提交 720p 地图/Boss 帧上 `collect`、`final_boss` 输出逐字段一致；2880 次 `verify_slot`、360 次 `verify_boss_slot` 一致；400 组随机协议图与视觉列的 `route_viewport`（含停止原因异常）、600 次 `locate_fixed` 一致。
+  - 测试：`tests/test_labyrinth_fixed_positioning.py` 新增 13 项“固定槽位只重复全图证据”用例（共 45 项），专项套件全绿；其余公开回归见 `docs/DEVELOPMENT.md` 同日条目。
   - 离线 A/B 原始输出与测量脚本在本机 `.runtime/direct-check/`，未入库。
 - 2026-12-05 完整实机 A/B（MuMu 12、1280×720、B 服协议、难度 5，账本 `4fa0b475f3cb49da8f71c4fd15ce2d69`，15:40:16–16:31:42）：开局筛选 67 次后接受 `enter_id=14922`；31 次移动 30 次固定槽位、1 次回退（开局第一张地图）；`node_move_confirm` 31/31 原生成功；点击链只在 4 处区域切换节点断开，同类型错节点 0；目标识别回调 63 次（fixed 60 / full 2 / 无标签 1），中位 2185ms、p10 1974、p90 2423、max 6560；对照改动前 2026-12-05 13:16 实跑同类回调 3729/3820ms（n=2）。2 节点列实跑确认 `row2`=上、`row1`=下；Boss 2 次（区域 3 与最终 Boss）点击 (640,411)、名牌 NCC 1.000；`outcome=complete`、`completed={1:1}`、`batch_complete=true`。账本、诊断、玩家日志在本机 `.runtime/labyrinth-work/`、`.runtime/player-logs/labyrinth/`，未入库。
 - 微基准、合成缩放与离线检测框均为本机离线数字，不含页面等待、动画和真实输入。
@@ -516,7 +532,8 @@
 - 定位与点击：[`autoplay.py`](../src/pcr_maa/labyrinth/autoplay.py)
 - 固定槽位表（单一真源）：[`map_layout.py`](../src/pcr_maa/labyrinth/map_layout.py)
 - 固定槽位定位：[`direct_positioning.py`](../src/pcr_maa/labyrinth/direct_positioning.py)
-- 局部复核：`NodePixels.verify_slot` / `verify_boss_slot`（[`autoplay.py`](../src/pcr_maa/labyrinth/autoplay.py)）
+- 路由几何（下一节点/前向边/同列节点）：[`route_geometry.py`](../src/pcr_maa/labyrinth/route_geometry.py)
+- 局部复核与全图分类器：`NodePixels.verify_slot` / `verify_boss_slot` / `collect` / `final_boss`（[`node_pixels.py`](../src/pcr_maa/labyrinth/node_pixels.py)）
 - 离线回放测试：[`test_labyrinth_fixed_positioning.py`](../tests/test_labyrinth_fixed_positioning.py)
 - 协议邻接：[`handoff.py`](../src/pcr_maa/labyrinth/handoff.py)
 - 路线选择：[`routes.py`](../src/pcr_maa/labyrinth/routes.py)
