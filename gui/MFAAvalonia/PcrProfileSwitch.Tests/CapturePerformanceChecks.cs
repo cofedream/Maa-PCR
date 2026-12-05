@@ -150,6 +150,24 @@ internal static class CapturePerformanceChecks
         }
         catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
 
+        // MuMu 12 v4 can report is_android_started=false on a usable instance once
+        // the start sequence finished; readiness must accept the explicit process +
+        // start_finished pair and still reject a missing process/error/typed flag.
+        var muMuReady = displayType.GetMethod("MuMuInstanceReady", BindingFlags.Static | BindingFlags.NonPublic)!;
+        bool Ready(string json) => (bool)muMuReady.Invoke(null, [JObject.Parse(json)])!;
+        Check(Ready("{\"error_code\":0,\"is_android_started\":true,\"is_process_started\":true,\"player_state\":\"start_finished\"}"),
+            "mumu_ready_with_android_started");
+        Check(Ready("{\"error_code\":0,\"is_android_started\":false,\"is_process_started\":true,\"player_state\":\"start_finished\"}"),
+            "mumu_ready_when_android_flag_lags_after_start_finished");
+        Check(!Ready("{\"error_code\":0,\"is_android_started\":false,\"is_process_started\":true,\"player_state\":\"starting\"}"),
+            "mumu_not_ready_before_start_finished");
+        Check(!Ready("{\"error_code\":0,\"is_android_started\":true,\"is_process_started\":false,\"player_state\":\"start_finished\"}"),
+            "mumu_not_ready_without_process");
+        Check(!Ready("{\"error_code\":1,\"is_android_started\":true,\"is_process_started\":true,\"player_state\":\"start_finished\"}"),
+            "mumu_not_ready_with_error_code");
+        Check(!Ready("{\"error_code\":0,\"is_android_started\":\"true\",\"is_process_started\":true,\"player_state\":\"starting\"}"),
+            "mumu_not_ready_with_non_boolean_flag");
+
         Console.WriteLine($"PCR capture performance checks passed: {count}; real device inputs=0");
     }
 }
