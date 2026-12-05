@@ -443,6 +443,8 @@
 
 验收边界：该收窄发生在 §10.6 完整实跑之后；点击帧守卫未变，实跑的输入决策证据仍然有效；读帧收窄由上面的帧测量和 32 项离线测试覆盖，未再跑整局。剩余风险见 10.7 第 2 项。
 
+实机回执口径：§10.6 那一局运行的是**收窄前**代码（收窄在实跑之后提交）。该局 `LabyAutoplayTargetWithMarks` 中位 2500ms，其中嵌套的全量页面确认约 2100ms（原生日志可见同帧执行了约 39 次识别：16 OCR + 23 模板）；同期 ADB `exec-out screencap` 约 170ms、遗物印记数字 OCR 在其后。收窄后的实机任务耗时待下一次实跑记录。
+
 ### 10.6 实机 A/B 记录
 
 条件：MuMu 12 模拟器（1280×720，ADB `127.0.0.1:16384`），B 服协议模式，开发版 GUI 绑定本分支工作区源码；公会 1、难度 5、目标通关 1 次，`reroll=true`、`perfect_start=true`。开局筛选 67 次后接受 `enter_id=14922`，15:40:16 开始、16:31:42 结束，账本 `outcome=complete`、`completed={1:1}`、`batch_complete=true`，无异常停止。
@@ -454,7 +456,7 @@
 - **Boss 2 次**（区域 3 Boss 与最终 Boss）：均 `kind=boss`、点击 (640,411)、名牌 NCC 1.000；其余 1 节点列为中间槽、3 节点列按 row 命中上/中/下槽，与 §10.4 的离线表一致。
 - **5 个区域全部覆盖**；`node_move_confirm` 31/31 原生成功；无 `node_type_conflict`、无 `map_scroll`、无重发未知输入。
 - 点击链 `from_block → target_block` 只在 4 处断开，全部发生在区域切换节点（10601→20101、20701→30101、30701→40101、40801→50101），是区域切换的正常路径。因此 **同类型错节点 0 次**。
-- 目标识别回调（原生 `CustomRecognition::analyze`，读帧 + 点击帧合计）63 次：`fixed_slot` 60、`full_scan` 2、无 `scan` 标签 1（非地图/场景变化页）；中位 **2185ms**，p10 1974ms，p90 2423ms，最大 6560ms（首次冷启动）。对照改动前 2026-12-05 13:16 的实跑同类回调 3729/3820ms（n=2），实跑单次识别约降 42%；整局全图节点扫描从“每节点 2 次”降到“31 次移动只回退 1 次”。
+- 目标识别回调（原生 `CustomRecognition::analyze`，读帧 + 点击帧合计）63 次：`fixed_slot` 60、`full_scan` 2、无 `scan` 标签 1（非地图/场景变化页）；中位 **2185ms**，p10 1974ms，p90 2423ms，最大 6560ms（首次冷启动；该局是读帧收窄前的版本，页面确认仍为全量，见 §10.5 实机回执口径）。对照改动前 2026-12-05 13:16 的实跑同类回调 3729/3820ms（n=2），实跑单次识别约降 42%；整局全图节点扫描从“每节点 2 次”降到“31 次移动只回退 1 次”。
 - `page_wait` 有 32 次失败均被后续等待/重试吸收，未改变 `outcome=complete`。运行账本、诊断与玩家日志在本机 `.runtime/labyrinth-work/`、`.runtime/player-logs/labyrinth/`，未入库。
 
 结论：满足 §6.2 的“同类型错节点 0 次、无异常停止”门槛；固定槽位生产默认生效（内部性能改动，无新增设置项）。
@@ -514,6 +516,7 @@
 - 像素标定现状：[`movement_execution.py`](../src/pcr_maa/labyrinth/movement_execution.py)
 - 不猜坐标的政策示例：[`animation_ui.py`](../src/pcr_maa/labyrinth/animation_ui.py)
 - 固定 ROI 先例：[`relics.py`](../src/pcr_maa/labyrinth/relics.py)
+
 
 
 
