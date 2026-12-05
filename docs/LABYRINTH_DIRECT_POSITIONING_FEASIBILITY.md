@@ -392,7 +392,7 @@
 - `map_layout.py` 补上剩余几何（active/inactive Boss 偏移与尺寸、`BOSS_ANCHOR_SPECS`、`ROW_Y` 派生槽位、`COLUMN_PITCH±6`），`screen_map_survey.py`/`screen_map_rails.py` 不再硬编码 134/29/25/203×141。
 - 新增 [`route_geometry.py`](../src/pcr_maa/labyrinth/route_geometry.py)：`next_node`/`edge_declared`/`can_move`/`column_nodes`，`route_viewport` 与 `locate_fixed` 不再各自实现“下一节点/同区前向边/同列节点”。
 
-行为证据：新旧实现差分比对——20 张已提交 720p 地图/Boss 帧上 `collect`、`final_boss` 输出完全一致，2880 次 `verify_slot`、360 次 `verify_boss_slot` 一致；400 组随机协议图与视觉列的 `route_viewport`、600 次 `locate_fixed` 一致；另在 `tests/test_labyrinth_fixed_positioning.py` 增加“固定槽位只重复全图证据”一致性测试（每个被接受的槽位必须能在同帧 `collect` 中找到同类型、同框顶左的 active 节点）。
+行为证据：新旧实现差分比对——20 张已提交 720p 地图/Boss 帧上 `collect`、`final_boss` 输出完全一致，2880 次 `verify_slot`、360 次 `verify_boss_slot` 一致；400 组随机协议图与视觉列的 `route_viewport`、600 次 `locate_fixed` 一致；另在 `tests/test_labyrinth_fixed_positioning.py` 增加“固定槽位只重复全图证据”一致性测试（每个被接受的槽位必须能在同帧 `collect` 中找到同类型、同框顶左的 active 节点）。抽取后用当前源码完整实跑一局难度 5（账本 `1d0d8715…`，§10.6 末尾）：一次通关、30 次 `fixed_slot` + 1 次开局回退、31/31 确认成功、0 同类型错节点，计数与重构前 `009bdd28…` 持平，玩家事件日志与原生日志无错误。
 
 ### 10.2 与 §5 草案的差异
 
@@ -476,6 +476,11 @@
 - 31 次移动同样 **30 次 `fixed_slot`、1 次回退 `full_scan`**（开局第一张地图，点击 (639,418)）；`node_move_confirm` 31/31 原生成功；点击链 4 处断开仍全部在区域切换节点；2 节点列再次命中上方槽（`count=2,row=2,visual=0`）；Boss 2 次；**同类型错节点 0、无异常停止**。无 `scene_changed` 干扰、无额外重试。
 - 按原生 `CustomRecognition::analyze` 回调分模式统计（读帧收窄前 → 后）：`read` **2057 → 692ms**（n=4，−66%）、`read_marks` **2275 → 923ms**（n=28→27，−59%）、`preview` 2134 → 2351ms（n=31，代码未变，属两局之间的主机负载波动，不作为回归结论）。每移动识别合计约 **4409 → 3274ms（−1140ms，−26%）**。
 - 两局总墙钟 51m26s → 50m10s 不能当作整局提速：主要耗时为战斗/页面等待，且两局开局筛选次数（67 vs 19）与商店/奖励路径不同；按仓库规则只报局部回调耗时（§10.4）。
+
+**共用模块抽取后的实机复验**（账本 `1d0d8715b6144590bfd16624e6ed589e`，`enter_id=14975`，难度 5 公会 1 目标 1 次通关；源码 commit `aaee15b` 及之前，21:05:22–22:00:15）：`outcome=complete`、`completed={1:1}`、`batch_complete=true`。
+
+- 31 次移动 **30 次 `fixed_slot`、1 次回退 `full_scan`**（开局第一张地图），与重构前同条件实跑 `009bdd28…` 完全一致；`node_move_confirm` **31/31** 原生成功且 `verified=true`；186 个识别 detail 全部 `target_observed`，`node_type_conflict`／`scene_changed`／`target_not_visible`／`map_scroll`／`recognition_failed` 均为 0；目标类型分布（2/3/4/5/6/7/8）与上一局逐项一致。
+- 与 `009bdd28…` 对照：`moving` 31 vs 31、`team` 30 vs 30、`swipe` 19 vs 19、`recognition` 28771 vs 28683（+0.3%）、`page_wait` 2152 次（36 次超时） vs 2155 次（34 次超时）；玩家 `events.log` 与 `maafw.log` 无错误、异常或 traceback，结束时正常释放资源。
 
 ### 10.7 剩余缺口
 
