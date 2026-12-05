@@ -16,7 +16,7 @@ namespace MFAAvalonia.Pcr;
 // nothing. IconPath, SearchAreaWidth, Attribute and Playable are presentation/ordering
 // facts: icons come from the packed roster, the normal-attack distance and the
 // playable-character list from the locally validated CN master database, and the
-// element from the packed guide snapshot. Validation and saving stay keyed on
+// element from the packed roster. Validation and saving stay keyed on
 // UnitId and the roster hash.
 public sealed record PcrAxisUnit(int UnitId, string Name, string DisplayName, string SearchText, string? IconPath,
     int SearchAreaWidth, int Attribute, bool Playable)
@@ -41,7 +41,7 @@ public sealed class PcrAxisCatalog
     // damaged local game database must never block the axis configuration.
     public string? UnitFactsError { get; }
     public bool HasUnitFacts => Units.Any(unit => unit.SearchAreaWidth > 0);
-    // 1=火 2=水 3=风 4=光 5=暗, from the packed guide account-progress snapshot.
+    // 1=火 2=水 3=风 4=光 5=暗.
     public IReadOnlyDictionary<int, string> AttributeNames { get; }
     public bool HasAttributes => AttributeNames.Count > 0;
     public PcrAxisUnit? Find(int unitId) => byId.TryGetValue(unitId, out var unit) ? unit : null;
@@ -75,7 +75,7 @@ public sealed class PcrAxisCatalog
         string? unitFactsError = null;
         try
         {
-            var facts = PcrAxisUnitFacts.Load(Path.Combine(repositoryRoot, "data", "labyrinth", "master-cn"));
+            var facts = PcrAxisUnitFacts.LoadInstalled(repositoryRoot);
             widths = new Dictionary<int, int>(facts.SearchAreaWidths);
             playableUnits = facts.PlayableUnitIds;
         }
@@ -83,7 +83,12 @@ public sealed class PcrAxisCatalog
         {
             unitFactsError = ex.Message;
         }
-        var attributes = ReadUnitAttributes(repositoryRoot, out var attributeNames);
+        Dictionary<int, string> attributeNames;
+        Dictionary<int, int>? legacyAttributes = null;
+        if (rows.OfType<JObject>().Any(entry => entry.Property("attribute") != null))
+            attributeNames = new() { [1] = "火", [2] = "水", [3] = "风", [4] = "光", [5] = "暗" };
+        else
+            legacyAttributes = ReadUnitAttributes(repositoryRoot, out attributeNames);
         var units = new List<PcrAxisUnit>();
         foreach (var row in rows)
         {
@@ -109,8 +114,12 @@ public sealed class PcrAxisCatalog
                 : "";
             var display = official.Length > 0 ? official : name;
             var search = string.Join(" ", new[] { name, official, aliases }.Where(value => value.Length > 0));
+            var attribute = legacyAttributes?.GetValueOrDefault(unitId) ?? 0;
+            if (legacyAttributes is null && entry["attribute"] is JValue { Value: long value }
+                && value is >= 1 and <= 5)
+                attribute = (int)value;
             units.Add(new PcrAxisUnit(unitId, name, display, search, icons.GetValueOrDefault(rawId),
-                widths.GetValueOrDefault(unitId), attributes.GetValueOrDefault(unitId),
+                widths.GetValueOrDefault(unitId), attribute,
                 playableUnits is null || playableUnits.Contains(unitId)));
         }
         if (units.Count is < 1 or > 2000 || units.Select(unit => unit.UnitId).Distinct().Count() != units.Count)

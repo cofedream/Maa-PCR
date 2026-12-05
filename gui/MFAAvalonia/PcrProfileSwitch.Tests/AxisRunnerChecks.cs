@@ -55,7 +55,8 @@ internal static class AxisRunnerChecks
         // Normal-attack distances come from the locally downloaded CN master database;
         // the checkout may not have it (data/ is downloaded at runtime).
         var factsDirectory = Path.Combine(repository, "data", "labyrinth", "master-cn");
-        if (Directory.Exists(factsDirectory))
+        var sharedFactsDirectory = Path.Combine(repository, "data", "master-cn");
+        if (Directory.Exists(factsDirectory) || Directory.Exists(sharedFactsDirectory))
         {
             Check(catalog.HasUnitFacts, "catalog_loads_local_unit_facts");
             Check(catalog.Find(100101)?.SearchAreaWidth == 200, "catalog_distance_100101");
@@ -670,6 +671,48 @@ internal static class AxisRunnerChecks
             BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(facts);
         Check(playableUnits is { Count: 2 } && playableUnits.Contains(100101) && !playableUnits.Contains(100201),
             "unit_facts_reads_playable_units");
+
+        var catalogFixture = Path.Combine(root, "shared-character-catalog");
+        var rosterDirectory = Path.Combine(catalogFixture, "assets", "labyrinth", "character-pack");
+        Directory.CreateDirectory(rosterDirectory);
+        var rosterFile = Path.Combine(rosterDirectory, "characters.landosolroster.json");
+        File.WriteAllText(rosterFile,
+            """{"schemaVersion":1,"characters":[{"id":"1001","name":"Test One","attribute":3},{"id":"1002","name":"Test Two","attribute":null},{"id":"1003","name":"Test Three"}]}""");
+        var guideDirectory = Path.Combine(catalogFixture, "assets", "guide");
+        Directory.CreateDirectory(guideDirectory);
+        File.WriteAllText(Path.Combine(guideDirectory, "account-progress-202601010000.json"),
+            """{"unit_attributes":{"100101":1,"100201":4,"100301":1},"attribute_names":{"1":"火","4":"光"}}""");
+
+        void CopyFactsTo(string target)
+        {
+            Directory.CreateDirectory(target);
+            File.Copy(Path.Combine(factsRoot, "master_cn.metadata.json"),
+                Path.Combine(target, "master_cn.metadata.json"));
+            var databaseName = "master_cn." + scratchSha + ".db";
+            File.Copy(Path.Combine(factsRoot, databaseName), Path.Combine(target, databaseName));
+        }
+
+        var migratedFacts = Path.Combine(catalogFixture, "data", "master-cn");
+        CopyFactsTo(migratedFacts);
+        var migratedCatalog = PcrAxisCatalog.Load(catalogFixture);
+        Check(migratedCatalog.Find(100101)?.SearchAreaWidth == 200
+            && migratedCatalog.Find(100201)?.Playable == false,
+            "catalog_uses_migrated_shared_master");
+        Check(migratedCatalog.Find(100101)?.Attribute == 3
+            && migratedCatalog.Find(100201)?.Attribute == 0
+            && migratedCatalog.Find(100301)?.Attribute == 0
+            && migratedCatalog.AttributeNames.TryGetValue(3, out var wind) && wind == "风",
+            "catalog_uses_shared_attributes_and_keeps_unknown");
+
+        File.WriteAllText(Path.Combine(migratedFacts, "master_cn.metadata.json"), "{}");
+        CopyFactsTo(Path.Combine(catalogFixture, "data", "labyrinth", "master-cn"));
+        Check(PcrAxisCatalog.Load(catalogFixture).Find(100101)?.SearchAreaWidth == 200,
+            "catalog_falls_back_to_verified_legacy_master");
+        File.WriteAllText(rosterFile,
+            """{"schemaVersion":1,"characters":[{"id":"1001","name":"Test One"}]}""");
+        Check(PcrAxisCatalog.Load(catalogFixture).Find(100101)?.Attribute == 1,
+            "catalog_reads_guide_attributes_for_legacy_roster");
+
         File.WriteAllText(Path.Combine(factsRoot, "master_cn.metadata.json"),
             new JObject { ["version"] = "202601010000", ["sha256"] = new string('0', 64) }.ToString(Formatting.None),
             new UTF8Encoding(false));

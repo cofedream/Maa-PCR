@@ -19,6 +19,7 @@ internal sealed class PcrAxisUnitFacts
     internal const int MaxDatabaseBytes = 512 * 1024 * 1024;
     private const int MinDatabaseBytes = 512;
     private const int MaxUnits = 10_001;
+    private const string MetadataName = "master_cn.metadata.json";
     private static readonly object CacheGate = new();
     private static readonly Dictionary<string, PcrAxisUnitFacts> Cache = new(StringComparer.Ordinal);
 
@@ -33,10 +34,24 @@ internal sealed class PcrAxisUnitFacts
         PlayableUnitIds = playableUnitIds;
     }
 
+    internal static PcrAxisUnitFacts LoadInstalled(string repositoryRoot)
+    {
+        var data = Path.Combine(repositoryRoot, "data");
+        var current = Path.Combine(data, "master-cn");
+        var legacy = Path.Combine(data, "labyrinth", "master-cn");
+        if (!File.Exists(Path.Combine(current, MetadataName))) return Load(legacy);
+        try { return Load(current); }
+        catch (Exception ex) when ((ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            && File.Exists(Path.Combine(legacy, MetadataName)))
+        {
+            return Load(legacy);
+        }
+    }
+
     internal static PcrAxisUnitFacts Load(string masterDirectory)
     {
         var directory = Path.GetFullPath(masterDirectory);
-        var metadataPath = Path.Combine(directory, "master_cn.metadata.json");
+        var metadataPath = Path.Combine(directory, MetadataName);
         if (!File.Exists(metadataPath)) throw new InvalidDataException("本地游戏数据库尚未下载（缺少 master_cn.metadata.json）。");
         JObject metadata;
         try
