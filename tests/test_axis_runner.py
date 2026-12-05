@@ -1431,7 +1431,8 @@ def test_startup_boss_detail_clan_formal_scene_warns_and_runs(calibration, tmp_p
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), start_scene='clan_formal')
     runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode'))
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode',
+            AXActionLabel_start='AXActionLabel_start'))
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
     assert result['start_scene'] == 'clan_formal'
@@ -1440,11 +1441,12 @@ def test_startup_boss_detail_clan_formal_scene_warns_and_runs(calibration, tmp_p
     assert any('已确认起始页（公会战正式战魔物详情页，未实机验证）。' in message
         for message in messages)
     assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # 正式战 skips the simulation gate but still reads the formation marker
-    # read-only (an identified simulation formation is refused before any input);
-    # the warning replaces the confirmation line.
+    # 正式战 skips the simulation gate but must read its own formal-formation
+    # evidence (the formal start label) before any party input; the warning
+    # replaces the confirmation line.
     assert any(names[0] == 'AXClanMode' for names in calls)
     assert any(names[0] == 'AXSimulationMarker' for names in calls)
+    assert any(names[0] == 'AXActionLabel_start' for names in calls)
     assert not any('已确认是公会战模拟战编队。' in message for message in messages)
 
 
@@ -1533,14 +1535,15 @@ def test_startup_formation_clan_simulation_scene_uses_the_existing_gate(calibrat
     assert result['inputs'] == [] and failing_events == ['configure']
 
 
-def test_startup_formation_clan_formal_scene_skips_the_gate_and_warns(calibration,
-        tmp_path, monkeypatch):
+def test_startup_formation_clan_formal_scene_needs_formal_formation_evidence(
+        calibration, tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), start_page='formation',
         start_scene='clan_formal')
     runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown'))
+        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown',
+            AXActionLabel_start='AXActionLabel_start'))
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
     assert result['start_scene'] == 'clan_formal'
@@ -1549,9 +1552,43 @@ def test_startup_formation_clan_formal_scene_skips_the_gate_and_warns(calibratio
     assert any('已确认起始页（队伍编组页：公会战正式战，未实机验证）。' in message
         for message in messages)
     assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # The formation page is still checked read-only for a recognised simulation
-    # formation before any party input; an unknown marker keeps the run going.
+    # Generic formation-page evidence alone is not enough for 正式战: the formal
+    # start label is read (read-only) before any party input.
     assert any('AXSimulationMarker' in names for names in calls)
+    assert any(names[0] == 'AXActionLabel_start' for names in calls)
+
+
+def test_startup_formation_clan_formal_scene_stops_on_generic_formation_evidence(
+        calibration, tmp_path, monkeypatch):
+    """Only the generic formation page is readable: stop before any party input."""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal')
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES)
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
+    assert result['inputs'] == [] and events == ['configure']
+    assert 'AXStartBattle' not in events
+    assert any('无法从编队页确认是公会战正式战编队' in message for message in messages)
+
+
+def test_startup_boss_detail_clan_formal_scene_stops_on_generic_formation_evidence(
+        calibration, tmp_path, monkeypatch):
+    """The same read-only formal-formation proof guards the boss-detail entry."""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, calls = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
+    assert events == ['configure', 'AXChallenge']
+    assert result['inputs'] == [] and 'AXStartBattle' not in events
+    assert any('无法从编队页确认是公会战正式战编队' in message for message in messages)
 
 
 def test_startup_formation_formal_scene_rejects_a_confirmed_simulation_formation(
@@ -1650,7 +1687,8 @@ def test_startup_formal_start_button_unrecognised_has_its_own_error(calibration,
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode'))
+        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode',
+            AXActionLabel_start='AXActionLabel_start'))
 
     def run(node, *, click=False, record=True, tolerate_failure=False):
         events.append(node)
@@ -1694,7 +1732,8 @@ def test_startup_formation_start_closure_returns_to_the_clan_lobby(calibration, 
     request = request_from_document(document(), start_page='formation',
         start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=FORMATION_PAGES)
+        pages=FORMATION_PAGES,
+        choose=scene_choose(AXActionLabel_start='AXActionLabel_start'))
     returns = []
     runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
     result = runner.run_startup()

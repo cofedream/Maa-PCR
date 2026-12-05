@@ -137,6 +137,7 @@ def _reason(reason, readback=None):
             ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
             ('axis_runner_start_page_invalid', '请按打轴器页的“开始设置”把游戏停在对应页面（魔物详情页或队伍编组页），再重新开始。'),
             ('axis_runner_start_scene_mismatch', '起始页与打轴器页“开始设置”里的场景不一致；本次未发出任何输入，请把游戏停在对应页面后重试。'),
+            ('axis_runner_start_scene_unverified', '无法从编队页确认是公会战正式战编队（未读到模拟战标记，也未读到正式战开始按钮）；本次未发出任何输入，请停在正式战编队页后重试。'),
             ('axis_runner_formal_start_unverified', '未能识别公会战正式战的开始按钮（该场景未实机验证）；本次未发出开战输入，请手动核对编队页。'),
             ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队（编队页未见“设定为模拟战”或“模拟战开始”）；本次未发出开战，请确认在模拟战编队后重试。'),
             ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
