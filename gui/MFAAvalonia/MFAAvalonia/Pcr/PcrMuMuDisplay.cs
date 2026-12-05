@@ -487,15 +487,30 @@ internal static class PcrMuMuDisplay
             || !int.TryParse((string?)row["index"], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
             || index < 0)
             throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例编号无效。");
-        if (row["error_code"]?.Type != JTokenType.Integer || (long)row["error_code"]! != 0
-            || row["is_android_started"]?.Type != JTokenType.Boolean || (bool?)row["is_android_started"] != true
-            || row["is_process_started"]?.Type != JTokenType.Boolean || (bool?)row["is_process_started"] != true)
+        // MuMu 12 v4 can report is_android_started=false while the instance is
+        // actually usable (observed live: is_process_started=true,
+        // player_state=start_finished, game in foreground). Accept the explicit
+        // process + start_finished pair as equivalent readiness; a really
+        // unavailable instance still fails closed in the capture/input path.
+        if (!MuMuInstanceReady(row))
             throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例未就绪。");
         var package = ExtrasPackage(binding, verifiedPackage, "emulator-extras 截图方案：游戏包名无效。");
         return new JObject { ["mumu"] = new JObject {
             ["enable"] = true, ["path"] = root, ["lib"] = sdk, ["index"] = index,
             ["app_package"] = package, ["app_cloned_index"] = 0 } };
     }
+
+    // Readiness of one MuMuManager instance row: the process must be running and
+    // error-free, and either Android is reported started or the manager already
+    // finished the start sequence (MuMu 12 v4 can leave is_android_started=false
+    // on a usable instance).
+    internal static bool MuMuInstanceReady(JObject row)
+        => row["error_code"]?.Type == JTokenType.Integer && (long)row["error_code"]! == 0
+           && row["is_process_started"]?.Type == JTokenType.Boolean
+           && (bool?)row["is_process_started"] == true
+           && ((row["is_android_started"]?.Type == JTokenType.Boolean
+                    && (bool?)row["is_android_started"] == true)
+               || (string?)row["player_state"] == "start_finished");
 
     // <root>/nx_device/12.0/shell/adb.exe (old) and <root>/shell/adb.exe (new).
     internal static string MuMuRoot(string adbPath)
