@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
   "status": "passed",
-  "revision": 102,
-  "expected_version": "v0.2.14",
-  "verified_at_utc": "2026-12-04T09:22:45.814752+00:00",
-  "base_release_manifest_sha256": "1f8c1996b055cd3d93e6a625fa2def0c8fd09d14a3b643c66be07b5f5df0eb2e",
-  "accepted_owned_payload_sha256": "b12b5c1db36c8b0d83d84acaddaa861ce819d5b4eea42adb1669b158af08a337",
-  "accepted_staging_manifest_sha256": "62e526a78db0ba705734745c9f0ed8c9494656211915a31a608e5c8def57e7cd",
+  "revision": 103,
+  "expected_version": "v0.2.15",
+  "verified_at_utc": "2026-12-05T15:50:57.967708+00:00",
+  "base_release_manifest_sha256": "ef0458a37c5bb0ab6c9f0ed94a9e68293e0646d5872dac39e9d6312d11707c7c",
+  "accepted_owned_payload_sha256": "82b95c4a1cc39ba8e34170a2e80610fcd0e8685d430327299a5e253ef25fb445",
+  "accepted_staging_manifest_sha256": "611474809102433f5a5ef72c121039436b3ee46bc4b91f5b2e4fa20d843c6e34",
   "accepted_ci_artifact": {
     "repository": "shiwandehongbai/Maa-PCR",
-    "run_id": 47294483775,
+    "run_id": 47529703365,
     "run_attempt": 1,
-    "artifact_id": 15824610059,
-    "source_commit": "b1b800ad9181e52dd66ade4ecbe86a8eb59bb896",
+    "artifact_id": 15938995636,
+    "source_commit": "43d337e9e7a02f42ee101d0b739648b90d4775c2",
     "runtime_archive": {
-      "name": "Maa-PCR-v0.2.14-win-x64.zip",
-      "size": 381381285,
-      "sha256": "f6e0fb68de28c4ac5a19c77df66ce2d486d3859b7cc614160f51330d2fa13f81"
+      "name": "Maa-PCR-v0.2.15-win-x64.zip",
+      "size": 381414130,
+      "sha256": "46d2e04f1ddb8b4416f86288ad8819cf896374be1f18036427b202384cba1c8e"
     }
   },
   "offline_tests_passed": true,
@@ -25,7 +25,7 @@
   "gui_verified": true,
   "clean_build_verified": true,
   "public_tests": {
-    "passed": 10003,
+    "passed": 10209,
     "skipped": 461,
     "failed": 0,
     "errors": 0
@@ -38,34 +38,44 @@
   },
   "release_scope": {
     "pull_requests": [
-      90,
-      93,
-      94
+      92,
+      96
     ],
-    "base_upgrade": "v0.2.13",
+    "role_squash": "a9091a1a13f9b92d27169e8d13e7558310862408",
+    "source_tree": "3770c2aa04d2b74395ef18ab74007b70005cd9e1",
+    "base_upgrade": "v0.2.14",
     "upgrade_routes": [
       "delta",
       "full"
     ],
-    "fixture_files_preserved_per_route": 4
+    "fixture_files_preserved_per_route": 5
   },
   "limits": [
-    "Release acceptance used offline daily and Labyrinth tests and isolated upgrade copies.",
-    "Live game and account behavior on the reporting player's device was not re-tested for this candidate."
+    "Package verification used offline CI and synthetic private state on isolated Windows copies.",
+    "Live-game evidence is tracked separately from this package receipt."
   ],
   "receipts_sha256": {
-    "r102/ci/CI_BINDING.json": "bb82b63610e7770bbd608051a7d6bb688cdc20a72859f3774f0c3efb59d1627e",
-    "r102/ci/run.json": "8ceb91bbc9488d1a8534a07d3b9c841248c42701ce2a6299a8a8c4abfbd67f8c",
-    "r102/ci/artifact.json": "095477603579ab44c814b7518be78ed7ca061595f2ede8fd79fd2a3a644d6f33",
-    "r102/ci/jobs.json": "064543dcd707642a00be89744aa42cdbec546b7b319477473f94ba73b589c7e3",
-    "r102/ci/public-tests.xml": "0cfa6f0bf12771d88f3deb41dcfac3486f320c0b84a09c665faf1416ce22dbd4",
-    "r102/ci/bundled-runtime.xml": "25e943469e8848d3ed32fd1d8e9cbfd8fc6913cac961cb20625e033876ef586e",
-    "r102/ci/profile-checks/default.log": "9e355ea7414fe4217c0d165a92fd441960de2c078301ad553a649c29ea286f36",
-    "r102/ci/build/BUILD_RECEIPT.json": "ed189021cfe5a9fa560977670038506e9f31d202812d60e962b949171ebc581d",
-    "r102/ci/build/SOURCE_ALIGNMENT.json": "d2690a49e2da003b4a67acf657b74c80ec0ecc8dabfc40a6e2da9278c060c68a",
-    "r102/ci/build/update-index.json": "a2f2c7e0c39a5cada44323c825b7f7c8d12c0b24453e047e6d36de46e97ecf58",
-    "r102/base-verification.json": "e70e35feca309930f899151f194c998b46bde7651c9771f41e80fcbd13c18fe0",
-    "r102/upgrade-verified/verification.json": "6e2aa5272db155f96b29e2ba466c8d1dca46657c32c14f3849b22a6056a9df87",
-    "r102/upgrade-verified/gui-by-upgrade.json": "244a592d9cc5266865567d0262613a2f06460571773279cddba42b0fb7b0af36"
+    "r103/qa/CI_BINDING.json": "7d176fb3bf18b73f7afb1e789f4147f3ec85ebe223e71570724f9855db801ad2",
+    "r103/qa/candidate-verification.json": "2ce08c2cbd05f7ce683251bca2e5761764da42974d5481be4481c9eefaba93a6",
+    "r103/qa/public-tests.xml": "27f9cd4b92893ae82c289056f480cd7f4b3093bb89ccf6efa2ebafd9a78338b9",
+    "r103/qa/bundled-runtime.xml": "9738b8b94eee76b1088d4beb1efb0b987452dedf1d7e704e4a070aa354f99aaa",
+    "r103/qa/build/BUILD_RECEIPT.json": "dcae2a411a8cf2a396d28af3549e1ff05386df1b502d59e8162068ab107b83b9",
+    "r103/qa/build/update-index.json": "cf4401f3ee3bba2ccceac6fe66bc27ffb3b4b1485af2155a46d0bb447591d697",
+    "r103/qa/build/SOURCE_ALIGNMENT.json": "5751c6792f636a49ba20edfd49eb10d7339d92369521aec4f250cb49e2176a0b",
+    "r103/qa/verification.json": "273c0f75f815a227cab2013f44fe083a93f7def247ff95fceffae218dfc9529b",
+    "r103/qa/gui-by-upgrade.json": "10bd63815a198863b248f8de18571488c4c4a961641b20de36293fbc16955784",
+    "r103/qa/delta/rollback-receipt.json": "e8ccc1b01ad91287315f198e9e419e4e466dd8ad6fe80b17545dfcf102036e08",
+    "r103/qa/delta/player/.runtime/native-sdk/result.json": "9ab2f65c6c8e90b298c100ce9ed4af96f1761d545a1aae9e2680bc4b769ed93e",
+    "r103/qa/delta/player/.runtime/native-sdk/child.log": "07c8da8b4c97e4d7b0d88b3c6e65159eb1258c851f6afbcc950de3a31205f5a8",
+    "r103/qa/delta/player/diagnostic/ready-26344.json": "f60ff281c0d5af0ec524e045bc6dcab23a4d1fb82d69f11b5da2dad92bda1b9d",
+    "r103/qa/delta-gui.log": "b0e74ea57e321d4e2584bd8191c9106574f9332f58e9fb6bf01bb55786fe7ff8",
+    "r103/qa/full/rollback-receipt.json": "e8ccc1b01ad91287315f198e9e419e4e466dd8ad6fe80b17545dfcf102036e08",
+    "r103/qa/full/player/.runtime/native-sdk/result.json": "4ef9c6fa10007ad2473c33c4900eaf095cb6e5fc003b8a16d38bbfed3a1b5f84",
+    "r103/qa/full/player/.runtime/native-sdk/child.log": "07c8da8b4c97e4d7b0d88b3c6e65159eb1258c851f6afbcc950de3a31205f5a8",
+    "r103/qa/full/player/diagnostic/ready-4492.json": "fd3b79229fae16dcfe37ea3c95a36f4810d64b2330da1278ec0e2a4f6c14ef1f",
+    "r103/qa/full-gui.log": "beed83fd368a7a7f752fa7a11f284bfc56182c6d3eb012ef2f7e370b70be3e89",
+    "r103/ci/run.json": "e15ccdb07361f3d7fb58f3263dab779f5f3a96a5b3d4796071208df75554af01",
+    "r103/ci/artifact.json": "11b7f012fdecd911d0b30a0fd63a3549ed0d5e62f1d6d85bed5248c2b791e05d",
+    "r103/ci/jobs.json": "51909256ff18c5d8261a5faf77b22dfee28b5f860238cf95f2f787e2645f3190"
   }
 }
