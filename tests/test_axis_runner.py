@@ -6,6 +6,7 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -1558,36 +1559,28 @@ def test_startup_formation_clan_formal_scene_needs_formal_formation_evidence(
     assert any(names[0] == 'AXActionLabel_start' for names in calls)
 
 
-def test_startup_formation_clan_formal_scene_stops_on_generic_formation_evidence(
-        calibration, tmp_path, monkeypatch):
-    """Only the generic formation page is readable: stop before any party input."""
+@pytest.mark.parametrize(('start_page', 'pages', 'navigation'), [
+    ('formation', FORMATION_PAGES, []),
+    ('boss_detail', BOSS_PAGES, ['AXChallenge']),
+])
+@pytest.mark.parametrize('start_label', ['', '挑战'])
+def test_startup_clan_formal_stops_on_generic_formation_evidence(
+        calibration, tmp_path, monkeypatch, start_page, pages, navigation, start_label):
+    """Both entrances refuse a generic button before editing or starting the team."""
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_page='formation',
+    request = request_from_document(document(), start_page=start_page,
         start_scene='clan_formal')
-    runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=FORMATION_PAGES)
+    expected = configure_nodes(calibration, request, tmp_path)['AXActionLabel_start']['expected']
+    start_hit = 'AXActionLabel_start' if re.fullmatch(expected, start_label) else 'AXUnknown'
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=pages, choose=scene_choose(AXClanMode='AXClanMode', AXActionLabel_start=start_hit))
+    runner.form_team = lambda: pytest.fail('Unverified formal formation must not call form_team')
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
-    assert result['inputs'] == [] and events == ['configure']
-    assert 'AXStartBattle' not in events
-    assert any('无法从编队页确认是公会战正式战编队' in message for message in messages)
-
-
-def test_startup_boss_detail_clan_formal_scene_stops_on_generic_formation_evidence(
-        calibration, tmp_path, monkeypatch):
-    """The same read-only formal-formation proof guards the boss-detail entry."""
-    messages = []
-    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_scene='clan_formal')
-    runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode'))
-    result = runner.run_startup()
-    assert result['outcome'] == 'stopped'
-    assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
-    assert events == ['configure', 'AXChallenge']
-    assert result['inputs'] == [] and 'AXStartBattle' not in events
+    assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
+    assert events == ['configure', *navigation]
     assert any('无法从编队页确认是公会战正式战编队' in message for message in messages)
 
 
@@ -1660,7 +1653,6 @@ def configure_nodes(calibration, request, tmp_path):
 @pytest.mark.parametrize('scene', ['auto', 'training', 'clan_simulation', 'training_ground'])
 def test_pipeline_keeps_the_reviewed_start_label_for_non_formal_scenes(calibration, tmp_path,
         scene):
-    import re
     request = request_from_document(document(), start_scene=scene)
     nodes = configure_nodes(calibration, request, tmp_path)
     assert nodes['AXActionLabel_start']['expected'] == module.START_LABEL
@@ -1669,13 +1661,12 @@ def test_pipeline_keeps_the_reviewed_start_label_for_non_formal_scenes(calibrati
 
 def test_pipeline_installs_the_formal_start_label_only_for_the_formal_scene(calibration,
         tmp_path):
-    import re
     request = request_from_document(document(), start_scene='clan_formal')
     nodes = configure_nodes(calibration, request, tmp_path)
     assert nodes['AXActionLabel_start']['expected'] == module.FORMAL_START_LABEL
     assert re.fullmatch(module.FORMAL_START_LABEL, '实战')
     assert re.fullmatch(module.FORMAL_START_LABEL, '消耗挑战次数')
-    assert re.fullmatch(module.FORMAL_START_LABEL, '挑战')
+    assert re.fullmatch(module.FORMAL_START_LABEL, '挑战') is None
     assert re.fullmatch(module.FORMAL_START_LABEL, '战斗开始') is None
     assert re.fullmatch(module.FORMAL_START_LABEL, '模拟战开始') is None
     assert re.fullmatch(module.FORMAL_START_LABEL, '开始模拟战') is None
