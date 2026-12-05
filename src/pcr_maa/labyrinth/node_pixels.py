@@ -123,7 +123,7 @@ def activation_evidence(name,kind,blue,green,red,h,w):
             or kind==3 and purple_ratio>=.035)
     return dict(cyan_ratio=cyan_ratio,purple_ratio=purple_ratio,coverage=coverage,
         platform_ratio=platform_ratio,platform_active=platform_active,purple=purple,
-        cyan=cyan,active=active)
+        active=active)
 
 
 def ex_activation(blue,green,red,purple,h,w):
@@ -415,10 +415,10 @@ class NodePixels:
         lights,gradients=self._features(crop)
         best=None
         for template in templates:
-            name,kind,_,_,_,light,_=template
+            name,template_kind,_,_,_,light,_=template
             h,w=light.shape
             _,score,_,(x,y)=cv2.minMaxLoc(self._frame_scores(lights,gradients,template))
-            if score<match_floor(kind,name):continue
+            if score<match_floor(template_kind,name):continue
             candidate=self._classify(crop,lights,gradients,template,float(score),x,y,slot=True)
             if candidate is None:continue
             candidate['box']=[x0+x,y0+y,w,h]
