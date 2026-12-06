@@ -85,7 +85,10 @@ public sealed class PcrAxisCatalog
         }
         Dictionary<int, string> attributeNames;
         Dictionary<int, int>? legacyAttributes = null;
-        if (rows.OfType<JObject>().Any(entry => entry.Property("attribute") != null))
+        // Current packed rosters carry the element themselves (FIRE/WATER/... strings or
+        // the legacy 1-5 index); older checkouts without any element keep reading the
+        // packed guide snapshot so its filter tabs stay available.
+        if (rows.OfType<JObject>().Any(entry => RosterAttribute(entry["attribute"]) is not null))
             attributeNames = new() { [1] = "火", [2] = "水", [3] = "风", [4] = "光", [5] = "暗" };
         else
             legacyAttributes = ReadUnitAttributes(repositoryRoot, out attributeNames);
@@ -114,10 +117,8 @@ public sealed class PcrAxisCatalog
                 : "";
             var display = official.Length > 0 ? official : name;
             var search = string.Join(" ", new[] { name, official, aliases }.Where(value => value.Length > 0));
-            var attribute = legacyAttributes?.GetValueOrDefault(unitId) ?? 0;
-            if (legacyAttributes is null && entry["attribute"] is JValue { Value: long value }
-                && value is >= 1 and <= 5)
-                attribute = (int)value;
+            var attribute = legacyAttributes?.GetValueOrDefault(unitId)
+                ?? RosterAttribute(entry["attribute"]) ?? 0;
             units.Add(new PcrAxisUnit(unitId, name, display, search, icons.GetValueOrDefault(rawId),
                 widths.GetValueOrDefault(unitId), attribute,
                 playableUnits is null || playableUnits.Contains(unitId)));
@@ -176,6 +177,26 @@ public sealed class PcrAxisCatalog
             result.Clear();
         }
         return result;
+    }
+
+    // The packed roster records the element either as the CN element key used by the
+    // guide snapshot (FIRE/WATER/WIND/LIGHT/DARK) or as the legacy 1-5 index. A null,
+    // missing or unknown value means the unit keeps no element (0) and is not filtered.
+    private static int? RosterAttribute(JToken? token)
+    {
+        if (token is not JValue value) return null;
+        if (value.Type == JTokenType.Integer && value.Value is long index && index is >= 1 and <= 5)
+            return (int)index;
+        if (value.Type != JTokenType.String || value.Value is not string name) return null;
+        return name switch
+        {
+            "FIRE" => 1,
+            "WATER" => 2,
+            "WIND" => 3,
+            "LIGHT" => 4,
+            "DARK" => 5,
+            _ => null
+        };
     }
 
     // Element attributes (火/水/风/光/暗) come from the packed guide snapshot,
