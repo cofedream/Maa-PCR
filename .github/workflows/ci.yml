@@ -13,9 +13,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.16'
-      - name: Verify Release Baseline
+      - name: Verify Release Baseline and Notes
         run: |
-          python -X utf8 -B scripts/release_baselines.py
+          python -X utf8 -B scripts/release_baselines.py --notes-output .runtime/ci/release-notes.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-dotnet@v4
         with:

@@ -1,3 +1,5 @@
+最新版的改动和升级方式见[更新记录](../CHANGELOG.md)与[稳定版发布页](https://github.com/shiwandehongbai/Maa-PCR/releases/latest)。
+
 # v0.2.15
 
 - 减少黎明界长时间运行时 Maa-PCR 的内存占用。识别空闲时清理已结束的原生任务记录，每次规划后释放评分缓存。

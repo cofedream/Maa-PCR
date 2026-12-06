@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import tomllib
 
 
@@ -101,7 +102,30 @@ def check_release_baseline(*, revision=RELEASE_REVISION, version=RELEASE_VERSION
     return manifest
 
 
+def read_release_notes(*, revision=RELEASE_REVISION, version=RELEASE_VERSION, root=ROOT):
+    title = f'{version} / R{revision}'
+    readme = (root / 'README.md').read_text(encoding='utf-8')
+    readme_heading = re.search(r'^## (.+)$', readme, flags=re.MULTILINE)
+    if readme_heading is None or readme_heading.group(1) != title:
+        raise ValueError(f'Update the first README.md section to "## {title}"')
+
+    changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8')
+    sections = re.split(r'^## ', changelog, maxsplit=2, flags=re.MULTILINE)
+    if len(sections) < 2:
+        raise ValueError(f'Add a "## {title}" section at the top of CHANGELOG.md')
+    changelog_title, _, notes = sections[1].partition('\n')
+    if changelog_title != title or not notes.strip():
+        raise ValueError(f'Add nonempty release notes under "## {title}" at the top of CHANGELOG.md')
+    return notes.strip() + '\n'
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', default=RELEASE_VERSION)
-    print(check_release_baseline(version=parser.parse_args().tag))
+    parser.add_argument('--notes-output', type=Path, help='validate and write the current release notes')
+    args = parser.parse_args()
+    print(check_release_baseline(version=args.tag))
+    if args.notes_output:
+        notes = read_release_notes(version=args.tag)
+        args.notes_output.parent.mkdir(parents=True, exist_ok=True)
+        args.notes_output.write_text(notes, encoding='utf-8', newline='\n')
