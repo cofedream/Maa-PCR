@@ -310,6 +310,10 @@ def dispatch(port, action, before):
         if node.get('action', {}).get('success') is not True:
             raise BatchStopped('screen_map_input_unknown')
         return receipt
+    except native.NativeTaskSucceededWithoutInput as error:
+        if entry == _MOVE and port.stop():
+            raise BatchStopped('stopped') from error
+        raise
     finally:
         holder.expected = None
 

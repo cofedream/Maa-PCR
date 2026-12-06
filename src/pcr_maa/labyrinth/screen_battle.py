@@ -80,6 +80,15 @@ def _battle_hud(port, scene):
     return None
 
 
+def _ordinary_retry(scene):
+    payload = scene.payload
+    controls = payload.get('controls', {})
+    return (scene.kind == 'battle_defeat' and payload.get('same_frame') is True
+            and payload.get('ordinary_retry_verified') is True
+            and payload.get('battle_failure_layout') != 'two_button'
+            and 'RETRY' in controls and 'END' in controls)
+
+
 def observe(port, scene):
     raw_kind = scene.kind
     original = scene
@@ -123,10 +132,52 @@ def observe(port, scene):
         # This layout is the existing game's already-resolved revival result.
         observation['revival_result'] = (scene.payload.get('battle_failure_layout') == 'two_button'
                                          and 'REVIVE_NEXT' in controls)
+        if _ordinary_retry(scene):
+            observation['ordinary_retry_verified'] = True
     return observation
 
 
-def _scene_action(before, progress):
+def boss_retry_action(before, progress, strategy):
+    if (before.get('scene') != 'battle_defeat' or before.get('ordinary_retry_verified') is not True
+            or before.get('revival_result') is True or getattr(strategy, 'boss_mode', None) != 'multi'
+            or progress.get('battle_started') is not True or progress.get('challenge_kind') != 'boss_challenge'
+            or progress.get('pending_action') or progress.get('external_run') or progress.get('final_boss_victory')):
+        return None
+    guild, region = progress.get('actual_guild_id'), progress.get('challenge_region')
+    move = progress.get('move_target') or {}
+    origin, encounter = move.get('map') or {}, move.get('encounter') or {}
+    previous, team = progress.get('last_action') or {}, progress.get('last_before') or {}
+    acknowledged = progress.get('last_after') or {}
+    if (type(guild) is not int or guild <= 0 or progress.get('target_guild_id') != guild
+            or type(region) is not int or region <= 0 or region != progress.get('region')
+            or origin.get('region') != region or move.get('kind') != 'boss' or encounter.get('kind') != 'boss'
+            or encounter.get('scene') not in ('boss_challenge', 'team')
+            or previous.get('type') != 'start_battle' or previous.get('page') != 'boss'
+            or team.get('scene') != 'team' or team.get('team_mode') != 'boss' or team.get('handler') != 'battle'
+            or acknowledged.get('scene') not in ('battle', 'battle_defeat') or acknowledged.get('handler') != 'battle'):
+        return None
+    from .screen_move_resume import _digest
+
+    if (not _digest(origin.get('frame_sha256')) or not _digest(encounter.get('frame'))
+            or type(move.get('target')) is not int or move['target'] < 0
+            or [origin.get('current'), move['target']] not in origin.get('edges', ())):
+        return None
+    count = move.get('boss_retry_count', 0)
+    # Match the existing multi-Boss attempts budget for this strategy.
+    limit = 2 if strategy.reroll_after_three_battle_failures else 1
+    failed, tables = move.get('boss_retry_failed_teams', []), previous.get('tables')
+    if (type(count) is not int or not 0 <= count < limit
+            or not isinstance(failed, list) or bool(failed) != bool(count) or len(failed) > count * 3
+            or not isinstance(tables, list) or len(tables) != 3 or not any(tables)
+            or any(not isinstance(team, list) or len(team) > 5
+                   or any(not isinstance(role, str) or not role.isdecimal() for role in team)
+                   or team != sorted(set(team)) for team in [*failed, *tables])):
+        return None
+    parties = {tuple(team) for team in [*failed, *tables] if team}
+    return dict(type='retry_battle', retry=count + 1, failed_teams=[list(team) for team in sorted(parties)])
+
+
+def _scene_action(before, progress, strategy):
     scene = before['scene']
     if scene in _CHALLENGES and before.get('can_challenge') is True:
         action = {'type': 'enter_challenge', 'challenge_kind': scene}
@@ -141,6 +192,9 @@ def _scene_action(before, progress):
     if scene == 'battle_defeat':
         if before.get('revival_result') is True:
             return {'type': 'advance_revival_result'}
+        retry = boss_retry_action(before, progress, strategy)
+        if retry:
+            return retry
         raise BatchStopped('screen_battle_defeated')
     return None
 
@@ -149,7 +203,7 @@ def choose(port, before, progress, decision):
     if before.get('scene') == 'team':
         from . import screen_formation
         return screen_formation.choose(port, before, progress, decision)
-    return _scene_action(before, progress)
+    return _scene_action(before, progress, getattr(getattr(port, 'settings', None), 'strategy', None))
 
 
 def _enter_normal_challenge(port, scene):
@@ -185,12 +239,16 @@ def dispatch(port, action, before):
         from . import screen_formation
         return screen_formation.dispatch(port, action, before)
     scene = _result_scene(port.last_scene, port.progress)
-    if scene is None or scene.kind != before['scene'] or action != _scene_action(before, port.progress):
+    strategy = getattr(getattr(port, 'settings', None), 'strategy', None)
+    if (scene is None or scene.kind != before['scene']
+            or action['type'] == 'retry_battle' and not _ordinary_retry(scene)
+            or action != _scene_action(before, port.progress, strategy)):
         raise BatchStopped('screen_battle_action_changed')
     if action['type'] == 'enter_challenge' and scene.kind == 'normal_challenge':
         return _enter_normal_challenge(port, scene)
     native_action = {'enter_challenge': 'challenge', 'battle_next': 'settlement_next',
-                     'advance_revival_result': 'advance_revived_battle'}[action['type']]
+                     'advance_revival_result': 'advance_revived_battle',
+                     'retry_battle': 'retry_owned_boss'}[action['type']]
     return port.runtime.perform(scene, native_action)
 
 
@@ -209,6 +267,11 @@ def reconcile(action, before, after):
     if kind == 'advance_revival_result':
         return (source == 'battle_defeat' and before.get('revival_result') is True
                 and destination == 'item_reward')
+    if kind == 'retry_battle':
+        return (source == 'battle_defeat' and before.get('ordinary_retry_verified') is True
+                and before.get('revival_result') is not True and after.get('handler') == 'battle'
+                and (destination == 'team' and after.get('team_mode') == 'boss'
+                     or destination == 'boss_challenge' and after.get('can_challenge') is True))
     if (kind != 'battle_next' or source not in _WINS or before.get('can_advance') is not True
             or action.get('stage') != before.get('battle_result_stage')):
         return False

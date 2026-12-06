@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from pcr_maa import native
+from pcr_maa import native, player_log
 from pcr_maa.labyrinth import autoplay, character_recognition as cr, opening, scene
 from test_labyrinth_joined_confirmation import callback, receipt
 from test_labyrinth_scene_budgets import SlowOwner, runtime, slow
@@ -146,3 +146,287 @@ def test_native_delayed_opening_confirmation_has_zero_inputs(tmp_path, monkeypat
         assert controller.clicks == [] and controller.swipes == []
     finally:
         assert native.wait_job(owner.post_stop(), seconds=10).succeeded
+
+
+# v0.2.9 player log 072ac9b6: after the third opening pick the counter and the
+# selection badge arrived on different frames, and one full-card read took 7 s.
+# Three reads needed 3/7/3 s, so the shared 12 s wait killed the last one.
+EXPECTED_SELECTION = ['1213', '1308', '1335']
+
+
+class SlowSelectionReads:
+    """MaaCharacters.read stand-in with a per-frame cost on the offline clock."""
+
+    def __init__(self, clock, frames):
+        self.clock, self.frames = clock, list(frames)
+        self.budgets, self.costs = [], []
+
+    def __call__(self, batch, page, **options):
+        observation, seconds = self.frames.pop(0)
+        self.budgets.append(native.RUN_DEADLINE.get())
+        if self.clock.now + seconds > native.RUN_DEADLINE.get():
+            # The business deadline stops the in-flight read; the wait reports an
+            # unreadable selection instead of accepting a late frame.
+            self.clock.now = native.RUN_DEADLINE.get()
+            raise cr.BatchStopped('character_readback_unknown')
+        self.clock.now += seconds
+        self.costs.append(seconds)
+        return observation, {}
+
+
+def selection_frames():
+    return [
+        (dict(count=3, selected=EXPECTED_SELECTION[:2], stable=False, cards=[]), 3.),
+        (dict(count=3, selected=list(EXPECTED_SELECTION), stable=False, cards=[]), 7.),
+        (dict(count=3, selected=list(EXPECTED_SELECTION), stable=True, cards=[]), 3.),
+    ]
+
+
+def selection_predicate(value):
+    return value['count'] == 3 and set(value['selected']) == set(EXPECTED_SELECTION)
+
+
+def selection_characters(reads):
+    characters = cr.MaaCharacters.__new__(cr.MaaCharacters)
+    characters.read = reads
+    characters.tasker = NS()
+    return characters
+
+
+def test_three_slow_frames_fit_the_selection_confirmation_budget(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    assert cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS > 2 * cr.READ_TIMEOUT_SECONDS
+    reads = SlowSelectionReads(slow, selection_frames())
+    value, receipt = selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+        selection_predicate, timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+    assert value['stable'] and set(value['selected']) == set(EXPECTED_SELECTION)
+    assert reads.budgets == [cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS] * 3
+    assert reads.costs == [3., 7., 3.] and slow.now == pytest.approx(13.)
+    assert receipt == {} and native.RUN_DEADLINE.get() == float('inf')
+
+
+def test_old_shared_twelve_second_wait_cuts_the_third_slow_frame(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    reads = SlowSelectionReads(slow, selection_frames())
+    with pytest.raises(cr.BatchStopped, match='^character_readback_unknown$'):
+        selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+            selection_predicate, timeout=12)
+    assert reads.budgets == [12., 12., 12.] and reads.costs == [3., 7.]
+    assert slow.now == pytest.approx(12.) and native.RUN_DEADLINE.get() == float('inf')
+
+
+def test_selection_confirmation_never_extends_parent_deadline(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    reads = SlowSelectionReads(slow, selection_frames())
+    parent = 5.
+    token = native.RUN_DEADLINE.set(parent)
+    try:
+        with pytest.raises(cr.BatchStopped, match='^character_readback_unknown$'):
+            selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+                selection_predicate, timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+        assert reads.budgets == [parent, parent] and slow.now == pytest.approx(parent)
+        assert native.RUN_DEADLINE.get() == parent
+    finally:
+        native.RUN_DEADLINE.reset(token)
+
+
+def test_selection_confirmation_keeps_stop_priority(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    reads = SlowSelectionReads(slow, selection_frames())
+    state = NS(stop=False)
+
+    def checkpoint():
+        if state.stop:
+            raise cr.BatchStopped('stopped')
+
+    def predicate(value):
+        state.stop = True
+        return True
+
+    with pytest.raises(cr.BatchStopped, match='^stopped$'):
+        selection_characters(reads).wait_for(NS(checkpoint=checkpoint), 'opening', predicate,
+            timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+    assert reads.costs == [3., 7., 3.] and slow.now == pytest.approx(13.)
+    assert native.RUN_DEADLINE.get() == float('inf')
+
+
+def test_opening_invite_uses_the_selection_confirmation_budget(monkeypatch):
+    from pcr_maa.labyrinth.batch import BatchStopped
+    from pcr_maa.labyrinth.config import Goal, Settings
+    waits = []
+
+    class Characters:
+        namespace = 'LabyCharacters' + 'c' * 32
+
+        def read(self, batch, page, **options):
+            return dict(count=0, selected=[], cards=[], required_count=3, stable=True), {}
+
+        def run(self, suffix, params, *, input=False):
+            return (None, dict(native_ok=True)) if input else (dict(count=0, selected=[]), {})
+
+        def wait_for(self, batch, page, predicate, **options):
+            waits.append((page, dict(options)))
+            raise BatchStopped('stopped')
+
+    class Navigation:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def seek(self, batch, enter_id, page, observation, targets, *, filters=()):
+            matches = [dict(character_id=role, trusted=True, selected=False) for role in targets]
+            return observation, matches
+
+    monkeypatch.setattr(cr, 'CharacterNavigation', Navigation)
+    port = opening.MaaOpening(NS(resource=NS(override_pipeline=lambda nodes: True)),
+        lambda **fields: fields, characters=Characters())
+    port._run = lambda *args, **kwargs: {}
+    batch = NS(checkpoint=lambda: None, transaction=lambda kind, fields, send: send('offline'),
+        observation=lambda value, **kwargs: value, settings=Settings((Goal(1, 1),)))
+    with pytest.raises(BatchStopped, match='^stopped$'):
+        port.invite(batch, 7, guild_id=1, slots=(('1075',), ('1351',), ('1059',)))
+    assert waits and waits[0][0] == 'opening'
+    assert waits[0][1]['timeout'] == cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS
+
+
+# A stalled native dispatch (the shop read-stall class) must not turn a selection
+# confirmation into an immediate stop: one read-only frame may be re-issued once
+# the stopped owner is proven idle.  Inputs are never repeated.
+class StalledSelectionReads(SlowSelectionReads):
+    """The first confirmation frame overruns its dispatch; later frames read."""
+
+    def __init__(self, clock, frames, *, stalls=1, stop_idle=True):
+        super().__init__(clock, frames)
+        self.stalls, self.stop_idle = stalls, stop_idle
+
+    def __call__(self, batch, page, **options):
+        if self.stalls > 0:
+            self.stalls -= 1
+            self.budgets.append(native.RUN_DEADLINE.get())
+            # read() bounds one dispatch to its single-read slot; the stall spends
+            # that slot and the owner stops with idle evidence.
+            self.clock.now = min(self.clock.now + cr.READ_TIMEOUT_SECONDS,
+                                 native.RUN_DEADLINE.get())
+            error = RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+            error.native_task = ('LabyCharacters' + 'd' * 32 + 'Read', 41)
+            error.native_stop = dict(requested=True, stop_completed=True, idle=self.stop_idle)
+            error.native_action_started = False
+            raise cr.BatchStopped('character_readback_unknown') from error
+        return super().__call__(batch, page, **options)
+
+
+def confirmed_frame(seconds=3.):
+    return (dict(count=3, selected=list(EXPECTED_SELECTION), stable=True, cards=[]), seconds)
+
+
+def test_stalled_confirmation_frame_is_read_again_once(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    messages = []
+    monkeypatch.setattr(player_log, 'text', messages.append)
+    reads = StalledSelectionReads(slow, [confirmed_frame()])
+    value, _ = selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+        selection_predicate, timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+    assert value['stable'] and set(value['selected']) == set(EXPECTED_SELECTION)
+    assert reads.budgets == [cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS] * 2
+    assert slow.now == pytest.approx(cr.READ_TIMEOUT_SECONDS + 3.)
+    assert native.RUN_DEADLINE.get() == float('inf') and not native.tasker_blocked(reads)
+    message, = messages
+    assert '已完成观察=0' in message and '将重读一帧' in message
+    assert '原生任务=LabyCharacters' in message and 'task=41，停止后空闲=是' in message
+
+
+def test_confirmation_never_retries_a_quarantined_owner(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    messages = []
+    monkeypatch.setattr(player_log, 'text', messages.append)
+    reads = StalledSelectionReads(slow, [confirmed_frame()], stop_idle=False)
+    with pytest.raises(cr.BatchStopped, match='^character_readback_unknown$'):
+        selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+            selection_predicate, timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+    assert reads.budgets == [cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS]
+    assert native.RUN_DEADLINE.get() == float('inf')
+    message, = messages
+    assert '停止后空闲=否' in message and '将重读一帧' not in message
+
+
+def test_confirmation_retries_one_stall_only(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    messages = []
+    monkeypatch.setattr(player_log, 'text', messages.append)
+    reads = StalledSelectionReads(slow, [], stalls=2)
+    with pytest.raises(cr.BatchStopped, match='^character_readback_unknown$'):
+        selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+            selection_predicate, timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+    assert reads.budgets == [cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS] * 2
+    retry, final = messages
+    assert '将重读一帧' in retry and '将重读一帧' not in final
+    assert '停止后空闲=是' in retry and '停止后空闲=是' in final
+    assert native.RUN_DEADLINE.get() == float('inf')
+
+
+def test_confirmation_has_no_retry_without_remaining_budget(slow, monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    messages = []
+    monkeypatch.setattr(player_log, 'text', messages.append)
+    reads = StalledSelectionReads(slow, [confirmed_frame()])
+    parent = 10.
+    token = native.RUN_DEADLINE.set(parent)
+    try:
+        with pytest.raises(cr.BatchStopped, match='^character_readback_unknown$'):
+            selection_characters(reads).wait_for(NS(checkpoint=lambda: None), 'opening',
+                selection_predicate, timeout=cr.SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+        assert reads.budgets == [parent] and slow.now == pytest.approx(parent)
+        message, = messages
+        assert '停止后空闲=是' in message and '将重读一帧' not in message
+    finally:
+        native.RUN_DEADLINE.reset(token)
+
+
+@pytest.mark.parametrize('page,stalls,deadline,slots,recovered', [
+    ('opening', (), 60, [12], True),
+    ('opening', (True,), 60, [12, 24], True),
+    ('reward', (True,), 60, [12, 24], True),
+    ('joined', (True,), 60, [12, 24], True),
+    ('opening', (False,), 60, [12], False),
+    ('opening', (True, True), 60, [12, 24], False),
+    ('opening', (True,), 8, [8], False),
+])
+def test_successor_probe_bounds_stall_recovery(slow, page, stalls, deadline, slots, recovered):
+    characters = cr.MaaCharacters.__new__(cr.MaaCharacters)
+    characters.tasker = NS()
+    observation = dict(page=page)
+    reads = []
+    pending_stalls = iter(stalls)
+
+    def run(suffix, params, *, input=False):
+        assert suffix == 'Read' and params['page'] == page and not input
+        reads.append(native.RUN_DEADLINE.get())
+        idle = next(pending_stalls, None)
+        if idle is not None:
+            slow.now = native.RUN_DEADLINE.get()
+            error = RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+            error.native_task = ('LabyCharactersRead', 41)
+            error.native_stop = dict(idle=idle)
+            raise error
+        return observation, {}
+
+    characters.run = run
+    batch = NS(checkpoint=lambda: None)
+    token = native.RUN_DEADLINE.set(deadline)
+    try:
+        if recovered:
+            assert characters.probe(batch, page) is observation
+        else:
+            with pytest.raises(RuntimeError, match='Native task exceeded'):
+                characters.probe(batch, page)
+        assert reads == slots
+        assert native.RUN_DEADLINE.get() == deadline
+    finally:
+        native.RUN_DEADLINE.reset(token)

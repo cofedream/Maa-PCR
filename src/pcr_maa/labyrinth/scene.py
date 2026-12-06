@@ -136,6 +136,7 @@ _ACTIONS={
  'advance_character_animation':(frozenset(('character_animation','event_animation','unknown')),'EVENT_ANIMATION_SKIP'),
  'advance_final_unknown':(frozenset(('unknown',)),'advance'),
  'retry_battle':(frozenset(('battle_defeat',)),'RETRY'),
+ 'retry_owned_boss':(frozenset(('battle_defeat',)),'RETRY'),
  'advance_revived_battle':(frozenset(('battle_defeat',)),'REVIVE_NEXT'),
  'advance_final_animation':(frozenset(('clear_congratulations','clear_reward_animation','clear_chest_animation')),'advance'),
  'challenge':(CHALLENGE_PAGES,'BATTLE_CHALLENGE_BUTTON'),
@@ -482,6 +483,7 @@ class SceneRecognition(CustomRecognition):
         # Read optional registered controls on the identified page before availability checks.
         for kinds,key in _ACTIONS.values():
             if kind in kinds and (key in self.specs or key in _OCR):read(key)
+        if kind=='battle_defeat' and 'RETRY' in anchors:read('END')
         payload=dict(anchors=anchors,controls=_controls(kind,anchors),score=score,
             frame_pixel_sha256=hashlib.sha256(argv.image.tobytes()).hexdigest(),same_frame=True,
             source='maa',complete_map=False,clear_verified=False,
@@ -497,7 +499,13 @@ class SceneRecognition(CustomRecognition):
         if kind=='battle_defeat':
             read('DAMAGE_REPORT');read('REVIVE_NEXT')
             payload['battle_failure_layout']='two_button' if _revive_layout(argv.image,anchors) else None
+            payload['ordinary_retry_verified']=(
+                any(anchors.get(key,{}).get('score',0)>=.8 for key in ('DEFEAT','BATTLE_DEFEAT_TITLE'))
+                and _move_label(anchors,'RETRY','重新挑战') and _move_label(anchors,'END','结束')
+                and 'REVIVE_NEXT' not in anchors)
         if guard.get('battle_failure_layout') is not None and payload.get('battle_failure_layout')!=guard['battle_failure_layout']:
+            return self.AnalyzeResult(None,dict(kind=kind,payload=payload))
+        if guard.get('ordinary_retry_verified') and payload.get('ordinary_retry_verified') is not True:
             return self.AnalyzeResult(None,dict(kind=kind,payload=payload))
         if kind=='team' and all(k in anchors for k in ('BOSS_MEMBER','BOSS_TAB1','BOSS_TAB2','BOSS_TAB3')):
             payload['team_mode']='boss';payload['member_label']=anchors['BOSS_MEMBER']['text'].lstrip('·◆◇');payload['member_label_raw']=anchors['BOSS_MEMBER']['text']
@@ -590,6 +598,8 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
         return receipt
     if action=='advance_revived_battle' and scene.payload.get('battle_failure_layout')!='two_button':
         raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='battle_failure_layout_unknown'))
+    if action=='retry_owned_boss' and scene.payload.get('ordinary_retry_verified') is not True:
+        raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='battle_failure_layout_unknown'))
     if action=='confirm_move' and (scene.payload.get('move_target_verified') is not True
             or scene.payload.get('same_frame') is not True or type(scene.payload.get('node_type')) is not int
             or scene.payload['node_type'] not in _MOVE_KINDS.values()):
@@ -629,7 +639,12 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
             any_of=[f'LabySceneTemplate_{key}_{i}' for i in range(len(spec['rois']))],
             action='DoNothing',next=[])
         click_offset=_click_target_offset(spec['template'])
-    nodes['LabySceneActionGuard']=dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=dict(kind=guard_kind,control_logical=_ACTIONS[action][1],control_anchor=key,**({'battle_failure_layout':'two_button'} if action=='advance_revived_battle' else {}),**({'probe_kinds':scene.payload['probe_kinds']} if scene.payload.get('probe_kinds') is not None else {}),**({'node_type':scene.payload['node_type'],'move_target_verified':True} if action=='confirm_move' else {})),roi=[0,0,1280,720],action='DoNothing',next=[])
+    guard=dict(kind=guard_kind,control_logical=_ACTIONS[action][1],control_anchor=key)
+    if action=='advance_revived_battle':guard['battle_failure_layout']='two_button'
+    if action=='retry_owned_boss':guard['ordinary_retry_verified']=True
+    if scene.payload.get('probe_kinds') is not None:guard['probe_kinds']=scene.payload['probe_kinds']
+    if action=='confirm_move':guard.update(node_type=scene.payload['node_type'],move_target_verified=True)
+    nodes['LabySceneActionGuard']=dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=guard,roi=[0,0,1280,720],action='DoNothing',next=[])
     target=([640,360,1,1] if action=='advance_character_animation' else [640,360,1,1] if action=='advance_final_animation'
             and scene.kind!='clear_reward_animation' else [640,645,1,1] if action=='advance_final_animation' else True)
     nodes['LabySceneActionOnce']=dict(recognition='And',all_of=['LabySceneActionControl','LabySceneActionGuard'],action='Click',target=target,
@@ -639,7 +654,9 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
     if target is True and click_offset is not None:nodes['LabySceneActionOnce']['target_offset']=click_offset
     if not tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_install_failed'))
     timings=timings or Timings()
-    with timings.measure('page_wait'):receipt=native.run(tasker,'LabySceneActionOnce',reset_hits=('LabySceneActionOnce',))
+    input_proof = {'require_input': True} if action == 'retry_owned_boss' else {}
+    with timings.measure('page_wait'):
+        receipt=native.run(tasker,'LabySceneActionOnce',reset_hits=('LabySceneActionOnce',),**input_proof)
     _checkpoint(tasker,stopped)
     found=next((n for n in receipt.get('nodes',[]) if n.get('name')=='LabySceneActionOnce' and n.get('completed') is True),None)
     if receipt.get('native_ok') is not True or found is None or found.get('action',{}).get('success') is not True:raise BatchStopped('scene_input_unknown')

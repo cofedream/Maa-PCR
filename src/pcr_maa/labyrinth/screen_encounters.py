@@ -19,6 +19,43 @@ _NORMALIZED = {
 }
 SCENES = frozenset({'role_reward', 'joined', 'character_animation'}).union(
     *(module.SCENES for module in _CHOICE_HANDLERS))
+_EVENT_11122 = dict(type='event_select', event_id=1112, choice_id=11122)
+
+
+def event_11122_initial(progress, pending):
+    """Match the original event and its fixed recruit."""
+    from .screen_event_recovery import direct_event_join
+
+    return progress.get('last_action') == _EVENT_11122 and direct_event_join(progress, pending) == [104701]
+
+
+def _event_join_page(page, expected):
+    return (page.get('scene') == 'joined' and page.get('added_unit_ids') == expected
+            and page.get('candidate_actions') == [dict(type='close_joined', unit_ids=expected)])
+
+
+def event_11122_followup(progress, pending, first, second):
+    """Prove a single successor dialog using its visible rows, never a whole roster."""
+    from .screen_move_resume import _digest
+
+    if not event_11122_initial(progress, pending) or not all(isinstance(page, dict) for page in (first, second)):
+        return None
+    ids = second.get('added_unit_ids')
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 3
+            or any(type(uid) is not int or uid <= 0 or uid == 104701 for uid in ids)
+            or len(set(ids)) != len(ids)):
+        return None
+    initial = pending['before']
+    reads = [page.get('joined_read_id') for page in (first, second)]
+    frames = [page.get('frame') for page in (first, second)]
+    if (any(type(read) is not int or read <= 0 for read in reads)
+            or reads[0] == reads[1] or any(not _digest(f) for f in frames)
+            or any(page.get('handler') != 'encounters' or not _event_join_page(page, ids)
+                   for page in (first, second))):
+        return None
+    return dict(operation_id=pending['id'], offer_frame=progress['last_before']['frame'],
+                initial_joined_frame=initial['frame'], visible_unit_ids=list(ids),
+                read_ids=reads, frames=frames)
 
 
 def prepare(port):
@@ -47,15 +84,21 @@ def _observe_page(port, scene):
     if scene.kind == 'joined':
         params = dict(mode='read', page='joined')
         progress = getattr(port, 'progress', {}) or {}
+        move = progress.get('move_target') or {}
+        event_11122 = move.get('kind') == 'event' and (
+            progress.get('last_action') == _EVENT_11122 or progress.get('pending_action') == _EVENT_11122
+            or bool(move.get('event_11122_join')))
         # Both battle and guild-recruit events can show a separate coin grant after the joined page.
-        if (progress.get('move_target') or {}).get('kind') == 'event':
+        if move.get('kind') == 'event' and not event_11122:
             params['read_gold'] = True
         reading, receipt = port.characters.run('Read', params)
         members = [game_unit_id(role) for role in reading['roles_joined']]
         if not 1 <= len(members) <= 3 or len(set(members)) != len(members):
             raise BatchStopped('portrait_joined_unknown')
         page = dict(scene='joined', added_unit_ids=members, candidate_actions=[dict(type='close_joined', unit_ids=members)])
-        if params.get('read_gold') and type(reading.get('gold')) is int:
+        if event_11122:
+            page['joined_read_id'] = receipt['task_id']
+        elif params.get('read_gold') and type(reading.get('gold')) is int:
             page.update(gold=reading['gold'], joined_read_id=receipt['task_id'])
         return page
     if scene.kind == 'character_animation':
@@ -99,6 +142,9 @@ def choose(port, before, progress, decision):
     if module is not None:
         return module.choose(port, before, progress, decision)
     actions = before.get('candidate_actions', ())
+    followup = (progress.get('move_target') or {}).get('event_11122_join')
+    if scene == 'joined' and followup and not _event_join_page(before, followup['visible_unit_ids']):
+        return None
     if scene in ('joined', 'character_animation'):
         return actions[0] if len(actions) == 1 else None
     if scene != 'unit_choice' or not actions:

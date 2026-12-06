@@ -159,6 +159,14 @@ class NativeInputNotSent(RuntimeError):
         self.receipt = receipt
 
 
+class NativeTaskSucceededWithoutInput(RuntimeError):
+    """An SDK task ended successfully before executing an action."""
+
+    def __init__(self, receipt):
+        super().__init__('Native input outcome unknown; no retry')
+        self.receipt = receipt
+
+
 # Retain only faulted owners: dropping an active SDK owner can block in Destroy.
 # ponytail: linear scan of faulted owners; a process restart releases quarantine.
 _BLOCKED_TASKERS = []
@@ -321,14 +329,18 @@ def require_native_input(receipt, action_nodes, *, proof_entry=None):
              (proof.get('entry') == proof_entry and type(receipt.get('task_id')) is int
               and receipt['task_id'] > 0 and type(proof.get('task_id')) is int
               and isinstance(receipt.get('nodes'), list)))
-    if (receipt.get('tasker_inited') is True and proof.get('source') == 'native_task_events' and proof.get('complete') is True
-            and bound and proof.get('task_id') == receipt.get('task_id') and proof.get('started') is True
-            and proof.get('finished') is True and proof.get('recognition_failed') is True
-            and proof.get('action_started') is False
-            and all(n.get('action') is None or n['action'].get('name') in proof.get('non_input_actions', ())
-                    for n in receipt.get('nodes', []))):
-        receipt['input_execution'] = 'not_sent'
-        raise NativeInputNotSent(receipt)
+    if (receipt.get('tasker_inited') is True and proof.get('source') == 'native_task_events'
+            and proof.get('complete') is True and bound and proof.get('task_id') == receipt.get('task_id')
+            and proof.get('started') is True and proof.get('finished') is True and proof.get('action_started') is False):
+        if (proof.get('recognition_failed') is True
+                and all(n.get('action') is None or n['action'].get('name') in proof.get('non_input_actions', ())
+                        for n in receipt.get('nodes', []))):
+            receipt['input_execution'] = 'not_sent'
+            raise NativeInputNotSent(receipt)
+        if (proof_entry is not None and receipt.get('native_ok') is True and proof.get('failed') is False
+                and proof.get('recognition_failed') is False and proof.get('non_input_actions') == []
+                and all(n.get('action') is None for n in receipt['nodes'])):
+            raise NativeTaskSucceededWithoutInput(receipt)
     error = RuntimeError('Native input outcome unknown; no retry')
     error.receipt = receipt
     raise error
