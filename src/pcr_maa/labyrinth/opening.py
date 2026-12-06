@@ -72,7 +72,7 @@ class MaaOpening:
         return self._characters
     def invite(self,batch,enter_id,*,guild_id,context=None,slots=None,creation_operation_id=None):
         """Three upstream configured invitation slots, at any supported difficulty."""
-        from .character_recognition import CharacterNavigation,canonical_id
+        from .character_recognition import CharacterNavigation,canonical_id,SELECTION_CONFIRMATION_TIMEOUT_SECONDS
         from .portrait_cache import joined_portrait_readback
         from .roles import configured_optimizer
         if type(enter_id) is not int or enter_id<=0 or not valid_guild_id(guild_id):
@@ -112,7 +112,7 @@ class MaaOpening:
                 _,sent=characters.run('ToggleOnce',params,input=True)
                 return self.stamp(source='maa',operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True)
             clicked=batch.transaction('opening_select',fields,send)
-            batch.checkpoint();actual,receipt=characters.wait_for(batch,'opening',lambda value:value['count']==len(after) and role in value['selected'] and set(value['selected'])<=set(after) and not any(c['selected'] and not c['trusted'] for c in value['cards']),expected_roster=roster)
+            batch.checkpoint();actual,receipt=characters.wait_for(batch,'opening',lambda value:value['count']==len(after) and role in value['selected'] and set(value['selected'])<=set(after) and not any(c['selected'] and not c['trusted'] for c in value['cards']),expected_roster=roster,timeout=SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
             batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,input_native=clicked['input_native'],selection_verified=True),**fields)
             selected=after;observation=actual
         nodes=opening_catalog_pipeline()

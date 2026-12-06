@@ -61,6 +61,23 @@ def test_blank_band_under_a_visible_bridge_is_unknown():
     assert states[(7,93)] == 'unknown'
 
 
+@pytest.mark.parametrize('case', ['bright', 'grey', 'unverified_start', 'clipped_active'])
+def test_clipped_glyph_cannot_hide_independently_visible_start_ribbons(case):
+    image, (source, target, _) = _scene()
+    source.update(kind=None, active=False)
+    target.update(kind='event', active=True)
+    clipped = dict(id=1, kind='ex', active=case == 'clipped_active', box=[339,493,150,171])
+    if case != 'grey':
+        image[214:234, 280:645] = (208, 60, 139)
+        image[219:229, 280:645] = (250, 227, 211)
+    graph = _graph(image, [source, clipped, target])
+    graph.update(region=2, current=7, edges=[[7,21]],
+                 survey=dict(start=None if case == 'unverified_start' else 7,
+                             frame_sha256=graph['frame_sha256'], columns=[[7], [21]]))
+    expected = [dict(source=7, target=21, evidence='bright_ribbon', state='connected')] if case == 'bright' else []
+    assert observe_rails(image, graph)['pairs'] == expected
+
+
 @pytest.mark.parametrize('filename,region,active,occlusion', [
     ('labyrinth-boss-active-20261104.png', 3, True, 0),
     ('labyrinth-boss-dragon-20261104-1.png', 5, True, 27),

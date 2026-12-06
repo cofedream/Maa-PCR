@@ -271,6 +271,8 @@ def read_formation_continuation(port, app_root, directory, server, serial):
     move = state.get('move_target')
     shop_exit = None
     paid_quote = None
+    unpaid_quote = None
+    event_join_archive = None
     if settled_map:
         if (not state.get('map_anchor') or state.get('shop_balance_due') is not None
                 or move is not None and (not isinstance(move, dict) or not _closed_encounter(port, move, action, before, last_page))):
@@ -295,14 +297,29 @@ def read_formation_continuation(port, app_root, directory, server, serial):
               or last_page.get('shop_state') != 'shop' or not paid_receipt_matches(previous_page, paid_quote)
               or not port.reconcile(action, previous_page, last_page)):
             return None
+    elif not pending and action.get('type') == 'shop_buy_quote':
+        from .screen_shop import saved_unpaid_relic_quote, unpaid_relic_quote_matches
+
+        unpaid_quote = saved_unpaid_relic_quote(state)
+        if unpaid_quote is None:
+            return None
     elif not pending:
         if (action.get('type') != 'start_battle' or state.get('battle_started') is not True
                 or before.get('handler') != 'battle' or before.get('scene') != 'team'
                 or last_page.get('handler') != 'battle' or not port.reconcile(action, before, last_page)):
             return None
     elif action['type'] == 'close_joined':
-        if (not battle_join(state, pending) or state['move_target'].get('kind') not in ('normal', 'ex', 'boss')
-                or not _observed_acquisition(state, pending)):
+        if (state.get('last_action') == dict(type='event_select', event_id=1112, choice_id=11122)
+                and action.get('unit_ids') == [104701]):
+            from .screen_event_join_trace import read_event_join_followup
+
+            _checkpoint(port)
+            event_join_archive = read_event_join_followup(app_root, row, checkpoint=lambda: _checkpoint(port))
+            if (not event_join_archive or event_join_archive.get('operation_id') != pending['id']
+                    or any(event_join_archive.get(key) != row[key] for key in ('binding', 'run_id', 'revision'))):
+                return None
+        elif (not battle_join(state, pending) or state['move_target'].get('kind') not in ('normal', 'ex', 'boss')
+              or not _observed_acquisition(state, pending)):
             return None
     elif action['type'] == 'shop_leave_confirm':
         from .screen_shop_area_transfer import selected_shop_exit
@@ -315,8 +332,12 @@ def read_formation_continuation(port, app_root, directory, server, serial):
     previous = port.progress
     port.set_progress(dict(state, pending=pending, pending_action=action if pending else None))
     try:
-        seen = port.observe()
+        seen = port.observe(shop_quote_preview=True) if unpaid_quote else port.observe()
         _checkpoint(port)
+        if (action.get('type') == 'start_battle' and seen.get('scene') == 'battle_defeat'
+                and (seen.get('ordinary_retry_verified') is True or seen.get('revival_result') is not True)):
+            # The ordinary defeat dialog does not identify the account or fight.
+            raise BatchStopped('screen_old_run_resume_unknown')
         if settled_map:
             if not same_settled_map(state, seen, returned_from_encounter=move is not None):
                 return None
@@ -327,12 +348,27 @@ def read_formation_continuation(port, app_root, directory, server, serial):
                     return None
             elif not paid_receipt_matches(seen, paid_quote):
                 return None
+        elif unpaid_quote:
+            if not unpaid_relic_quote_matches(seen, unpaid_quote, preview_balance=True):
+                return None
         elif shop_exit:
             origin = move['map']
             if (seen.get('handler') != 'map' or seen.get('scene') != 'map'
                     or seen.get('region') != origin['region'] + 1 or seen.get('gold') != shop_exit['exit_gold']
                     or (seen.get('map') or {}).get('actor_template') != origin.get('actor_template')):
                 return None
+        elif event_join_archive:
+            from .screen_encounters import event_11122_followup
+
+            second = port.observe()
+            _checkpoint(port)
+            followup = event_11122_followup(state, pending, seen, second)
+            if not followup or followup['visible_unit_ids'] != event_join_archive['unit_ids']:
+                return None
+            return dict(binding=row['binding'], run_id=row['run_id'], revision=row['revision'],
+                        operation_id=pending['id'], observed=second,
+                        event_join_followup=dict(followup, binding=row['binding'], run_id=row['run_id'],
+                                                 revision=row['revision']))
         elif action['type'] == 'close_joined':
             region = state.get('challenge_region')
             units = action['unit_ids']
@@ -349,7 +385,7 @@ def read_formation_continuation(port, app_root, directory, server, serial):
                     or len(selected) > 5 or any(not isinstance(role, str) or not role.isdecimal() for role in selected)
                     or len(set(selected)) != len(selected)):
                 return None
-        if not settled_map and not paid_quote and not port.reconcile(action, before, seen):
+        if not settled_map and not paid_quote and not unpaid_quote and not port.reconcile(action, before, seen):
             return None
         return dict(binding=row['binding'], run_id=row['run_id'], revision=row['revision'],
                     operation_id=pending['id'] if pending else None, observed=seen)
@@ -515,11 +551,11 @@ def _wait_for_resume(port, before, *, grant_home_checked=False):
     raise BatchStopped('screen_old_run_resume_unknown')
 
 
-def restore_after_identity(port, progress, pending):
+def restore_after_identity(port, progress, pending, *, stopped_move=False):
     """After the owner's account check, navigate back to an existing game's evidence."""
     from . import screen_entry
 
-    target = _restore_page(progress, pending)
+    target = 'stopped_move' if stopped_move else _restore_page(progress, pending)
     if target == 'adventure':
         return
     port.set_progress(dict(progress, pending=pending, pending_action=pending['action'] if pending else None))
@@ -536,6 +572,12 @@ def restore_after_identity(port, progress, pending):
         from .screen_move_resume import validate_move_home
 
         if not validate_move_home(progress, pending, page):
+            raise BatchStopped('screen_old_run_resume_unknown')
+        home_receipt = {'restored_move_home': page}
+    elif target == 'stopped_move':
+        from .screen_move_resume import validate_stopped_move_home
+
+        if not validate_stopped_move_home(progress, pending, page):
             raise BatchStopped('screen_old_run_resume_unknown')
         home_receipt = {'restored_move_home': page}
     elif target == 'move_after_area_transfer':

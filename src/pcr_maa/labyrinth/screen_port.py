@@ -13,6 +13,8 @@ from . import screen_opening_invite
 _HANDLERS = ('entry', 'map', 'encounters', 'shop', 'battle', 'settlement', 'inventory')
 _COMMON = ('enter_id', 'region', 'block_id', 'difficulty', 'gold',
            'owned_unit_ids', 'owned_relic_ids')
+_NATIVE_HISTORY_OBSERVATIONS = 32
+_NATIVE_HISTORY_TEAM_OBSERVATIONS = 16
 
 
 def _handler(name):
@@ -64,6 +66,7 @@ class ScreenGamePort:
         self.decision_enabled = False
         self._latest = self._issued = self._characters = None
         self._prepared = set()
+        self._observations_since_history_trim = 0
 
     def _prepare(self, name):
         module = _handler(name)
@@ -109,9 +112,9 @@ class ScreenGamePort:
             raise BatchStopped('screen_account_unverified')
         return account
 
-    def restore_after_identity(self, progress, pending):
+    def restore_after_identity(self, progress, pending, *, stopped_move=False):
         self._checkpoint()
-        return self._prepare('entry').restore_after_identity(self, progress, pending)
+        return self._prepare('entry').restore_after_identity(self, progress, pending, stopped_move=stopped_move)
 
     def _checkpoint(self):
         if self.stop() or getattr(self.tasker, 'stopping', False):
@@ -154,7 +157,7 @@ class ScreenGamePort:
             raise BatchStopped(scene.kind)
         return scene
 
-    def observe(self):
+    def observe(self, *, shop_quote_preview=False):
         self._issued = self._latest = None
         pending = self.progress.get('pending_action') or {}
         last = self.progress.get('last_action') or {}
@@ -170,7 +173,10 @@ class ScreenGamePort:
                 self._prepare('inventory')
             handler = self._prepare(name)
             try:
-                value = handler.observe(self, scene)
+                if name == 'shop' and shop_quote_preview:
+                    value = handler.observe(self, scene, quote_preview=True)
+                else:
+                    value = handler.observe(self, scene)
             except BatchStopped as error:
                 if str(error) not in ('game_session_readback_unknown', 'link_result_unknown',
                                       'screen_detail_readback_unknown', 'character_stability_unknown',
@@ -195,7 +201,29 @@ class ScreenGamePort:
         observation = screen_opening_invite.guard_map_after_grant(self, observation)
         self._checkpoint()
         self._latest = deepcopy(observation)
+        self._observations_since_history_trim += 1
         return observation
+
+    def trim_native_history(self):
+        """Clear finished SDK tasks between detached screen reads."""
+        if (self.progress.get('pending') or self.progress.get('pending_action')
+                or self._issued is not None or self._latest is None):
+            return False
+        # One formation observation can accumulate several native reads.
+        interval = (_NATIVE_HISTORY_TEAM_OBSERVATIONS if self._latest['scene'] == 'team'
+                    else _NATIVE_HISTORY_OBSERVATIONS)
+        if self._observations_since_history_trim < interval:
+            return False
+        self._checkpoint()
+        from ..native import tasker_blocked
+        clear = getattr(self.tasker, 'clear_cache', None)
+        if clear is None or getattr(self.tasker, 'running', None) is not False or tasker_blocked(self.tasker):
+            return False
+        self._observations_since_history_trim = 0
+        if not clear():
+            return False
+        self._latest = None
+        return True
 
     def choose_action(self, observation, progress, decision):
         self._checkpoint()
@@ -219,7 +247,12 @@ class ScreenGamePort:
             if action:
                 name = 'inventory'
         if action is None:
-            action = self._prepare(name).choose(self, observation, progress, decision)
+            from .roles import Optimizer
+            try:
+                action = self._prepare(name).choose(self, observation, progress, decision)
+            finally:
+                # Keep reuse within the search, then release the scored teams.
+                Optimizer.score.cache_clear()
         if self._decision_selection is not None:
             self._decision_selection(observation, action)
         if action is None:

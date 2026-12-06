@@ -14,11 +14,7 @@ No private captures or per-card learned templates are needed.
 
 from collections import Counter
 
-from dataclasses import dataclass,asdict,replace
-
-from functools import lru_cache
-
-from pathlib import Path
+from dataclasses import asdict,replace
 
 import hashlib,json,math,re
 
@@ -31,16 +27,35 @@ from maa.custom_recognition import CustomRecognition
 from ..frame_recognition import same_frame_context
 
 from .batch import BatchStopped
-
-
-
-PACK=Path(__file__).resolve().parents[3]/'assets/labyrinth/character-pack'
+# Identity and the packed catalog live in the shared character layer; they are
+# re-exported here because every existing caller imports them from this module.
+from ..character.catalog import (PACK, IconCandidate, IconMask, IconMatch,
+    canonical_id, game_unit_id, load_character_pack,
+    resolve_character_name)
 
 CALLBACK='LabyrinthCharacters'
 
 CONFIDENCE=.35
 
 RIVAL_MARGIN=.045
+
+# One full-card read (page anchors, filter/count OCR and every visible portrait)
+# is capped at this single-identity budget.  It stays the default of read().
+READ_TIMEOUT_SECONDS=12
+
+# A selection confirmation needs consecutive frames: the counter updates, the
+# selection badge is drawn and the same business selection repeats.  The v0.2.9
+# player log 072ac9b6 took 3 s, 7 s and 3 s for those three reads, so the old
+# shared 12 s wait killed the last in-flight read although the screen already
+# showed a valid 3/3 selection.  Only the post-selection confirmations use this
+# longer budget; motion readback keeps its original 12 s deadline, and a shorter
+# parent deadline or Stop still take priority.
+SELECTION_CONFIRMATION_TIMEOUT_SECONDS=30
+
+# A confirmation may re-issue exactly one read-only observation when a native
+# dispatch overran its slot and the owner stopped idle.  The retry repeats no
+# input, shares the same deadline, and a second stall stops the batch.
+CHARACTER_READ_STALL_RETRIES=1
 
 ATTRIBUTE_HUES={'FIRE':.021,'DARK':.729,'LIGHT':.104,'WIND':.271,'WATER':.604}
 
@@ -64,29 +79,6 @@ BOSS_TABS=tuple(tuple(round(v*2/3) for v in box) for box in ((98,150,195,65),(33
 
 
 
-def canonical_id(value):
-
-    if type(value) is not str or re.fullmatch(r'[0-9]{4,6}',value) is None:
-
-        raise BatchStopped('character_identity_unknown')
-
-    # Upstream canonicalLabyrinthRoleId combines paired/triple unit artwork.
-
-    # Seasonal IDs remain distinct; a six-digit role ID is never truncated.
-
-    return {'1183':'1807','1184':'1807','1204':'1808','1205':'1808','1206':'1808',
-
-        '1217':'1809','1218':'1809','1243':'1810','1244':'1810','1281':'1811','1282':'1811'}.get(value,value)
-
-
-def game_unit_id(role):
-    """Convert a recognized labyrinth character ID to the game unit ID."""
-    key = canonical_id(role)
-    if len(key) == 4:
-        return int(key) * 100 + 1
-    if len(key) == 6:
-        return int(key)
-    raise BatchStopped('character_identity_unknown')
 
 
 
@@ -94,53 +86,8 @@ def game_unit_id(role):
 
 
 
-def _index_character_names(pairs):
-    from .rewards import normalized_name
-    index = {}
-    for word, key in pairs:
-        if type(word) is str:
-            index.setdefault(normalized_name(word), set()).add(key)
-    return index
 
 
-@lru_cache(maxsize=1)
-def _catalog_name_index(path, revision):
-    # The file identity and timestamps in the cache key follow catalog replacement.
-    catalog = json.loads(path.read_text(encoding='utf-8'))
-    return _index_character_names(
-        (word, person['id'])
-        for person in catalog['characters']
-        for word in (person.get('name'), person.get('officialName'), *person.get('aliases', []))
-    )
-
-
-@lru_cache(maxsize=1)
-def _profile_name_index(names):
-    return _index_character_names(names)
-
-
-def resolve_character_name(value, *, optimizer=None):
-    """Match exact names only. Different forms can share an ambiguous alias."""
-    from .rewards import normalized_name
-    from .roles import load_optimizer
-
-    if type(value) is not str or not value.strip():
-        raise BatchStopped('character_identity_unknown')
-    name = normalized_name(value)
-    path = PACK / 'characters.landosolroster.json'
-    stat = path.stat()
-    revision = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-    catalog_ids = _catalog_name_index(path, revision).get(name, ())
-
-    # Callers can supply editable profiles. Only the identity fields affect this index.
-    profiles = (optimizer or load_optimizer()).profiles
-    names = tuple((person.data.get('displayName', ''), key) for key, person in profiles.items())
-    profile_ids = _profile_name_index(names).get(name, ())
-    keys = {canonical_id(key) for key in (*catalog_ids, *profile_ids)}
-    if len(keys) != 1 or '1000' in keys:
-        raise BatchStopped('character_identity_unknown')
-
-    return next(iter(keys))
 
 
 
@@ -157,126 +104,6 @@ def _inside(box,shape):
     x,y,w,h=box
 
     return all(type(v) is int for v in box) and w>0 and h>0 and x>=0 and y>=0 and x+w<=shape[1] and y+h<=shape[0]
-
-
-
-
-
-@dataclass(frozen=True)
-
-class IconCandidate:
-
-    character_id:str
-
-    name:str
-
-    variant:str
-
-    confidence:float
-
-    icon_owner_id:str
-
-    unit_icon_id:str
-
-
-
-
-
-@dataclass(frozen=True)
-
-class IconMatch:
-
-    character_id:str|None
-
-    name:str|None
-
-    variant:str|None
-
-    confidence:float
-
-    rival_confidence:float
-
-    rival_margin:float
-
-    trusted:bool
-
-    candidates:tuple[IconCandidate,...]
-
-    unit_icon_id:str|None=None
-
-
-
-
-
-@dataclass(frozen=True)
-
-class IconMask:
-
-    right:bool=False
-
-    top_left:bool=False
-
-    top_right:bool=False
-
-    bottom_left:bool=False
-
-    bottom_band:bool=False
-
-    min_y:float=0
-
-    max_y:float=1
-
-
-
-
-
-@lru_cache(maxsize=1)
-
-def load_character_pack():
-
-    catalog=json.loads((PACK/'characters.landosolroster.json').read_text(encoding='utf-8'))
-
-    icons=json.loads((PACK/'icons.json').read_text(encoding='utf-8'))
-
-    names={c['id']:c for c in catalog['characters']}
-
-    from .roles import load_optimizer
-
-    profiles=load_optimizer().profiles
-
-    entries=[];images=[]
-
-    for icon in icons['characterIcons']:
-
-        key=canonical_id(icon['ownerId']);p=PACK/icon['file']
-
-        if icon['ownerId'] not in names:continue
-
-        raw=p.read_bytes()
-
-        if hashlib.sha256(raw).hexdigest()!=icon['sha256']:raise BatchStopped('character_resource_changed')
-
-        image=cv2.imdecode(np.frombuffer(raw,dtype=np.uint8),cv2.IMREAD_COLOR)
-
-        if image is None or image.shape[:2]!=(icon['height'],icon['width']) or image.shape[:2]!=(128,128):
-
-            raise BatchStopped('character_resource_unknown')
-
-        person=names[icon['ownerId']]
-
-        entries.append(dict(character_id=key,name=person.get('officialName') or person['name'],
-
-            variant=icon['variant'],icon_owner_id=icon['ownerId'],unit_icon_id=icon['ownerId']+icon['variant'],attribute=profiles[key].data.get('attribute') if key in profiles else None,
-
-            aliases=tuple(dict.fromkeys([person['name'],person.get('officialName',''),*person.get('aliases',[])]))))
-
-        images.append(image[:,:,::-1].copy())
-
-    if not entries:raise BatchStopped('character_resource_unknown')
-
-    return tuple(entries),np.stack(images),names
-
-
 
 
 
@@ -691,6 +518,11 @@ def detect_grid(frame,viewport,*,card_size=130,pitch=141,row_pitch=141,max_colum
     scores=np.stack([content[vy:vy+vh,a+2:z-2:2].mean(axis=1) for a,z in support])
 
     rows=_bands(np.sort(scores,axis=0)[-2:].mean(axis=0),vy,card_size)
+
+    if not rows and viewport == VIEWPORTS['boss'] and len(usable) == len(columns) == max_columns:
+        # Two nearly solid columns can saturate the peak projection on a clipped
+        # boss grid. Confirm the row boundaries across the measured columns.
+        rows = _bands(np.median(scores, axis=0), vy, card_size)
 
     normalized=[]
 
@@ -1978,15 +1810,29 @@ class MaaCharacters:
 
 
     def probe(self,batch,page,*,roster=None):
-        """One pure native read for optional same-page successor comparison."""
-        batch.checkpoint()
-        try:observation,_=self.run('Read',dict(mode='read',page=page,roster=list(roster) if roster else None))
-        except BatchStopped as error:
+        """Read an optional same-page successor within the caller's deadline."""
+        from .. import native
+
+        params = dict(mode='read', page=page, roster=list(roster) if roster else None)
+        for attempt in range(CHARACTER_READ_STALL_RETRIES + 1):
             batch.checkpoint()
-            if error.args not in (('game_session_readback_unknown',),('character_readback_unknown',)):raise
-            return None
-        batch.checkpoint()
-        return observation
+            try:
+                with native.bounded(READ_TIMEOUT_SECONDS):
+                    observation, _ = self.run('Read', params)
+            except BatchStopped as error:
+                batch.checkpoint()
+                if error.args not in (('game_session_readback_unknown',), ('character_readback_unknown',)):
+                    raise
+                return None
+            except RuntimeError as error:
+                batch.checkpoint()
+                if (attempt >= CHARACTER_READ_STALL_RETRIES
+                        or not native.retry_after_stall(error, self.tasker)
+                        or native.active_now() >= native.RUN_DEADLINE.get()):
+                    raise
+                continue
+            batch.checkpoint()
+            return observation
 
     def wait_for(self,batch,page,predicate,*,roster=None,expected_roster=None,timeout=12,members_only=False):
 
@@ -1996,32 +1842,71 @@ class MaaCharacters:
 
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+timeout)
 
-        while True:
+        observations=0
 
-            if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
+        last=None
 
-            token=native.RUN_DEADLINE.set(deadline)
+        stalls=0
 
-            try:
-                arguments=dict(roster=roster,stable=False,**({'members_only':True} if members_only else {}))
-                if expected_roster is not None:arguments['expected_roster']=expected_roster
-                observation,receipt=self.read(batch,page,**arguments)
-                batch.checkpoint()
-                if observation['stable'] and isinstance(receipt, dict):
-                    from .. import player_log
-                    player_log.transition_details(operation='character_filter', last_page=page,
-                                                  last_task=receipt.get('task_id'),
-                                                  last_filter=observation.get('filter'))
+        def report(error,*,retrying=False):
+            from .. import player_log
+            reason=str(error)
+            if reason not in ('character_feedback_unknown','character_readback_unknown','character_stability_unknown'):return
+            summary='无'
+            if type(last) is dict:
+                selected=last.get('selected') or ()
+                summary=f"count={last.get('count')}，已识别选中={len(selected)}"
+            transcript=native.stall_transcript(getattr(error,'__cause__',None))
+            pending=f'，{transcript}' if transcript else ''
+            player_log.text(f'黎明界选人确认未完成（{reason}）：已完成观察={observations}，最后一次 {summary}{pending}'
+                            +('，将重读一帧。' if retrying else '。'))
+
+        try:
+
+            while True:
+
                 if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
-                accepted=observation['stable'] and predicate(observation)
-                batch.checkpoint()
-                if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
-                if accepted:return observation,receipt
-            finally:native.RUN_DEADLINE.reset(token)
+
+                token=native.RUN_DEADLINE.set(deadline)
+
+                try:
+
+                    arguments=dict(roster=roster,stable=False,**({'members_only':True} if members_only else {}))
+                    if expected_roster is not None:arguments['expected_roster']=expected_roster
+                    observation,receipt=self.read(batch,page,**arguments)
+                    observations+=1;last=observation
+                    batch.checkpoint()
+                    if observation['stable'] and isinstance(receipt, dict):
+                        from .. import player_log
+                        player_log.transition_details(operation='character_filter', last_page=page,
+                                                      last_task=receipt.get('task_id'),
+                                                      last_filter=observation.get('filter'))
+                    if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
+                    accepted=observation['stable'] and predicate(observation)
+                    batch.checkpoint()
+                    if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
+                    if accepted:return observation,receipt
+
+                except BatchStopped as error:
+                    # One read-only frame may be re-issued after the stalled
+                    # dispatch stopped idle; input is never repeated.
+                    cause=getattr(error,'__cause__',None)
+                    if (stalls>=CHARACTER_READ_STALL_RETRIES or cause is None
+                            or not native.retry_after_stall(cause,self.tasker)
+                            or native.active_now()>=deadline):raise
+                    stalls+=1
+                    report(error,retrying=True)
+                    continue
+
+                finally:native.RUN_DEADLINE.reset(token)
+
+        except BatchStopped as error:
+            report(error)
+            raise
 
 
 
-    def read(self,batch,page,*,roster=None,expected_roster=None,stable=True,timeout=12,expected_role=None,members_only=False):
+    def read(self,batch,page,*,roster=None,expected_roster=None,stable=True,timeout=READ_TIMEOUT_SECONDS,expected_role=None,members_only=False):
 
         import time
 

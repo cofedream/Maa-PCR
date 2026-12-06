@@ -32,10 +32,27 @@ def _art(name):
     return image
 
 
-def _actor_matches(patch, pose, name):
+def _paired_pose_matches(patch, pose, head, body):
+    """Both foreground fragments must agree on the whole pose origin."""
+    height = patch.shape[0] - pose.shape[0] + 1
+    width = patch.shape[1] - pose.shape[1] + 1
+
+    def match(part):
+        top, bottom, left, right, threshold = part
+        scores = cv2.matchTemplate(patch, pose[top:bottom, left:right], cv2.TM_CCOEFF_NORMED)
+        return scores[top:top+height, left:left+width] >= threshold
+
+    return np.any(match(head) & match(body))
+
+
+def _actor_matches(patch, pose, name, *, front_matched=False):
     scores = cv2.matchTemplate(patch, pose, cv2.TM_CCOEFF_NORMED)
     if cv2.minMaxLoc(scores)[1] >= .71:
         return True
+    if name == 'pecorine' and front_matched:
+        # A different map backdrop can lower the full-pose score despite a
+        # clear leader above a matched platform face.
+        return _paired_pose_matches(patch, pose, (3,54,20,61,.90), (24,85,13,57,.85))
     if name not in ('saren', 'labyrista'):
         return False
     # Both pose crops include background beside the hair. When the camera pans
@@ -45,7 +62,7 @@ def _actor_matches(patch, pose, name):
     return cv2.minMaxLoc(face_and_armour)[1] >= .80
 
 
-def _occupied(image, actors, front):
+def _occupied(image, actors, front, *, pecorine_sword_pose=None):
     # The illustrated actor and a separate front-face crop were measured together.
     # An active destination also glows but cannot prove the player is standing there.
     top = 79
@@ -62,7 +79,12 @@ def _occupied(image, actors, front):
             continue
         patch = image[upper:upper+109, left:left+83]
         matched = [name for name, poses in actors.items() if any(
-            _actor_matches(patch, pose, name) for pose in poses)]
+            _actor_matches(patch, pose, name, front_matched=True) for pose in poses)]
+        # With the sword extended, the old hand crop moves. Verify the head
+        # and armour of this pose instead, inside the same occupied platform.
+        if (pecorine_sword_pose is not None and 'pecorine' in actors and 'pecorine' not in matched
+                and _paired_pose_matches(patch, pecorine_sword_pose, (3,40,21,60,.93), (46,80,18,53,.93))):
+            matched.append('pecorine')
         if len(matched) > 1:
             return None
         if matched:
@@ -151,6 +173,7 @@ class ScreenMapAnchor:
             'saren': (_art('actor_saren.png'),),
             'labyrista': (_art('actor_labyrista.png'),),
         }
+        self.pecorine_sword_pose = _art('actor_pecorine_sword_extended.png')
         self.front = _art('occupied_platform_front.png')
         self.pixels = NodePixels()
         # NodePixels may recognise the same active glyph by its full body or
@@ -231,7 +254,7 @@ class ScreenMapAnchor:
         if (not isinstance(image, np.ndarray) or image.shape != (720,1280,3)
                 or image.dtype != np.uint8 or type(region) is not int or not 1 <= region <= 5):
             return None
-        occupied = _occupied(image, self.actors, self.front)
+        occupied = _occupied(image, self.actors, self.front, pecorine_sword_pose=self.pecorine_sword_pose)
         if occupied is None:
             return None
         return self._graph(image, region, occupied)

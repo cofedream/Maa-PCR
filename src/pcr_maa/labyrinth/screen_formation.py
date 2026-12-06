@@ -1,5 +1,6 @@
 """Plan and verify one native formation input per durable screen transaction."""
 import math
+import re
 
 from .batch import BatchStopped
 from .encounters import BY_ID, boss_quest_encounter
@@ -10,6 +11,14 @@ from .teams import boss_plan
 
 SCENES = {'team'}
 _EDIT = {'formation_toggle', 'formation_tab', 'formation_filter', 'formation_scroll'}
+
+
+class FormationRoleNotVisibleBeforeInput(BatchStopped):
+    """A fresh formation read barred this add before any input was dispatched."""
+
+    def __init__(self, preflight):
+        super().__init__('screen_team_changed_before_input')
+        self.preflight = preflight
 
 
 def _role(uid):
@@ -137,8 +146,12 @@ def _tables(port, before, progress, decision):
     roster = before['roster']
     boss = before['page'] == 'boss'
     last = progress.get('last_action') or {}
+    failed_teams = tuple(tuple(team) for team in (progress.get('move_target') or {}).get(
+        'boss_retry_failed_teams', ())) if boss else ()
     if (last.get('type') in _EDIT and last.get('page') == before['page']
             and last.get('roster') == roster and last.get('tables')):
+        if any(tuple(team) in failed_teams for team in last['tables']):
+            raise BatchStopped('battle_retry_team_exhausted')
         return last['tables'], last['step'], last.get('seek'), last.get('plan_note', '沿用已核对的编队')
     strategy = port.settings.strategy
     requested = 3 if boss and strategy_value(strategy, 'boss_mode', 'multi') != 'single' else 1
@@ -163,9 +176,12 @@ def _tables(port, before, progress, decision):
             if None in ids or len(set(ids)) != len(ids) or not set(ids) <= set(roster):
                 raise BatchStopped('screen_team_suggestion_invalid')
             tables = [sorted(_role(uid) for uid in party) for party in parties]
-            if len(tables) <= requested:
+            if any(tuple(team) in failed_teams for team in tables):
+                note = '使用本地编队。决策器建议包含已战败的队伍。'
+            elif len(tables) <= requested:
                 return tables + [[] for _ in range(capacity - len(tables))], 0, None, f'采用决策器推荐的队伍。关卡 {quest_id}。'
-            note = '使用本地编队。已设置首领单队，上游推荐了多队方案。'
+            else:
+                note = '使用本地编队。已设置首领单队，上游推荐了多队方案。'
         elif reply and reply.get('action') != 'noop':
             raise BatchStopped('screen_team_manual_review')
         else:
@@ -179,7 +195,9 @@ def _tables(port, before, progress, decision):
     if missing:
         note += ' 本场未读到' + '、'.join(missing) + '。'
     if boss:
-        plan = boss_plan(optimizer, roster, context, requested=requested)
+        plan = boss_plan(optimizer, roster, context, requested=requested, excluded=failed_teams)
+        if failed_teams and not plan.teams:
+            raise BatchStopped('battle_retry_team_exhausted')
         if not plan.teams or plan.safe_count < 1:
             raise BatchStopped('team_strategy_unknown')
         tables = [sorted(team.members) for team in plan.teams]
@@ -230,6 +248,9 @@ def choose(port, before, progress, decision):
         if excess:
             return dict(base, type='formation_toggle', role=excess[0], adding=False)
         if phase == 1 and missing:
+            if not before['visible']:
+                # Selected members alone say nothing about the candidate list.
+                return None
             visible = next((uid for uid in missing if uid in before['visible']), None)
             if visible:
                 return dict(base, type='formation_toggle', role=visible, adding=True)
@@ -237,6 +258,33 @@ def choose(port, before, progress, decision):
         step += 1
         seek = None
     return dict(type='start_battle', roster=before['roster'], page=before['page'], tables=tables, plan_note=note)
+
+
+def role_missing_before_input(action, before, preflight):
+    """Match a refused add to a fresh read with an unchanged, complete formation."""
+    if not isinstance(preflight, dict):
+        return False
+    page, role = before.get('page'), action.get('role')
+    selected, roster, old_visible, visible = (before.get('selected'), before.get('roster'),
+                                            before.get('visible'), preflight.get('visible'))
+    old_sig, new_sig = before.get('list_signature'), preflight.get('list_signature')
+    return (action.get('type') == 'formation_toggle' and action.get('adding') is True
+            and page in ('battle', 'boss') and action.get('page') == page
+            and before.get('handler') == 'battle'
+            and before.get('roster_complete') is True and preflight.get('roster_complete') is True
+            and before.get('scene') == preflight.get('scene') == 'team'
+            and before.get('team_mode') == preflight.get('team_mode') == page
+            and before.get('list_filter') == preflight.get('list_filter') == 'ALL'
+            and all(before.get(key) == preflight.get(key) for key in ('page', 'tab', 'selected', 'roster'))
+            and (before.get('tab') in (1, 2, 3) if page == 'boss' else before.get('tab') is None)
+            and all(isinstance(values, list) and all(isinstance(v, str) for v in values)
+                    for values in (selected, roster, old_visible, visible))
+            and len(selected) == len(set(selected)) < 5 and len(roster) == len(set(roster))
+            and action.get('roster') == roster and set(selected) <= set(roster)
+            and set(old_visible) <= set(roster) and set(visible) <= set(roster)
+            and role in old_visible and role not in selected and role not in visible
+            and all(isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value)
+                    for value in (old_sig, new_sig)) and old_sig != new_sig)
 
 
 def dispatch(port, action, before):
@@ -265,6 +313,8 @@ def dispatch(port, action, before):
         suffix = 'ToggleOnce'
         role = action['role']
         if (action['adding'] and role not in data['visible']) or (role in data['selected']) == action['adding']:
+            if role_missing_before_input(action, before, data):
+                raise FormationRoleNotVisibleBeforeInput(data)
             raise BatchStopped('screen_team_changed_before_input')
         params.update(mode='toggle', expected_selected=data['selected'], role_id=role)
     elif typ == 'start_battle':

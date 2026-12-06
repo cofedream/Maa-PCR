@@ -96,13 +96,38 @@ def test_single_team_boss_submits_three_slots_and_keeps_local_single_team(monkey
         return dict(action='team', parties=[[100101], [100201]])
     port.suggest = suggest
     monkeypatch.setattr(f, 'configured_optimizer', lambda _: SimpleNamespace(profiles={'1001', '1002'}))
-    def local(optimizer, roster, context, *, requested):
-        assert requested == 1
+    def local(optimizer, roster, context, *, requested, excluded):
+        assert requested == 1 and not excluded
         return SimpleNamespace(teams=[SimpleNamespace(members=['1002'])], safe_count=1)
     monkeypatch.setattr(f, 'boss_plan', local)
     a = f.choose(port, view(['1001','1002'], boss=True, tab=1), challenge(boss=True), None)
     assert requests[0]['party_count'] == 3 and a['tables'] == [['1002'], [], []]
     assert '本地' in a['plan_note'] and '单队' in a['plan_note']
+
+
+@pytest.mark.parametrize('available', [True, False])
+def test_boss_retry_excludes_failed_tables_from_upstream_and_local_plans(monkeypatch, available):
+    port = agent([[100201, 100101]])
+    progress = challenge(boss=True)
+    progress['move_target'] = dict(kind='boss', boss_retry_failed_teams=[['1001', '1002']])
+    roster = ['1001', '1002', '1003']
+    before = view(roster, boss=True, tab=1)
+    monkeypatch.setattr(f, 'configured_optimizer', lambda _: SimpleNamespace(profiles=set(roster)))
+
+    def local(optimizer, seen, context, *, requested, excluded):
+        assert requested == 3 and excluded == (('1001', '1002'),)
+        assert seen == roster
+        teams = [SimpleNamespace(members=['1002', '1003'])] if available else []
+        return SimpleNamespace(teams=teams, safe_count=int(available))
+
+    monkeypatch.setattr(f, 'boss_plan', local)
+    if available:
+        tables, _, _, note = f._tables(port, before, progress, None)
+        assert tables == [['1002', '1003'], [], []]
+        assert '已战败' in note
+    else:
+        with pytest.raises(BatchStopped, match='^battle_retry_team_exhausted$'):
+            f._tables(port, before, progress, None)
 
 
 def test_unrelated_previous_quest_does_not_reach_decision_service(monkeypatch):
@@ -228,7 +253,8 @@ def test_local_team_uses_same_known_inputs_as_protocol(kind, area, defense, pref
     def best(roster, context, *, battle):
         assigned.append(context)
         return team
-    def bosses(optimizer, roster, context, *, requested):
+    def bosses(optimizer, roster, context, *, requested, excluded):
+        assert not excluded
         assigned.append(context)
         return SimpleNamespace(safe_count=1, teams=[team])
     monkeypatch.setattr(f, 'configured_optimizer', lambda _: SimpleNamespace(profiles={'1001'}, best=best))

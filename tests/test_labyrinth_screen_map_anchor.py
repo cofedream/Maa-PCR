@@ -29,6 +29,59 @@ def test_anchor_requires_actor_and_separate_platform_on_same_frame(anchor):
     assert _occupied(frame, anchor.actors, anchor.front) is None
 
 
+@pytest.mark.parametrize('foreground', ['aligned', 'face', 'sword', 'misaligned'])
+def test_pecorine_on_changed_backdrop_requires_aligned_foreground_and_platform(anchor, foreground):
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    patch = frame[266:375, 249:332]
+    patch[:] = np.random.default_rng(4).integers(0, 256, size=patch.shape, dtype=np.uint8)
+    pose = anchor.actors['pecorine'][0]
+    actor = patch[14:99, 8:75]
+    face = np.s_[3:54, 20:61]
+    sword = np.s_[24:85, 13:57]
+    if foreground in ('aligned', 'face'):
+        actor[face] = pose[face]
+    if foreground in ('aligned', 'sword'):
+        actor[sword] = pose[sword]
+    if foreground == 'misaligned':
+        patch[24:109, :67][sword] = pose[sword]
+        patch[:85, 16:83][face] = pose[face]
+        # Either fragment independently passes, but their pose origins differ.
+        assert cv2.matchTemplate(patch, pose[face], cv2.TM_CCOEFF_NORMED).max() >= .90
+        assert cv2.matchTemplate(patch, pose[sword], cv2.TM_CCOEFF_NORMED).max() >= .85
+
+    assert not _actor_matches(patch, pose, 'pecorine')
+    assert _occupied(frame, anchor.actors, anchor.front) is None
+    frame[394:431, 222:357] = anchor.front
+    expected = ('pecorine', [215, 262, 149, 166]) if foreground == 'aligned' else None
+    assert _occupied(frame, anchor.actors, anchor.front) == expected
+
+
+@pytest.mark.parametrize('foreground', ['aligned', 'head', 'armour', 'misaligned'])
+def test_pecorine_extended_sword_requires_head_and_armour_at_one_platform(anchor, foreground):
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    patch = frame[266:375, 249:332]
+    patch[:] = np.random.default_rng(4).integers(0, 256, size=patch.shape, dtype=np.uint8)
+    actor = patch[13:98, 8:75]
+    pose = anchor.pecorine_sword_pose
+    head = np.s_[3:40, 21:60]
+    armour = np.s_[46:80, 18:53]
+    if foreground in ('aligned', 'head', 'misaligned'):
+        actor[head] = pose[head]
+    if foreground in ('aligned', 'armour'):
+        actor[armour] = pose[armour]
+    if foreground == 'misaligned':
+        patch[16:101, 12:79][armour] = pose[armour]
+        assert cv2.matchTemplate(patch, pose[head], cv2.TM_CCOEFF_NORMED).max() >= .93
+        assert cv2.matchTemplate(patch, pose[armour], cv2.TM_CCOEFF_NORMED).max() >= .93
+
+    params = dict(pecorine_sword_pose=pose)
+    assert _occupied(frame, anchor.actors, anchor.front, **params) is None
+    frame[394:431, 222:357] = anchor.front
+    assert _occupied(frame, anchor.actors, anchor.front) is None
+    expected = ('pecorine', [215, 262, 149, 166]) if foreground == 'aligned' else None
+    assert _occupied(frame, anchor.actors, anchor.front, **params) == expected
+
+
 def test_edge_needs_contiguous_illumination_within_adjacent_gap():
     source, target = [215, 262, 149, 166], [565, 262, 149, 166]
     rail = np.zeros((720, 1280), np.uint8)

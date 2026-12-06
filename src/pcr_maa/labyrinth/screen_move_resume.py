@@ -168,15 +168,7 @@ def _source_match(progress, original, fresh, branches, target):
     return reading
 
 
-def move_source_receipt(progress, pending, home, first, second, *, saved_binding, current_binding):
-    """Return evidence that the original move is still available; never dispatch or mutate."""
-    if (not validate_move_home(progress, pending, home)
-            or not isinstance(current_binding, dict) or not isinstance(saved_binding, dict)
-            or current_binding != saved_binding or type(current_binding.get('account_id')) is not int
-            or type(saved_binding.get('account_id')) is not int
-            or current_binding['account_id'] <= 0
-            or not all(isinstance(current_binding.get(k), str) and current_binding[k] for k in ('server', 'device'))):
-        return None
+def _source_reread(progress, pending, first, second):
     original = pending.get('before')
     branches = _fork(original)
     target = pending['action'].get('target')
@@ -203,11 +195,151 @@ def move_source_receipt(progress, pending, home, first, second, *, saved_binding
     if (not alignment or alignment.get(readings[0]['target']) != readings[1]['target']
             or {alignment.get(i) for i in readings[0]['branches']} != set(readings[1]['branches'])):
         return None
+    return graph, branches, target, readings
+
+
+def _same_binding(saved, current):
+    return (isinstance(current, dict) and isinstance(saved, dict) and current == saved
+            and type(current.get('account_id')) is int and type(saved.get('account_id')) is int
+            and current['account_id'] > 0
+            and all(isinstance(current.get(k), str) and current[k] for k in ('server', 'device')))
+
+
+def move_source_receipt(progress, pending, home, first, second, *, saved_binding, current_binding):
+    """Return evidence that the original move is still available; never dispatch or mutate."""
+    if (not validate_move_home(progress, pending, home)
+            or not _same_binding(saved_binding, current_binding)):
+        return None
+    reread = _source_reread(progress, pending, first, second)
+    if reread is None:
+        return None
+    graph, branches, target, readings = reread
     return dict(resolution='move_source_reobserved', operation_id=pending['id'],
                 departure_operation_id=progress['departure_receipt']['operation_id'],
                 guild_id=progress['actual_guild_id'], home_frame=home['frame'], home_tickets=home['ticket_count'],
-                region=graph['region'], source_frame=original['frame'], original_source=graph['current'],
+                region=graph['region'], source_frame=pending['before']['frame'], original_source=graph['current'],
                 original_target=target, original_branches=sorted(branches), readings=readings)
+
+
+def _boss_joined_admission(progress, pending, region):
+    joined = progress.get('joined_receipt')
+    landing = joined.get('landing') if isinstance(joined, dict) else None
+    if not isinstance(landing, dict) or landing.get('method') != 'boss_awards_next_area':
+        return None
+    before = pending['before']
+    operation_id, units = joined.get('operation_id'), joined.get('unit_ids')
+    joined_before = progress.get('last_before')
+    reads, frames = landing.get('map_reads'), landing.get('frames')
+    anchor = progress.get('map_anchor')
+    if (not isinstance(operation_id, str) or not fullmatch('[0-9a-f]{32}', operation_id)
+            or operation_id == pending['id'] or joined.get('run_id') != progress['run_id']
+            or not isinstance(units, list) or len(units) != 2
+            or any(type(unit) is not int or unit <= 0 for unit in units) or units[0] == units[1]
+            or progress.get('last_action') != dict(type='close_joined', unit_ids=units)
+            or landing.get('unit_ids') != units
+            or not isinstance(joined_before, dict) or joined_before.get('scene') != 'joined'
+            or not _digest(joined_before.get('frame')) or joined.get('joined_frame') != joined_before['frame']
+            or joined.get('region') != region or landing.get('to_region') != region
+            or type(landing.get('from_region')) is not int or landing['from_region'] != region - 1
+            or not isinstance(anchor, dict) or anchor.get('region') != region
+            or anchor != joined.get('map_anchor') or anchor != landing.get('map_anchor')
+            or not isinstance(reads, list) or len(reads) != 2
+            or any(type(read) is not int or read <= 0 for read in reads) or not reads[0] < reads[1]
+            or reads[-1] != before.get('map_read_id') or reads[-1] != joined.get('map_read_id')
+            or not isinstance(frames, list) or len(frames) != 2
+            or not all(_digest(frame) for frame in frames) or frames[0] == frames[1]
+            or frames[-1] != before.get('frame') or frames[-1] != joined.get('map_frame')):
+        return None
+    for field, joined_field in (('gold', 'gold_after'), ('unit_count', 'unit_count'), ('relic_count', 'relic_count')):
+        value = before.get(field)
+        if type(value) is not int or value < 0 or value != joined.get(joined_field) or value != landing.get(field):
+            return None
+    return landing, operation_id
+
+
+def stopped_move_admission(progress, pending):
+    """Return the settled area evidence and any original boss join it depends on."""
+    if not isinstance(progress, dict) or not isinstance(pending, dict):
+        return None
+    action, before = pending.get('action'), pending.get('before')
+    if not isinstance(action, dict) or not isinstance(before, dict):
+        return None
+    region, guild = before.get('region'), progress.get('actual_guild_id')
+    if (action.get('type') != 'move' or not pending.get('id')
+            or before != progress.get('last_after') or progress.get('move_target') is not None
+            or not valid_guild_id(guild) or not progress.get('run_id')
+            or type(region) is not int or not 2 <= region <= 5 or region != progress.get('region')):
+        return None
+    transfer = progress.get('area_transfer_receipt')
+    if (isinstance(transfer, dict) and transfer.get('guild_id') == guild
+            and transfer.get('run_id') == progress['run_id']
+            and bool(transfer.get('operation_id')) and transfer['operation_id'] != pending['id']
+            and transfer.get('to_region') == region
+            and type(transfer.get('from_region')) is int and transfer['from_region'] == region - 1):
+        return transfer, None
+    return _boss_joined_admission(progress, pending, region)
+
+
+def stopped_move_checkpoint(progress, pending):
+    return stopped_move_admission(progress, pending) is not None
+
+
+def validate_stopped_move_home(progress, pending, home):
+    """Match the active card to the already-settled area and its paid ticket."""
+    from .screen_area_transfer import validate_area_home
+
+    admission = stopped_move_admission(progress, pending)
+    if admission is None or not validate_area_home(progress, home):
+        return False
+    transferred_tickets = admission[0].get('home_tickets')
+    return (transferred_tickets is None
+            or type(transferred_tickets) is int and transferred_tickets == home['ticket_count'])
+
+
+def _archived_stopped_move(trace, progress, pending, binding):
+    proof = trace.get('native_evidence')
+    if not isinstance(proof, dict):
+        return False
+    before, action = pending['before'], pending['action']
+    entry = 'LabyScreenMapMoveOnce'
+    task, stop, read = trace.get('task_id'), trace.get('stop_task_id'), before.get('map_read_id')
+    return (trace.get('entry') == proof.get('entry') == entry
+            and trace.get('run_id') == progress['run_id'] and trace.get('operation_id') == pending['id']
+            and trace.get('binding') == binding and _digest(trace.get('sdk_sha256'))
+            and isinstance(trace.get('owner_run'), str) and bool(trace['owner_run'])
+            and trace.get('region') == before['region'] and trace.get('source_frame') == before['frame']
+            and trace.get('target') == action['target'] and trace.get('target_kind') == action['kind']
+            and all(type(value) is int for value in (task, stop, read)) and 0 < read < task < stop
+            and trace.get('map_read_id') == read and type(proof.get('task_id')) is int and proof['task_id'] == task
+            and proof.get('source') == 'native_task_events'
+            and all(proof.get(key) is True for key in ('complete', 'started', 'finished'))
+            and all(proof.get(key) is False for key in ('failed', 'recognition_failed', 'action_started'))
+            and proof.get('non_input_actions') == [])
+
+
+def _stopped_move_receipt(progress, pending, home, first, second, *, saved_binding, current_binding, native_trace):
+    if (not validate_stopped_move_home(progress, pending, home)
+            or not _same_binding(saved_binding, current_binding)):
+        return None
+    reread = _source_reread(progress, pending, first, second)
+    if reread is None or not _archived_stopped_move(native_trace, progress, pending, current_binding):
+        return None
+    before = pending['before']
+    for field in ('gold', 'unit_count', 'relic_count', 'total_areas'):
+        if type(before.get(field)) is not int or before[field] < 0:
+            return None
+    if (before['gold'] != progress.get('gold') or before['total_areas'] != progress.get('total_areas')
+            or any(not isinstance(progress.get(ids), list) or len(progress[ids]) != before[count]
+                   for ids, count in (('owned_unit_ids', 'unit_count'), ('owned_relic_ids', 'relic_count')))):
+        return None
+    _, _, _, readings = reread
+    result = dict(resolution='operator_stop_before_input_source_reobserved', operation_id=pending['id'],
+                  run_id=progress['run_id'], home=home, native_trace=native_trace,
+                  maps=[first, second], readings=readings)
+    _, joined_operation = stopped_move_admission(progress, pending)
+    if joined_operation is not None:
+        result['joined_operation_id'] = joined_operation
+    return result
 
 
 def validate_unissued_move_home(progress, pending, home):
@@ -324,7 +456,10 @@ def _confirmed_third_area_start(progress, before, branches, target):
 
 
 def unissued_move_receipt(progress, pending, home, first, second, *, saved_binding, current_binding, native_trace):
-    """Cold recovery needs both the archived failed dispatch and independent reads of its original fork."""
+    """Cold recovery needs archived no-input evidence and independent reads of the original fork."""
+    if isinstance(native_trace, dict) and native_trace.get('reason') == 'operator_stop_before_input':
+        return _stopped_move_receipt(progress, pending, home, first, second, saved_binding=saved_binding,
+                                     current_binding=current_binding, native_trace=native_trace)
     if (not validate_unissued_move_home(progress, pending, home) or not isinstance(saved_binding, dict)
             or not isinstance(current_binding, dict) or saved_binding != current_binding
             or type(saved_binding.get('account_id')) is not int or type(current_binding.get('account_id')) is not int

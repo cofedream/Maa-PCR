@@ -53,6 +53,17 @@ def test_fresh_action_guard_rejects_layout_change_even_on_same_failure_page():
     assert observe_failure(ordinary=True, guard=guard).box is None
 
 
+def test_owned_retry_guard_requires_the_ordinary_defeat_controls_on_the_current_frame():
+    guard = dict(kind='battle_defeat', control_logical='RETRY', control_anchor='RETRY',
+                 ordinary_retry_verified=True, probe_kinds=['battle_defeat'])
+    ordinary = observe_failure(ordinary=True, missing='REVIVE_NEXT', guard=guard)
+    assert ordinary.box is not None
+    assert ordinary.detail['payload']['controls']['END']['text'] == '结束'
+    assert ordinary.detail['payload']['controls']['RETRY']['text'] == '重新挑战'
+    assert observe_failure(ordinary=True, guard=guard).box is None
+    assert observe_failure(guard=guard).box is None
+
+
 def test_owned_revived_battle_completes_effect_and_map_without_retry_or_defeat(tmp_path):
     route = route_for([1, 2, 8])
     pages = sequence([1, 2, 8])

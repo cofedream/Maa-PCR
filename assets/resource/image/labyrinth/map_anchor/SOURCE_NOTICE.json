@@ -17,6 +17,16 @@
       ]
     },
     {
+      "file": "actor_pecorine_sword_extended.png",
+      "sha256": "a8a2c4b9aed0b8eb850de5fe7baea58f216ae242a67984d94e516e8e54f71689",
+      "crop": [257, 279, 67, 85],
+      "retained_rectangles_xywh": [[21, 3, 39, 37], [18, 46, 35, 34]],
+      "transform": "Pixels outside the head and armour rectangles are blacked out.",
+      "source": "CN client area 3 boss approach, local gameplay frame dated 2026-12-05, Pecorine's extended sword pose",
+      "capture_sha256": "8aca63f80ac85d5556e4b348a08e12538dc711ece1bb289e15f5ed2fb37a7247",
+      "original_frame_sha256": "71e9d35dbfb96f956a16bc597b82b67249887ccaae68f0ca514a474de1f07d77"
+    },
+    {
       "file": "occupied_platform_front.png",
       "sha256": "929d943ff24e50bb54e2fa258b5c2c8b55c77ca862a264a45cf1c9a643b6136d",
       "crop": [

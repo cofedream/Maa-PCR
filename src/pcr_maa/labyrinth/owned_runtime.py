@@ -456,13 +456,22 @@ class OwnedRuntime:
                 restore_map_history = getattr(screen, 'restore_map_history', None)
                 if restore_map_history is not None:
                     restore_map_history(self.root, store, self._checkpoint)
-                recovery = None if continuation else screen.restore_after_identity(store.state, store.pending)
+                recovery = None
+                if not continuation:
+                    from .screen_move_resume import validate_unissued_move_home
+
+                    if store.stopped_move_recovery_ready():
+                        from .screen_unissued_move_trace import read_stopped_move
+
+                        unissued_move_trace = read_stopped_move(self.root, store, binding, checkpoint=self._checkpoint)
+                    restore_options = {'stopped_move': True} if unissued_move_trace is not None else {}
+                    recovery = screen.restore_after_identity(store.state, store.pending, **restore_options)
                 if recovery is not None and 'paid_departure_home' in recovery:
                     paid_home = recovery['paid_departure_home']
                 elif recovery is not None and 'restored_move_home' in recovery:
                     move_home = recovery['restored_move_home']
-                    from .screen_move_resume import validate_unissued_move_home
-                    if validate_unissued_move_home(store.state, store.pending, move_home):
+                    if (unissued_move_trace is None
+                            and validate_unissued_move_home(store.state, store.pending, move_home)):
                         from .screen_unissued_move_trace import read_unissued_move
                         unissued_move_trace = read_unissued_move(self.root, store, binding, checkpoint=self._checkpoint)
                 elif recovery is not None and 'joined_home' in recovery:
@@ -512,7 +521,9 @@ class OwnedRuntime:
                     restored_relic_home=relic_home, restored_shop_exit_home=shop_exit_home,
                     relic_navigation=relic_navigation, restored_relic_reward_home=relic_reward_home,
                     restored_inventory_home=inventory_home, unissued_move_trace=unissued_move_trace,
-                    reconcile_only=store.reconcile_only, initial_map=(continuation or {}).get('observed'))
+                    reconcile_only=store.reconcile_only, initial_map=(continuation or {}).get('observed'),
+                    **({'event_join_followup': continuation['event_join_followup']}
+                       if continuation and 'event_join_followup' in continuation else {}))
         finally:
             close = getattr(screen, 'close', None)
             if close is not None:
@@ -641,7 +652,9 @@ class OwnedRuntime:
                 native.RUNTIME=area/'runs'/self.run_id/'native'
                 trace=native.RUNTIME/'maa/maafw.log'
                 from .diagnostics import RuntimeDiagnostics
-                from .database import DatabaseCache, DATABASE_SNAPSHOT
+                from ..character.facts import validate_unit_facts
+                from ..database.common_cn import DATABASE_SNAPSHOT
+                from ..database.common_cn import DatabaseCache
                 try:
                     self.diagnostics=RuntimeDiagnostics(area/'runs'/self.run_id/'diagnostics')
                     self.timings.attach_diagnostics(self.diagnostics)
@@ -649,7 +662,7 @@ class OwnedRuntime:
                     self.stop.diagnostics=self.diagnostics
                 except Exception:
                     self.diagnostics=None
-                self.database=DatabaseCache(self.root)
+                self.database=DatabaseCache(self.root, validator=validate_unit_facts)
                 self.database_token=DATABASE_SNAPSHOT.set(self.database.snapshot())
                 if self.request.settings.strategy.auto_database_update:
                     self.database.start_update(self._database_progress)
@@ -817,7 +830,7 @@ class OwnedRuntime:
                     if self.database is not None:self.database.close()
                 finally:
                     if self.database_token is not None:
-                        from .database import DATABASE_SNAPSHOT
+                        from ..database.common_cn import DATABASE_SNAPSHOT
                         DATABASE_SNAPSHOT.reset(self.database_token)
                         self.database_token=None
 

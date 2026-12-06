@@ -53,39 +53,65 @@ def _corroborated_badge(result, image, roi):
     return word if str(value) == word['text'] else None
 
 
-def _badge_digits(image, nominal):
-    """Find whole, aligned white numerals within the outlined count, including hundreds."""
-    import cv2
-    import numpy as np
-    x, y = nominal[:2]
-    crop = image[y - 1:y + 23, x - 16:x + 26, :3]
-    white = (crop.min(axis=2) >= 145) & (np.ptp(crop.astype('int16'), axis=2) < 46)
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(white.astype('uint8'), connectivity=4)
+def _badge_glyphs(stats):
     glyphs = sorted((int(left), int(left + w), index)
-                    for index, (left, top, w, h, area) in enumerate(stats)
+                    for index, (left, top, w, h, _) in enumerate(stats)
                     if index and 0 < left and left + w < 42 and 1 <= w <= 12
                     and 3 <= top <= 8 and 9 <= h <= 16 and 17 <= top + h <= 21)
     if (not 1 <= len(glyphs) <= 3 or not 33 <= glyphs[-1][1] <= 38
             or any(not 0 <= b[0] - a[1] <= 6 for a, b in zip(glyphs, glyphs[1:]))):
         return None
-    return crop, labels, glyphs
+    return glyphs
+
+
+def _badge_digits(image, nominal, *, split_badge=False):
+    """Find whole, aligned white numerals within the outlined count, including hundreds."""
+    import cv2
+    import numpy as np
+    x, y = nominal[:2]
+    left_pad = 16
+    crop = image[y - 1:y + 23, x - left_pad:x + 26, :3]
+    brightness = crop.min(axis=2)
+    neutral = np.ptp(crop.astype('int16'), axis=2) < 46
+    white = (brightness >= 145) & neutral
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(white.astype('uint8'), connectivity=4)
+    glyphs = _badge_glyphs(stats)
+    if glyphs is not None:
+        return crop, labels, glyphs
+    if not split_badge:
+        return None
+    # A dim anti-aliased bridge can connect a white digit to the larger badge rim.
+    brighter = (brightness >= 165) & neutral
+    _, split, split_stats, _ = cv2.connectedComponentsWithStats(brighter.astype('uint8'), connectivity=4)
+    glyphs = _badge_glyphs(split_stats)
+    if glyphs is None or len(glyphs) != 1 or glyphs[0][0] < left_pad:
+        return None
+    original = labels[split == glyphs[0][2]][0]
+    left, top, _, height, _ = stats[original]
+    if left >= left_pad or top != 0 or height != crop.shape[0]:
+        return None
+    return crop, split, glyphs
 
 
 def _read_badge(context, image, field, result):
     import cv2
     import numpy as np
     name, _, roi, _ = _FIELDS[field]
-    parts = _badge_digits(image, roi)
-    if parts is None:
-        return None
-    crop, labels, glyphs = parts
     direct = _primitive(result, name)
-    if direct and _inside(direct['box'], roi):
-        text = direct['text']
-        if re.fullmatch(_COUNT, text) and len(text) == len(glyphs):
-            return int(text)
+    text = direct['text'] if direct and _inside(direct['box'], roi) else None
+    parts = _badge_digits(image, roi)
+    split = parts is None
+    if split:
+        if not isinstance(text, str) or direct['box'] != roi or re.fullmatch(r'[0-9]', text) is None:
+            return None
+        parts = _badge_digits(image, roi, split_badge=True)
+        if parts is None:
+            return None
+    crop, labels, glyphs = parts
+    if not split and isinstance(text, str) and re.fullmatch(_COUNT, text) and len(text) == len(glyphs):
+        return int(text)
     # The small one-to-three glyph reference corroborates uncertain single digits.
-    if len(glyphs) == 1:
+    if not split and len(glyphs) == 1:
         word = _corroborated_badge(result, image, roi)
         if word is not None:
             return int(word['text'])
@@ -107,13 +133,12 @@ def _read_badge(context, image, field, result):
         box = [0, 0, scaled.shape[1], scaled.shape[0]]
         word = _primitive(context.run_recognition(node, scaled, {node: dict(roi=box)}), name)
         if (word is None or word['box'] != box or not re.fullmatch(_COUNT, word['text'])
-                or len(word['text']) != len(glyphs)):
+                or len(word['text']) != len(glyphs) or (split and word['text'] != text)):
             return None
         values.append(word['text'])
         if len(values) == 1 and _matches_badge_templates(crop, glyphs, word['text']):
             return int(word['text'])
     return int(values[0]) if values[0] == values[1] else None
-
 
 def _matches_badge_templates(crop, glyphs, text):
     """Corroborate a full mask OCR read for narrow digits on the original colour frame."""

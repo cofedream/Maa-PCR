@@ -96,3 +96,39 @@ def test_shop_reads_shelf_on_incomplete_or_changed_quote(title, body, guard, ski
         assert set(seen) == {'HomeDataConnection', *shop_execution._READS}
         if guard:
             assert result.box is None
+
+
+@pytest.mark.parametrize('preview,title,read_balance', [
+    (False, '购买确认', False),
+    (True, '购买确认', True),
+    (True, '购买完成', False),
+])
+def test_shop_reads_quote_balance_only_for_requested_purchase_preview(preview, title, read_balance):
+    pipeline = shop_execution.shop_pipeline()
+    entry = shop_execution._QUOTE_PREVIEW_NODE if preview else shop_execution.NODE
+    guard = pipeline[entry].get('custom_recognition_param', {})
+    body = '购买护珠消耗阿尔法金币2850' if title == '购买确认' else '购买了护珠消耗阿尔法金币2850'
+    values = {'DialogTitle': title, 'DialogBody': body, 'Confirm': '确认'}
+    seen = []
+
+    def recognize(node, image, *overrides):
+        key = node.removeprefix('LabyShopRead_')
+        seen.append(key)
+        if key == 'HomeDataConnection':
+            return None
+        x, y, _, _ = pipeline[node]['roi']
+        readings = [(values[key], [x, y, 20, 12])] if key in values else [
+            ('持有阿尔法金币', [x + 20, y + 10, 140, 12]),
+            ('3,000', [x + 300, y + 10, 50, 12]),
+            ('150', [x + 480, y + 10, 40, 12]),
+        ]
+        return NS(hit=True, raw_detail={'filtered': [
+            dict(text=text, box=box, score=.99) for text, box in readings]})
+
+    argv = NS(image=np.zeros((720, 1280, 3), dtype=np.uint8),
+              custom_recognition_param=json.dumps(guard))
+    result = shop_execution.ShopRecognition().analyze(NS(run_recognition=recognize), argv)
+    assert result.box is not None
+    expected = ['HomeDataConnection', 'DialogTitle', 'DialogBody', 'Confirm']
+    assert seen == expected + (['QuoteBalance'] if read_balance else [])
+    assert shop_execution.quote_preview_balance_matches(result.detail, 3000, 2850) is read_balance

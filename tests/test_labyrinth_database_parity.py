@@ -4,36 +4,16 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import threading
+import time
 from types import MappingProxyType
 
 import pytest
 
-from pcr_maa.labyrinth import database as db
+from pcr_maa.character import facts as character_facts
+from pcr_maa.database import common_cn as db
 
-
-def master(path, *, position=200, attack=1, missing=None):
-    with sqlite3.connect(path) as connection:
-        schemas = {
-            'unit_data': 'unit_id INTEGER PRIMARY KEY, unit_name TEXT, atk_type INTEGER, search_area_width INTEGER',
-            'unit_skill_data': 'unit_id INTEGER PRIMARY KEY, union_burst_1 INTEGER, main_skill_1 INTEGER, ex_skill_1 INTEGER',
-            'skill_data': 'skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT, skill_action_1 INTEGER',
-            'skill_action': 'action_id INTEGER PRIMARY KEY, action_type INTEGER, target_assignment INTEGER, action_detail_1 INTEGER',
-        }
-        for name, definition in schemas.items():
-            if name != missing:
-                connection.execute('CREATE TABLE ' + name + '(' + definition + ')')
-        if missing != 'unit_data':
-            connection.executemany('INSERT INTO unit_data VALUES (?, ?, ?, ?)',
-                [(100101, '日和', attack, position), (100301, '怜', 1, 250), (100199, 'NPC', 1, 10)])
-        if missing != 'unit_skill_data':
-            connection.execute('INSERT INTO unit_skill_data VALUES (100101, 1001011, 1001012, 1001013)')
-        if missing != 'skill_data':
-            connection.execute("INSERT INTO skill_data VALUES (1001011, 'skill', 'description', 100101101)")
-        if missing != 'skill_action':
-            connection.execute('INSERT INTO skill_action VALUES (100101101, 1, 1, 0)')
-        connection.execute('CREATE TABLE padding(content BLOB)')
-        connection.execute('INSERT INTO padding VALUES(zeroblob(1000000))')
-    return path.read_bytes()
+from helpers.master_builder import master
 
 
 class Response(io.BytesIO):
@@ -68,7 +48,9 @@ class Source:
 def installed(tmp_path, **kwargs):
     content = master(tmp_path/'source.db', **kwargs)
     source = Source(content)
-    cache = db.DatabaseCache(tmp_path/'product', opener=source)
+    # The verified file is extracted into unit facts, the way an owned run does.
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
     assert cache.update() == dict(status='updated', version='202610141448')
     return cache, source
 
@@ -100,7 +82,7 @@ def test_facts_snapshot_and_nested_facts_are_immutable(tmp_path):
     assert len(list(cache.directory.glob('master_cn.*.db'))) == 2
 
 
-@pytest.mark.parametrize('failure', ['hash', 'size', 'schema', 'header', 'network', 'truncated_network'])
+@pytest.mark.parametrize('failure', ['hash', 'size', 'schema', 'header', 'network', 'truncated_network', 'validator'])
 def test_failed_update_keeps_usable_previous_cache_and_metadata(tmp_path, failure):
     cache, _ = installed(tmp_path)
     before = cache.metadata.read_bytes()
@@ -121,13 +103,71 @@ def test_failed_update_keeps_usable_previous_cache_and_metadata(tmp_path, failur
         raise IncompleteRead(b'private response content')
     cache._opener = offline if failure == 'network' else source
     if failure=='truncated_network':cache._opener=truncated
+    if failure == 'validator':
+        def validate(connection, path, *, cancelled):
+            if path.suffix == '.candidate':
+                raise sqlite3.OperationalError('private diagnostic: interrupted')
+            return character_facts.validate_unit_facts(connection, path, cancelled=cancelled)
+        cache.validator = validate
     result = cache.update()
     assert result['status'] == 'failed'
+    if failure == 'validator':
+        assert result['reason'] == 'database_integrity_invalid'
     assert 'private' not in json.dumps(result)
     assert cache.metadata.read_bytes() == before
     assert cache.snapshot() == old
     assert not list(cache.directory.glob('*.candidate'))
     assert not list(cache.directory.glob('*.metadata'))
+
+
+def test_snapshot_uses_previous_master_after_sqlite_read_failure(tmp_path):
+    cache, _ = installed(tmp_path)
+    previous = cache.snapshot()
+    cache._opener = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
+    assert cache.update()['status'] == 'updated'
+    current = cache.snapshot()
+    assert current.facts['1001']['position'] == 400
+    before = cache.metadata.read_bytes()
+
+    def validate(connection, path, *, cancelled):
+        if path.name == f'master_cn.{current.sha256}.db':
+            raise sqlite3.OperationalError('interrupted')
+        return character_facts.validate_unit_facts(connection, path, cancelled=cancelled)
+
+    cache.validator = validate
+    assert cache.snapshot() == previous
+    assert cache.metadata.read_bytes() == before
+
+
+@pytest.mark.parametrize('failure', ['integrity_invalid', 'update_cancelled'])
+def test_verify_master_closes_connection_on_rejection(tmp_path, monkeypatch, failure):
+    path = tmp_path/'source.db'
+    master(path)
+    connect = sqlite3.connect
+    opened = []
+
+    class Connection(sqlite3.Connection):
+        def execute(self, statement, parameters=()):
+            if statement == 'PRAGMA quick_check':
+                # The real SQLite handle stays open while the verification outcome is forced.
+                statement = 'SELECT ?'
+                parameters = ('not ok' if failure == 'integrity_invalid' else 'ok',)
+            return super().execute(statement, parameters)
+
+    def connect_for_test(*args, **kwargs):
+        connection = connect(*args, **kwargs, factory=Connection)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, 'connect', connect_for_test)
+    with pytest.raises(db.DatabaseError, match=f'database_{failure}'):
+        db.verify_master(path, cancelled=lambda: failure == 'update_cancelled' and bool(opened))
+    assert len(opened) == 1
+    try:
+        with pytest.raises(sqlite3.ProgrammingError, match='closed database'):
+            opened[0].execute('SELECT 1')
+    finally:
+        opened[0].close()
 
 
 @pytest.mark.parametrize('manifest', [
@@ -224,11 +264,15 @@ def test_download_redirects_cannot_escape_https_release_hosts(url):
 
 
 def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):
-    from pcr_maa.labyrinth.roles import load_optimizer, Context
+    from pcr_maa.character.snapshot import apply_unit_facts
+    from pcr_maa.labyrinth.roles import load_optimizer, Context, Optimizer, Profile
     base = load_optimizer()
     cache, _ = installed(tmp_path, position=50, attack=2)
     before = base.profiles['1001'].data.copy()
-    updated = cache.snapshot().overlay_optimizer(base)
+    snapshot = cache.snapshot()
+    profiles = apply_unit_facts(base.profiles, snapshot.facts, snapshot.version,
+                                profile_factory=Profile)
+    updated = Optimizer(profiles, dict(base.config))
     role = updated.profiles['1001']
     assert role.position == 50
     assert role.data['damageType'] == 'MAGIC'
@@ -242,23 +286,16 @@ def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):
     assert updated.score(members, Context(enemy='MAGIC')).frontline == expected
     updated.profiles['1001'].data['personalScore'] = 99
     assert updated.profiles['1001'].rating == 99
+    # Applying facts never mutates the snapshot or the shared catalog.
     assert cache.snapshot().facts['1001']['position'] == 50
-
-
-def test_nonfinite_and_unknown_unit_facts_do_not_invent_positions(tmp_path):
-    path = tmp_path/'facts.db'
-    master(path)
-    with sqlite3.connect(path) as connection:
-        connection.execute('UPDATE unit_data SET atk_type=99, search_area_width=-1 WHERE unit_id=100101')
-    facts = db.validate_database(path)
-    assert '1001' not in facts
-    assert facts['1003']['position'] == 250
+    assert base.profiles['1001'].data == before
 
 
 def test_background_update_is_one_owned_worker_and_emits_safe_status(tmp_path):
     content = master(tmp_path/'source.db')
     source = Source(content)
-    cache = db.DatabaseCache(tmp_path/'product', opener=source)
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
     events = []
     thread = cache.start_update(events.append)
     assert cache.start_update(events.append) is thread
@@ -269,52 +306,214 @@ def test_background_update_is_one_owned_worker_and_emits_safe_status(tmp_path):
     assert cache.snapshot().version == '202610141448'
 
 
-def obfuscated_master(path, *, ambiguous=False, broken_reference=False):
-    """Same ID relationships as upstream; table/column hashes carry no meaning."""
-    definitions = {
-        'a01': [('u0','INTEGER PRIMARY KEY')] + [('u'+str(i),'INTEGER') for i in range(1,13)] + [('n1','TEXT'),('n2','TEXT')],
-        'a02': [('v0','INTEGER PRIMARY KEY')] + [('v'+str(i),'INTEGER') for i in range(1,26)],
-        'a03': [('s0','INTEGER PRIMARY KEY')] + [('s'+str(i),'INTEGER') for i in range(1,13)] + [('d1','TEXT'),('d2','TEXT')],
-        'a04': [('b0','INTEGER PRIMARY KEY')] + [('b'+str(i),'INTEGER') for i in range(1,12)],
-    }
-    with sqlite3.connect(path) as connection:
-        for name, columns in definitions.items():
-            connection.execute('CREATE TABLE '+name+'('+','.join(column+' '+kind for column,kind in columns)+')')
-        for index, unit in enumerate(db.ANCHORS):
-            skill = 1_000_001+index
-            action = 100_000_001+index
-            connection.execute('INSERT INTO a01 VALUES('+','.join('?'*15)+')', (unit,)+tuple([0]*12)+('a','b'))
-            connection.execute('INSERT INTO a02 VALUES('+','.join('?'*26)+')', (unit, skill)+tuple([0]*24))
-            connection.execute('INSERT INTO a03 VALUES('+','.join('?'*15)+')', (skill, action)+tuple([0]*11)+('a','b'))
-            if not broken_reference or index < 6:
-                connection.execute('INSERT INTO a04 VALUES('+','.join('?'*12)+')', (action,)+tuple([0]*11))
-        if ambiguous:
-            columns = definitions['a01']
-            connection.execute('CREATE TABLE a05('+','.join(column+' '+kind for column,kind in columns)+')')
-            connection.execute('INSERT INTO a05 SELECT * FROM a01')
-        connection.execute('CREATE TABLE padding(content BLOB)')
-        connection.execute('INSERT INTO padding VALUES(zeroblob(1000000))')
+@pytest.fixture
+def legacy_layout(tmp_path, monkeypatch):
+    """A player installed before the cache directory moved.
+
+    ``installed`` writes through the current directory name, so point the
+    current name aside first: the verified files then land exactly where the
+    previous release put them, data/labyrinth/master-cn.
+    """
+    monkeypatch.setattr(db, 'CACHE_DIRECTORY', db.LEGACY_CACHE_DIRECTORY)
+    legacy, source = installed(tmp_path)
+    assert legacy.directory == tmp_path/'product/data/labyrinth/master-cn'
+    legacy.snapshot()          # the pointer is valid before any move happens
+    monkeypatch.undo()
+    source.calls.clear()
+    return legacy.directory, source
 
 
-def test_obfuscated_schema_follows_unit_skill_action_reference_chain(tmp_path):
-    path = tmp_path/'obfuscated.db'
-    obfuscated_master(path)
-    assert db.validate_database(path) == {}
-    with sqlite3.connect(path) as connection:
-        resolved = db._resolve(connection, db._schema(connection))
-    assert resolved == dict(unit='a01', unit_skill='a02', skill='a03', action='a04')
+def test_concurrent_first_starts_keep_one_verified_master(tmp_path, legacy_layout, monkeypatch):
+    """Two first starts must not delete the tree the other one just migrated.
+
+    Both used to observe "no neutral master" before either moved the legacy tree;
+    the second then removed the directory the first had renamed there and the only
+    verified master was gone.  The two observations are ordered here so the stale
+    interleaving is deterministic: without the cache lock this loses the master,
+    with it the move is serialized.
+    """
+    path, source = legacy_layout
+    product = tmp_path/'product'
+    neutral = product/'data/master-cn'
+    original = db._has_master
+    observed = threading.Event()
+    def controlled(directory):
+        if Path(directory) != neutral:
+            return original(directory)
+        if threading.current_thread().name == 'second':
+            value = original(directory)
+            observed.set()
+            # Let the first instance complete the move it started from the same
+            # stale answer; the second used to delete that moved tree next.
+            time.sleep(.05)
+            return value
+        # Only move after the other instance has observed the same old tree.
+        observed.wait(1)
+        return original(directory)
+    monkeypatch.setattr(db, '_has_master', controlled)
+
+    instances, errors = [], []
+    start = threading.Barrier(2)
+    def construct():
+        start.wait()
+        try:
+            instances.append(db.DatabaseCache(product, opener=source,
+                                              validator=character_facts.validate_unit_facts))
+        except BaseException as error:
+            errors.append(error)
+    threads = [threading.Thread(target=construct, name=name) for name in ('first', 'second')]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(10)
+
+    assert errors == [] and len(instances) == 2
+    assert db._has_master(neutral)
+    assert not path.exists()
+    assert all(cache.directory == neutral for cache in instances)
+    assert all(cache.snapshot().version == '202610141448' for cache in instances)
+    assert source.calls == []
 
 
-@pytest.mark.parametrize('kwargs', [dict(ambiguous=True), dict(broken_reference=True)])
-def test_obfuscated_ambiguous_or_unrelated_tables_are_rejected(tmp_path, kwargs):
-    path = tmp_path/'obfuscated.db'
-    obfuscated_master(path, **kwargs)
-    with pytest.raises(db.DatabaseError, match='database_schema_invalid'):
-        db.validate_database(path)
+def test_busy_migration_keeps_the_verified_tree_and_never_moves_it(tmp_path, legacy_layout, monkeypatch):
+    """A first start that cannot take the migration lock only reads a verified tree."""
+    path, source = legacy_layout
+    product = tmp_path/'product'
+    monkeypatch.setattr(db, 'CACHE_LOCK_WAIT_SECONDS', 0.)
+    with db._cache_lock(product, timeout=0):
+        cache = db.DatabaseCache(product, opener=source,
+                                 validator=character_facts.validate_unit_facts)
+        assert cache.directory == path
+        assert cache.snapshot().version == '202610141448'
+        assert path.is_dir() and db._has_master(path)
+    assert source.calls == []
 
 
-def test_cancel_interrupts_sqlite_validation_before_any_install(tmp_path):
-    path = tmp_path/'source.db'
-    master(path)
-    with pytest.raises(db.DatabaseError, match='database_update_cancelled'):
-        db.validate_database(path, cancelled=lambda: True)
+def test_fresh_install_uses_the_neutral_cache_directory(tmp_path):
+    cache = db.DatabaseCache(tmp_path/'product')
+    assert cache.directory == tmp_path/'product/data/master-cn'
+    assert cache.metadata == tmp_path/'product/data/master-cn/master_cn.metadata.json'
+    assert cache.snapshot().version == ''
+
+
+def test_legacy_labyrinth_cache_moves_without_a_new_download(tmp_path, legacy_layout):
+    """An installed player keeps the verified master across the directory move."""
+    path, source = legacy_layout
+    assert path.is_dir()
+
+    moved = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
+    assert moved.directory == tmp_path/'product/data/master-cn'
+    # The renamed directory leaves an empty parent behind; the cache itself is gone.
+    assert not (tmp_path/'product/data/labyrinth/master-cn').exists()
+    assert not any((tmp_path/'product/data/labyrinth').glob('master_cn.*'))
+    assert source.calls == []
+    snapshot = moved.snapshot()
+    assert snapshot.version == '202610141448'
+    assert dict(snapshot.facts['1001']) == dict(position=200, damageType='PHYSICAL')
+
+
+def test_blocked_move_keeps_using_the_legacy_tree(tmp_path, legacy_layout, monkeypatch):
+    path, source = legacy_layout
+    def blocked(*args, **kwargs):
+        raise OSError('read-only install')
+    monkeypatch.setattr(Path, 'rename', blocked)
+    monkeypatch.setattr(db.shutil, 'copytree', blocked)
+
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
+    assert cache.directory == path
+    assert cache.metadata.is_file()
+    assert source.calls == []
+    assert cache.snapshot().version == '202610141448'
+
+
+def test_partial_copy_is_discarded_and_the_legacy_master_is_kept(tmp_path, legacy_layout, monkeypatch):
+    """A copy that dies halfway must not shadow the already-verified master."""
+    path, source = legacy_layout
+    target = tmp_path/'product/data/master-cn'
+    def half_copy(source_dir, destination, **kwargs):
+        # Copy the pointer but die before the database: a readable pointer whose
+        # database file is absent must not count as a usable cache.
+        Path(destination).mkdir(parents=True)
+        (Path(destination)/'master_cn.metadata.json').write_text(
+            (Path(source_dir)/'master_cn.metadata.json').read_text(encoding='utf-8'), encoding='utf-8')
+        # A real interruption raises after the partial write has landed.
+        raise OSError('copy interrupted')
+    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(db.shutil, 'copytree', half_copy)
+
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
+    assert cache.directory == path
+    assert not target.exists()
+    assert source.calls == []
+    assert cache.snapshot().version == '202610141448'
+
+
+def test_empty_neutral_directory_does_not_strand_a_good_legacy_master(tmp_path, legacy_layout):
+    """An interrupted copy leaves an empty neutral tree; retry the move."""
+    path, source = legacy_layout
+    neutral = tmp_path/'product/data/master-cn'
+    neutral.mkdir(parents=True)
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
+    assert cache.directory == neutral
+    assert not path.exists()
+    assert source.calls == []
+    assert cache.snapshot().version == '202610141448'
+
+
+
+def test_cache_without_a_validator_still_rejects_a_corrupt_master(tmp_path):
+    """A consumer that only needs the path must not accept a broken database.
+
+    ``snapshot()`` has always degraded a bad copy to an empty snapshot rather
+    than raising, so the guarantee under test is that corruption is never
+    reported as good facts.
+    """
+    cache, _ = installed(tmp_path)
+    plain = db.DatabaseCache(tmp_path/'product', opener=lambda *a, **k: pytest.fail('must not fetch'))
+    assert dict(plain.snapshot().facts) == {}          # no extraction requested
+    assert plain.snapshot().version == '202610141448'
+
+    victim = next(cache.directory.glob('master_cn.*.db'))
+    block = bytearray(victim.read_bytes())
+    block[100:200] = b'\x00' * 100                    # corrupt inside the first page
+    victim.write_bytes(bytes(block))
+    damaged = db.DatabaseCache(tmp_path/'product', opener=lambda *a, **k: pytest.fail('must not fetch'))
+    # The digest check or the SQLite check rejects it; either way no facts leak.
+    assert dict(damaged.snapshot().facts) == {}
+
+
+def test_truncated_copy_is_rejected_and_the_legacy_master_kept(tmp_path, legacy_layout, monkeypatch):
+    """A copytree that returns cleanly can still leave a truncated database.
+
+    Trusting it would strand the good legacy master and force the re-download
+    the migration exists to prevent.
+    """
+    path, source = legacy_layout
+    target = tmp_path/'product/data/master-cn'
+    def truncated_copy(source_dir, destination, **kwargs):
+        Path(destination).mkdir(parents=True)
+        (Path(destination)/'master_cn.metadata.json').write_text(
+            (Path(source_dir)/'master_cn.metadata.json').read_text(encoding='utf-8'), encoding='utf-8')
+        body = next(Path(source_dir).glob('master_cn.*.db')).read_bytes()
+        (Path(destination)/next(Path(source_dir).glob('master_cn.*.db')).name).write_bytes(body[:1000])
+    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(db.shutil, 'copytree', truncated_copy)
+
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
+    assert cache.directory == path          # the verified legacy master wins
+    assert not target.exists()              # the truncated tree is discarded
+    assert source.calls == []
+    assert cache.snapshot().version == '202610141448'
+
+
+def test_faithful_cross_volume_copy_migrates(tmp_path, legacy_layout, monkeypatch):
+    path, source = legacy_layout
+    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError('xdev')))
+    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+                             validator=character_facts.validate_unit_facts)
+    assert cache.directory == tmp_path/'product/data/master-cn'
+    assert source.calls == []
+    assert cache.snapshot().version == '202610141448'

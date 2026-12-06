@@ -145,6 +145,36 @@ def _background_exposed(image, source, target, xs):
     return True
 
 
+def _clipped_start_span(graph, nodes, clipped):
+    """Isolate the entrance span when a stray lower-HUD glyph crosses it."""
+    survey = graph.get('survey')
+    current = graph.get('current')
+    if (graph.get('region') != 2 or not isinstance(survey, dict) or type(current) is not int
+            or type(survey.get('start')) is not int or survey['start'] != current
+            or survey.get('frame_sha256') != graph['frame_sha256']):
+        return None
+    columns = survey.get('columns')
+    edges = graph.get('edges')
+    if (not isinstance(columns, list) or len(columns) < 2 or columns[0] != [current]
+            or not isinstance(columns[1], list) or not columns[1]
+            or any(type(dest) is not int for dest in columns[1])
+            or len(set(columns[1])) != len(columns[1]) or not isinstance(edges, list)
+            or len(edges) != len(columns[1]) or any([current, dest] not in edges for dest in columns[1])):
+        return None
+    by_id = {node['id']: node for node in nodes}
+    source = by_id.get(current)
+    targets = [by_id.get(dest) for dest in columns[1]]
+    if (source is None or source.get('active') is not False or source.get('kind') not in (None, 'start')
+            or any(not target or target.get('active') is not True for target in targets)):
+        return None
+    sx, _ = platform_center(source)
+    tx = min(platform_center(target)[0] for target in targets)
+    if any(node.get('active') is not False or not sx < platform_center(node)[0] < tx
+           for node in clipped):
+        return None
+    return [source, *targets]
+
+
 def observe_rails(image, graph):
     """Return positive, negative and unknown *pair* evidence, with frame-local IDs.
 
@@ -162,19 +192,26 @@ def observe_rails(image, graph):
     if not isinstance(nodes, list) or not nodes:
         return {'pairs': []}
     ids = set()
+    clipped = []
     for node in nodes:
         if (not isinstance(node, dict) or type(node.get('id')) is not int or node['id'] in ids
                 or not isinstance(node.get('box'), (list, tuple)) or len(node['box']) != 4
                 or any(type(v) is not int for v in node['box'])):
             return {'pairs': []}
         x, y, w, h = node['box']
-        if x < 0 or y < 70 or w < 1 or h < 1 or x+w > 1280 or y+h > 650:
+        if x < 0 or y < 70 or w < 1 or h < 1 or x+w > 1280 or y+h > 720:
             return {'pairs': []}
+        if y+h > 650:
+            clipped.append(node)
         if node.get('kind') == 'boss' and not (
                 (node.get('active') is True and (w, h) == (203, 141)) or
                 (node.get('active') is False and (w, h) == (204, 119))):
             return {'pairs': []}
         ids.add(node['id'])
+    if clipped:
+        nodes = _clipped_start_span(graph, nodes, clipped)
+        if not nodes:
+            return {'pairs': []}
     columns = []
     for node in sorted(nodes, key=platform_center):
         if not columns or platform_center(node)[0] - platform_center(columns[-1][0])[0] > 90:
@@ -213,4 +250,6 @@ def observe_rails(image, graph):
             pair['state'] = ('connected' if evidence.endswith('_ribbon') else
                              'disconnected' if calibrated and evidence == 'clear_corridor' else 'unknown')
         result.extend(span)
+    if clipped and (len(result) != len(nodes)-1 or any(pair['evidence'] != 'bright_ribbon' for pair in result)):
+        return {'pairs': []}
     return {'frame_sha256': digest, 'pairs': result}

@@ -62,6 +62,220 @@ def test_reading_new_frame_invalidates_issued_click(port):
     assert not writes
 
 
+@pytest.mark.parametrize('fail', [False, True])
+def test_score_memo_is_reused_inside_one_action_then_released(port, fail):
+    from pcr_maa.labyrinth.roles import Context, load_optimizer
+
+    driver, writes, _, handlers = port
+    score = load_optimizer().score
+    score.cache_clear()
+    team = ('1001', '1003', '1011', '1023', '1059')
+    context = Context()
+
+    def choose(*args):
+        evaluation = score(team, context)
+        assert score(team, context) is evaluation
+        info = score.cache_info()
+        assert (info.hits, info.misses, info.currsize) == (1, 1, 1)
+        if fail:
+            raise BatchStopped('test_plan_failed')
+        return {'type': 'move', 'target': 2}
+
+    handlers['map'].choose = choose
+    before = driver.observe()
+    try:
+        if fail:
+            with pytest.raises(BatchStopped, match='test_plan_failed'):
+                driver.choose_action(before, {}, None)
+        else:
+            assert driver.choose_action(before, {}, None) == {'type': 'move', 'target': 2}
+        assert score.cache_info().currsize == 0
+        assert not writes
+    finally:
+        score.cache_clear()
+
+
+def test_idle_native_history_trim_is_rate_limited_and_requires_a_fresh_read(port, monkeypatch):
+    driver, writes, _, _ = port
+    monkeypatch.setattr(screen_port, '_NATIVE_HISTORY_OBSERVATIONS', 3)
+    cleared = []
+    driver.tasker.running = False
+    driver.tasker.clear_cache = lambda: cleared.append(True) or True
+    driver.observe()
+    before = driver.observe()
+    assert not driver.trim_native_history() and driver.is_current_observation(before)
+    before = driver.observe()
+    assert driver.trim_native_history()
+    assert not driver.is_current_observation(before)
+    with pytest.raises(BatchStopped, match='screen_observation_stale'):
+        driver.choose_action(before, {}, None)
+    after = driver.observe()
+    action = driver.choose_action(after, {}, None)
+    driver.dispatch(action, after)
+    assert writes == [{'type': 'move', 'target': 2}]
+    assert not driver.trim_native_history()
+    assert cleared == [True]
+
+
+@pytest.mark.parametrize('stage,limit,pending', [('team', 16, False), ('team', 16, True),
+                                                ('map', 32, False), ('boss_summary', 32, False)])
+def test_native_history_trim_uses_shorter_team_interval(port, stage, limit, pending):
+    driver, writes, scene, handlers = port
+    scene.kind = stage
+    handlers['map'].SCENES.add(stage)
+    cleared = []
+    driver.tasker.running = False
+    driver.tasker.clear_cache = lambda: cleared.append(True) or True
+    for _ in range(limit - 1):
+        before = driver.observe()
+        assert not driver.trim_native_history() and driver.is_current_observation(before)
+    before = driver.observe()
+    if pending:
+        driver.set_progress({'pending': {'action': {'type': 'toggle_unit'}}})
+        assert not driver.trim_native_history() and driver.is_current_observation(before)
+        driver.set_progress({})
+        before = driver.observe()
+    assert driver.trim_native_history() and not driver.is_current_observation(before)
+    assert cleared == [True] and not writes
+
+
+@pytest.mark.parametrize('busy', ['pending', 'pending_action', 'running', 'stopping', 'cancelled', 'issued'])
+def test_keeps_native_history_until_the_next_safe_boundary(port, monkeypatch, busy):
+    driver, writes, _, _ = port
+    monkeypatch.setattr(screen_port, '_NATIVE_HISTORY_OBSERVATIONS', 1)
+    driver.tasker.running = False
+    cleared = []
+    driver.tasker.clear_cache = lambda: cleared.append(True) or True
+    before = driver.observe()
+    if busy in ('pending', 'pending_action'):
+        driver.set_progress({busy: {'type': 'move'}})
+    elif busy in ('running', 'stopping'):
+        setattr(driver.tasker, busy, True)
+    elif busy == 'cancelled':
+        driver.stop = lambda: True
+    else:
+        driver.choose_action(before, {}, None)
+    if busy in ('cancelled', 'stopping'):
+        with pytest.raises(BatchStopped, match='stopped'):
+            driver.trim_native_history()
+    else:
+        assert not driver.trim_native_history()
+    assert not cleared and not writes
+
+
+def test_failed_native_trim_keeps_current_read_and_is_rate_limited(port, monkeypatch):
+    driver, *_ = port
+    monkeypatch.setattr(screen_port, '_NATIVE_HISTORY_OBSERVATIONS', 1)
+    driver.tasker.running = False
+    attempted = []
+
+    def reject_trim():
+        attempted.append(True)
+        return False
+
+    driver.tasker.clear_cache = reject_trim
+    before = driver.observe()
+    assert not driver.trim_native_history() and driver.is_current_observation(before)
+    assert not driver.trim_native_history() and attempted == [True]
+
+
+@pytest.mark.parametrize('stage,resuming', [('map', False), ('map', True), ('team', False),
+                                           ('battle', False), ('boss_summary', False), ('relic_reward', False)])
+def test_screen_runner_trims_only_before_a_fresh_plan(port, monkeypatch, stage, resuming):
+    from pcr_maa.labyrinth import screen_run
+    from pcr_maa.labyrinth.config import Goal, Settings
+
+    driver, writes, scene, handlers = port
+    trace = []
+    driver.tasker.running = False
+    driver.tasker.clear_cache = lambda: trace.append('trim') or True
+    monkeypatch.setattr(screen_port, '_NATIVE_HISTORY_OBSERVATIONS', 2)
+    monkeypatch.setattr(screen_port, '_NATIVE_HISTORY_TEAM_OBSERVATIONS', 2)
+    monkeypatch.setattr(screen_run, '_ready_to_plan', lambda *args, **kwargs: True)
+    observe = driver.observe
+    observe()
+    scene.kind = stage
+    handlers['map'].SCENES.add(stage)
+
+    def read_map():
+        trace.append('observe')
+        return observe()
+
+    def plan(port, before, progress, decision):
+        assert port.is_current_observation(before)
+        trace.append('plan')
+        raise BatchStopped('end_of_probe')
+
+    driver.observe = read_map
+    handlers['map'].choose = plan
+    state = {'position': {'region': 1}} if resuming else {}
+    if stage == 'battle':
+        state.update(challenge_kind='boss_challenge', last_action={'type': 'start_battle'}, battle_started=True)
+    store = SimpleNamespace(
+        state=state, pending=None, completed={'1': 0}, finished=False, run_id='a' * 32, revision=1,
+        update=lambda _: None,
+    )
+    with pytest.raises(BatchStopped, match='end_of_probe'):
+        screen_run.run_screen_batch(driver, None, store, Settings((Goal(1, 1),)),
+                                    account_id=1, checkpoint=lambda: None, sleep=lambda _: None)
+    assert trace == (['observe', 'plan'] if resuming else ['observe', 'trim', 'observe', 'plan'])
+    assert not writes
+
+
+@pytest.mark.parametrize('scenario', ['owned', 'unowned', 'pending', 'expired', 'expires_after_trim'])
+def test_hidden_battle_cleanup_keeps_readback_and_deadline(port, monkeypatch, scenario):
+    from pcr_maa.labyrinth import screen_run
+    from pcr_maa.labyrinth.config import Goal, Settings
+
+    driver, writes, scene, handlers = port
+    trace = []
+    driver.tasker.running = False
+    driver.tasker.clear_cache = lambda: trace.append('trim') or True
+    monkeypatch.setattr(screen_port, '_NATIVE_HISTORY_OBSERVATIONS', 2)
+    observe = driver.observe
+    observe()
+    views = iter(['unknown', 'boss_summary' if scenario == 'owned' else 'unknown'])
+    handlers['map'].SCENES.add('boss_summary')
+
+    def read():
+        scene.kind = next(views)
+        trace.append(scene.kind)
+        return observe()
+
+    def plan(port, before, progress, decision):
+        assert port.is_current_observation(before)
+        trace.append('plan')
+        raise BatchStopped('end_of_probe')
+
+    driver.observe = read
+    handlers['map'].choose = plan
+    start = {'type': 'start_battle'}
+    state, pending = {}, None
+    if scenario != 'unowned':
+        state['challenge_kind'] = 'boss_challenge'
+        if scenario == 'pending':
+            pending = {'action': start, 'before': {'scene': 'team', 'handler': 'map'}}
+        else:
+            state.update(last_action=start, battle_started=True)
+    store = SimpleNamespace(state=state, pending=pending, completed={'1': 0}, finished=False,
+                            run_id='a' * 32, revision=1, update=lambda _: None)
+    last_tick = {'owned': 2., 'unowned': 35.}.get(scenario, 300.)
+    clock = iter([0., 0., 300. if scenario == 'expired' else 1., last_tick])
+    status = {'owned': 'end_of_probe', 'pending': 'screen_pending_readback_unknown'}
+    with pytest.raises(BatchStopped, match=status.get(scenario, 'screen_observation_unknown')):
+        screen_run.run_screen_batch(driver, None, store, Settings((Goal(1, 1),)),
+                                    account_id=1, checkpoint=lambda: None, clock=lambda: next(clock),
+                                    sleep=lambda _: None)
+    expected = {
+        'owned': ['unknown', 'trim', 'boss_summary', 'plan'],
+        'unowned': ['unknown', 'unknown'],
+        'pending': ['unknown', 'unknown'],
+        'expired': ['unknown'],
+        'expires_after_trim': ['unknown', 'trim', 'unknown'],
+    }
+    assert trace == expected[scenario] and not writes
+
+
 def test_map_classification_with_no_position_waits_for_new_observation(port):
     driver, writes, scene, handlers = port
     handlers['map'].observe = lambda *_: None

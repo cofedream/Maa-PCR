@@ -37,11 +37,12 @@ def observed_fields(value):
     return result
 
 
-def observe(port, scene):
+def observe(port, scene, *, quote_preview=False):
     # Both refresh and exit dialogs match the generic confirmation template.
     # The currency and body text on the dedicated frame distinguish them.
     try:
-        value, _receipt = _adapter(port)._capture()
+        adapter = _adapter(port)
+        value, _receipt = adapter._capture_quote_preview() if quote_preview else adapter._capture()
     except BatchStopped as error:
         if str(error) == 'shop_readback_unknown':
             return None
@@ -84,6 +85,93 @@ def _confirm_identity(reading, quote):
     if price == quote['price'] and len(reading['words'].get('Confirm', ())) == 1:
         return identity
     return None
+
+
+def unpaid_relic_quote_matches(view, quote, *, preview_balance=False):
+    """Require the catalog-backed unpaid dialog and, on reconnect, both preview amounts."""
+    from .screen_move_resume import _digest
+
+    if not isinstance(view, dict) or not isinstance(quote, dict):
+        return False
+    gold, price = quote.get('gold'), quote.get('price')
+    if (quote.get('kind') != 'relic' or type(gold) is not int or type(price) is not int
+            or not 0 < price <= gold or type(quote.get('catalog_id')) is not int or quote['catalog_id'] <= 0
+            or type(quote.get('bonus')) is not int or quote['bonus'] <= 0
+            or not isinstance(quote.get('name'), str) or not quote['name'] or quote.get('mark') not in MARKS):
+        return False
+    reading = view.get('shop_reading')
+    if (view.get('scene') != 'shop' or view.get('handler') != 'shop' or view.get('shop_state') != 'confirmation'
+            or not _digest(view.get('frame')) or not isinstance(reading, dict) or reading.get('state') != 'confirmation'
+            or reading.get('source') != 'maa' or reading.get('same_frame') is not True
+            or reading.get('status') != 'observed'):
+        return False
+    catalog, words = reading.get('dialog_catalog'), reading.get('words')
+    if (not isinstance(catalog, dict) or not isinstance(words, dict)
+            or any(catalog.get(key) != quote[key] for key in ('name', 'mark', 'bonus'))):
+        return False
+    for field in ('DialogTitle', 'DialogBody', 'Confirm'):
+        row = words.get(field)
+        if not isinstance(row, list) or not row or any(not isinstance(w, dict)
+                or not isinstance(w.get('text'), str) or not shop._box(w.get('box')) for w in row):
+            return False
+    if ([w['text'] for w in words['DialogTitle']] != ['购买确认']
+            or [w['text'] for w in words['Confirm']] != ['确认']
+            or _confirm_identity(reading, quote) != 'native_observed_catalog'):
+        return False
+    return not preview_balance or shop.quote_preview_balance_matches(reading, gold, price)
+
+
+def saved_unpaid_relic_quote(state):
+    """Verify the settled shelf selection before treating its preview as a continuation."""
+    from .config import valid_guild_id
+    from .screen_map_registration import _nodes
+    from .screen_move_resume import _digest
+
+    action = state.get('last_action') or {}
+    move = state.get('move_target') or {}
+    previous = state.get('last_before') or {}
+    last = state.get('last_after') or {}
+    if not all(isinstance(value, dict) for value in (action, move, previous, last)):
+        return None
+    encounter = move.get('encounter') or {}
+    origin = move.get('map') or {}
+    if not isinstance(encounter, dict) or not isinstance(origin, dict):
+        return None
+    target = move.get('target')
+    target_node = _nodes(origin).get(target) if type(target) is int else None
+    if (action.get('type') != 'shop_buy_quote' or state.get('shop_balance_due') is not None
+            or state.get('external_run') or not valid_guild_id(state.get('actual_guild_id'))
+            or state['actual_guild_id'] != state.get('target_guild_id')
+            or move.get('kind') != 'shop' or encounter.get('kind') != 'shop'
+            or encounter.get('scene') != 'shop' or not _digest(encounter.get('frame'))
+            or not _digest(origin.get('frame_sha256')) or origin.get('region') != state.get('region')
+            or not target_node or target_node[2] != 'shop' or origin.get('current') == target
+            or not all(_digest(view.get('frame')) for view in (previous, last))
+            or previous['frame'] == last['frame']):
+        return None
+    quote = action.get('quote')
+    if not unpaid_relic_quote_matches(last, quote):
+        return None
+    reading = previous.get('shop_reading') or {}
+    if (not isinstance(reading, dict) or previous.get('scene') != 'shop' or previous.get('handler') != 'shop'
+            or previous.get('shop_state') != 'shop' or reading.get('state') != 'shop'
+            or reading.get('source') != 'maa' or reading.get('same_frame') is not True
+            or reading.get('status') != 'observed' or type(quote.get('slot')) is not int
+            or not 0 <= quote['slot'] <= 2
+            or any(type(gold) is not int or gold != quote['gold']
+                   for gold in (state.get('gold'), previous.get('gold'), reading.get('balance')))
+            or not isinstance(reading.get('items'), list)):
+        return None
+    items = [item for item in reading['items'] if isinstance(item, dict) and item.get('slot') == quote['slot']]
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if (item.get('verified') is not True or item.get('purchasable') is not True
+            or item.get('kind') != 'relic' or item.get('name') != quote['name'] or item.get('price') != quote['price']
+            or not isinstance(item.get('relic'), dict)
+            or ('reward_id' in item and 'reward_type' not in item)):
+        return None
+    return quote if _item_quote(reading, item) == quote else None
 
 
 def _dialog_matches(reading, quote, state):
