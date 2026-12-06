@@ -170,6 +170,15 @@ def test_runtime_requires_foreground_game_for_emulator_extras(tmp_path, monkeypa
     assert 'controller' not in calls
 
 
+def test_runtime_rejects_extras_on_a_non_default_logical_display(tmp_path, monkeypatch):
+    owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras',
+        capture_extras={'androws': {'enable': True}}, expected_mask=64)
+    from pcr_maa.labyrinth import screen_display
+    monkeypatch.setattr(screen_display, 'discover_display', lambda *args: (1, '42'))
+    assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)
+    assert 'controller' not in calls
+
+
 def test_runtime_merges_validated_extras_into_the_controller_options(tmp_path, monkeypatch):
     sdk = tmp_path / 'sdk'
     sdk.mkdir()
@@ -178,8 +187,11 @@ def test_runtime_merges_validated_extras_into_the_controller_options(tmp_path, m
     extras = {'mumu': {'enable': True, 'path': str(tmp_path), 'lib': str(library), 'index': 0,
                        'app_cloned_index': 0, 'app_package': 'com.bilibili.priconne'}}
     expected = {'command': DEFAULT_CONFIG['command'], 'extras': extras}
+    # Newer MuMu/Android reports a large physical viewport uniqueId for display 0;
+    # only the logical display decides whether this is the default screen.
     owned, events, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras',
-        capture_extras=extras, expected_mask=64, expected_config=expected, display=(0, '0'))
+        capture_extras=extras, expected_mask=64, expected_config=expected,
+        display=(0, '4619827820427265280'))
     logs = []
     from pcr_maa import player_log
     monkeypatch.setattr(player_log, 'text', logs.append)

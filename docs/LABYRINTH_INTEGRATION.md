@@ -1,3 +1,9 @@
+## 2026-12-06 截图方案默认屏判定修复与多开验证（只读探针 + 离线验证，待实机）
+
+玩家反馈开着两个 MuMu 时选 `emulator-extras` 报“只支持默认显示屏（0）”。只读核对：所选设备 `127.0.0.1:16384`（MuMu 实例 0，另开实例 2）的 `topResumedActivity` 为 `com.bilibili.priconne`、`FocusedDisplayId=0`，但`dumpsys input` 的物理 viewport 为 `uniqueId=local:4619827820427265280`。旧判定要求逻辑显示与物理 uniqueId 都为 0，于是误拒。现在“默认显示屏”只按**逻辑显示 0** 判定（物理 uniqueId 不是 ADB 显示号，新版 MuMu/Android 对显示 0 也可报大数），错误日志会带当前输入屏/截图屏。用仓库的只读方式验证：`InputMethod=None` 的 controller 指向实例 0，连接 405 ms，连续 6 帧 1280×720 成功；两个 MuMu 实例同时运行不受影响（实例由所选 ADB 端口在 MuMuManager 表中唯一匹配）。
+
+离线检查：`tests/test_labyrinth_capture_backend.py` 新增“逻辑显示 0 + 大物理 ID 可继续（extras）”与“逻辑显示非 0 仍拒绝”用例；`tests/test_capture_backend.py`／`tests/test_labyrinth_owned_startup.py` 等相关专项通过。**待实机**：在 `emulator-extras` 下从 GUI 跑通一局（含两个 MuMu 同时开启）。
+
 ## 2026-12-06 截图方案（公共模块，离线验证，待实机）
 
 黎明界设置区新增“截图方案（MAA 控制器，下次开始生效）”：默认 `raw-gzip`（与旧版一致），可选 `emulator-extras`（模拟器原生截图，自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 已测试）、`minicap-stream`、`encode`，下方只读显示该方案的实测性能说明；选择按所选账号保存（`capture_backend`），未知/旧值载入时回退默认。设置层参考打轴器分支 `feat/axis-runner`（PR 阶段、尚未合入 main）抽取为 main 上的公共模块：`PcrCaptureBackends.cs`／`PcrCaptureScheme.cs`／`PcrCaptureExtras.cs` 与共享控件 `PcrCaptureSchemeSelector.axaml`；后端名单与掩码同时由 `src/pcr_maa/capture_backend.py` 维护，详见[截图方案](CAPTURE_SCHEMES.md)。

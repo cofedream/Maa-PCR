@@ -717,8 +717,11 @@ class OwnedRuntime:
                     except BatchStopped:
                         player_log.text('未能核对游戏所在的屏幕。请将所选国服游戏切到前台后重新开始。')
                         raise
-                    if capture_scheme.requires_default_display(capture_backend) and (logical != 0 or physical != '0'):
-                        player_log.text('所选截图方案只支持默认显示屏（0）；请把游戏切回默认显示屏后重试，或改用 raw-gzip／encode。')
+                    # Only the logical display decides "default screen": modern
+                    # MuMu/Android reports a large physical viewport uniqueId
+                    # (local:<id>) even for display 0, so physical != '0' is normal.
+                    if capture_scheme.requires_default_display(capture_backend) and logical != 0:
+                        player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip／encode。')
                         raise BatchStopped('capture_backend_display_unsupported')
                     if physical != '0':
                         capture_config = fixed_config(logical, physical, preset_list=True)
@@ -735,8 +738,12 @@ class OwnedRuntime:
                     except BatchStopped:
                         player_log.text('所选截图方案需要游戏已在默认显示屏前台运行。若程序刚为修改“角色加入动画”而关闭了游戏，请勾选“跳过自动关闭角色加入动画”，保持游戏打开并登录后重新开始；或改用 raw-gzip。')
                         raise BatchStopped('capture_backend_foreground_required') from None
-                    if logical != 0 or physical != '0':
-                        player_log.text('所选截图方案只支持默认显示屏（0）；请把游戏切回默认显示屏后重试，或改用 raw-gzip。')
+                    # Emulator-native capture resolves the display by package; it
+                    # only needs the game on the default logical display. The
+                    # physical viewport uniqueId is not a display id on newer
+                    # Android (local:<large id> is normal for display 0).
+                    if logical != 0:
+                        player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip。')
                         raise BatchStopped('capture_backend_display_unsupported')
                 if capture_backend != capture_scheme.DEFAULT:
                     player_log.text(f'截图方案：{capture_backend}（Maa 控制器截图后端）。')
