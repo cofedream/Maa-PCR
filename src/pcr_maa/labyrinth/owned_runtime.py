@@ -65,6 +65,11 @@ class OwnedRequest:
     webgpu: bool = False
     skip_join_animation_setup: bool = False
     access_mode: str = 'protocol'
+    # Controller-level screenshot scheme owned by the GUI profile setting. Other
+    # profiles that offer the same option save their own value; the request is
+    # validated here before any controller is allocated.
+    capture_backend: str = 'raw-gzip'
+    capture_extras: dict | None = field(default=None, repr=False)
 
     def clear(self):
         self.username = self.password = ''
@@ -74,7 +79,7 @@ def parse_request(value):
     has_credentials = type(value) is dict and 'credentials' in value
     credentials = value.pop('credentials', None) if type(value) is dict else None
     try:
-        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode'}
+        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'capture_backend', 'capture_extras'}
                 or not {'version', 'settings', 'connection'} <= set(value)
                 or type(value['version']) is not int or value['version'] != 1):
             raise ConfigurationError('invalid_configuration')
@@ -96,12 +101,17 @@ def parse_request(value):
         server = get_server(value.get('server','cn-bilibili')).server_id
         from ..device import validate_connection
         connection = validate_connection(value['connection'])
+        from .. import capture_backend as capture_scheme
+        capture_backend = capture_scheme.validate(value.get('capture_backend', capture_scheme.DEFAULT))
+        capture_extras = capture_scheme.validate_extras(capture_backend, value.get('capture_extras'),
+                                                        package=get_server(server).package)
         if access_mode == 'screen':
             if (has_credentials or settings.reroll or not keep_old_run
                     or settings.policy.area3_bosses or settings.policy.area5_bosses):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen')
+                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen',
+                                capture_backend=capture_backend, capture_extras=capture_extras)
         if (type(credentials) is not dict or set(credentials) != {'username', 'password'}
                 or type(credentials['username']) is not str or not 0 < len(credentials['username']) <= 512
                 or type(credentials['password']) is not str or not 0 < len(credentials['password']) <= 4096
@@ -110,7 +120,8 @@ def parse_request(value):
             raise ConfigurationError('invalid_configuration')
         return OwnedRequest(settings, value['account_id'], connection,
                             credentials['username'], credentials['password'], keep_old_run, server, cpu_only, webgpu,
-                            skip_join_animation_setup=skip_join_animation_setup)
+                            skip_join_animation_setup=skip_join_animation_setup,
+                            capture_backend=capture_backend, capture_extras=capture_extras)
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError('invalid_configuration') from None
     finally:
@@ -602,7 +613,7 @@ class OwnedRuntime:
         from .. import native, player_log
         from maa.controller import AdbController
         from maa.tasker import Tasker
-        from maa.define import MaaAdbScreencapMethodEnum, MaaAdbInputMethodEnum
+        from maa.define import MaaAdbInputMethodEnum
         self._progress(dict(stage='ledger'))
         area = self.root/'.runtime/labyrinth-work'
         from .servers import get_server
@@ -686,7 +697,10 @@ class OwnedRuntime:
                 self._checkpoint()
                 connection=self.request.connection
                 self._progress(dict(stage='connecting'))
+                from .. import capture_backend as capture_scheme
                 from ..capture_performance import begin_capture_report, finish_capture_report
+                capture_backend=self.request.capture_backend
+                capture_mask=capture_scheme.requested_mask(capture_backend)
                 # Android 14+ `screencap` prints a multi-display warning to
                 # stderr when no display id is given; adb's non-PTY shell merges
                 # device stderr into the capture stream, corrupting the PNG/gzip
@@ -703,15 +717,35 @@ class OwnedRuntime:
                     except BatchStopped:
                         player_log.text('未能核对游戏所在的屏幕。请将所选国服游戏切到前台后重新开始。')
                         raise
+                    if capture_scheme.requires_default_display(capture_backend) and (logical != 0 or physical != '0'):
+                        player_log.text('所选截图方案只支持默认显示屏（0）；请把游戏切回默认显示屏后重试，或改用 raw-gzip／encode。')
+                        raise BatchStopped('capture_backend_display_unsupported')
                     if physical != '0':
                         capture_config = fixed_config(logical, physical, preset_list=True)
                     display_binding = dict(basis='foreground_game_display', logical=logical, physical=physical)
                     player_log.text(f'黎明界游戏画面已绑定：输入屏 {logical}，截图屏 {physical}。')
                     self._checkpoint()
+                elif capture_backend == 'emulator-extras':
+                    # Emulator-native capture resolves the game display by package,
+                    # so the game must already be visible on the default display
+                    # before the controller is allocated. Read-only; no input.
+                    from .screen_display import discover_display
+                    try:
+                        logical, physical = discover_display(connection, server)
+                    except BatchStopped:
+                        player_log.text('所选截图方案需要游戏已在默认显示屏前台运行。若程序刚为修改“角色加入动画”而关闭了游戏，请勾选“跳过自动关闭角色加入动画”，保持游戏打开并登录后重新开始；或改用 raw-gzip。')
+                        raise BatchStopped('capture_backend_foreground_required') from None
+                    if logical != 0 or physical != '0':
+                        player_log.text('所选截图方案只支持默认显示屏（0）；请把游戏切回默认显示屏后重试，或改用 raw-gzip。')
+                        raise BatchStopped('capture_backend_display_unsupported')
+                if capture_backend != capture_scheme.DEFAULT:
+                    player_log.text(f'截图方案：{capture_backend}（Maa 控制器截图后端）。')
+                capture_config=capture_scheme.with_extras(capture_config,capture_backend,self.request.capture_extras)
                 capture_report=begin_capture_report(self.root,self.run_id,trace,
-                    options=capture_config,serial=connection['serial'],display_binding=display_binding)
+                    options=capture_config,serial=connection['serial'],display_binding=display_binding,
+                    requested=capture_mask,input_methods=1)
                 self.controller=AdbController(connection['adb_path'],connection['serial'],
-                    MaaAdbScreencapMethodEnum.Encode | MaaAdbScreencapMethodEnum.RawWithGzip,
+                    capture_mask,
                     MaaAdbInputMethodEnum.AdbShell,config=capture_config)
                 if not self.controller.set_screenshot_target_short_side(720):
                     raise BatchStopped('controller_configuration_failed')
@@ -720,8 +754,8 @@ class OwnedRuntime:
                 finally:
                     capture=finish_capture_report(capture_report)
                     method=(capture or {}).get('actual_backend')
-                    if method in ('Encode','RawWithGzip'):
-                        player_log.text(f'ADB 选用的截图方式：{method}。')
+                    if method:
+                        player_log.text(f'Maa 选用的截图方式：{method}。')
                 if not connected:
                     raise BatchStopped('controller_connection_failed')
                 self._checkpoint()

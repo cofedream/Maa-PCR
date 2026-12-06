@@ -121,7 +121,9 @@ def test_preload_failure_clears_credentials_before_starting_stop_listener(monkey
     assert capsys.readouterr().out == ''
 
 
-def runtime(tmp_path, monkeypatch, *, resource_timeout=False, stop_on_connect=False, ocr_job=None, ocr_hook=None):
+def runtime(tmp_path, monkeypatch, *, resource_timeout=False, stop_on_connect=False, ocr_job=None, ocr_hook=None,
+            capture_backend='raw-gzip', capture_extras=None, expected_mask=None, expected_config=None,
+            display=None):
     # This helper is also imported by restart tests; none of them downloads data.
     monkeypatch.setattr('pcr_maa.database.common_cn.DatabaseCache.start_update',lambda self,emit=None:None)
     from pcr_maa import native
@@ -132,7 +134,17 @@ def runtime(tmp_path, monkeypatch, *, resource_timeout=False, stop_on_connect=Fa
     monkeypatch.setattr(native, 'RUNTIME', tmp_path / 'native')
     stop = StopSignal(io.StringIO())
     owned = OwnedRuntime(request(), stop, events.append, root=tmp_path)
+    owned.request.capture_backend = capture_backend
+    owned.request.capture_extras = capture_extras
+    if display is not None:
+        from pcr_maa.labyrinth import screen_display
+        monkeypatch.setattr(screen_display, 'discover_display', lambda *args: display)
     calls = []
+    default_config = {'command': {
+        'ScreencapEncode': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap -p 2>/dev/null'],
+        'ScreencapRawWithGzip': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap 2>/dev/null | gzip -1']}}
+    expected_mask = 6 if expected_mask is None else expected_mask
+    expected_config = default_config if expected_config is None else expected_config
     def resource(_, *, cpu_only, webgpu):
         assert cpu_only is owned.request.cpu_only
         assert webgpu is owned.request.webgpu
@@ -142,10 +154,8 @@ def runtime(tmp_path, monkeypatch, *, resource_timeout=False, stop_on_connect=Fa
         return object()
     class Controller:
         def __init__(self, *args, config):
-            assert int(args[2]) == 6 and int(args[3]) == 1
-            assert config == {'command': {
-                'ScreencapEncode': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap -p 2>/dev/null'],
-                'ScreencapRawWithGzip': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap 2>/dev/null | gzip -1']}}
+            assert int(args[2]) == expected_mask and int(args[3]) == 1
+            assert config == expected_config
             calls.append('controller')
         def set_screenshot_target_short_side(self, size): return size == 720
         def post_connection(self):
@@ -238,7 +248,7 @@ def test_player_feedback_reports_observed_backends_instead_of_request(tmp_path, 
     monkeypatch.setattr(native, 'load_resource', load_with_trace)
     assert owned.run() == dict(outcome='stopped', batch_complete=False)
     assert logs == ['MaaFramework 版本：v5.16.1。', 'MaaFramework 选用的推理后端：DirectML。',
-                    'ADB 选用的截图方式：RawWithGzip。']
+                    'Maa 选用的截图方式：RawWithGzip。']
 
 
 def test_player_feedback_can_confirm_cpu_during_warmup_without_exposing_trace(tmp_path, monkeypatch):

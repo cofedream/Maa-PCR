@@ -1,3 +1,13 @@
+## 2026-12-06 截图方案（公共模块，离线验证，待实机）
+
+黎明界设置区新增“截图方案（MAA 控制器，下次开始生效）”：默认 `raw-gzip`（与旧版一致），可选 `emulator-extras`（模拟器原生截图，自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 已测试）、`minicap-stream`、`encode`，下方只读显示该方案的实测性能说明；选择按所选账号保存（`capture_backend`），未知/旧值载入时回退默认。设置层参考打轴器分支 `feat/axis-runner`（PR 阶段、尚未合入 main）抽取为 main 上的公共模块：`PcrCaptureBackends.cs`／`PcrCaptureScheme.cs`／`PcrCaptureExtras.cs` 与共享控件 `PcrCaptureSchemeSelector.axaml`；后端名单与掩码同时由 `src/pcr_maa/capture_backend.py` 维护，详见[截图方案](CAPTURE_SCHEMES.md)。
+
+执行侧：开始请求新增 `capture_backend`；选择 `emulator-extras` 时 Owner 按所选设备 adb.exe 识别厂商并把**不含包名**的 `capture_extras` 交给子进程。Python `parse_request` 严格校验后端与 extras，把游戏包名固定为所选渠道服包名（请求不得自带），按方案请求单方法掩码（`raw-gzip` 保持 Encode|RawWithGzip 兼容对），控制器选项合并 extras 后创建；连接后由 `capture_performance` 侧车从原生日志记录实际选中的方法（覆盖 Encode／RawWithGzip／RawByNetcat／MinicapStream／MuMuPlayerExtras／LDPlayerExtras／AndrowsExtras）。
+
+失败语义：非默认显示屏（`logical != 0` 或 `physical != 0`）使用只支持默认屏的方案时，创建控制器前停止（`capture_backend_display_unsupported`）；`emulator-extras` 另要求游戏已在默认显示屏前台（按画面运行时沿用原有前台/显示屏核对，协议模式做一次只读显示读取），核对不到就以 `capture_backend_foreground_required` 停止；两者都不会回退到其它截图方案，也不发游戏输入。协议模式下若自动关闭角色加入动画会先退出游戏，选择 `emulator-extras` 时需要勾选“跳过自动关闭角色加入动画”并保持游戏打开并登录；按画面运行本来要求游戏已在前台，因此不受影响。
+
+检查（离线）：`tests/test_capture_backend.py`、`tests/test_labyrinth_capture_backend.py`、`tests/test_capture_performance_r53.py`、`tests/test_labyrinth_owned_startup.py` 等 201 项通过；`scripts/verify.py public --jobs 4` 通过（记录 `20261206T120457.448016Z`：10800 passed、463 skipped、0 失败）；`scripts/verify.py gui` 通过（记录 `20261206T120501.855329Z`，其中 `PcrLabyrinthCredentials.Tests` 225 项覆盖共享控件、下拉框显示标签、按账号保存/回退、请求字段与 extras fail-closed）。**待实机**：黎明界分别用 `raw-gzip` 与 `emulator-extras`（MuMu 12）跑通一次开局到完成，确认 extras 连接期速度测试、默认显示屏要求、协议模式下“游戏须已在前台（必要时勾选跳过自动关闭角色加入动画）”的提示，以及失败现场没有回退或重复输入；LDPlayer/Androws 仍按“预配置未测试”处理。
+
 ## 2026-11-28 免协议常规局候选
 
 玩家在游戏内登录，使用原来的“开始黎明界”按钮。候选模式未选指定 Boss 时，程序从游戏画面核实玩家身份、活动状态和当前进度；明确勾选指定 Boss 时走原协议流程。独立决策器在本机运行，接收已辨认的当前候选，选人、购物、移动及结果确认由 Maa-PCR 操作。局部地图直接使用可见连线，上游路径搜索需要足以确认整个区域的拓扑。上游编队还受难度和可识别的战斗编号限制。安装方法和版本见[玩家指南](PLAYER_GUIDE.md)和[组件清单](../licenses/local-services/SOURCES.json)。

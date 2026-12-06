@@ -7,8 +7,14 @@ import re
 
 
 _FAMILY = re.compile(r'maafw(?:\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{1,3})?\.log\Z')
-_SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The fastest method is (Encode|RawWithGzip) \[cost=\d+ms\]')
-_METHODS = {'Encode': 2, 'RawWithGzip': 4}
+_SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The fastest method is '
+                       r'(MuMuPlayerExtras|LDPlayerExtras|AndrowsExtras|Encode|RawWithGzip|RawByNetcat|MinicapStream)'
+                       r' \[cost=\d+ms\]')
+_METHODS = {'Encode': 2, 'RawWithGzip': 4, 'RawByNetcat': 8, 'MinicapStream': 32,
+            'MuMuPlayerExtras': 64, 'LDPlayerExtras': 64, 'AndrowsExtras': 64}
+# (requested mask, input methods) pairs this connection may legitimately create.
+# Labyrinth and other owners run input; the read-only A/B probe runs input=None.
+_SCOPES = {(6, 1), (2, 1), (4, 1), (8, 1), (32, 1), (64, 1), (2, 0), (4, 0)}
 
 
 def _files(directory):
@@ -21,10 +27,10 @@ def _identity(stat):
     return stat.st_dev, stat.st_ino
 
 
-def selected_backend(lines, *, requested, input_methods, serial):
-    """A request mask never substitutes for the selected speed-test result."""
+def selected_method(lines, *, requested, input_methods, serial):
+    """Return (screencap mask, Maa method name) selected by the speed test."""
     if (type(requested) is not int or type(input_methods) is not int
-            or (requested, input_methods) not in {(6, 1), (2, 0), (4, 0)}):
+            or (requested, input_methods) not in _SCOPES):
         raise ValueError('unsupported_measurement_scope')
     creates, selections, pids = [], [], set()
     for index, line in enumerate(lines):
@@ -41,13 +47,18 @@ def selected_backend(lines, *, requested, input_methods, serial):
             match = _SELECTED.search(line)
             if pid is None or match is None:
                 raise ValueError('selection_unrecognized')
-            selections.append((index, pid[1], _METHODS[match[1]]))
+            selections.append((index, pid[1], _METHODS[match[1]], match[1]))
     if len(creates) != 1 or len(selections) != 1 or pids != {creates[0][1]}:
         raise ValueError('connection_window_ambiguous')
-    index, pid, method = selections[0]
+    index, pid, method, name = selections[0]
     if index <= creates[0][0] or pid != creates[0][1] or not requested & method:
         raise ValueError('selected_backend_mismatch')
-    return method
+    return method, name
+
+
+def selected_backend(lines, *, requested, input_methods, serial):
+    """A request mask never substitutes for the selected speed-test result."""
+    return selected_method(lines, requested=requested, input_methods=input_methods, serial=serial)[0]
 
 
 class CapturePerformance:
@@ -103,9 +114,8 @@ class CapturePerformance:
                     report['native_log_segments'].append(dict(file=path.name, file_identity=list(identity),
                         start_offset=start, end_offset=start + end, sha256=hashlib.sha256(data).hexdigest()))
                     lines.extend(data.decode('utf-8').splitlines())
-            report['actual_screencap_method'] = selected_backend(lines, requested=self.requested,
-                input_methods=self.input_methods, serial=self.serial)
-            report['actual_backend'] = 'Encode' if report['actual_screencap_method'] == 2 else 'RawWithGzip'
+            report['actual_screencap_method'], report['actual_backend'] = selected_method(
+                lines, requested=self.requested, input_methods=self.input_methods, serial=self.serial)
             report['observation'] = 'observed'
         except Exception:
             report['observation'] = 'unknown'

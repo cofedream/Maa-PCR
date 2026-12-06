@@ -1,0 +1,41 @@
+# 截图方案（MAA 控制器级公共设置）
+
+> 范围：PCR 各配置共用的“截图方案”设置项与 MaaFramework 控制器截图后端。首个使用方是黎明界；其它配置将来需要时直接复用同一套设置与校验。
+> 代码：`src/pcr_maa/capture_backend.py`（Python 校验/掩码）、`gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptureBackends.cs`（名单与掩码）、`PcrCaptureScheme.cs`（设置项与 extras 入口）、`PcrCaptureExtras.cs`（模拟器厂商解析）、`PcrCaptureSchemeSelector.axaml`（共享下拉框控件；当前由黎明界设置页使用，其它配置可直接复用）。
+
+## 1. 可选方案
+
+| 方案 | 机制 | 有损 | 实测 p50（MuMu 12） | 说明 |
+|---|---|---:|---:|---|
+| `raw-gzip`（默认） | `adb exec-out screencap \| gzip -1` | 否 | 171–212 ms | 兼容性最好；请求 Encode\|RawWithGzip 两个无损方法让 Maa 测速挑选 |
+| `emulator-extras` | 模拟器厂商渲染接口（MuMu 12 的 `external_renderer_ipc.dll`、LDPlayer 的 `ldopengl64.dll` 等） | 否 | 6.2–7.0 ms | MuMu 12 已实测；LDPlayer 9／Androws 预配置未验证；需默认显示屏 |
+| `minicap-stream` | minicap 流式 JPEG | **是** | 11.8–15.9 ms | 有损、静屏可能返回旧帧，会改变模板/OCR  输入，不推荐 |
+| `encode` | `adb exec-out screencap -p` | 否 | 265–355 ms | 兼容兜底，最慢 |
+| `raw-netcat` | adb 管道裸帧 | 否 | 176–205 ms | 与 raw-gzip 同量级且更不稳；协议层接受、界面不提供入口 |
+
+以上数据来自本仓库打轴器性能调研阶段的同机 A/B（同设备、1280×720、`set_screenshot_target_short_side(720)`）。EmulatorExtras 与 ADB 无损方案在静态 UI ROI 逐像素一致（mean=0）；MinicapStream 有 JPEG 噪声且静屏可能返回旧帧。
+
+## 2. 设置项
+
+- 下拉框默认 `raw-gzip`，界面提供 `raw-gzip`／`emulator-extras`／`minicap-stream`／`encode` 四项，下方只读显示该方案的实测性能说明。
+- 这是 **MAA/控制器级设置**，不属于任务文档，也不写入导出配置；改动后下次开始任务时生效。
+- 各配置**各存一份**：黎明界保存在所选账号的 `capture_backend`；未知/旧值载入时回退默认，不会让账号库无法读取。
+- 公共控件 `PcrCaptureSchemeSelector` 由设置页嵌入并通过 `Backend` 双向绑定到各自的设置对象，选项、标签与说明只有一个来源。
+
+## 3. 黎明界接入
+
+- 开始请求新增 `capture_backend`。选择 `emulator-extras` 时，Owner 用 `PcrCaptureExtras` 按所选设备的 adb.exe 位置与配套文件识别 MuMu 12／LDPlayer 9／Androws，解析安装根、SDK 库、实例号（LDPlayer 另取 PID），把**不含游戏包名**的厂商配置作为 `capture_extras` 交给子进程。
+- Python `parse_request` 严格校验后端与 extras（厂商、`enable`、安装路径与 SDK 文件名、实例号），并把游戏包名固定为所选渠道服的包名；请求不能自带包名。随后按方案创建控制器：
+  - `raw-gzip` 请求 `Encode|RawWithGzip`（6），与旧版行为一致；
+  - 其它方案只请求自己那一个方法（2/8/32/64），避免 Maa 测速挑到别的后端；
+  - `emulator-extras` 把校验后的 `extras` 合并进控制器选项；
+  - 连接后由 `capture_performance` 侧车从原生日志记录实际选中的方法与 mask。
+- 失败语义（都在创建控制器前停止，不回退、不发游戏输入）：
+  - 非默认显示屏使用只支持默认屏的方案 → `capture_backend_display_unsupported`；
+  - `emulator-extras` 需要游戏已在默认显示屏前台 → `capture_backend_foreground_required`。协议模式下若自动关闭角色加入动画会先退出游戏，此时需勾选“跳过自动关闭角色加入动画”并保持游戏打开并登录；按画面运行本身要求游戏已在前台。
+
+## 4. 局限与验证
+
+- LDPlayer 9／Androws 为预配置路径，**未经本机实机验证**；识别或解析异常一律在输入前停止。
+- 黎明界的非默认截图方案仍需实机复验（连接期速度测试、默认显示屏要求、失败现场）。离线检查覆盖：请求字段与 extras 篡改拒绝、各后端 mask/选项、控制不当机、GUI 页面共享控件与按账号保存。
+- `emulator-extras` 依赖玩家已安装的模拟器厂商组件；交付包不附带厂商 DLL。
