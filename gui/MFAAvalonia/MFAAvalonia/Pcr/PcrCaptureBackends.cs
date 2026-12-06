@@ -83,7 +83,7 @@ internal static class PcrCaptureBackends
     internal static string PerformanceNote(string backend) => backend switch
     {
         EmulatorExtras =>
-            "模拟器原生截图（EmulatorExtras），自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 实测 p50 约 6–7ms、无损，LDPlayer/Androws 为预配置但**未经本机验证**，识别或读取异常在输入前停止（MuMu 需游戏在默认显示屏（0））。",
+            "模拟器原生截图（EmulatorExtras），按设备栏所选实例自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 实测 p50 约 6–7ms、无损，LDPlayer/Androws 为预配置但**未经本机验证**，识别或读取异常在输入前停止；需游戏在默认显示屏（0）。",
         MinicapStream =>
             "流式 JPEG，实测 p50 约 12–16ms；有损、静屏可能返回旧帧，会改变模板/槽位阈值判定，不推荐。",
         Encode =>

@@ -1,6 +1,12 @@
+## 2026-12-08 未启动游戏也可使用模拟器原生截图（只读探针 + 离线验证，待实机）
+
+玩家反馈游戏关闭时选 `emulator-extras` 无法开始；而黎明界原本就是流程内启动游戏、启动后才需要截图。只读探针（`InputMethod=None`，不点击不滑动）：PCR 未启动、前台为 MuMu 桌面时，extras 指向实例 0，连接 353 ms、连续 6 帧 1280×720 成功（Maa 日志先报 `get_display_id -1`，随后回退到实例默认显示）。因此协议模式**不再要求游戏已在前台**：未在前台时记一条日志并按流程继续；游戏已在前台时仍核对逻辑显示 0；前台/焦点/显示无法核对时仍 fail-closed（`capture_backend_display_unsupported`）。按画面运行（screen）前提不变，仍要求游戏已在前台。该结论取代 2026-12-06 条目中的“协议模式需游戏在前台”。
+
+离线检查：`tests/test_labyrinth_capture_backend.py` 改为“游戏未前台时照常创建控制器并继续”与“前台但显示无法核对时拒绝”，相关专项 161 passed。**待实机**：GUI 在游戏关闭状态下用 `emulator-extras`完整跑一局（流程启动游戏、开局与后续截图均正常）。
+
 ## 2026-12-06 截图方案默认屏判定修复与多开验证（只读探针 + 离线验证，待实机）
 
-玩家反馈开着两个 MuMu 时选 `emulator-extras` 报“只支持默认显示屏（0）”。只读核对：所选设备 `127.0.0.1:16384`（MuMu 实例 0，另开实例 2）的 `topResumedActivity` 为 `com.bilibili.priconne`、`FocusedDisplayId=0`，但`dumpsys input` 的物理 viewport 为 `uniqueId=local:4619827820427265280`。旧判定要求逻辑显示与物理 uniqueId 都为 0，于是误拒。现在“默认显示屏”只按**逻辑显示 0** 判定（物理 uniqueId 不是 ADB 显示号，新版 MuMu/Android 对显示 0 也可报大数），错误日志会带当前输入屏/截图屏。用仓库的只读方式验证：`InputMethod=None` 的 controller 指向实例 0，连接 405 ms，连续 6 帧 1280×720 成功；两个 MuMu 实例同时运行不受影响（实例由所选 ADB 端口在 MuMuManager 表中唯一匹配）。
+玩家反馈开着两个 MuMu 时选 `emulator-extras` 报“只支持默认显示屏（0）”。只读核对：所选设备 `127.0.0.1:16384`（MuMu 实例 0，另开实例 2）的 `topResumedActivity` 为 `com.bilibili.priconne`、`FocusedDisplayId=0`，但`dumpsys input` 的物理 viewport 为 `uniqueId=local:4619827820427265280`。旧判定要求逻辑显示与物理 uniqueId 都为 0，于是误拒。现在“默认显示屏”只按**逻辑显示 0** 判定（物理 uniqueId 不是 ADB 显示号，新版 MuMu/Android 对显示 0 也可报大数），错误日志会带当前输入屏/截图屏。用仓库的只读方式验证：`InputMethod=None` 的 controller 指向实例 0，连接 405 ms，连续 6 帧 1280×720 成功；两个 MuMu 实例同时运行不受影响（实例由所选 ADB 端口在 MuMuManager 表中唯一匹配）；另在实例 2（非 0 index、实例 0 同时运行）上用其当前运行游戏做同一只读探针：连接 518 ms、6 帧 1280×720 成功，说明实例 0／2 均可作为 PCR 所在实例。
 
 离线检查：`tests/test_labyrinth_capture_backend.py` 新增“逻辑显示 0 + 大物理 ID 可继续（extras）”与“逻辑显示非 0 仍拒绝”用例；`tests/test_capture_backend.py`／`tests/test_labyrinth_owned_startup.py` 等相关专项通过。**待实机**：在 `emulator-extras` 下从 GUI 跑通一局（含两个 MuMu 同时开启）。
 

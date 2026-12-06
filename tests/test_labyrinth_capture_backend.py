@@ -158,15 +158,49 @@ def test_runtime_rejects_a_non_default_display_for_single_display_schemes(tmp_pa
     assert 'controller' not in calls
 
 
-def test_runtime_requires_foreground_game_for_emulator_extras(tmp_path, monkeypatch):
-    owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras', expected_mask=64)
+def runtime_extras(tmp_path):
+    sdk = tmp_path / 'sdk'
+    sdk.mkdir(exist_ok=True)
+    library = sdk / 'external_renderer_ipc.dll'
+    library.write_bytes(b'offline fixture, never loaded')
+    return {'mumu': {'enable': True, 'path': str(tmp_path), 'lib': str(library), 'index': 0,
+                     'app_cloned_index': 0, 'app_package': 'com.bilibili.priconne'}}
+
+
+def test_runtime_starts_extras_before_the_game_is_launched(tmp_path, monkeypatch):
+    # The flow launches the game itself; extras capture also works before the
+    # game runs (Maa falls back to the instance's default display), so Start must
+    # not stop just because the game is not foreground yet.
+    extras = runtime_extras(tmp_path)
+    expected = {'command': DEFAULT_CONFIG['command'], 'extras': extras}
+    owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras',
+        capture_extras=extras, expected_mask=64, expected_config=expected)
     from pcr_maa.labyrinth import screen_display
     from pcr_maa.labyrinth.batch import BatchStopped
 
-    def unavailable(*args):
+    def not_foreground(*args):
         raise BatchStopped('screen_display_activity_unknown')
-    monkeypatch.setattr(screen_display, 'discover_display', unavailable)
-    assert owned.run() == dict(outcome='capture_backend_foreground_required', batch_complete=False)
+    monkeypatch.setattr(screen_display, 'discover_display', not_foreground)
+    logs = []
+    from pcr_maa import player_log
+    monkeypatch.setattr(player_log, 'text', logs.append)
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert calls.count('controller') == 1
+    assert '所选截图方案：游戏当前未在前台，按黎明界流程稍后启动后再截图。' in logs
+
+
+def test_runtime_rejects_extras_when_the_display_cannot_be_verified(tmp_path, monkeypatch):
+    extras = runtime_extras(tmp_path)
+    expected = {'command': DEFAULT_CONFIG['command'], 'extras': extras}
+    owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras',
+        capture_extras=extras, expected_mask=64, expected_config=expected)
+    from pcr_maa.labyrinth import screen_display
+    from pcr_maa.labyrinth.batch import BatchStopped
+
+    def ambiguous(*args):
+        raise BatchStopped('screen_display_focus_unknown')
+    monkeypatch.setattr(screen_display, 'discover_display', ambiguous)
+    assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)
     assert 'controller' not in calls
 
 
@@ -180,12 +214,7 @@ def test_runtime_rejects_extras_on_a_non_default_logical_display(tmp_path, monke
 
 
 def test_runtime_merges_validated_extras_into_the_controller_options(tmp_path, monkeypatch):
-    sdk = tmp_path / 'sdk'
-    sdk.mkdir()
-    library = sdk / 'external_renderer_ipc.dll'
-    library.write_bytes(b'offline fixture, never loaded')
-    extras = {'mumu': {'enable': True, 'path': str(tmp_path), 'lib': str(library), 'index': 0,
-                       'app_cloned_index': 0, 'app_package': 'com.bilibili.priconne'}}
+    extras = runtime_extras(tmp_path)
     expected = {'command': DEFAULT_CONFIG['command'], 'extras': extras}
     # Newer MuMu/Android reports a large physical viewport uniqueId for display 0;
     # only the logical display decides whether this is the default screen.

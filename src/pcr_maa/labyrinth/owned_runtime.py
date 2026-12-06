@@ -729,22 +729,26 @@ class OwnedRuntime:
                     player_log.text(f'黎明界游戏画面已绑定：输入屏 {logical}，截图屏 {physical}。')
                     self._checkpoint()
                 elif capture_backend == 'emulator-extras':
-                    # Emulator-native capture resolves the game display by package,
-                    # so the game must already be visible on the default display
-                    # before the controller is allocated. Read-only; no input.
+                    # Emulator-native capture resolves the display by package and
+                    # also works before the game is launched (Maa falls back to
+                    # the instance's default display). The Labyrinth flow starts
+                    # the game itself, so Start must not require the game to be
+                    # foreground; only an already-visible game is checked to sit
+                    # on the default logical display.
                     from .screen_display import discover_display
                     try:
                         logical, physical = discover_display(connection, server)
-                    except BatchStopped:
-                        player_log.text('所选截图方案需要游戏已在默认显示屏前台运行。若程序刚为修改“角色加入动画”而关闭了游戏，请勾选“跳过自动关闭角色加入动画”，保持游戏打开并登录后重新开始；或改用 raw-gzip。')
-                        raise BatchStopped('capture_backend_foreground_required') from None
-                    # Emulator-native capture resolves the display by package; it
-                    # only needs the game on the default logical display. The
-                    # physical viewport uniqueId is not a display id on newer
-                    # Android (local:<large id> is normal for display 0).
-                    if logical != 0:
-                        player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip。')
-                        raise BatchStopped('capture_backend_display_unsupported')
+                    except BatchStopped as error:
+                        code = error.args[0] if error.args else ''
+                        if code in ('screen_display_activity_unknown', 'screen_display_read_failed'):
+                            player_log.text('所选截图方案：游戏当前未在前台，按黎明界流程稍后启动后再截图。')
+                        else:
+                            player_log.text(f'所选截图方案无法核对游戏所在显示屏（{code}）；请把游戏放在所选实例的默认显示屏（0）后重试，或改用 raw-gzip。')
+                            raise BatchStopped('capture_backend_display_unsupported') from None
+                    else:
+                        if logical != 0:
+                            player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip。')
+                            raise BatchStopped('capture_backend_display_unsupported')
                 if capture_backend != capture_scheme.DEFAULT:
                     player_log.text(f'截图方案：{capture_backend}（Maa 控制器截图后端）。')
                 capture_config=capture_scheme.with_extras(capture_config,capture_backend,self.request.capture_extras)

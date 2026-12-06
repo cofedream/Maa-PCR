@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Xml.Linq;
 using Avalonia.Controls;
 using MFAAvalonia.Configuration;
@@ -42,6 +43,29 @@ internal static class CaptureSchemeChecks
             "capture_selector_renders_four_labelled_options");
         require(selectorControl.FindControl<TextBlock>("Note")!.Text!.Contains("ADB gzip", StringComparison.Ordinal),
             "capture_selector_shows_the_performance_note");
+
+        // The emulator-native extras instance is matched from the selected ADB
+        // port, so a non-zero MuMu instance (for example index 2) works the same
+        // as index 0. Missing or ambiguous matches still fail closed.
+        var extrasType = typeof(PcrLabyrinthSettings).Assembly.GetType("MFAAvalonia.Pcr.PcrCaptureExtras")!;
+        var match = extrasType.GetMethod("MuMuInstance", BindingFlags.Static | BindingFlags.NonPublic)!;
+        JObject Instance(string index, int port) => new() {
+            ["index"] = index, ["adb_host_ip"] = "127.0.0.1", ["adb_port"] = port,
+            ["is_process_started"] = true, ["is_android_started"] = true, ["player_state"] = "start_finished" };
+        var inventory = new JObject { ["0"] = Instance("0", 16384), ["2"] = Instance("2", 16448) };
+        JObject Match(int port) => (JObject)match.Invoke(null, [inventory, port])!;
+        require((string?)Match(16384)["index"] == "0" && (string?)Match(16448)["index"] == "2",
+            "mumu_instance_matched_by_selected_adb_port");
+        require((string?)((JObject)match.Invoke(null, [Instance("2", 16448), 16448])!)["index"] == "2",
+            "single_instance_inventory_supported");
+        bool Refused(object value, int port)
+        {
+            try { match.Invoke(null, [value, port]); return false; }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { return true; }
+        }
+        require(Refused(inventory, 16000), "unmatched_instance_rejected");
+        require(Refused(new JObject { ["0"] = Instance("0", 16448), ["2"] = Instance("2", 16448) }, 16448),
+            "ambiguous_instance_rejected");
 
         const string id = "pcr-capture-scheme";
         const string adbPath = @"C:\fixture\adb.exe";

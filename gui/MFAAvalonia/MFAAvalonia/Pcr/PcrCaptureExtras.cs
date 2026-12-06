@@ -156,15 +156,7 @@ internal static class PcrCaptureExtras
                           Path.Combine(root, "shell", "sdk", "external_renderer_ipc.dll") }.FirstOrDefault(File.Exists)
             ?? throw new InvalidOperationException("emulator-extras 截图方案：未找到 external_renderer_ipc.dll。");
         var inventory = MuMuInventory(manager);
-        var rows = inventory["index"] != null ? new[] { inventory }
-            : inventory.Properties().Select(property => property.Value).OfType<JObject>().ToArray();
-        var matches = rows.Where(row => (string?)row["adb_host_ip"] == "127.0.0.1"
-            && row["adb_port"]?.Type == JTokenType.Integer
-            && int.TryParse(row["adb_port"]!.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var rowPort)
-            && rowPort == port).ToArray();
-        if (matches.Length != 1)
-            throw new InvalidOperationException("emulator-extras 截图方案：所选 ADB 地址未匹配到唯一 MuMu 实例。");
-        var row = matches[0];
+        var row = MuMuInstance(inventory, port);
         if (row["index"]?.Type != JTokenType.String
             || !int.TryParse((string?)row["index"], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
             || index < 0)
@@ -179,6 +171,23 @@ internal static class PcrCaptureExtras
         return new JObject { ["mumu"] = new JObject {
             ["enable"] = true, ["path"] = root, ["lib"] = sdk, ["index"] = index,
             ["app_cloned_index"] = 0 } };
+    }
+
+    // Match the MuMuManager inventory row for one ADB port. Several instances are
+    // normal; the ADB serial selected in the device dropdown must map to exactly
+    // one MuMu instance, and that row carries the index the extras config needs.
+    // A missing or ambiguous match fails closed before Start.
+    internal static JObject MuMuInstance(JObject inventory, int port)
+    {
+        var rows = inventory["index"] != null ? new[] { inventory }
+            : inventory.Properties().Select(property => property.Value).OfType<JObject>().ToArray();
+        var matches = rows.Where(row => (string?)row["adb_host_ip"] == "127.0.0.1"
+            && row["adb_port"]?.Type == JTokenType.Integer
+            && int.TryParse(row["adb_port"]!.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var rowPort)
+            && rowPort == port).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidOperationException("emulator-extras 截图方案：所选 ADB 地址未匹配到唯一 MuMu 实例。");
+        return matches[0];
     }
 
     // Readiness of one MuMuManager instance row: the process must be running and
