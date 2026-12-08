@@ -12,6 +12,10 @@ B 服首次登录成功并核对玩家 ID 后，程序自动保存加密的 `uid
 
 服务器可随时撤销令牌或要求额外风控验证，届时仍需人工完成验证码。程序不后台保活、不定时登录，也不重发战斗、领取或消费请求。渠道服继续使用原 UID/access_key 模式。
 
+## 从模拟器读取登录令牌（方案，尚未实现）
+
+已评估另一条令牌来源：B 服客户端把 SDK 登录结果（`uid` + 明文 `access_key` + 有效期）保存在模拟器 `/data/data/<包名>/databases/users.db` 的 `users` 表里，root 后可用 ADB 只读取得。若接入，设备模式不需要输入或保存密码、不需要验证码，也不写本节的 DPAPI 缓存；它以模拟器 root 为前提，令牌失效时提示玩家在游戏里重新登录，不静默回退密码。完整实测证据、安全评估、失败原因码与测试验收计划见[黎明界从模拟器读取登录令牌](LABYRINTH_DEVICE_TOKEN.md)。
+
 ## 实现参考
 
 复用流程参考上游固定提交 `b809b196988b019571caf5679ccf8d7ebb7f072d` 的 [BilibiliNativeLoginCoordinator](https://github.com/wbero/limingjie-assistant/blob/b809b196988b019571caf5679ccf8d7ebb7f072d/android/app/src/main/java/com/landosol/toolbox/protocol/bilibili/BilibiliNativeLoginCoordinator.kt) 和 [SdkSessionStores](https://github.com/wbero/limingjie-assistant/blob/b809b196988b019571caf5679ccf8d7ebb7f072d/android/app/src/main/java/com/landosol/toolbox/security/SdkSessionStores.kt)。本项目共用 Python 登录客户端，存储采用 Windows DPAPI，无需在模拟器内安装辅助应用。
