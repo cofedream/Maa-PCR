@@ -190,7 +190,11 @@ class Journal:
             from .clan_battle import is_simulation_user_exit_history
             return is_simulation_user_exit_history(event, intent)
         if scope == 'labyrinth_restart':
-            from .labyrinth.restart import is_closed_run_history
+            from .labyrinth.restart import is_closed_run_history, is_replaced_history, is_still_active_history
+            if event.get('resolution') == 'protocol_run_still_active':
+                return is_still_active_history(event, intent)
+            if event.get('resolution') == 'protocol_run_replaced':
+                return is_replaced_history(event, intent)
             return is_closed_run_history(event, intent)
         return False
 
@@ -260,6 +264,11 @@ class Journal:
     def last_event(self):
         events = self._current_events()
         return deepcopy(events[-1]) if events else None
+
+    def reset_cache(self):
+        """The backing file was moved aside on purpose; forget the locked snapshot."""
+        self._cached_events = None
+        self._cached_stamp = self._UNREAD
 
     @staticmethod
     def _pair_matches(intent, result, fields):

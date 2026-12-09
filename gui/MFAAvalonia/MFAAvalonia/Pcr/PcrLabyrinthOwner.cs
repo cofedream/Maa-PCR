@@ -38,6 +38,7 @@ internal static class PcrLabyrinthOwner
         "resources" or "ocr_warmup" or "ocr_ready"=>TimeSpan.FromSeconds(120), "connecting"=>TimeSpan.FromSeconds(45),
         "authenticating"=>TimeSpan.FromSeconds(200),
         "recovering" or "retiring"=>TimeSpan.FromSeconds(120),
+        "retrying"=>TimeSpan.FromSeconds(60),
         "ready" or "opening" or "handoff" or "playing" or "cleared" or "moving" or "team" or "battle" or "shop" or "reward"
             =>Timeout.InfiniteTimeSpan, _=>null };
     private static string? StartupLabel(string? stage) => stage switch {
@@ -87,7 +88,7 @@ internal static class PcrLabyrinthOwner
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
         "mid_run_not_supported" or "kept_existing_run"=>"已保留旧局，当前状态无法续跑。可手动完成旧局，或关闭“保留旧局”后再次开始。",
         "kept_run_unknown"=>"已保留旧局，上次操作结果尚未确认。可手动处理旧局，或关闭“保留旧局”后再次开始。",
-        "restart_retire_unknown"=>"上次撤退结果尚未确认，本次没有重复撤退或开新局。请稍后再次开始核对；若仍有旧局，请在游戏里手动撤退后再次开始。",
+        "restart_retire_unknown"=>"旧局撤退没有确认成功，本次没有开新局。再次开始会重新核对服务器上的旧局并直接撤退；如果反复失败，请检查网络或稍后再试。",
         "restart_state_unknown"=>"旧局状态未确认，本次没有开新局。请检查网络和游戏状态后再次开始。",
         "restart_state_changed"=>"准备期间出现了新的活动局，本次没有再次撤退。请确认没有其他人或程序在操作，再次开始。",
         "restart_target_mismatch"=>"上次未结束任务属于其他账号或设备。请切回对应账号和设备后再次开始。",
@@ -370,6 +371,7 @@ internal static class PcrLabyrinthOwner
                         "authenticating"=>"正在登录协议账号并核对游戏玩家 ID…",
                         "recovering"=>"正在核对上次停止后的旧局状态…",
                         "retiring"=>"正在放弃旧局，确认结束后开始新局…",
+                        "retrying"=>"开局阶段未完成，正在自动重新登录并重试…",
                         "ready"=>screenMode ? "已从游戏画面核对玩家 ID，正在准备本次任务…" : "协议账号核对完成，正在准备本次任务…",
                         "opening"=>"正在读取和筛选新开局…", "handoff"=>"正在恢复客户端并核对账号、地图…",
                         "playing"=>"正在执行黎明界路线…", "cleared"=>"已确认本局通关。",

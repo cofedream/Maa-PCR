@@ -196,7 +196,7 @@ def test_navigation_without_run_still_obeys_active_run_policy(tmp_path, monkeypa
     dict(enter_id=True, protocol_enter_id=1), dict(enter_id=1, protocol_enter_id=True),
     dict(enter_id=169, protocol_enter_id=None), dict(enter_id=-1),
     dict(protocol_enter_id=False), dict(enter_id='169'), {}])
-def test_conflicting_invalid_or_absent_run_fields_preserve_record_before_server_access(
+def test_conflicting_invalid_or_absent_run_fields_block_keep_old_run_before_server_access(
         tmp_path, operation, fields):
     journal = Journal(tmp_path)
     value = dict(state='in_flight', operation=operation, operation_id='a' * 32,
@@ -206,15 +206,31 @@ def test_conflicting_invalid_or_absent_run_fields_preserve_record_before_server_
     before = journal.path.read_bytes()
     port = Port(0)
     with pytest.raises(BatchStopped, match='^blocked_in_flight$'):
-        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+        prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert port.calls == [] and journal.path.read_bytes() == before
+
+
+@pytest.mark.parametrize('operation,fields', [('retire', dict(enter_id=True)),
+    ('purchase', dict(enter_id='169')), ('enter', {}), ('unknown_operation', dict(enter_id=-1)),
+    ('opening_invite', dict(enter_id=169, protocol_enter_id=170))])
+def test_invalid_run_records_are_set_aside_by_a_fresh_start(tmp_path, operation, fields):
+    journal = Journal(tmp_path)
+    with journal.locked():
+        journal.append(dict(state='in_flight', operation=operation, operation_id='a' * 32,
+                            binding=Port.binding.payload(), **fields))
+    port = Port(0)
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == [('top', 0)]
+    assert not journal.events()
+    history = list((journal.directory / 'history').glob('*-transactions.jsonl'))
+    assert len(history) == 1
 
 
 @pytest.mark.parametrize('operation', ['client_stop_after_protocol', 'client_start_after_protocol',
     'opening_invite', 'opening_depart', 'existing_opening', 'map_scroll', 'node_preview',
     'battle_start', 'purchase', 'retire', 'restart_retire', 'unknown_operation'])
 @pytest.mark.parametrize('key', ['enter_id', 'protocol_enter_id'])
-def test_zero_is_not_a_run_identity_for_consumption_or_post_creation_actions(tmp_path, operation, key):
+def test_zero_is_not_a_run_identity_for_keep_old_run(tmp_path, operation, key):
     journal = Journal(tmp_path)
     with journal.locked():
         journal.append(dict(state='in_flight', operation=operation, operation_id='a' * 32,
@@ -222,7 +238,7 @@ def test_zero_is_not_a_run_identity_for_consumption_or_post_creation_actions(tmp
     before = journal.path.read_bytes()
     port = Port(0)
     with pytest.raises(BatchStopped, match='^blocked_in_flight$'):
-        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+        prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert port.calls == [] and journal.path.read_bytes() == before
 
 
@@ -238,5 +254,22 @@ def test_real_navigation_legacy_intent_cannot_cross_owner_binding(tmp_path, monk
     port.binding = Binding(124 if scope == 'account' else 123,
         'other-device' if scope == 'device' else 'synthetic-device')
     with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
-        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+        prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert port.calls == [] and journal.path.read_bytes() == before
+
+
+@pytest.mark.parametrize('scope', ['account', 'device'])
+def test_real_navigation_legacy_intent_is_set_aside_by_a_fresh_start(tmp_path, monkeypatch, scope):
+    journal = Journal(tmp_path)
+    original, _ = interrupted_navigation(journal, monkeypatch, enter=169)
+    original.pop('enter_id')
+    journal.path.write_text(json.dumps(original) + '\n', encoding='utf-8')
+    before = journal.path.read_bytes()
+    port = Port(0)
+    port.binding = Binding(124 if scope == 'account' else 123,
+        'other-device' if scope == 'device' else 'synthetic-device')
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == [('top', 0)]
+    assert not journal.events()
+    history = list((journal.directory / 'history').glob('*-transactions.jsonl'))
+    assert len(history) == 1 and history[0].read_bytes() == before

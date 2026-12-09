@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
+from .. import player_log
 from .config import GUILD_IDS, Settings, valid_guild_id
 
 
@@ -315,6 +316,9 @@ class OwnedRuntime:
         self.timings = Timings()
         self.diagnostics = self.database = None
         self.database_token = None
+        # Last business phase the batch reported. The opening retry loop uses it
+        # to keep retries out of an already started run.
+        self.last_stage = None
 
     def _database_progress(self, value):
         status=value.get('status')
@@ -354,6 +358,8 @@ class OwnedRuntime:
 
     def _progress(self, value):
         stage = value.get('stage')
+        if type(stage) is str:
+            self.last_stage = stage
         stage = {'map':'moving','move_confirmation':'moving',
             'normal_challenge':'team','ex_challenge':'team','boss_challenge':'team',
             'normal_team':'team','boss_team':'team','battle_win':'reward',
@@ -384,6 +390,128 @@ class OwnedRuntime:
                      keep_old_run=self.request.keep_old_run,
                      require_fresh_start=not self.request.keep_old_run,
                      animation_setting_off=self.animation_setting_status in ('already_off','fixed')).run()
+
+    # A failed attempt before/while opening is retried inside one Start. The
+    # batch never reached an accepted run, so discarding it and reconciling the
+    # server again is the same decision the next Start would make anyway.
+    _OPENING_STAGES = frozenset(('authenticating','recovering','retiring','ready','opening','handoff'))
+    _RETRY_LIMIT = 5
+    _RETRY_WAIT_SECONDS = 1.0
+    _RETRY_BLOCKED = frozenset((
+        'stopped','reroll_attempt_limit','reroll_time_limit','opening_not_matching',
+        'kept_existing_run','kept_run_unknown','restart_target_mismatch','restart_records_invalid',
+        'blocked_in_flight','account_mismatch','sdk_login_failed','game_version_unavailable',
+        'content_update_required','protocol_version_invalid','invalid_server',
+        'runtime_components_missing','runtime_ocr_preparation_failed','runtime_resources_timeout',
+        'screen_pending_readback_unknown','adapter_failed','opening_roster_required',
+    ))
+
+    def _retryable(self, result, reached):
+        if result.get('batch_complete') is True:
+            return False
+        outcome = result.get('outcome')
+        if type(outcome) is not str or outcome.startswith('captcha') or outcome in self._RETRY_BLOCKED:
+            return False
+        # A retried attempt starts a fresh batch, so only retry while no goal
+        # count has moved: no clear can be silently repeated or lost.
+        completed = result.get('completed')
+        if type(completed) is dict and any(type(v) is int and v > 0 for v in completed.values()):
+            return False
+        return not reached or self.last_stage in self._OPENING_STAGES
+
+    def _wait_retry(self):
+        end = time.monotonic() + self._RETRY_WAIT_SECONDS
+        while time.monotonic() < end:
+            if self.stop():
+                return False
+            time.sleep(.1)
+        return not self.stop()
+
+    def _protocol_attempt(self, server, journal):
+        """One login → reconcile → batch attempt; never raises."""
+        from .batch import BatchStopped, Binding
+        reached = False
+        self.port = None
+        self.client = None
+        try:
+            from .protocol import LabyrinthClient
+            from .acquisition import ProtocolAcquisitionPort
+            from .captcha import HumanCaptcha
+            from .owner_messages import captcha_message
+            from .game_port import MaaGamePort
+            from .app_version import read_installed_version
+            self._progress(dict(stage='authenticating'))
+            app_version=read_installed_version(self.controller,stopped=self.stop,server=server)
+            self._checkpoint()
+            self.client=LabyrinthClient(self.request.username,self.request.password,
+                cache_root=self.root,app_version=app_version,server=server,timings=self.timings,manual_captcha=HumanCaptcha(
+                    lambda url,stage:self.emit(captcha_message(url,stage))))
+            self._checkpoint()
+            binding=Binding(self.request.account_id,self.request.connection['serial'])
+            self.port=ProtocolAcquisitionPort(self.client,None,binding,stopped=self.stop)
+            self.port.timings=self.timings
+            self.port.finish_timings=self._finish_timings
+            self.port.game=MaaGamePort(self.tasker,self.port.stamp,server=server,stopped=self.stop,
+                animation_setting=self.animation_setting_status)
+            self.client.before_game_login=self.port.game.prepare_protocol_login
+            self._authenticate(binding)
+            self._checkpoint()
+            self._progress(dict(stage='recovering'))
+            self._prepare_restart(journal)
+            self._checkpoint()
+            self._progress(dict(stage='ready'))
+            reached = True
+            return self._run_batch(binding,journal), True
+        except BatchStopped as error:
+            if self.timings.phase and error.args in (('runtime_ocr_preparation_failed',),('runtime_resources_timeout',)):
+                player_log.text(f'文字识别初始化停止（阶段 {self.timings.phase[0]}）：{error.args[0]}。')
+            return dict(outcome=str(error),batch_complete=False), reached
+        except ImportError:
+            if self.timings.phase:
+                player_log.text(f'黎明界组件导入失败（阶段 {self.timings.phase[0]}）。')
+            return dict(outcome='runtime_components_missing',batch_complete=False), reached
+        except Exception as error:
+            from .protocol import ProtocolFailure
+            if isinstance(error, ProtocolFailure):
+                return dict(outcome=str(error),batch_complete=False), reached
+            kind=type(error).__name__
+            if self.timings.phase and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',kind):
+                player_log.text(f'黎明界组件异常（阶段 {self.timings.phase[0]}，异常类型 {kind}）。')
+            return dict(outcome='adapter_failed',batch_complete=False), reached
+        finally:
+            try:
+                if self.port is not None:self.port.close()
+                elif self.client is not None:self.client.close()
+            except Exception:
+                pass
+
+    def _protocol_retry_loop(self, server, journal):
+        """Retry the opening phase inside this one Start until the batch accepts a run.
+
+        The same failure repeating _RETRY_LIMIT times means retrying cannot help
+        (for example the network is still down), so stop with that reason.
+        """
+        settings = self.request.settings
+        started = time.monotonic()
+        retries = streak = 0
+        last_outcome = None
+        while True:
+            self.last_stage = None
+            result, reached = self._protocol_attempt(server, journal)
+            if self.stop() or not self._retryable(result, reached):
+                return result
+            outcome = result.get('outcome')
+            streak = streak + 1 if outcome == last_outcome else 1
+            last_outcome = outcome
+            if (streak >= self._RETRY_LIMIT or retries + 1 >= settings.max_attempts
+                    or time.monotonic() - started >= settings.max_seconds):
+                return result
+            retries += 1
+            player_log.text('开局阶段未完成（' + str(outcome)
+                + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {retries} 次）。')
+            self._progress(dict(stage='retrying'))
+            if not self._wait_retry():
+                return result
 
     def _prepare_restart(self, journal):
         from .restart import prepare_restart
@@ -608,6 +736,9 @@ class OwnedRuntime:
         from .servers import get_server
         server=get_server(self.request.server).server_id
         journal = Journal(area/'ledger' if server=='cn-bilibili' else area/'servers'/server/'ledger')
+        # The server-specific record directory exists for every explicit start,
+        # even when a fresh start has nothing to reconcile before authentication.
+        journal.directory.mkdir(parents=True, exist_ok=True)
         # A second explicit owner cannot authenticate or use the controller
         # while this invocation is alive, even before the transaction lock.
         lease = Journal(area/'owner-lock')
@@ -627,14 +758,20 @@ class OwnedRuntime:
                     serial = self.request.connection['serial']
                     if screen_in_flight(store_directory(area, server, serial)):
                         raise BatchStopped('screen_pending_readback_unknown')
-                    with journal.locked():
-                        from .restart import pending_intent
-                        target_binding = Binding(self.request.account_id, serial)
-                        pending_intent(journal, target_binding, preflight=True)
-                    with recovery.locked():
-                        retiring = pending_intent(recovery, target_binding, preflight=True)
-                        if retiring is not None and retiring['operation'] != 'restart_retire':
-                            raise BatchStopped('restart_records_invalid')
+                    # Without keep_old_run the player discards the old run, so old
+                    # ledger records cannot veto the start; prepare_restart handles
+                    # them after authentication. Only keep_old_run needs them here.
+                    # The preflight streams the records so this check never keeps
+                    # the decoded ledger for a start that will drop it anyway.
+                    if self.request.keep_old_run:
+                        with journal.locked():
+                            from .restart import pending_intent
+                            target_binding = Binding(self.request.account_id, serial)
+                            pending_intent(journal, target_binding, preflight=True)
+                        with recovery.locked():
+                            retiring = pending_intent(recovery, target_binding, preflight=True)
+                            if retiring is not None and retiring['operation'] != 'restart_retire':
+                                raise BatchStopped('restart_records_invalid')
                 # Import the complete adapter before allocating a device/client.
                 # A partially assembled checkout reports a missing component.
                 self._checkpoint()
@@ -752,34 +889,7 @@ class OwnedRuntime:
                     self.ocr_success = result.get('batch_complete') is True
                     self._finish_timings()
                     return result
-                from .protocol import LabyrinthClient
-                from .acquisition import ProtocolAcquisitionPort
-                from .captcha import HumanCaptcha
-                from .owner_messages import captcha_message
-                from .game_port import MaaGamePort
-                self._progress(dict(stage='authenticating'))
-                from .app_version import read_installed_version
-                app_version=read_installed_version(self.controller,stopped=self.stop,server=server)
-                self._checkpoint()
-                self.client=LabyrinthClient(self.request.username,self.request.password,
-                    cache_root=self.root,app_version=app_version,server=server,timings=timings,manual_captcha=HumanCaptcha(
-                        lambda url,stage:self.emit(captcha_message(url,stage))))
-                self.request.clear()
-                self._checkpoint()
-                binding=Binding(self.request.account_id,connection['serial'])
-                self.port=ProtocolAcquisitionPort(self.client,None,binding,stopped=self.stop)
-                self.port.timings=timings
-                self.port.finish_timings=self._finish_timings
-                self.port.game=MaaGamePort(self.tasker,self.port.stamp,server=server,stopped=self.stop,
-                    animation_setting=self.animation_setting_status)
-                self.client.before_game_login=self.port.game.prepare_protocol_login
-                self._authenticate(binding)
-                self._checkpoint()
-                self._progress(dict(stage='recovering'))
-                self._prepare_restart(journal)
-                self._checkpoint()
-                self._progress(dict(stage='ready'))
-                result=self._run_batch(binding,journal)
+                result = self._protocol_retry_loop(server, journal)
                 self.ocr_success=result.get('batch_complete') is True
                 self._finish_timings()
                 return result

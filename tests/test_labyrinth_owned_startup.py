@@ -438,16 +438,25 @@ def test_connection_timeout_never_allocates_login_or_starts_batch(tmp_path, monk
     assert events[-1] == dict(kind='progress', stage='connecting')
 
 
-def test_unknown_ledger_is_preserved_without_resource_device_or_login(tmp_path, monkeypatch):
+@pytest.mark.parametrize('keep', [True, False])
+def test_unknown_ledger_only_blocks_keep_old_run_before_resource_device_or_login(tmp_path, monkeypatch, keep):
     from pcr_maa.preset_execution import Journal
     owned, events, calls = runtime(tmp_path, monkeypatch)
+    owned.request.keep_old_run = keep
     journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
     pending = dict(state='in_flight', operation='enter', operation_id='synthetic-unknown')
     with journal.locked(): journal.append(pending)
     before = journal.path.read_bytes()
-    assert owned.run() == dict(outcome='blocked_in_flight', batch_complete=False)
-    assert journal.path.read_bytes() == before and not calls
-    assert [value['stage'] for value in events] == ['dependencies', 'ledger']
+    if keep:
+        assert owned.run() == dict(outcome='blocked_in_flight', batch_complete=False)
+        assert journal.path.read_bytes() == before and not calls
+        assert [value['stage'] for value in events] == ['dependencies', 'ledger']
+    else:
+        # A fresh start discards the old run, so an unknown old record cannot
+        # stop it before authentication; the real restart check reconciles it.
+        assert owned.run() == dict(outcome='stopped', batch_complete=False)
+        assert calls.index('client') < calls.index('authenticate') < calls.index('restart_check')
+        assert journal.path.read_bytes() == before
 
 
 @pytest.mark.parametrize('defect,reason', [
@@ -455,9 +464,12 @@ def test_unknown_ledger_is_preserved_without_resource_device_or_login(tmp_path, 
     ('foreign_tail', 'restart_target_mismatch'),
     ('forged_history', 'restart_records_invalid'),
 ])
-def test_protocol_preflight_checks_history_and_pending_binding_before_login(tmp_path, monkeypatch, defect, reason):
+def test_keep_old_run_preflight_checks_history_and_pending_binding_before_login(tmp_path, monkeypatch, defect, reason):
     from pcr_maa.preset_execution import Journal
     owned, events, calls = runtime(tmp_path, monkeypatch)
+    # A fresh start no longer preflights the ledger before authentication; only
+    # keep_old_run must still refuse an unreadable or foreign history that early.
+    owned.request.keep_old_run = True
     journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
     journal.directory.mkdir(parents=True)
     intent = dict(state='in_flight', operation='purchase', operation_id='a' * 32, enter_id=1,
@@ -1021,3 +1033,80 @@ def test_owner_freezes_database_before_background_and_restores_context(tmp_path,
     finally:DATABASE_SNAPSHOT.reset(token)
     assert 'background_snapshot_bound' in calls
     assert owned.diagnostics.closed
+
+def test_opening_failure_retries_within_one_start_until_batch_runs(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(len(attempts) + 1)
+        if len(attempts) < 3:
+            return dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+        return dict(outcome='complete', batch_complete=True, completed={2: 1})
+
+    owned._run_batch = batch
+    result = owned.run()
+    assert result == dict(outcome='complete', batch_complete=True, completed={2: 1})
+    assert len(attempts) == 3
+    assert calls.count('client') == calls.count('authenticate') == calls.count('restart_check') == 3
+    assert [value['stage'] for value in events].count('retrying') == 2
+
+
+def test_login_communication_failure_stops_after_five_consecutive_retries(tmp_path, monkeypatch):
+    from pcr_maa.labyrinth.batch import BatchStopped
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+
+    def authenticate(binding):
+        calls.append('authenticate')
+        raise BatchStopped('network_or_protocol_failed')
+
+    owned._authenticate = authenticate
+    assert owned.run() == dict(outcome='network_or_protocol_failed', batch_complete=False)
+    assert calls.count('authenticate') == 5 and calls.count('batch') == 0
+
+
+def test_retry_never_repeats_a_run_that_already_moved_a_goal_count(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(1)
+        return dict(outcome='network_failed', batch_complete=False, completed={2: 1})
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False, completed={2: 1})
+    assert len(attempts) == 1
+
+
+def test_failure_after_play_started_is_not_retried(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(1)
+        owned._progress(dict(stage='playing'))
+        return dict(outcome='scene_unknown', batch_complete=False)
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='scene_unknown', batch_complete=False)
+    assert len(attempts) == 1
+
+
+def test_retry_remains_bounded_by_the_configured_attempt_limit(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    from dataclasses import replace
+    owned.request.settings = replace(owned.request.settings, max_attempts=2)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(1)
+        return dict(outcome='network_failed', batch_complete=False)
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False)
+    assert len(attempts) == 2
