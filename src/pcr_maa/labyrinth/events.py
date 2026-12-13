@@ -145,11 +145,17 @@ class Planner:
         if set(stacks)-set(MARKS) or any(type(v) is not int or v<0 for v in stacks.values()):
             raise ValueError('invalid_relic_stacks')
         owned=frozenset(owned);ids=tuple(c.choice_id for c in choices)
-        key=(event_id,ids,tuple(sorted(owned)),context,tuple(stacks.get(m,0) for m in MARKS))
-        if key not in self.cache:
-            self.cache[key]=self.utilities(ids,owned,context,stacks)
-            if len(self.cache)>12:self.cache.popitem(last=False)
-        self.cache.move_to_end(key);values=self.cache[key]
+        if len(ids)==1:
+            # No comparison is possible. Scoring every potential recruit for a
+            # later event can exhaust the current button's dispatch deadline.
+            # Keep the same rejection, confidence and profile checks below.
+            values={ids[0]:0.0}
+        else:
+            key=(event_id,ids,tuple(sorted(owned)),context,tuple(stacks.get(m,0) for m in MARKS))
+            if key not in self.cache:
+                self.cache[key]=self.utilities(ids,owned,context,stacks)
+                if len(self.cache)>12:self.cache.popitem(last=False)
+            self.cache.move_to_end(key);values=self.cache[key]
         choices=[c for c in choices if c.choice_id not in rejected]
         if not choices:return None
         preferred=None
