@@ -103,6 +103,7 @@ class NativeTimingTrace:
     def __init__(self, timings, trace_path):
         self.timings = timings
         self.lock = RLock()
+        self.ocr_count = self.ocr_ms = 0
         self.trace_path=trace_path
         self.trace_positions={};self.trace_issues=set();self.trace_read=set();self.trace_collected=False
         self._snapshot_native_trace()
@@ -114,6 +115,9 @@ class NativeTimingTrace:
         recognition = self.recognition_pattern.search(line)
         if recognition:
             self.timings.record("recognition", int(recognition[1]))
+            if 'VisionNS::OCRer::analyze]' in line:
+                self.ocr_count += 1
+                self.ocr_ms += int(recognition[1])
 
     def finish_native_trace(self):
         # Maa 5.13's pipeline-internal captures bypass Controller.Action events.

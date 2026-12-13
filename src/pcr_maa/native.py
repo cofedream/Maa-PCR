@@ -1,5 +1,6 @@
 import json
 import time
+from time import perf_counter
 from contextlib import contextmanager
 from threading import Event, RLock
 from contextvars import ContextVar
@@ -346,6 +347,7 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
     control = RUN_CONTROL.get()
     if control is not None:
         control.before_dispatch(tasker, entry)
+    started = perf_counter()
     if isinstance(tasker, ContextTasker):
         try:
             remaining = max(0, RUN_DEADLINE.get() - active_now())
@@ -362,7 +364,7 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
         # Nested synchronous tasks share owner IDs. No correlated task start/end
         # proof is available here; do not attach sinks to borrowed/RPC proxies.
         from . import player_log
-        player_log.observe(receipt, entry)
+        player_log.observe(receipt, entry, (), round((perf_counter() - started) * 1000))
         return require_native_input(receipt, (entry,), proof_entry=entry) if require_input else receipt
     if tasker_blocked(tasker):
         raise RuntimeError('Native tasker stopped or blocked; outcome unknown, no retry')
@@ -400,13 +402,16 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
     except BaseException as exc:
         exc.native_stop = stop_tasker(tasker)
         if getattr(exc, 'native_task', None):
+            from . import player_log
+            player_log.native_timeout(entry, exc.native_task[1], round((perf_counter() - started) * 1000))
             exc.native_action_started = proof.receipt_proof(exc.native_task[1]).get('action_started') is True
         raise
     finally:
         proof.close()
     from . import player_log
     receipt['native_evidence'] = proof.receipt_proof(receipt['task_id'])
-    player_log.observe(receipt, entry, getattr(diagnostics, 'pending', ()))
+    player_log.observe(receipt, entry, getattr(diagnostics, 'pending', ()),
+                       round((perf_counter() - started) * 1000))
     if require_input:
         # A timing collector on the same owner also observes failed recognitions.
         # Only the paired task and context events above can clear a screen intent.
