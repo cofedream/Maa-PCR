@@ -404,6 +404,40 @@ def event_retry_harness(monkeypatch,following='map'):
  return adapter,batch,current,selected,captured,waits
 
 
+def test_single_cooking_event_skips_roster_search_before_dispatch(monkeypatch):
+ from pcr_maa.labyrinth.events import Planner
+ from pcr_maa import native
+ adapter,batch,current,selected,_,_=event_retry_harness(monkeypatch)
+ current.update(event_id=1315,choices=[dict(choice_id=13151,slot=0,box=[524,540,231,115],enabled_confidence=.54)])
+ now=[0.]
+ monkeypatch.setattr(native,'active_now',lambda:now[0])
+ def slow_margins(*args):
+  now[0]+=36
+  return {}
+ monkeypatch.setattr(Planner,'margins',slow_margins)
+ dispatch=native.run
+ def guarded_dispatch(*args,**kwargs):
+  assert native.active_now()<native.RUN_DEADLINE.get()
+  return dispatch(*args,**kwargs)
+ monkeypatch.setattr(native,'run',guarded_dispatch)
+ adapter.scene.wait_for=lambda *a,**kw:Scene('map',{},dict(area=4))
+ result=adapter.run(batch,1,40501,stacks={})
+ assert result['choices_attempted']==[13151] and selected==[0] and now==[0.]
+ assert [e['state'] for e in batch.journal.events()]==['in_flight','settled']
+
+
+def test_single_event_still_requires_valid_evidence_and_respects_rejection(monkeypatch):
+ from pcr_maa.labyrinth.events import Planner,Choice
+ planner=Planner(NS(profiles={}))
+ monkeypatch.setattr(planner,'utilities',lambda *a:pytest.fail('unexpected comparison'))
+ def decide(uid=13151,confidence=.54,**kwargs):
+  return planner.decide(uid//10,[Choice(uid,0,(524,540,231,115),confidence)],['missing'],None,{},**kwargs)
+ assert decide(trusted=False).reason=='event_unstable'
+ assert decide(confidence=.34,trusted=True).reason=='button_disabled'
+ assert decide(uid=11011,trusted=True).reason=='owned_profile_missing'
+ assert decide(trusted=True,rejected={13151}) is None
+
+
 def test_fixed_upstream_event_timeout_retires_once_then_new_transaction(monkeypatch):
  adapter,batch,current,selected,captured,waits=event_retry_harness(monkeypatch)
  result=adapter.run(batch,1,20303,stacks={})

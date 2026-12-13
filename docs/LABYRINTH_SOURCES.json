@@ -98,7 +98,7 @@
           "sha256": "011a9260ff65b477dc203573954c780863c11ac23466cb1707f10810af7ed6b4"
         }
       ],
-      "local_sha256": "590e89930c8e9f33e06f23bf634894f3b42fb9f36c2c2b82c7dd171c88a47eec",
+      "local_sha256": "fe880ac9a09649ee85b4b93e9fb7fa767b1f26cc68754efbdc096915d1e92296",
       "production_runtime": true
     },
     {
@@ -8693,7 +8693,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/events.py",
-      "local_sha256": "590e89930c8e9f33e06f23bf634894f3b42fb9f36c2c2b82c7dd171c88a47eec",
+      "local_sha256": "fe880ac9a09649ee85b4b93e9fb7fa767b1f26cc68754efbdc096915d1e92296",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
