@@ -11,6 +11,13 @@ using MFAAvalonia.ViewModels.UsersControls.Settings;
 using Newtonsoft.Json.Linq;
 using SukiUI.MessageBox;
 
+if (args.Length == 2 && Path.IsPathFullyQualified(args[0]) && args[1] == "--player-logs-only")
+{
+    PlayerLogChecks.CheckTransitionExports(args[0]);
+    Console.WriteLine("Player feedback export checks passed.");
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == LaunchForwardingChecks.Argument)
     return LaunchForwardingChecks.Run(args[1..]);
 

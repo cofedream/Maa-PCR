@@ -175,6 +175,7 @@ class MaaTeam:
         return key
 
     def _edit(self,batch,enter_id,block_id,page,desired,observation):
+        from .. import player_log
         from .character_recognition import CharacterNavigation, SELECTION_CONFIRMATION_TIMEOUT_SECONDS
         characters=self.characters;nav=CharacterNavigation(characters,self.stamp,roster=self.roster)
         if any(not c['trusted'] for c in observation['members']):raise BatchStopped('team_identity_unknown')
@@ -201,15 +202,28 @@ class MaaTeam:
             def send(oid):
                 params=dict(mode='toggle',page=page,roster=list(self.roster),role_id=role,expected_selected=before)
                 if page=='boss':params['expected_tab']=tab
-                batch.checkpoint();_,sent=characters.run('ToggleOnce',params,input=True)
+                batch.checkpoint()
+                player_log.begin_transition('team_toggle', oid, page, (page,), team=tab, block_id=block_id,
+                    combat_kind=getattr(self, 'combat_kind', None), roster=player_log.role_ids(self.roster),
+                    role_id=role, expected_selected=player_log.role_ids(after),
+                    previous_selected=player_log.role_ids(before), members_only=True,
+                    operation_budget_ms=round(SELECTION_CONFIRMATION_TIMEOUT_SECONDS * 1000))
+                _,sent=characters.run('ToggleOnce',params,input=True)
+                player_log.transition_confirmed(sent)
+                player_log.transition_details(stage='selection_readback')
                 return self.stamp(source='maa',operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True)
-            clicked=batch.transaction('team_toggle',fields,send)
-            batch.checkpoint()
-            actual, receipt = characters.wait_for(batch, page,
-                lambda value: value['selected'] == after and value.get('boss_tab') == tab
-                and all(c['trusted'] for c in value['members']),
-                roster=self.roster, members_only=True, timeout=SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
-            batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,input_native=clicked['input_native'],selection_verified=True),**fields)
+            try:
+                clicked=batch.transaction('team_toggle',fields,send)
+                batch.checkpoint()
+                actual, receipt = characters.wait_for(batch, page,
+                    lambda value: value['selected'] == after and value.get('boss_tab') == tab
+                    and all(c['trusted'] for c in value['members']),
+                    roster=self.roster, members_only=True, timeout=SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+                batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,input_native=clicked['input_native'],selection_verified=True),**fields)
+            except Exception as error:
+                player_log.transition_error(error)
+                raise
+            player_log.end_transition()
             selected=after;observation=actual
         actual,receipt=characters.read(batch,page,roster=self.roster)
         if actual['selected']!=desired or any(not c['trusted'] for c in actual['members']):raise BatchStopped('team_readback_unknown')

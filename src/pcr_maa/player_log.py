@@ -1,5 +1,6 @@
 """Display-only events and bounded player pictures; never an execution receipt."""
 from datetime import datetime, timezone
+from collections import deque
 import hashlib
 import json
 from pathlib import Path
@@ -102,6 +103,7 @@ def begin_transition(operation, operation_id, page, expected_pages, **details):
     with _lock:
         if _state is None or _state['function'] != 'labyrinth':
             return
+        _state['history'] = dict(start=time.perf_counter(), misses=deque(maxlen=3), reads=deque(maxlen=8))
         _state['transition'] = dict(operation=operation, operation_id=operation_id,
                                     source_page=page, expected_pages='/'.join(sorted(expected_pages)),
                                     stage='dispatch', **details)
@@ -158,7 +160,7 @@ def transition_error(error):
 def end_transition():
     with _lock:
         if _state is not None and _state.pop('transition', None) is not None:
-            for key in ('operation_picture', 'failure_picture', 'diagnostic'):
+            for key in ('operation_picture', 'failure_picture', 'diagnostic', 'history'):
                 _state.pop(key, None)
 
 
@@ -178,11 +180,120 @@ def clear_wait_failure():
 
 
 def _is_transition_input(transition, entry):
-    return ((transition['operation'] == 'character_filter' and entry.endswith('FilterOnce'))
+    return ((transition['operation'] == 'team_toggle' and entry.endswith('ToggleOnce'))
+            or (transition['operation'] == 'character_filter' and entry.endswith('FilterOnce'))
             or (transition['operation'] == 'settlement_next' and entry == 'LabySceneActionOnce'))
 
 
-def observe(receipt, entry, recognition_frames=()):
+def role_ids(values):
+    """Only game character identifiers, never names or OCR text."""
+    if isinstance(values, (tuple, list, set, frozenset)) and len(values) <= 128:
+        if all(isinstance(v, str) and re.fullmatch(r'[0-9]{4,6}', v) for v in values):
+            return sorted(values) if isinstance(values, (set, frozenset)) else list(values)
+    return None
+
+
+def _remember_read(state, entry, task, success, frames, elapsed):
+    history = state.get('history')
+    current = state.get('transition')
+    if not history or not current or current.get('input_state') != 'confirmed':
+        return
+    character = current['operation'] in ('team_toggle', 'character_filter')
+    if character:
+        if not re.fullmatch(r'LabyCharacters[0-9a-f]*(Read|FilterStable)', entry):
+            return
+    elif entry != 'LabySceneObserved':
+        return
+    row = dict(task_id=task, ok=success, at_ms=time.time_ns() // 1_000_000,
+               kind='freeze' if entry.endswith('FilterStable') else 'read')
+    if elapsed is not None:
+        row['native_ms'] = elapsed
+    history['reads'].append(row)
+    if not success:
+        current['failed_reads'] = current.get('failed_reads', 0) + 1
+    # Already detached by FailureDiagnostics. Never capture or cross task boundaries.
+    for detail, frame in reversed(frames):
+        if (detail.get('task_id') != task or detail.get('entry') != entry
+                or detail.get('node') != entry or detail.get('hit') is not success):
+            continue
+        rid = detail.get('reco_id')
+        if (type(rid) is not int or rid <= 0 or frame is None or not frame.size
+                or frame.nbytes > 4 * 1024 * 1024):
+            return
+        previous = state.get('business_picture')
+        if not character and success and not (previous and previous[2] == task):
+            return
+        row['reco_id'] = rid
+        item = (frame, task, rid, row['at_ms'])
+        history.setdefault('first', item)
+        history['last'] = item
+        if not success:
+            history['misses'].append(item)
+        return
+
+
+def character_sample(task_id, sample):
+    """Merge callback scalars on the owner thread for this completed read."""
+    with _lock:
+        if not _state or not (history := _state.get('history')) or not history['reads']:
+            return
+        row = history['reads'][-1]
+        if not task_id or row['task_id'] != task_id or not isinstance(sample, dict):
+            return
+        row.update(sample)
+        current = _state['transition']
+        if row.get('stable') is True:
+            if current.get('target_filter') and row.get('filter') != current['target_filter']:
+                row['issue'] = 'filter_mismatch'
+            elif current.get('team') and row.get('tab') != current['team']:
+                row['issue'] = 'team_mismatch'
+            elif 'expected_selected' in current and row.get('selected') != current['expected_selected']:
+                row.setdefault('issue', 'selection_mismatch')
+        if row.get('issue'):
+            current.update(last_issue=row['issue'], issue_task=task_id)
+
+
+def _save_history(state, diagnostic, saved_task):
+    history = state.get('history')
+    if not history:
+        return
+    diagnostic['reads'] = list(history['reads'])
+    diagnostic['operation_ms'] = round((time.perf_counter() - history['start']) * 1000)
+    seen = {saved_task}
+    # Prior misses must never be presented as the frame of a later timeout.
+    items = [('prior_miss', '先前识别失败原帧', item) for item in reversed(history['misses'])]
+    items += [('after', '操作后首次可用原帧', history.get('first')),
+              ('last', '操作后最后可用原帧', history.get('last'))]
+    for role, caption, item in items:
+        if not item or item[1] in seen:
+            continue
+        frame, task, rid, when = item
+        seen.add(task)
+        _save_picture(state, frame, 'stopped', f'{caption}（任务 {task}）', '历史原帧不可用',
+                      role=role, task_id=task, reco_id=rid, at_ms=when,
+                      operation_id=diagnostic['operation_id'])
+
+
+def _record_task(state, task, node, elapsed, result):
+    if (type(task) is not int or task <= 0 or elapsed is None or _private_page.search(node)
+            or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,127}', node)):
+        return
+    if 'recent' not in state:
+        state['recent'] = deque(maxlen=5)
+    state['recent'].append(dict(task_id=task, node=node, native_ms=elapsed, result=result))
+
+
+def native_timeout(entry, task, elapsed):
+    # A stalled dispatch has no completed receipt. Do not manufacture one.
+    with _lock:
+        if _state is None or _private_page.search(entry):
+            return
+        _record_task(_state, task, entry, elapsed, 'timeout')
+        if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,127}', entry):
+            _emit('native', text=f'task={task} node={entry} timeout=True native_ms={elapsed}')
+
+
+def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
     try:
         with _lock:
             if _state is None:
@@ -203,6 +314,7 @@ def observe(receipt, entry, recognition_frames=()):
             if transition and transition['stage'] == 'dispatch' and _is_transition_input(transition, entry):
                 if type(task_id) is int and task_id > 0:
                     transition['input_task'] = task_id
+                    transition['input_at_ms'] = time.time_ns() // 1_000_000
                 action = next((r.get('action') for r in reversed(rows) if r.get('name') == entry), None) or {}
                 if ((receipt.get('native_evidence') or {}).get('action_started') is True
                         or isinstance(action.get('raw'), dict) and action.get('success') is True):
@@ -253,9 +365,14 @@ def observe(receipt, entry, recognition_frames=()):
                         caption += f", reco={reco_id}"
                         frame = original
                 _state['failure_picture'] = (caption + '）', frame, task_id, reco_id, unavailable)
+            if type(task_id) is int and task_id > 0 and not _private_page.search(entry):
+                _record_task(_state, task_id, node, elapsed_ms, 'ok' if success else 'miss')
+                _remember_read(_state, entry, task_id, success, recognition_frames, elapsed_ms)
             stopped = (receipt.get('native_evidence') or {}).get('stop_action')
             stop_note = f' stop={stopped}' if isinstance(stopped, str) and re.fullmatch(
                 r'[A-Za-z][A-Za-z0-9_]{0,127}', stopped) else ''
+            if elapsed_ms is not None:
+                stop_note += f' native_ms={elapsed_ms}'
             _emit('native', text=f"task={task_id} node={node} "
                 f"success={success}{stop_note}{_action_output(rows)}")
     except Exception:
@@ -323,10 +440,12 @@ def reward_readback_failed(kind, task_id, page_verified, frame):
         if not saved:
             detail['missing_failure'] = ('未取得本次读回的缓存画面或任务编号'
                                          if page_verified else '未确认奖励页，未导出未知画面')
+        if state.get('recent'):
+            detail['recent'] = list(state['recent'])
         _emit('diagnostic', **detail)
 
 
-def capture(tasker, outcome):
+def capture(tasker, outcome, *, timings=None):
     """Use existing run evidence; never request a new screenshot during teardown."""
     try:
         with _lock:
@@ -339,19 +458,33 @@ def capture(tasker, outcome):
             failure = state.get('failure_picture')
             previous = state.get('business_picture') if outcome != 'complete' else None
             diagnostic = state.get('transition') or state.get('diagnostic')
+            if outcome != 'complete':
+                extra = {}
+                if state.get('recent'):
+                    extra['recent'] = list(state['recent'])
+                if timings:
+                    for key in ('screenshot', 'recognition', 'ocr'):
+                        stat = timings.get(key)
+                        if stat and stat.get('count'):
+                            extra[key + '_total_ms'] = round(stat['total_ms'])
+                            extra[key + '_count'] = stat['count']
+                if not diagnostic and extra:
+                    _emit('diagnostic', **extra)
             if diagnostic and outcome != 'complete':
-                diagnostic = dict(diagnostic)
+                diagnostic = dict(diagnostic, **extra)
                 saved = False
                 missing_failure = '未取得本次故障的识别原帧'
                 if failure and not (diagnostic.get('timeout_task') and diagnostic['timeout_task'] != failure[2]):
                     caption, frame, task_id, reco_id, unavailable = failure
                     diagnostic['failure_task'] = task_id
+                    last = state.get('history', {}).get('last')
+                    failure_time = last[3] if last and last[1] == task_id else None
                     if unavailable == 'native_image_evicted_or_unavailable':
                         missing_failure = '失败识别的原帧已被缓存淘汰，或原生组件未保留原帧'
                     elif unavailable in ('no_recognition_id', 'native_detail_unavailable'):
                         missing_failure = '缺少失败识别的编号或原生明细'
                     saved = _save_picture(state, frame, outcome, caption, missing_failure,
-                                          role='failure', task_id=task_id, reco_id=reco_id,
+                                          role='failure', task_id=task_id, reco_id=reco_id, at_ms=failure_time,
                                           operation_id=diagnostic.get('operation_id'))
                 if (not saved and not diagnostic.get('timeout_task') and previous
                         and diagnostic.get('last_task') == previous[2]
@@ -369,7 +502,8 @@ def capture(tasker, outcome):
                     frame, task_id, reco_id = before
                     before_saved = _save_picture(state, frame, outcome, f'操作前原帧（task={task_id}，reco={reco_id}）',
                                                  '未取得同一次操作前的原帧', role='before', task_id=task_id,
-                                                 reco_id=reco_id, operation_id=diagnostic.get('operation_id'))
+                                                 reco_id=reco_id, operation_id=diagnostic.get('operation_id'),
+                                                 at_ms=diagnostic.get('input_at_ms'))
                 else:
                     before_saved = False
                 if diagnostic.get('operation') and not before_saved:
@@ -378,6 +512,7 @@ def capture(tasker, outcome):
                     caption, frame, task_id, reco_id, _ = previous
                     _save_picture(state, frame, outcome, caption, '前序业务画面不可用',
                                   role='reference', task_id=task_id, reco_id=reco_id)
+                _save_history(state, diagnostic, diagnostic.get('failure_task') if saved else None)
                 _emit('diagnostic', **diagnostic)
                 return
             saved = False
@@ -449,7 +584,7 @@ def _save_picture(state, frame, outcome, caption, reason, *, role='reference', *
         for old in pictures:
             if owned() + len(data) <= QUOTA:
                 break
-            if role == 'before' and old == state.get('saved_failure_picture'):
+            if old in state.get('protected_pictures', ()):
                 continue
             old.unlink()
         if owned() + len(data) > QUOTA:
@@ -460,8 +595,8 @@ def _save_picture(state, frame, outcome, caption, reason, *, role='reference', *
         with temporary.open('xb') as output:
             output.write(data)
         temporary.replace(path)
-        if role == 'failure':
-            state['saved_failure_picture'] = path
+        if role in ('failure', 'before', 'prior_miss'):
+            state.setdefault('protected_pictures', set()).add(path)
         if caption:
             _emit('text', text=f'{caption}：{path.name}')
         _emit('image', name=path.name, sha256=hashlib.sha256(data).hexdigest(), outcome=outcome,

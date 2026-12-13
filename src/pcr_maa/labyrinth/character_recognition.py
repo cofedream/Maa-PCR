@@ -17,6 +17,8 @@ from collections import Counter
 from dataclasses import asdict,replace
 
 import hashlib,json,math,re
+from time import perf_counter
+from .. import player_log
 
 import cv2
 
@@ -1228,6 +1230,7 @@ class CharacterRecognizer:
         # Candidate collisions stay unknown; they do not invalidate independent
         # current members or acquire identities through the expected roster.
         duplicates={role for role,count in Counter(c['character_id'] for c in cards if c['trusted']).items() if count>1}
+        self.last_collision = bool(duplicates)
         for card in cards:
             if card['character_id'] in duplicates:
                 card.update(character_id=None,name=None,variant=None,unit_icon_id=None,trusted=False)
@@ -1425,7 +1428,14 @@ class CharacterRecognition(CustomRecognition):
         self.namespace,self.recognizer=namespace,recognizer
 
     def analyze(self,context,argv):
+        sample = {}
+        try:
+            return self._analyze(context, argv, sample)
+        finally:
+            # Keep scalars only. The owner reads this after job completion.
+            self.last_sample = (getattr(getattr(argv, 'task_detail', None), 'task_id', None), sample)
 
+    def _analyze(self, context, argv, sample):
         try:
 
             params=json.loads(argv.custom_recognition_param);mode=params.get('mode');page=params.get('page')
@@ -1530,7 +1540,9 @@ class CharacterRecognition(CustomRecognition):
 
                 result=context.run_recognition(name,argv.image)
 
-                if result is None or not result.hit:return None
+                if result is None or not result.hit:
+                    sample.update(issue='page_anchor_missing', anchor=name.removeprefix(self.namespace))
+                    return None
 
             if mode=='freeze':
                 import time
@@ -1544,7 +1556,9 @@ class CharacterRecognition(CustomRecognition):
                 frozen=context.wait_freezes(wait_freezes_param=JWaitFreezes(time=200,
                     target=FILTER_ROIS[page],threshold=.98,method=5,rate_limit=100,timeout=budget))
                 if self.recognizer.stopped() or context.tasker.stopping:return None
-                if not frozen or time.monotonic()>=deadline:return None
+                if not frozen or time.monotonic()>=deadline:
+                    sample['issue'] = 'filter_unstable'
+                    return None
                 return self.AnalyzeResult([0,0,1,1],dict(page=page,filter_frozen=True))
 
             if page=='opening' and mode in ('filter','scroll','invite'):
@@ -1594,10 +1608,12 @@ class CharacterRecognition(CustomRecognition):
                     and type(expected) is list and params.get('role_id') in expected):
                 members_only=True
 
+            portrait_start = perf_counter()
             observation=self.recognizer.recognize(argv.image,page,roster=params.get('roster'),
                 expected_roster=expected_roster if page=='opening' else None,
                 current_filter=current_filter,observed_count=count,**({'members_only':True} if members_only else {}))
 
+            sample['portrait_ms'] = round((perf_counter() - portrait_start) * 1000)
             if page=='opening':
 
                 observation['count']=count;observation['count_native']=count_word
@@ -1609,14 +1625,32 @@ class CharacterRecognition(CustomRecognition):
                     if party is not None:observation['party_count']=party
 
             else:observation['count']=len(observation['selected'])
+            if page in ('battle', 'boss', 'opening'):
+                sample.update(filter=current_filter, selected=player_log.role_ids(observation.get('selected')),
+                              stable=observation.get('stable'), tab=observation.get('boss_tab'),
+                              members_only=members_only, card_count=len(observation.get('cards', ())))
+                if any(not c.get('trusted') for c in observation.get('members', ())):
+                    sample['issue'] = 'member_untrusted'
+                elif getattr(self.recognizer, 'last_collision', False):
+                    sample['issue'] = 'candidate_collision'
+                elif not observation.get('stable'):
+                    sample['issue'] = 'selection_unstable'
             if not members_only and page in ('battle','boss') and current_filter=='EFFECTIVE_EFFECT' and not observation['cards']:
                 notice=context.run_recognition(self.namespace+'EffectiveEmptyNotice',argv.image)
-                if notice is None or not notice.hit:return None
+                sample['empty_verified'] = bool(notice is not None and notice.hit)
+                if not sample['empty_verified']:
+                    sample['issue'] = 'empty_unconfirmed'
+                    return None
+                sample.update(stable=True)
+                if sample.get('issue') == 'selection_unstable':
+                    sample.pop('issue')
                 observation.update(empty_effective_verified=True,empty_effective_native=_native_word(notice),stable=True)
 
             if page=='boss':
 
-                if observation['boss_tab'] is None:return None
+                if observation['boss_tab'] is None:
+                    sample['issue'] = 'boss_tab_unknown'
+                    return None
 
 
             box=[0,0,1,1]
@@ -1745,6 +1779,8 @@ class CharacterRecognition(CustomRecognition):
 
         except Exception as error:
             import logging
+            sample['issue'] = ('identity_conflict' if error.args == ('character_identity_ambiguous',)
+                               else 'recognition_exception')
             logging.getLogger(__name__).error("Labyrinth character recognition failed: %s",type(error).__name__)
             return None
 
@@ -1805,6 +1841,10 @@ class MaaCharacters:
 
             with self.timings.measure('page_wait'):receipt=native.run(self.tasker,node,reset_hits=(node,) if input else ())
 
+            if suffix in ('Read', 'FilterStable'):
+                task_id, sample = getattr(getattr(self, 'callback', None), 'last_sample', (None, None))
+                if task_id and task_id == receipt.get('task_id'):
+                    player_log.character_sample(task_id, sample)
             root=_root(receipt,node);action=root.get('action')
 
             if type(action) is not dict or action.get('name')!=node or action.get('success') is not True:
@@ -1874,6 +1914,7 @@ class MaaCharacters:
 
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+timeout)
 
+        started = native.active_now()
         observations=0
 
         last=None
@@ -1909,8 +1950,7 @@ class MaaCharacters:
                     observations+=1;last=observation
                     batch.checkpoint()
                     if observation['stable'] and isinstance(receipt, dict):
-                        from .. import player_log
-                        player_log.transition_details(operation='character_filter', last_page=page,
+                        player_log.transition_details(last_page=page,
                                                       last_task=receipt.get('task_id'),
                                                       last_filter=observation.get('filter'))
                     if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
@@ -1923,9 +1963,19 @@ class MaaCharacters:
                     # One read-only frame may be re-issued after the stalled
                     # dispatch stopped idle; input is never repeated.
                     cause=getattr(error,'__cause__',None)
-                    if (stalls>=CHARACTER_READ_STALL_RETRIES or cause is None
-                            or not native.retry_after_stall(cause,self.tasker)
-                            or native.active_now()>=deadline):raise
+                    if stalls >= CHARACTER_READ_STALL_RETRIES:
+                        decision = 'retry_limit'
+                    elif cause is None or not native.wait_timeout(cause):
+                        decision = 'not_native_timeout'
+                    elif not native.retry_after_stall(cause, self.tasker):
+                        decision = 'idle_unconfirmed_or_blocked'
+                    elif native.active_now() >= deadline:
+                        decision = 'budget_exhausted'
+                    else:
+                        decision = 'retry_read_only'
+                    player_log.transition_details(retry_decision=decision)
+                    if decision != 'retry_read_only':
+                        raise
                     stalls+=1
                     report(error,retrying=True)
                     continue
@@ -1933,6 +1983,12 @@ class MaaCharacters:
                 finally:native.RUN_DEADLINE.reset(token)
 
         except BatchStopped as error:
+            now = native.active_now()
+            player_log.transition_details(observations=observations, retries=stalls,
+                wait_ms=round((now-started)*1000), budget_ms=max(0, round((deadline-started)*1000)),
+                remaining_ms=max(0, round((deadline-now)*1000)))
+            if now >= deadline and stalls < CHARACTER_READ_STALL_RETRIES:
+                player_log.transition_details(retry_decision='budget_exhausted')
             report(error)
             raise
 
@@ -2037,7 +2093,12 @@ class CharacterNavigation:
             batch.checkpoint()
             if filter is not None:
                 player_log.begin_transition(kind, oid, page, (page,), target_filter=filter,
-                                            team=observation.get('boss_tab'))
+                                            team=observation.get('boss_tab'), block_id=block_id,
+                                            roster=player_log.role_ids(self.roster),
+                                            expected_roster=player_log.role_ids(self.expected_roster),
+                                            combat_kind=('boss' if page=='boss' else 'ex_challenge'
+                                                         if page=='battle' and filter=='EFFECTIVE_EFFECT' else None),
+                                            operation_budget_ms=12000)
             sent=self.characters.run(suffix,params,input=True)[1]
             if filter is not None:
                 player_log.transition_confirmed(sent)
