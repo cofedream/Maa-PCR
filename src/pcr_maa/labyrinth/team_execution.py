@@ -204,7 +204,7 @@ class MaaTeam:
                 if page=='boss':params['expected_tab']=tab
                 batch.checkpoint()
                 player_log.begin_transition('team_toggle', oid, page, (page,), team=tab, block_id=block_id,
-                    combat_kind=self.combat_kind, roster=player_log.role_ids(self.roster),
+                    combat_kind=getattr(self, 'combat_kind', None), roster=player_log.role_ids(self.roster),
                     role_id=role, expected_selected=player_log.role_ids(after),
                     previous_selected=player_log.role_ids(before), members_only=True,
                     operation_budget_ms=round(SELECTION_CONFIRMATION_TIMEOUT_SECONDS * 1000))
