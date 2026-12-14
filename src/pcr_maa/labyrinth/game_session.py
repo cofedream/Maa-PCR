@@ -9,7 +9,7 @@ prove a handoff, or settle any previous unknown consumption.
 from copy import deepcopy
 from dataclasses import dataclass
 import math,re,time
-from .. import native, anchors
+from .. import native, anchors, player_log
 from .batch import BatchStopped
 from .interruptions import date_changed_pipeline
 from .session import (title_pipeline,title_player_id,notice_pipeline,home_announcement_pipeline,
@@ -296,7 +296,7 @@ class MaaGameSession:
         self.channel_prompts=ChannelPrompts(tasker,stamp,server)
         self.cold_start_required=False
 
-    def _channel_observe(self,batch,entry,*,seconds):
+    def _channel_observe(self,batch,entry,*,seconds,startup=None):
         """SDK windows must advance while Unity frames are still unavailable.
 
         A clean expiry raises `_WaitWindowElapsed` (the caller may retry inside
@@ -346,6 +346,8 @@ class MaaGameSession:
                 # expiry: a broken receipt that returns exactly on the window end
                 # is still broken evidence, never a clean wait.
                 if native.active_now()>=deadline:raise _WaitWindowElapsed()
+                if startup is not None:
+                    startup.sample(self.tasker,receipt['task_id'],native.active_now())
         finally:
             native.RUN_DEADLINE.reset(token)
             if original is not None and not self.tasker.resource.override_pipeline({entry:original}):
@@ -517,7 +519,7 @@ class MaaGameSession:
             if not valid or not (rx<=x and ry<=y and x+w<=rx+rw and y+h<=ry+rh):
                 raise BatchStopped('game_session_readback_unknown')
 
-    def _entry(self,batch,*,recovery=False):
+    def _entry(self,batch,*,recovery=False,protocol_start=False):
         self._checkpoint(batch)
         cold=self.cold_start_required
         entry=('LabyGameSessionColdStartObserved' if cold else
@@ -527,17 +529,28 @@ class MaaGameSession:
             'LabyClientGameHomeObserved','LabyClientAdventureObserved']
         if cold:names=['LabyDateChangedObserved','LabyDisconnect6002Observed','LabyClientTitleObserved',
             'LabyClientGameHomeObserved','LabyClientAdventureObserved']
-        recovery_seconds=120 if self.server.transient_rotation else 30
-        token=native.RUN_DEADLINE.set(min(native.RUN_DEADLINE.get(),native.active_now()+recovery_seconds)) if recovery else None
-        survived=0;deadline=min(native.RUN_DEADLINE.get(),native.active_now()+(120 if self.server.transient_rotation else 30))
+        seconds=120 if self.server.transient_rotation else (60 if protocol_start else 30)
+        started=native.active_now()
+        deadline=min(native.RUN_DEADLINE.get(),started+seconds)
+        startup=player_log.ClientStartupFrames(started,seconds) if protocol_start else None
+        token=native.RUN_DEADLINE.set(deadline) if recovery else None
+        survived=0
+        ready=False
         try:
             while True:
                 if self.server.channel:
-                    try:receipt=self._channel_observe(batch,entry,seconds=max(0,deadline-native.active_now()))
+                    try:receipt=self._channel_observe(batch,entry,seconds=max(0,deadline-native.active_now()),startup=startup)
                     except _WaitWindowElapsed:raise BatchStopped('game_session_readback_unknown') from None
                 else:
                     with self.timings.measure('page_wait'):receipt=native.run(self.tasker,entry)
-                self._checkpoint(batch);raw=_root(receipt,entry).get('recognition')
+                self._checkpoint(batch)
+                if startup is not None:
+                    now=native.active_now()
+                    if now>=deadline:raise BatchStopped('game_session_readback_unknown')
+                    if not self.server.channel and _clean_wait_miss(receipt):
+                        startup.sample(self.tasker,receipt['task_id'],now)
+                        continue
+                raw=_root(receipt,entry).get('recognition')
                 if (type(raw) is not list or not 1<=len(raw)<=len(names)
                     or any(type(row) is not dict or row.get('algorithm')!='And' for row in raw)
                     or [row.get('name') for row in raw]!=names[:len(raw)]
@@ -547,6 +560,7 @@ class MaaGameSession:
                 if hit=='LabyDateChangedObserved':raise BatchStopped('date_changed')
                 if not cold or hit=='LabyClientTitleObserved':
                     self.cold_start_required=False
+                    ready=True
                     return next(page for page,node in _PAGES.items() if node==hit),receipt
                 if hit=='LabyDisconnect6002Observed':raise BatchStopped('channel_client_close_failed')
                 survived+=1
@@ -557,6 +571,7 @@ class MaaGameSession:
             raise BatchStopped('game_session_readback_unknown') from error
         finally:
             if token is not None:native.RUN_DEADLINE.reset(token)
+            if startup is not None:startup.finish(ready,native.active_now())
 
     def _title(self,batch,expected):
         # A genuine separately completed native title receipt, not an OR leaf

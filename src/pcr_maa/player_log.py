@@ -445,6 +445,56 @@ def reward_readback_failed(kind, task_id, page_verified, frame):
         _emit('diagnostic', **detail)
 
 
+class ClientStartupFrames:
+    """Read the owner's cache only between completed startup observations.
+
+    Splash screens can contain account information. Retain only coarse colour
+    blocks, never the original screen or a recognition/identity receipt.
+    """
+    def __init__(self, started, seconds):
+        self.started = started
+        self.interval = seconds / 6
+        self.slot = 0
+        self.frames = []
+        self.state = _state if _state and _state['function'] == 'labyrinth' else None
+
+    def sample(self, tasker, task_id, now):
+        if self.state is None or self.state is not _state:
+            return
+        elapsed = now - self.started
+        slot = min(5, int(elapsed / self.interval))
+        if slot <= self.slot:
+            return
+        self.slot = slot
+        try:
+            import cv2
+            frame = tasker.controller.cached_image
+            at_ms = time.time_ns() // 1_000_000
+            if (frame is None or frame.ndim != 3 or frame.shape[2] not in (3, 4)
+                    or frame.dtype != 'uint8' or min(frame.shape[:2]) < 180):
+                return
+            small = cv2.resize(frame[:, :, :3], (32, 18), interpolation=cv2.INTER_AREA)
+            self.frames.append((elapsed, task_id, at_ms, small))
+        except Exception:
+            pass  # Diagnostics must not decide whether the client is ready.
+
+    def finish(self, ready, now):
+        if self.state is None or self.state is not _state:
+            return
+        with _lock:
+            if ready and now - self.started < 30:
+                return
+            if not ready:
+                self.state['startup_wait_failed'] = True
+            status = '已识别到目标页面' if ready else '未确认目标页面'
+            text(f'协议开局后等待客户端 {now-self.started:.1f} 秒，{status}。取得 {len(self.frames)} 张脱敏缓存参考图。')
+            for elapsed, task_id, at_ms, small in self.frames:
+                _save_picture(self.state, small.repeat(10, axis=0).repeat(10, axis=1),
+                              'ready' if ready else 'stopped',
+                              f'启动等待约 {elapsed:.1f} 秒时的缓存参考图（已像素化）',
+                              '无启动画面', role='reference', task_id=task_id, at_ms=at_ms)
+
+
 def capture(tasker, outcome, *, timings=None):
     """Use existing run evidence; never request a new screenshot during teardown."""
     try:
@@ -470,6 +520,12 @@ def capture(tasker, outcome, *, timings=None):
                             extra[key + '_count'] = stat['count']
                 if not diagnostic and extra:
                     _emit('diagnostic', **extra)
+            if state.get('startup_wait_failed'):
+                # A timeout can leave a previous task's cache or a private
+                # login page. Only the sampled, pixelated references are safe.
+                if diagnostic and outcome != 'complete':
+                    _emit('diagnostic', **dict(diagnostic, **extra))
+                return
             if diagnostic and outcome != 'complete':
                 diagnostic = dict(diagnostic, **extra)
                 saved = False
