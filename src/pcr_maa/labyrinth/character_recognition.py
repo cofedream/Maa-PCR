@@ -17,6 +17,8 @@ from collections import Counter
 from dataclasses import asdict,replace
 
 import hashlib,json,math,re
+from time import perf_counter
+from .. import player_log
 
 import cv2
 
@@ -99,6 +101,11 @@ def _normal(value,low,high):return np.clip((value-low)/(high-low),0,1)
 
 
 
+def _luminance(pixels):
+    rgb=pixels.astype(np.int64,copy=False)
+    return (rgb[...,0]*299+rgb[...,1]*587+rgb[...,2]*114+500)//1000
+
+
 def _inside(box,shape):
 
     x,y,w,h=box
@@ -112,7 +119,7 @@ class IconMatcher:
     """Upstream coarse/fine correlation with per-character rivals.
 
     A caller-supplied roster is the run's joined characters and therefore the
-    whole card pool of the team pages: the fine stage stays inside it.
+    whole card pool of the team pages: both matching stages stay inside it.
     """
 
     def __init__(self,*,confidence=CONFIDENCE,margin=RIVAL_MARGIN):
@@ -123,10 +130,6 @@ class IconMatcher:
 
         self.confidence,self.margin=confidence,margin
 
-        rgb=self.images.astype(np.int64)
-
-        self.luminance=(rgb[:,:,:,0]*299+rgb[:,:,:,1]*587+rgb[:,:,:,2]*114+500)//1000
-
         self.expected={}
 
         for width,height in ((12,9),(20,12)):
@@ -135,15 +138,17 @@ class IconMatcher:
 
             ix=_round(xr.ravel()*127);iy=20+_round(yr.ravel()*79)
 
-            colors=rgb[:,iy,ix,:].astype(float)
+            rgb=self.images[:,iy,ix,:].astype(np.int64)
+            colors=rgb.astype(float)
 
-            luma=self.luminance[:,iy,ix].astype(float)
+            luma=_luminance(rgb).astype(float)
 
-            gradients=np.abs(self.luminance[:,iy,np.minimum(ix+1,127)]-self.luminance[:,iy,np.maximum(ix-1,0)])+np.abs(
+            horizontal=np.abs(_luminance(self.images[:,iy,np.minimum(ix+1,127),:])
+                -_luminance(self.images[:,iy,np.maximum(ix-1,0),:]))
+            vertical=np.abs(_luminance(self.images[:,np.minimum(iy+1,99),ix,:])
+                -_luminance(self.images[:,np.maximum(iy-1,20),ix,:]))
 
-                self.luminance[:,np.minimum(iy+1,99),ix]-self.luminance[:,np.maximum(iy-1,20),ix])
-
-            self.expected[width]=(xr.ravel(),yr.ravel(),colors,luma,gradients.astype(float))
+            self.expected[width]=(xr.ravel(),yr.ravel(),colors,luma,(horizontal+vertical).astype(float))
 
 
 
@@ -174,7 +179,7 @@ class IconMatcher:
 
         xr,yr,colors,luma,gradient=self.expected[width]
         if _indices is not None:
-            colors,luma,gradient=colors[_indices],luma[_indices],gradient[_indices]
+            colors=colors[_indices]
 
         kept=(yr>=mask.min_y)&(yr<=mask.max_y)
 
@@ -192,31 +197,28 @@ class IconMatcher:
 
         fx=x+_round(xr[kept]*(w-1));fy=top+_round(yr[kept]*(height-1))
 
-        if 'rgb' not in _prepared:_prepared['rgb']=frame[:,:,::-1].astype(np.int64)
-        rgb=_prepared['rgb']
-
-        observed=rgb[fy,fx,:].astype(float)
+        rgb=frame[fy,fx,::-1].astype(np.int64)
+        observed=rgb.astype(float)
 
         color=np.clip(self._correlation(observed,colors[:,kept,:]).mean(axis=1),0,None)
 
-        if width==12:return color
+        scores=color
+        if width==20:
+            if _indices is not None:
+                luma,gradient=luma[_indices],gradient[_indices]
 
-        if 'lum' not in _prepared:_prepared['lum']=(rgb[:,:,0]*299+rgb[:,:,1]*587+rgb[:,:,2]*114+500)//1000
-        lum=_prepared['lum']
+            actual_lum=_luminance(rgb).astype(float)
+            horizontal=np.abs(_luminance(frame[fy,np.minimum(fx+1,x+w-1),::-1])
+                -_luminance(frame[fy,np.maximum(fx-1,x),::-1]))
+            vertical=np.abs(_luminance(frame[np.minimum(fy+1,top+height-1),fx,::-1])
+                -_luminance(frame[np.maximum(fy-1,top),fx,::-1]))
+            actual_grad=horizontal+vertical
 
-        actual_lum=lum[fy,fx].astype(float)
-
-        actual_grad=np.abs(lum[fy,np.minimum(fx+1,x+w-1)]-lum[fy,np.maximum(fx-1,x)])+np.abs(
-
-            lum[np.minimum(fy+1,top+height-1),fx]-lum[np.maximum(fy-1,top),fx])
-
-        ls=np.clip(self._correlation(actual_lum[:,None],luma[:,kept,None])[:,0],0,None)
-
-        gs=np.clip(self._correlation(actual_grad[:,None].astype(float),gradient[:,kept,None])[:,0],0,None)
-
-        scores=np.clip(color*.55+ls*.25+gs*.20,0,1)
+            ls=np.clip(self._correlation(actual_lum[:,None],luma[:,kept,None])[:,0],0,None)
+            gs=np.clip(self._correlation(actual_grad[:,None].astype(float),gradient[:,kept,None])[:,0],0,None)
+            scores=np.clip(color*.55+ls*.25+gs*.20,0,1)
         if _indices is None:return scores
-        # Keep original row indices; match consumes only its already selected rows.
+        # Keep original row indices so callers can use the same score layout.
         complete=np.zeros(len(self.entries));complete[_indices]=scores
         return complete
 
@@ -231,27 +233,29 @@ class IconMatcher:
         if _prepared is None:_prepared=dict(frame=frame)
         if type(_prepared) is not dict or _prepared.get('frame') is not frame:
             raise BatchStopped('character_frame_unknown')
-        coarse=self._scores(frame,box,mask,12,_prepared=_prepared)
-
-        allowed=np.array([attribute is None or e['attribute'] is None or e['attribute']==attribute for e in self.entries])
-
-        order=np.argsort(-coarse,kind='stable');order=order[allowed[order]]
+        eligible=np.array([i for i,e in enumerate(self.entries)
+            if attribute is None or e['attribute'] is None or e['attribute']==attribute],dtype=int)
 
         roster_set={canonical_id(x) for x in roster} if roster else set()
 
         if roster_set:
 
-            # The team pages only show the run's joined characters, so the fine
-            # stage must stay inside that set. A catalog near-neighbour outside
+            # The team pages only show the run's joined characters, so both
+            # stages stay inside that set. A catalog near-neighbour outside
             # the run previously took the top slot whenever its coarse lead was
             # >=.08 and pushed the true card's rival margin under RIVAL_MARGIN
             # (2026-11-01 21:46:22, borrowed 1215 vs off-roster 1387 at .0445).
             # An empty intersection keeps the catalog order: an unknown or
             # foreign roster degrades to the old behaviour instead of inventing
             # an identity.
-            inside=np.array([i for i in order if self.entries[i]['character_id'] in roster_set],dtype=int)
+            inside=np.array([i for i in eligible if self.entries[i]['character_id'] in roster_set],dtype=int)
 
-            if len(inside):order=inside
+            if len(inside):eligible=inside
+
+        indices=eligible if len(eligible)<len(self.entries) else None
+        coarse=self._scores(frame,box,mask,12,_prepared=_prepared,_indices=indices)
+        # Filtering preserves catalog order, so stable ties keep the original ranking.
+        order=eligible[np.argsort(-coarse[eligible],kind='stable')]
 
         if len(order):
 
@@ -1226,6 +1230,7 @@ class CharacterRecognizer:
         # Candidate collisions stay unknown; they do not invalidate independent
         # current members or acquire identities through the expected roster.
         duplicates={role for role,count in Counter(c['character_id'] for c in cards if c['trusted']).items() if count>1}
+        self.last_collision = bool(duplicates)
         for card in cards:
             if card['character_id'] in duplicates:
                 card.update(character_id=None,name=None,variant=None,unit_icon_id=None,trusted=False)
@@ -1321,6 +1326,15 @@ def character_pipeline(namespace):
 
         action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
 
+    # Bottom-left owned-party counter on the invitation picker. It only advances
+    # when an invitation is actually applied, so callers can prove a joined role
+    # even when the reflowed list no longer identifies every portrait. Recognition
+    # only: the counter is a single small line, and detection on a tight crop is
+    # unreliable for one-digit values (measured 3-9 early runs).
+    nodes[namespace+'PartyCount']=dict(recognition='OCR',roi=[190,628,40,26],expected='^[0-9]{1,3}$',threshold=.8,only_rec=True,
+
+        action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
+
     for name,text,box in zip(FILTERS,('全部','火','水','风','光','暗','有效效果'),FILTER_RECTS):
 
         for page in ('opening','battle','boss'):
@@ -1383,6 +1397,23 @@ def _native_word(result):
     return value
 
 
+def _party_count(result):
+
+    """Owned-party counter reading; None unless one clean 0-999 number matched."""
+
+    detail=result.raw_detail if result is not None and result.hit else None
+
+    values=detail.get('filtered') if type(detail) is dict else None
+
+    if type(values) is not list or len(values)!=1 or type(values[0]) is not dict:return None
+
+    text=values[0].get('text')
+
+    if type(text) is not str or not text.isdigit() or not 1<=len(text)<=3:return None
+
+    return int(text)
+
+
 
 
 
@@ -1397,7 +1428,14 @@ class CharacterRecognition(CustomRecognition):
         self.namespace,self.recognizer=namespace,recognizer
 
     def analyze(self,context,argv):
+        sample = {}
+        try:
+            return self._analyze(context, argv, sample)
+        finally:
+            # Keep scalars only. The owner reads this after job completion.
+            self.last_sample = (getattr(getattr(argv, 'task_detail', None), 'task_id', None), sample)
 
+    def _analyze(self, context, argv, sample):
         try:
 
             params=json.loads(argv.custom_recognition_param);mode=params.get('mode');page=params.get('page')
@@ -1502,7 +1540,9 @@ class CharacterRecognition(CustomRecognition):
 
                 result=context.run_recognition(name,argv.image)
 
-                if result is None or not result.hit:return None
+                if result is None or not result.hit:
+                    sample.update(issue='page_anchor_missing', anchor=name.removeprefix(self.namespace))
+                    return None
 
             if mode=='freeze':
                 import time
@@ -1516,7 +1556,9 @@ class CharacterRecognition(CustomRecognition):
                 frozen=context.wait_freezes(wait_freezes_param=JWaitFreezes(time=200,
                     target=FILTER_ROIS[page],threshold=.98,method=5,rate_limit=100,timeout=budget))
                 if self.recognizer.stopped() or context.tasker.stopping:return None
-                if not frozen or time.monotonic()>=deadline:return None
+                if not frozen or time.monotonic()>=deadline:
+                    sample['issue'] = 'filter_unstable'
+                    return None
                 return self.AnalyzeResult([0,0,1,1],dict(page=page,filter_frozen=True))
 
             if page=='opening' and mode in ('filter','scroll','invite'):
@@ -1566,25 +1608,49 @@ class CharacterRecognition(CustomRecognition):
                     and type(expected) is list and params.get('role_id') in expected):
                 members_only=True
 
+            portrait_start = perf_counter()
             observation=self.recognizer.recognize(argv.image,page,roster=params.get('roster'),
                 expected_roster=expected_roster if page=='opening' else None,
                 current_filter=current_filter,observed_count=count,**({'members_only':True} if members_only else {}))
 
+            sample['portrait_ms'] = round((perf_counter() - portrait_start) * 1000)
             if page=='opening':
 
                 observation['count']=count;observation['count_native']=count_word
 
                 observation['required_count']=int(count_word['text'][-1]) if count_word is not None else None
 
+                if mode=='read':
+                    party=_party_count(context.run_recognition(self.namespace+'PartyCount',argv.image))
+                    if party is not None:observation['party_count']=party
+
             else:observation['count']=len(observation['selected'])
+            if page in ('battle', 'boss', 'opening'):
+                sample.update(filter=current_filter, selected=player_log.role_ids(observation.get('selected')),
+                              stable=observation.get('stable'), tab=observation.get('boss_tab'),
+                              members_only=members_only, card_count=len(observation.get('cards', ())))
+                if any(not c.get('trusted') for c in observation.get('members', ())):
+                    sample['issue'] = 'member_untrusted'
+                elif getattr(self.recognizer, 'last_collision', False):
+                    sample['issue'] = 'candidate_collision'
+                elif not observation.get('stable'):
+                    sample['issue'] = 'selection_unstable'
             if not members_only and page in ('battle','boss') and current_filter=='EFFECTIVE_EFFECT' and not observation['cards']:
                 notice=context.run_recognition(self.namespace+'EffectiveEmptyNotice',argv.image)
-                if notice is None or not notice.hit:return None
+                sample['empty_verified'] = bool(notice is not None and notice.hit)
+                if not sample['empty_verified']:
+                    sample['issue'] = 'empty_unconfirmed'
+                    return None
+                sample.update(stable=True)
+                if sample.get('issue') == 'selection_unstable':
+                    sample.pop('issue')
                 observation.update(empty_effective_verified=True,empty_effective_native=_native_word(notice),stable=True)
 
             if page=='boss':
 
-                if observation['boss_tab'] is None:return None
+                if observation['boss_tab'] is None:
+                    sample['issue'] = 'boss_tab_unknown'
+                    return None
 
 
             box=[0,0,1,1]
@@ -1713,6 +1779,8 @@ class CharacterRecognition(CustomRecognition):
 
         except Exception as error:
             import logging
+            sample['issue'] = ('identity_conflict' if error.args == ('character_identity_ambiguous',)
+                               else 'recognition_exception')
             logging.getLogger(__name__).error("Labyrinth character recognition failed: %s",type(error).__name__)
             return None
 
@@ -1773,6 +1841,10 @@ class MaaCharacters:
 
             with self.timings.measure('page_wait'):receipt=native.run(self.tasker,node,reset_hits=(node,) if input else ())
 
+            if suffix in ('Read', 'FilterStable'):
+                task_id, sample = getattr(getattr(self, 'callback', None), 'last_sample', (None, None))
+                if task_id and task_id == receipt.get('task_id'):
+                    player_log.character_sample(task_id, sample)
             root=_root(receipt,node);action=root.get('action')
 
             if type(action) is not dict or action.get('name')!=node or action.get('success') is not True:
@@ -1842,6 +1914,7 @@ class MaaCharacters:
 
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+timeout)
 
+        started = native.active_now()
         observations=0
 
         last=None
@@ -1877,8 +1950,7 @@ class MaaCharacters:
                     observations+=1;last=observation
                     batch.checkpoint()
                     if observation['stable'] and isinstance(receipt, dict):
-                        from .. import player_log
-                        player_log.transition_details(operation='character_filter', last_page=page,
+                        player_log.transition_details(last_page=page,
                                                       last_task=receipt.get('task_id'),
                                                       last_filter=observation.get('filter'))
                     if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
@@ -1891,9 +1963,19 @@ class MaaCharacters:
                     # One read-only frame may be re-issued after the stalled
                     # dispatch stopped idle; input is never repeated.
                     cause=getattr(error,'__cause__',None)
-                    if (stalls>=CHARACTER_READ_STALL_RETRIES or cause is None
-                            or not native.retry_after_stall(cause,self.tasker)
-                            or native.active_now()>=deadline):raise
+                    if stalls >= CHARACTER_READ_STALL_RETRIES:
+                        decision = 'retry_limit'
+                    elif cause is None or not native.wait_timeout(cause):
+                        decision = 'not_native_timeout'
+                    elif not native.retry_after_stall(cause, self.tasker):
+                        decision = 'idle_unconfirmed_or_blocked'
+                    elif native.active_now() >= deadline:
+                        decision = 'budget_exhausted'
+                    else:
+                        decision = 'retry_read_only'
+                    player_log.transition_details(retry_decision=decision)
+                    if decision != 'retry_read_only':
+                        raise
                     stalls+=1
                     report(error,retrying=True)
                     continue
@@ -1901,6 +1983,12 @@ class MaaCharacters:
                 finally:native.RUN_DEADLINE.reset(token)
 
         except BatchStopped as error:
+            now = native.active_now()
+            player_log.transition_details(observations=observations, retries=stalls,
+                wait_ms=round((now-started)*1000), budget_ms=max(0, round((deadline-started)*1000)),
+                remaining_ms=max(0, round((deadline-now)*1000)))
+            if now >= deadline and stalls < CHARACTER_READ_STALL_RETRIES:
+                player_log.transition_details(retry_decision='budget_exhausted')
             report(error)
             raise
 
@@ -2005,7 +2093,12 @@ class CharacterNavigation:
             batch.checkpoint()
             if filter is not None:
                 player_log.begin_transition(kind, oid, page, (page,), target_filter=filter,
-                                            team=observation.get('boss_tab'))
+                                            team=observation.get('boss_tab'), block_id=block_id,
+                                            roster=player_log.role_ids(self.roster),
+                                            expected_roster=player_log.role_ids(self.expected_roster),
+                                            combat_kind=('boss' if page=='boss' else 'ex_challenge'
+                                                         if page=='battle' and filter=='EFFECTIVE_EFFECT' else None),
+                                            operation_budget_ms=12000)
             sent=self.characters.run(suffix,params,input=True)[1]
             if filter is not None:
                 player_log.transition_confirmed(sent)

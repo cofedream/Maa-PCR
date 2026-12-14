@@ -17,9 +17,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.16'
-      - name: Verify Release Baseline
+      - name: Verify Release Baseline and Notes
         run: |
-          python -X utf8 -B scripts/release_baselines.py --tag $env:PCR_RELEASE_TAG
+          python -X utf8 -B scripts/release_baselines.py --tag $env:PCR_RELEASE_TAG --notes-output .runtime/release/notes.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-dotnet@v4
         with:
@@ -87,7 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create $env:PCR_RELEASE_TAG .runtime/release/assets/*.zip .runtime/release/assets/update-index.json .runtime/release/assets/SHA256SUMS.txt .runtime/release/assets/RELEASE_RECEIPT.json .runtime/release/assets/SOURCE_ALIGNMENT.json --verify-tag --title "Maa-PCR $env:PCR_RELEASE_TAG" --generate-notes
+          gh release create $env:PCR_RELEASE_TAG .runtime/release/assets/*.zip .runtime/release/assets/update-index.json .runtime/release/assets/SHA256SUMS.txt .runtime/release/assets/RELEASE_RECEIPT.json .runtime/release/assets/SOURCE_ALIGNMENT.json --verify-tag --title "Maa-PCR $env:PCR_RELEASE_TAG" --notes-file .runtime/release/notes.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish Runtime Test Evidence
         if: always()

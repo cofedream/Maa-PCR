@@ -641,9 +641,9 @@ class OwnedRuntime:
                     with journal.locked():
                         from .restart import pending_intent
                         target_binding = Binding(self.request.account_id, serial)
-                        pending_intent(journal, target_binding)
+                        pending_intent(journal, target_binding, preflight=True)
                     with recovery.locked():
-                        retiring = pending_intent(recovery, target_binding)
+                        retiring = pending_intent(recovery, target_binding, preflight=True)
                         if retiring is not None and retiring['operation'] != 'restart_retire':
                             raise BatchStopped('restart_records_invalid')
                 # Import the complete adapter before allocating a device/client.
@@ -849,7 +849,17 @@ class OwnedRuntime:
             try:self.timings.transition(None)
             except Exception:self.timing_collection = 'incomplete'
             if self.tasker is not None:
-                player_log.capture(self.tasker, 'complete' if self.ocr_success else 'stopped')
+                metrics = None
+                if not self.ocr_success:
+                    try:
+                        if self.native_timings and not self.native_timings.trace_collected:
+                            self._finish_timings()
+                        metrics = self.timings.payload()
+                        if self.native_timings:
+                            metrics['ocr'] = dict(count=self.native_timings.ocr_count, total_ms=self.native_timings.ocr_ms)
+                    except Exception:
+                        self.timing_collection = 'incomplete'
+                player_log.capture(self.tasker, 'complete' if self.ocr_success else 'stopped', timings=metrics)
             self.request.clear()
             if self.ocr_diagnostics is not None:
                 try:self.ocr_diagnostics.finish(not self.ocr_success)

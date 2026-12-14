@@ -4,11 +4,13 @@
 
 ## 正式发布验收
 
+准备正式版时，在 `CHANGELOG.md` 最前面新增本版说明。写明玩家能感知的改动、需要留意的升级步骤和已知限制。将 README 的第一个二级标题和更新记录的首条标题都写成 `## v0.x.y / R修订号`。发布工作流会核对标题和说明内容，并将这条说明用于 GitHub Release。正文的链接使用完整 URL，方便在发布页直接打开。
+
 发布前，用上一正式版的独立安装分别测试增量包和完整包，核对数据保留和回滚结果。将验收过的 CI 候选包记录在 `delivery/acceptance.json`，再推送正式标签。GitHub Actions 接手后本机即可关机，云端检查通过后会自动发布。
 
 ### 常规发布后的核对
 
-1. GitHub Releases 的最新稳定版标签与本次发布的标签一致。
+1. GitHub Releases 的最新稳定版标签、发布说明和仓库首页显示的版本均与本次发布一致。
 2. `SHA256SUMS.txt` 列出的附件齐全，GitHub 显示的附件 SHA-256 与清单一致。
 3. 从公开的 `releases/latest/download/update-index.json` 读取更新索引，用上一正式版的安装清单核对选包结果。目标版本应为本次发布，选中的应是从上一正式版升级的增量包。
 
@@ -30,11 +32,15 @@ v0.2.8 使用内部修订号 96。正式 v0.2.7 使用增量包 `Maa-PCR-v0.2.7-
 
 R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包绑定本版 CI 和升级验收；已有真实游戏验证边界保持，旧验收和跳过项不能代替本版结果。
 
-## 当前整合范围
+## R63 时期整合范围（历史，2026-10-22）
+
+> 现行状态以 README 的“功能与验证范围”和[公会战分项验收](CLAN_ACCEPTANCE.md)为准。本节保留 R63 当时的边界，其中“正式出刀和补偿生产入口继续关闭”已不再成立。
 
 2026-10-22 的公会战候选已接入当前主线源码，保留 R62 启动、更新器与极难节点修复，以及 R63 运行反馈、目标摘要和保存状态。界面入口显示“公会战”，内部配置标识仍为 `pcr-agent-v1`。作业和图片首次进入或展开时才加载，切页复用已有控件。
 
 本次发行验证使用离线夹具和隔离安装，不覆盖现用 R63 测试版或操作游戏。真实校准清单仍为空，单次模拟在执行前停止，正式出刀和补偿生产入口继续关闭。当前操作流程与待验范围见[公会战作业](PCR_AGENT_CLAN.md)。
+
+## 当前整合范围
 
 2026-11-28 公开回归支持按测试文件分片并行（`scripts/verify.py public --jobs N`）：`--jobs` 只对 `public` 生效，按 `tests/` 下的 `test_*.py`／`*_test.py` 贪心分片，每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 增加 `public_jobs` 和各分片步骤；默认串行入口不变。分片权重优先取 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时退回文件大小；4 分片时最大的单个测试文件仍是墙钟下限。并行第一次运行暴露 `tests/test_source_delivery.py` 依赖其他测试先把 `scripts/` 放进 `sys.path`（单跑即 `ModuleNotFoundError: release_baselines`），已改为自己加入。检查：`tests/test_verify.py` 覆盖分片覆盖全部测试文件、耗时权重、部分记录、并发执行与合并记录、`--jobs` 仅用于 public；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261128T143246.472996Z`：8411 passed、404 skipped、233 deselected，4 分片墙钟约 10 分 25 秒）。
 
@@ -48,6 +54,14 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 2026-12-08 未启动游戏也可使用模拟器原生截图（只读探针 + 离线验证，待实机）：玩家反馈游戏关闭时选 `emulator-extras` 无法开始，而黎明界的流程本身是启动游戏后才截图。只读探针（`InputMethod=None`）：PCR 未启动、前台为 MuMu 桌面时，extras 指向 MuMu 实例 0，连接 353 ms、连续 6 帧 1280×720 成功（Maa 先报 `get_display_id -1` 再回退实例默认显示）。因此协议模式不再把“游戏已在前台”作为开始前置：`owned_runtime` 的 extras 预检在发现游戏未前台（`screen_display_activity_unknown`／`screen_display_read_failed`）时只记录“游戏当前未在前台，按黎明界流程稍后启动后再截图”并继续创建控制器；游戏已在前台时仍核对逻辑显示 0，前台/焦点/显示无法核对（如 `screen_display_focus_unknown`）时仍以 `capture_backend_display_unsupported` fail-closed。`PcrLabyrinthOwner` 删除不再使用的 `capture_backend_foreground_required` 文案，GUI 页面不为流程加额外说明（只保留截图方案性能说明），extras 性能说明去掉流程措辞。按画面运行（screen）不变。检查：`tests/test_labyrinth_capture_backend.py` 改为未前台可继续与显示无法核对拒绝两组用例，`test_capture_backend.py`／`test_labyrinth_owned_startup.py` 相关专项 161 passed。待实机：GUI 在游戏关闭状态选 extras 跑通一局。见[截图方案](CAPTURE_SCHEMES.md)与[黎明界](LABYRINTH_INTEGRATION.md)「2026-12-08 未启动游戏也可使用模拟器原生截图」。
 
+
+2026-12-05 黎明界地图固定槽位直点（离线验收；实机记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.6）：协议自动跑图原先每个节点至少两次全图 16 模板扫描（目标读取与点击帧各一次），现按协议已知的 `(列内节点数, row)` 从 CN master 行槽表（`map_layout.py`，与 screen 模式共用单一真源）取下一列屏幕槽位，在 ±30px 窗口内用与全图分类器相同的 masked NCC/颜色/激活/类型证据复核；Boss 固定平台槽并以首领名牌 ±40px 局部复核；普通节点 2–7 与 Boss 都覆盖。任何不一致（未激活、类型不符、2 节点同类型成对、槽位越界、非 +1 列、非地图页）都回退原全图 `collect`/`final_boss` + `route_viewport`，读帧页面守卫收窄为 `probe_kinds=('map',)`（`_probe_scope` 仍强制 move_confirmation/battle/team/home），非地图或槽位未命中立即回退全量守卫，点击帧仍保持全量守卫并重新取帧，确认框类型校验和停止原因不变；识别 detail 新增 `scan: fixed_slot|full_scan` 与 `fixed_slot` 槽位证据随原生回执写入账本，用于验收统计。生产默认生效（内部性能改动，无新增玩家设置项），回退本身就是安全阀。检查：新增 `tests/test_labyrinth_fixed_positioning.py` 32 项（15 张真实帧逐格槽位与点击点、未激活拒绝、2 节点歧义回退、局部失败回退、`read_marks` 不触发全图扫描、点击帧换页不点击、Boss 不调用 `final_boss`、非地图页不点击）；全部 `test_labyrinth_*` 3633 passed / 187 skipped；`scripts/verify.py public --jobs 4` 通过（10033 passed / 463 skipped）。同帧离线 A/B：普通节点识别约 6.0–6.5s → 2.5–3.4s，Boss 3.3s → 2.5s；读帧页面确认实测 1113ms → 254–255ms（收窄后每节点 1672–2023ms，较最初 5677–6500ms 约 −70%）；2026-12-05 新采“移动目标确认盖地图”帧（`tests/data/labyrinth-map-move-confirm-20261205.png`）证明窄守卫识别为 `move_confirmation` 而非地图，点击帧继续保留全量守卫。实机：难度 5 两局完整通关（收窄前 `4fa0b475…`、收窄后 `009bdd28…`，各 31 次移动、30 次 `fixed_slot`、1 次回退、0 同类型错节点、31/31 确认框原生成功；2 节点列 `row2`=上/`row1`=下 同时结案）。收窄后按回调模式：`read` 2057→692ms、`read_marks` 2275→923ms、`preview` 2134→2351ms（代码未变，负载波动），每移动识别合计 4409→3274ms；完整记录见该文档 §10.6。1080p 与点击帧页面确认收窄缺口见该文档 §10.7。
+
+2026-12-05 黎明界地图识别共用模块抽取（内部重构，行为不变；验收记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.1.1）：把协议自动跑图的像素分类从 `autoplay.py` 抽成 `labyrinth/node_pixels.py`（`NodePixels`、模板常量与 `_INACTIVE_NODE_SCORE` 原样迁移，`autoplay` 继续重导出；`screen_map_anchor` 改为直接引用分类器）。全图 `collect` 与固定槽位 `verify_slot` 此前是逐行复制的两套候选判定（槽位那套已遗漏全图的 EX 紫轨兜底，并把颜色门固定为 .75），现共用一组原语（`features`／`interior_of`／`masked_ncc`／`anchor_scores`／`colour_score`／`activation_evidence`／`ex_activation`／`semantic_of`／`type_support`）和同一个 `_classify` 策略；固定槽位策略成为显式子集（目标必须 active、底分 .40、颜色 .75、不接受 EX 分数兜底），`final_boss`／`verify_boss_slot` 共用 `map_layout.BOSS_ANCHOR_SPECS` 锚点表。`map_layout.py` 补齐剩余几何单一真源（active/inactive Boss 平台偏移 29/25、Boss 体框 203×141/204×119、由 `ROW_Y` 派生的槽位 y、`COLUMN_PITCH±6` 搜索窗），`screen_map_survey.py`／`screen_map_rails.py` 改为引用，不再硬编码 134/29/25/203×141/570/220。新增 `route_geometry.py` 收敛协议路由不变量（`next_node`／`edge_declared`／`can_move`／`column_nodes`），`route_viewport` 与 `locate_fixed` 不再各自实现“下一节点／同区前向边／同列节点”，各自错误码与回退保持不变。检查：新旧实现差分——20 张已提交 720p 地图/Boss 帧上 `collect`、`final_boss` 输出逐字段一致，2880 次 `verify_slot`、360 次 `verify_boss_slot` 一致；400 组随机协议图与视觉列的 `route_viewport`（含停止原因异常）、600 次 `locate_fixed` 一致。`tests/test_labyrinth_fixed_positioning.py` 新增 13 项“固定槽位只重复全图证据”用例（共 45 项）；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261205T124702.384097Z`：10046 passed、463 skipped，JUnit failures=0 errors=0，4 分片墙钟 628–731 秒）。抽取后用当前源码完整实跑一局难度 5（账本 `1d0d8715b6144590bfd16624e6ed589e`，`enter_id=14975`，21:05–22:00）：一次通关，31 次移动 = 30 次 `fixed_slot` + 1 次开局回退 `full_scan`，31/31 移动确认原生成功，0 同类型错节点、0 `scene_changed`、0 `map_scroll`；`recognition` 28771 / `page_wait` 2152 / `moving` 31 / `team` 30 / `swipe` 19 与重构前同条件实跑 `009bdd28…` 的 28683 / 2155 / 31 / 30 / 19 持平，玩家 `events.log` 与 `maafw.log` 无错误、异常或 traceback。
+
+2026-12-06 黎明界固定槽位 2 节点同类型列评审修复（P1；复现与修复记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.8）：评审离线回放发现，2 节点列两格同为普通战斗、只有一格通过局部复核时，旧实现会把另一格坐标绑定给协议目标；移动确认框只核对类型，同类型无法纠正这次绑定。现 2 节点列先按协议整列判断目标类型是否唯一（同类型成对直接回退全图拓扑），再只验证与协议 `row` 对应的期望槽（`row2`=上/`row1`=下，2026-12-05 实跑确认），不再“两槽都验、命中唯一即绑定”；读帧/点击帧回退路径不变。按评审方法用已提交 EX 帧合成两格列（清空下一列后贴入上方暗格 inactive + 下方亮格 active，目标设为上方同类型格）：修复前 `locate_fixed` 返回下方格坐标（点击 (639,421)），修复后返回 None，读帧/点击帧均为 `scan=full_scan`、`target_detection_gap`/`target_not_visible`，native 回放不发送点击。检查：`tests/test_labyrinth_fixed_positioning.py` 49 项通过（新增 3 个行身份/离线回放 + 1 个 native 回放用例）；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261206T030853.769566Z`：10256 passed / 463 skipped，JUnit failures=0 errors=0）。
+
+2026-12-10 黎明界连续自选误报 `role_reward_readback_unknown` 修复（MuMu 12 实机 + 回放）：诊断局 `cf0eb895`（v0.2.15，12-09 12:34）在料理事件选角后点「去邀请」，游戏先弹下一轮空选人页（该批次的「角色加入」弹窗只在最后一次性列出所有受邀角色），旧后继校验要求用头像识别证明“受邀卡已从重排列表消失/同视角的替换卡可信”；该帧 24 格里 3 格未识别且受邀卡落在未识别位置，两条证明都永远不成立，数据连接又把等待预算延到 60 秒，最终以 `role_reward_readback_unknown` 停下——实际邀请已生效，是假失败。修复：共用选人识别（`MaaCharacters`，`page='opening'`）新增左下角「角色 N」计数 OCR（`only_rec`，ROI `[190,628,40,26]`；实测早期局单数字 9 与两位 15/31/33/34 均可读，旧 ROI 会漏掉单数字）；`rewards.choose_free` 的后继判定抽成纯函数 `free_role_successor(current,actual,invited)`，在原有两条结构证明之后增加“角色数 == 邀请前 + 邀请人数”这条与头像识别无关的证据，角色数未涨或新列表仍显示受邀角色时仍停止；免协议识屏路径 `screen_free_roles.reconcile` 的同场景分支同步接入该证据（`observe` 把 `party_count` 放进 view）。接受与拒绝原因写入玩家日志（`黎明界连续选人已确认（角色数 33→34）…`、`黎明界选人后继校验未通过：…`）。实机：2026-12-10 料理事件（随机职能的选择印记×2）同一批次两轮自选，第一轮邀请后直接回到 0/1 选人页（角色 33→34），第二轮邀请后「角色加入」合并列出祈梨（1066）+碧（1040），角色 33→35，生产识别读回角色数正常。诊断帧与实机帧已提交为回放素材（`tests/data/labyrinth-free-role-diagnostic-20261209.png`、`labyrinth-cooking-*.png` 及真实 observation JSON）。检查：新增 `tests/test_labyrinth_free_role_replay.py`（诊断/实机帧页面与计数识别、真实 observation 后继判定：结构通过、模拟未识别替换格时计数通过）；`tests/test_labyrinth_free_role_rounds.py` 增 4 项、`tests/test_screen_free_roles.py` 增 2 项；相关 215 passed / 1 skipped，screen/event/free_role 20 个文件 378 passed / 40 skipped，引用 rewards 的 17 个文件 352 passed / 42 skipped。边界：本轮未跑 GUI 整批账本；`docs/LABYRINTH_SOURCES.json` 未逐文件同步（仓库当前另有若干与本改动无关的文件哈希已漂移，按发布步骤统一处理）。
 
 ## 日常核销证据的保留
 
@@ -195,6 +209,17 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 
 连接与首帧准备的界面等待预算为 30 秒。停止或超时只取消等待和后续工作，原生调用没有可用的中断接口。连接会话继续监督原生调用和资源清理，全部完成后才解除隔离；清理结果无法确认时，保留资源和隔离，提示重启软件。旧会话不能发布迟到画面、复用控制器或影响新会话。真实 ADB 卡死和实机资源回收尚未验证。
 
+## 命令行入口
+
+源码环境统一用 `python -X utf8 -B scripts/pcr.py <子命令>`（安装后等价于 `pcr-maa`）。子命令按用途分四类：
+
+- **只读检查**：`doctor`（Maa 库/资源/Tasker 离线自检）和 `inspect-image` 只在本地读取，不连接设备；`inspect-daily`、`inspect-preset`、`inspect-schedule`、`navigate-presets` 连接设备做页面读取、菜单导航或有限滚动，均不消费、不领取（`inspect-daily` 的 version 2 配置默认只校验本地，须加 `--observe` 才连接）。
+- **只读巡检与本地控制**：`schedule-settings-audit --audit` 显式许可后在设备上打开日程和设置做只读巡检，不会触发一键；`supported-control <summary|stop> --run-id <ID>` 只读本地运行摘要或写协作式停止请求，零设备操作。两者都不消费，也都没有 `--execute`。
+- **执行类**：`execute-preset`、`execute-supported`、`event-hard`、`claim-rewards`、`schedule-onekey`、`schedule-house`。默认只做预检：`schedule-onekey` 必须显式 `--execute` 并逐项 `--authorize`，`execute-supported` 没有 `--execute` 时直接安全拒绝，`execute-preset` 与 `event-hard` 还可用 `--preview-confirm` 只走确认页；没有显式授权时会拒绝并提示改用只读命令。
+- **日志分析**：`analyze-native-timeline --pid <PID> --start <本地时间> --end <本地时间> <日志...>`，从本地 MaaFramework 日志统计指定进程在时间窗内的阶段耗时，用于定位“哪一步慢”。只读本地文件，不连接设备、不执行游戏操作；`--include-intervals` 额外输出不重叠的毫秒区间。
+
+新增或修改子命令时，同时更新本节、`src/pcr_maa/cli.py` 的 `--help` 和对应测试；只写进 CHANGELOG 会让使用者找不到入口。
+
 ## 核心职责
 
 - `schedule_onekey.py`：公开入口、当前会话观察、输入守卫与原子账本生命周期。
@@ -207,3 +232,7 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 - `PcrPreviewConnection.cs`：独立连接的原生调用、取消和资源所有权；原生调用或清理未完成时持续隔离。
 
 重构保持公开入口、错误码、等待预算、阈值、账本格式和停止/未知结果不重发语义。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。
+
+
+
+

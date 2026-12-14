@@ -3,12 +3,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_REVISION = 103
-RELEASE_VERSION = 'v0.2.15'
+RELEASE_REVISION = 109
+RELEASE_VERSION = 'v0.2.21'
 
 PATCH_BASES = {
     39: (38, '59fa329ba5ac76de8e51ee10765573a7be737b81228137aa2aaf0cac55726668'),
@@ -67,6 +68,12 @@ PATCH_BASES = {
     101: (100, '83458a5dd345be0783b3005049bd06b3da3b13b0a4b4eb25088b50e20c09953e'),
     102: (101, '1f8c1996b055cd3d93e6a625fa2def0c8fd09d14a3b643c66be07b5f5df0eb2e'),
     103: (102, 'ef0458a37c5bb0ab6c9f0ed94a9e68293e0646d5872dac39e9d6312d11707c7c'),
+    104: (103, '522c980f6b1996f25ef26cec218d676a8480c09b4a8ec77f5cc284498b5401a0'),
+    105: (104, '2bcc9a6d857e1351084c561b2fefde76a2be9db6ded33a90534fc4a283a2ec38'),
+    106: (105, 'e19dc6f09f9fb5d3ef923f1dae61e9a518887e57b901dca8486d34ab8619013c'),
+    107: (106, '7e39915083b0b5ed1095ea178c8e51ff2bf17bdc929c8d8a9163a67de73d39a5'),
+    108: (107, 'e7db9bc6d65a680c3ab2774f4cc70075e4874834b5cd17d41ab572a8d7ba8d58'),
+    109: (108, '8020f756e88739217e20441262a8eef2c9ebf589e7b9e10dd7aeaa82f137d37d'),
 }
 BASELINE_HASHES = {base: checksum for base, checksum in PATCH_BASES.values()}
 
@@ -101,7 +108,30 @@ def check_release_baseline(*, revision=RELEASE_REVISION, version=RELEASE_VERSION
     return manifest
 
 
+def read_release_notes(*, revision=RELEASE_REVISION, version=RELEASE_VERSION, root=ROOT):
+    title = f'{version} / R{revision}'
+    readme = (root / 'README.md').read_text(encoding='utf-8')
+    readme_heading = re.search(r'^## (.+)$', readme, flags=re.MULTILINE)
+    if readme_heading is None or readme_heading.group(1) != title:
+        raise ValueError(f'Update the first README.md section to "## {title}"')
+
+    changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8')
+    sections = re.split(r'^## ', changelog, maxsplit=2, flags=re.MULTILINE)
+    if len(sections) < 2:
+        raise ValueError(f'Add a "## {title}" section at the top of CHANGELOG.md')
+    changelog_title, _, notes = sections[1].partition('\n')
+    if changelog_title != title or not notes.strip():
+        raise ValueError(f'Add nonempty release notes under "## {title}" at the top of CHANGELOG.md')
+    return notes.strip() + '\n'
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', default=RELEASE_VERSION)
-    print(check_release_baseline(version=parser.parse_args().tag))
+    parser.add_argument('--notes-output', type=Path, help='validate and write the current release notes')
+    args = parser.parse_args()
+    print(check_release_baseline(version=args.tag))
+    if args.notes_output:
+        notes = read_release_notes(version=args.tag)
+        args.notes_output.parent.mkdir(parents=True, exist_ok=True)
+        args.notes_output.write_text(notes, encoding='utf-8', newline='\n')

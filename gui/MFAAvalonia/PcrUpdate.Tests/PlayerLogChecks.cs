@@ -213,7 +213,7 @@ internal static class PlayerLogChecks
         Check(text.Contains("正在首次预热文字识别") && text.Contains("强制 CPU") && text.Contains("0x00000025")
             && (string?)JObject.Parse(manifest.ReadToEnd())["outcome"] == "worker_no_result", "no_result_zip_stage_mode_exit");
     }
-    private static void CheckTransitionExports(string directory)
+    internal static void CheckTransitionExports(string directory)
     {
         Directory.CreateDirectory(directory);
         foreach (var filter in new[] { false, true })
@@ -245,8 +245,14 @@ internal static class PlayerLogChecks
             }
             var before = AddFrame("before", 61, 501);
             var failure = filter ? AddFrame("failure", 62, 502) : null;
+            var history = filter ? new[] { AddFrame("after", 63, 503), AddFrame("prior_miss", 64, 504),
+                AddFrame("prior_miss", 65, 505), AddFrame("last", 66, 506) } : Array.Empty<string>();
             Receive("diagnostic", new JObject
             {
+                ["reads"] = new JArray(new JObject { ["task_id"] = 64, ["issue"] = "empty_unconfirmed",
+                    ["selected"] = new JArray("1047", "1297"), ["private"] = "DO_NOT_EXPORT", ["native_ms"] = 234 }),
+                ["roster"] = new JArray("1047", "1297"), ["expected_selected"] = new JArray("123456789"),
+                ["last_issue"] = "empty_unconfirmed", ["issue_task"] = 64, ["ocr_count"] = 2, ["ocr_total_ms"] = 83,
                 ["operation"] = operation, ["operation_id"] = operationId, ["reason"] = outcome,
                 ["stage"] = filter ? "filter_stability" : "page_readback",
                 ["input_state"] = "confirmed", ["input_task"] = 61, ["click_point"] = new JArray(111, 222),
@@ -285,6 +291,19 @@ internal static class PlayerLogChecks
             }
             Verify("full", filter ? [before, failure!] : [before], filter ? 2 : 1,
                 filter ? "等待筛选页稳定" : "超时任务：LabySceneObserved（63）");
+            if (filter)
+            {
+                Check(Call(log, "ScreenshotLabel", history[1])!.ToString()!.Contains("先前识别失败原帧"), "preview_role");
+                Verify("history", [before, failure!, .. history], 6, "未确认空列表提示");
+                using var archive = ZipFile.OpenRead(Path.Combine(directory, $"{operation}-history.zip"));
+                var manifest = JObject.Parse(ReadEntry(archive, "manifest.json"));
+                var diag = manifest["diagnostic"]!;
+                Check((int?)diag["reads"]?[0]?["native_ms"] == 234 && diag["reads"]?[0]?["private"] is null
+                    && diag["expected_selected"] is null && (string?)diag["roster"]?[0] == "1047",
+                    "bounded_replay_fields");
+                Check(manifest["exported_images"]!.All(img => img["sha256"]?.ToString().Length == 64
+                    && (string?)img["operation_id"] == operationId), "history_integrity");
+            }
             Verify("unchecked", [], 0, "未勾选");
             File.Delete(before);
             Verify("rotated", [before], 0, "文件未获得或已轮换");

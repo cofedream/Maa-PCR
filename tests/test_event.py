@@ -93,6 +93,30 @@ def test_event_stage_requires_complete_same_frame_title(observed, confidence, ex
     assert result['text'] == (expected if expected.startswith('一') else prefix+expected) and result['box'] == word['box']
 
 
+@pytest.mark.parametrize('title,scan_reason,expected', [
+    (None, 'slot_view_or_position_unverified', 'slot_view_or_position_unverified'),
+    ('其他活动1-1', 'deferred_row_missing_or_conflicting', 'deferred_row_missing_or_conflicting'),
+    ('其他活动1-1', None, 'event_map_title_mismatch'),
+    ('示例活动1-1', None, None),
+])
+def test_native_event_preserves_the_list_scan_failure(title, scan_reason, expected, monkeypatch):
+    from pcr_maa import native
+    from pcr_maa.event_native import NativeEvent
+
+    port = NativeEvent(None, start='event')
+    port.entered = True
+    port.navigation = {}
+    port.map_name = '示例活动'
+    rows = [{'title': title}] if title else []
+    monkeypatch.setattr(port, 'read_list', lambda: dict(rows=rows, event_verified=bool(rows),
+        list_complete=scan_reason is None, incomplete_reason=scan_reason))
+    monkeypatch.setattr(native, 'save_receipt', lambda *args: 'test-event-reading.json')
+
+    observed = port.read()
+    assert observed['incomplete_reason'] == expected
+    assert observed['list_complete'] is (expected is None)
+
+
 @pytest.mark.parametrize('fault', ['normal', 'boss', 'limit', 'over_target', 'missing_page', 'stamina'])
 def test_synthetic_bad_scope_or_quote_never_submits(tmp_path, fault):
     p = Port()
@@ -326,3 +350,46 @@ def test_gui_current_state_event_uses_observed_remaining(tmp_path, remaining, co
     assert report['outcome'] == expected
     assert report['count_context_source'] == 'current-game-observation'
     assert ('submit' in port.calls) == (expected == 'executed')
+
+
+@pytest.mark.parametrize('frame_verified,home_verified,expected,calls', [
+    (True, True, 'skipped_event_hard_locked', ['read', 'home']),
+    (True, False, 'hard_locked_home_unverified', ['read', 'home']),
+    (False, True, 'reading_unknown', ['read']),
+])
+def test_locked_difficulty_has_its_own_skip_and_never_consumes(
+        tmp_path, frame_verified, home_verified, expected, calls):
+    from pcr_maa.supported_daily import _status
+
+    port = Port()
+    port.target = 'revival'
+    port.before = dict(native_ok=True, event_verified=False, list_complete=False, rows=[],
+                       availability='hard_locked', hard_locked_verified=frame_verified,
+                       hard_locked_map='示例地图')
+
+    def home():
+        port.calls.append('home')
+        return home_verified
+
+    port.home = home
+    result = invoke(tmp_path, port, execute=True)
+    assert result['outcome'] == expected
+    assert _status('event_revival', result) == (expected if expected.startswith('skipped_') else 'stopped')
+    assert not result['consumption_sent'] and not port.journal.events()
+    assert port.calls == calls
+
+
+def test_locked_difficulty_conflicts_with_previously_settled_same_day_event(tmp_path):
+    original = Port()
+    original.target = 'revival'
+    assert invoke(tmp_path, original, execute=True)['outcome'] == 'executed'
+    before = original.journal.events()
+
+    locked = Port()
+    locked.target = original.target
+    locked.before = dict(native_ok=True, event_verified=False, list_complete=False, rows=[],
+                         availability='hard_locked', hard_locked_verified=True, hard_locked_map='示例地图')
+    result = invoke(tmp_path, locked, execute=True)
+    assert result['outcome'] == 'counter_reset_or_identity_change'
+    assert not result['consumption_sent'] and locked.calls == ['read']
+    assert locked.journal.events() == before

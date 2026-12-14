@@ -112,7 +112,10 @@ public sealed class PcrLiveLogView : UserControl
         var panel = new StackPanel { Spacing = 10, Margin = new Thickness(18) };
         panel.Children.Add(new SelectableTextBlock { Text = log.RunDetails(), TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         panel.Children.Add(new TextBlock { Text = "导出本次记录，ZIP 上限 16 MiB。请预览截图，取消勾选含有昵称或玩家 ID 等隐私的图片。", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-        var choices = log.Screenshots().Select(path => (Path: path, Box: new CheckBox { Content = Path.GetFileName(path), IsChecked = true })).ToArray();
+        if (log.Function == "labyrinth" && log.Source == "task")
+            panel.Children.Add(new TextBlock { Text = "最多附六张截图。取消勾选后，日志文字仍可能包含本局角色编号和队伍信息。",
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+        var choices = log.Screenshots().Select(path => (Path: path, Box: new CheckBox { Content = log.ScreenshotLabel(path), IsChecked = true })).ToArray();
         foreach (var choice in choices)
         {
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

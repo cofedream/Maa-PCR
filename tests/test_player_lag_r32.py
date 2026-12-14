@@ -86,11 +86,13 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
  }
  # R50/R51 add guarded result-only branches; all existing guard fields stay frozen.
  additions={
-  'event.json':{'StoryEventNavigationInitial','StoryEventNavigationRetry','StoryEventRetryOpenQuests','EventCheckedEmpty','EventSingleAdventureCar','EventCountGlyph'},
+  'event.json':{'StoryEventNavigationInitial','StoryEventNavigationRetry','StoryEventRetryOpenQuests','EventCheckedEmpty','EventSingleAdventureCar','EventCountGlyph',
+                'EventHardLocked','EventHardLockedReturn','EventHardLockedHome','EventHardLockLeft','EventHardLockRight','EventHardLockKeyhole'},
   'abyss.json':{'AbyssResultStart','AbyssSweepSkipFinish','AbyssLevelUpDismiss','AbyssMaxExpDismiss'},
   'alpha_entry.json':{'PCRAlphaSelectGuideTrial','PCRAlphaSelectClanBattleSimulation','PCRAlphaSelectClanBattleDaily',
                       'PCRAlphaSelectSanctumSurvey','PCRAlphaSelectTempleSurvey','PCRAlphaSelectTowerCloister'},
-  'preset_execution.json':{'ExecSweepSkipButton','ExecSweepAnimationRound','ExecSweepAnimationExp',
+  'presets.json':{'HomeObstructions'},
+  'preset_execution.json':{'ExecSummaryGroup','ExecRowGroup','ExecDeepRowGroup','ExecSweepSkipButton','ExecSweepAnimationRound','ExecSweepAnimationExp',
                            'ExecSweepAnimationPanel','ExecSweepSkipGuard','ExecSweepSkipFinish',
                            'ExecLevelUpTitle','ExecLevelUpBody','ExecLevelUpButton','ExecLevelUpDismiss',
                            'ExecMaxExpPanel','ExecMaxExpTitle','ExecMaxExpBody','ExecMaxExpUnavailable','ExecMaxExpGuard','ExecMaxExpDismiss'},
@@ -135,6 +137,9 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
   added=additions.get(filename,set())
   assert added<=pipeline.keys()
   for name in added:
+   if name in {'HomeObstructions','ExecSummaryGroup','ExecRowGroup','ExecDeepRowGroup'}:
+    assert pipeline[name]['action']=='DoNothing' and pipeline[name]['next']==[]
+    assert not pipeline[name].get('on_error') and 'target' not in pipeline[name]
    if filename=='alpha_entry.json':
     # R64 only adds disabled selection metadata, never input or automatic successors.
     assert pipeline[name]==dict(enabled=False,recognition='DirectHit',action='DoNothing',
@@ -166,11 +171,20 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
        method=4,lower=[215,215,215],upper=[255,255,255],count=1,connected=True,next=[])
    assert pipeline['EventSingleAdventureCar']==dict(recognition='OCR',roi=[373,572,106,47],
        expected='^驾车游$',threshold=.9,next=[])
-   # Only the late reward and verified empty-list successors extend these frozen routes.
+   # Positive observations add a branch without changing the old input paths.
    extensions={name:['EventLoginRewardClose'] for name in
                ('EventMapGate','EventHardGate','EventMapRead','EventMapName','StoryEventMapGate')}
    extensions.update(EventAfterLoginRewardGate=['StoryEventOpenList','StoryEventRetryOpenQuests'],
                      EventCheckedReady=['EventCheckedEmpty'])
+   for name in ('EventFromEvent','EventPageGate','EventMapGate','EventAfterLoginRewardGate'):
+    assert guards[name]['next'][-2:]==['EventHardLocked','EventSwitchHard']
+    extensions.setdefault(name,[]).append('EventHardLocked')
+   assert guards['EventHardGate']['next'][-2:]==['EventMapRead','EventHardLocked']
+   extensions['EventHardGate'].append('EventHardLocked')
+   assert pipeline['EventHardLocked']['action']=='DoNothing' and pipeline['EventHardLocked']['next']==[]
+   assert pipeline['EventHardLockedHome']['all_of']==['ReturnHomeControl','EventHardLocked']
+   assert pipeline['EventHardLockedHome']['next']==['ReturnHomeGate']
+   assert pipeline['EventHardLockedReturn']['next']==['EventHardLockedHome']
    for name, targets in extensions.items():
     for target in targets:
      assert guards[name]['next'].count(target)==1

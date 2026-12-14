@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import zipfile
@@ -18,6 +19,16 @@ from build_pcr_player_candidate import startup_launcher
 from assemble_release import require_acceptance, seal, owned_payload_sha256
 import release_ci
 from test_player_patch_builder import case, save_manifest
+
+
+def test_packaged_player_guide_links_resolve_from_the_package_root():
+    guide = (ROOT / 'docs/PLAYER_GUIDE.md').read_bytes()
+    packaged = builder.player_guide_at_root(guide)
+    links = re.findall(rb'\]\(([^)]+)\)', packaged)
+    assert b'docs/CLAN_ACCEPTANCE.md' in links
+    assert b'licenses/local-services/SOURCES.json' in links
+    assert b'https://github.com/shiwandehongbai/Maa-PCR/releases' in links
+    assert all((ROOT / link.decode()).is_file() for link in links if not link.startswith(b'https://'))
 
 
 def test_startup_launcher_preserves_r38_entry_with_local_runtime():
@@ -467,8 +478,36 @@ def test_build_defaults_to_current_release_identity_without_running_build(tmp_pa
     captured = []
     monkeypatch.setattr(builder, 'build', lambda args: captured.append(args) or {'status': 'not_executed'})
     assert builder.main(['--output', str(tmp_path / 'unused-output')]) == 0
-    assert captured[0].revision == 103 and captured[0].version == 'v0.2.15'
+    assert captured[0].revision == 109 and captured[0].version == 'v0.2.21'
     assert not (tmp_path / 'unused-output').exists()
+
+
+def test_release_notes_extract_current_section_including_upgrade_steps(tmp_path):
+    from scripts import release_baselines as baselines
+
+    (tmp_path / 'README.md').write_text('# Maa-PCR\n\n## v0.2.16 / R104\n', encoding='utf-8')
+    notes = '- 修复示例问题。\n\n### 更新方式\n\n导入完整包。\n'
+    (tmp_path / 'CHANGELOG.md').write_text(
+        f'# 更新记录\n\n## v0.2.16 / R104\n\n{notes}\n## v0.2.15 / R103\n\n旧版说明。\n',
+        encoding='utf-8',
+    )
+    assert baselines.read_release_notes(root=tmp_path, version='v0.2.16', revision=104) == notes
+
+
+@pytest.mark.parametrize('readme, changelog, invalid_file', [
+    ('## v0.2.15 / R103', '## v0.2.16 / R104\n\n新版说明。', 'README.md'),
+    ('## v0.2.16 / R104', '# 更新记录\n', 'CHANGELOG.md'),
+    ('## v0.2.16 / R104', '## v0.2.15 / R103\n\n旧版说明。', 'CHANGELOG.md'),
+    ('## v0.2.16 / R104', '## v0.2.16 / R103\n\n修订号过期。', 'CHANGELOG.md'),
+    ('## v0.2.16 / R104', '## v0.2.16 / R104\n\n## v0.2.15 / R103\n\n旧版说明。', 'CHANGELOG.md'),
+])
+def test_release_notes_reject_stale_or_empty_release_docs(tmp_path, readme, changelog, invalid_file):
+    from scripts import release_baselines as baselines
+
+    (tmp_path / 'README.md').write_text(readme + '\n', encoding='utf-8')
+    (tmp_path / 'CHANGELOG.md').write_text(changelog, encoding='utf-8')
+    with pytest.raises(ValueError, match=invalid_file):
+        baselines.read_release_notes(root=tmp_path, version='v0.2.16', revision=104)
 
 
 def test_current_release_preflight_rejects_drift_before_build(tmp_path):
