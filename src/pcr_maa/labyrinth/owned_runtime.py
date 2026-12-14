@@ -740,7 +740,7 @@ class OwnedRuntime:
                         logical, physical = discover_display(connection, server)
                     except BatchStopped as error:
                         code = error.args[0] if error.args else ''
-                        if code in ('screen_display_activity_unknown', 'screen_display_read_failed'):
+                        if code == 'screen_display_game_not_foreground':
                             player_log.text('所选截图方案：游戏当前未在前台，按黎明界流程稍后启动后再截图。')
                         else:
                             player_log.text(f'所选截图方案无法核对游戏所在显示屏（{code}）；请把游戏放在所选实例的默认显示屏（0）后重试，或改用 raw-gzip。')

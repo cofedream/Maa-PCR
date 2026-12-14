@@ -179,7 +179,7 @@ def test_runtime_starts_extras_before_the_game_is_launched(tmp_path, monkeypatch
     from pcr_maa.labyrinth.batch import BatchStopped
 
     def not_foreground(*args):
-        raise BatchStopped('screen_display_activity_unknown')
+        raise BatchStopped('screen_display_game_not_foreground')
     monkeypatch.setattr(screen_display, 'discover_display', not_foreground)
     logs = []
     from pcr_maa import player_log
@@ -187,6 +187,22 @@ def test_runtime_starts_extras_before_the_game_is_launched(tmp_path, monkeypatch
     assert owned.run() == dict(outcome='stopped', batch_complete=False)
     assert calls.count('controller') == 1
     assert '所选截图方案：游戏当前未在前台，按黎明界流程稍后启动后再截图。' in logs
+
+
+@pytest.mark.parametrize('code', ['screen_display_read_failed', 'screen_display_activity_unknown'])
+def test_runtime_rejects_extras_when_display_state_cannot_be_confirmed(tmp_path, monkeypatch, code):
+    extras = runtime_extras(tmp_path)
+    expected = {'command': DEFAULT_CONFIG['command'], 'extras': extras}
+    owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras',
+        capture_extras=extras, expected_mask=64, expected_config=expected)
+    from pcr_maa.labyrinth import screen_display
+    from pcr_maa.labyrinth.batch import BatchStopped
+
+    def unreadable(*args):
+        raise BatchStopped(code)
+    monkeypatch.setattr(screen_display, 'discover_display', unreadable)
+    assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)
+    assert 'controller' not in calls
 
 
 def test_runtime_rejects_extras_when_the_display_cannot_be_verified(tmp_path, monkeypatch):
