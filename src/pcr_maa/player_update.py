@@ -241,11 +241,7 @@ def validate_archive(player, archive, *, expected=None):
             _require(name in old_rows or not (player / name).exists(), 'unowned_file_conflict')
             if name in rows:
                 _require(names[name].file_size == row['size'], 'archive_size_mismatch')
-                digest = hashlib.sha256()
-                with source.open(name) as reader:
-                    while block := reader.read(1024 * 1024):
-                        digest.update(block)
-                _require(digest.hexdigest() == row['sha256'], 'archive_hash_mismatch')
+                maintenance._verify_member(source, name, row)
         _require({'MFAAvalonia.exe', 'pcr-repository.txt', 'scripts/player-maintenance.py',
             'src/pcr_maa/player_maintenance.py'}.issubset(new_rows), 'update_payload_incomplete')
         binding = source.read('pcr-repository.txt') if 'pcr-repository.txt' in rows else (
