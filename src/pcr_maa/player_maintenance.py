@@ -42,11 +42,15 @@ def _plain(path, *, directory=False):
     return info
 
 
+def _plain_directory_chain(path):
+    for node in (*reversed(path.parents), path):
+        _plain(node, directory=True)
+
+
 def _root(path):
     path = Path(os.path.abspath(path))
     _require(not str(path).startswith(('\\\\', '//')), 'unsafe_root')
-    for node in (*reversed(path.parents), path):
-        _plain(node, directory=True)
+    _plain_directory_chain(path)
     resolved = path.resolve(strict=True)
     if os.name == 'nt' and resolved != path:
         # Only accept a spelling change that Windows confirms is an 8.3 alias.
@@ -256,6 +260,19 @@ def _sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def _verify_member(source, name, row):
+    with source.open(name) as reader:
+        digest = hashlib.file_digest(reader, 'sha256').hexdigest()
+    _require(digest == row['sha256'], 'archive_hash_mismatch')
+
+
+def _transaction_tree(directory):
+    # Only internally created local directories get the Win32 extended prefix.
+    # Keep the on-disk layout and public paths compatible with old recovery tools.
+    directory = _root(directory)
+    return Path('\\\\?\\' + str(directory)) if os.name == 'nt' else directory
+
+
 def _patch(data, old, old_bytes, new, new_bytes):
     expected = {'schema_version': 1, 'product': PRODUCT, 'layout': old['layout'],
         'base_revision': _version(old)['revision'],
@@ -406,7 +423,8 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
         if delta:
             _require(names[PATCH].file_size <= MAX_JSON, 'json_too_large')
             _patch(_json(source.read(PATCH)), old, old_bytes, new, new_bytes)
-        stage_rows = {name: new_rows[name] for name in changed} if delta else new_rows
+        stage_rows = {name: new_rows[name] for name in changed}
+        archive_rows = stage_rows if delta else new_rows
         # Windows cannot replace the interpreter/native modules that execute
         # this update. Identical runtimes are skipped; changed native Python
         # needs a separate installer running outside this player's runtime.
@@ -417,9 +435,9 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
                 and old_rows.get(name) != new_rows.get(name)]
             _require(not active_runtime_changes, 'python_runtime_requires_external_offline_update')
         metadata = {MANIFEST, PATCH} if delta else {MANIFEST}
-        _require(set(names) == set(stage_rows) | metadata, 'archive_inventory_mismatch')
+        _require(set(names) == set(archive_rows) | metadata, 'archive_inventory_mismatch')
         for name, row in new_rows.items():
-            if name in stage_rows:
+            if name in archive_rows:
                 _require(names[name].file_size == row['size'], 'archive_size_mismatch')
             _path(player, name, optional=True)
             _require(name in old_rows or not (player / name).exists(), 'unowned_file_conflict')
@@ -427,7 +445,7 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
             and 'scripts/player-maintenance.py' in new_rows
             and 'src/pcr_maa/player_maintenance.py' in new_rows,
             'update_payload_incomplete')
-        binding = (source.read('pcr-repository.txt') if 'pcr-repository.txt' in stage_rows
+        binding = (source.read('pcr-repository.txt') if 'pcr-repository.txt' in archive_rows
             else _path(player, 'pcr-repository.txt').read_bytes())
         _require(binding == _path(player, 'pcr-repository.txt').read_bytes(),
                  'repository_binding_changed')
@@ -436,11 +454,16 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
         maintenance.mkdir(parents=True, exist_ok=True)
         _root(maintenance)
         work = maintenance / ('update-' + uuid4().hex)
-        staged = work / 'staged'
-        backup = work / 'before'
-        staged.mkdir(parents=True)
-        backup.mkdir()
-        for name, row in stage_rows.items():
+        work.mkdir()
+        (work / 'staged').mkdir()
+        (work / 'before').mkdir()
+        staged = _transaction_tree(work / 'staged')
+        backup = _transaction_tree(work / 'before')
+        for name, row in archive_rows.items():
+            if name not in stage_rows:
+                # Verify every full-package member without duplicating unchanged files.
+                _verify_member(source, name, row)
+                continue
             destination = staged / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             with source.open(name) as reader, destination.open('xb') as writer:
@@ -494,7 +517,7 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
             'changed_payload_count': len(changed), 'removed_program_files': len(removed),
             'archive_kind': 'delta' if delta else 'full',
             'base_revision': old_version['revision'],
-            'backup_path': str(backup), 'private_state_preserved': True, 'gui_started': False}
+            'backup_path': str(work / 'before'), 'private_state_preserved': True, 'gui_started': False}
         _save(work / 'verification.json', result)
     except BaseException as error:
         conflicts = []
@@ -519,22 +542,15 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
         raise RuntimeError('update_rollback_incomplete' if conflicts else 'update_failed_rolled_back') from error
     marker.unlink()
     repair_legacy_maafw_metadata(player)
-    # Cleanup cannot undo a verified update; preserve changed or busy staging.
+    # Every staged file has been moved. Never unlink files recreated by others.
     directories = {staged}
-    for name, row in {**stage_rows, MANIFEST: {
-            'size': len(new_bytes), 'sha256': result['manifest_sha256']}}.items():
-        path = staged / name
-        directories.update(parent for parent in path.parents
-            if parent == staged or parent.is_relative_to(staged))
-        try:
-            path = _path(staged, name, optional=True)
-            if path.exists() and path.stat().st_size == row['size'] and _sha(path) == row['sha256']:
-                path.unlink()
-        except (OSError, ValueError):
-            pass
+    for name in changed:
+        directories.update(parent for parent in (staged / name).parents
+            if parent.is_relative_to(staged))
     for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
         try:
-            _root(directory).rmdir()
+            _plain_directory_chain(directory)
+            directory.rmdir()
         except (OSError, ValueError):
             pass
     return result
@@ -551,7 +567,7 @@ def _recovery_material(player):
         and all(type(intent.get(key)) is str and re.fullmatch('[0-9a-f]{64}', intent[key])
             for key in ('old_manifest_sha256', 'new_manifest_sha256')), 'invalid_recovery_marker')
     work = _root(marker.parent / intent['workspace'])
-    backup = _root(work / 'before')
+    backup = _transaction_tree(work / 'before')
     old_bytes = _path(backup, MANIFEST).read_bytes()
     new_bytes = _path(work, 'target-manifest.json').read_bytes()
     _require(hashlib.sha256(old_bytes).hexdigest() == intent['old_manifest_sha256']
