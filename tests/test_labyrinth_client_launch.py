@@ -62,7 +62,7 @@ def drive(monkeypatch, tmp_path, *, brief=BRIEF, output=STARTED):
     monkeypatch.setattr(native, 'run', run)
     game = MaaGamePort(tasker, port.stamp)
     game._active_creation_oid = 'c' * 32
-    game.session = NS(_entry=lambda batch, recovery: ('title', {'native': 1}))
+    game.session = NS(_entry=lambda batch, recovery, protocol_start: ('title', {'native': 1}))
     return game, batch, journal, nodes, calls, snapshot
 
 
@@ -163,7 +163,7 @@ def restart_with_sdk(monkeypatch, tmp_path, request):
     tasker = native.bind(native.load_resource(cpu_only=True), controller)
     game = MaaGamePort(tasker, port.stamp)
     game._active_creation_oid = 'c' * 32
-    game.session = NS(_entry=lambda batch, recovery: ('title', {'native': 1}))
+    game.session = NS(_entry=lambda batch, recovery, protocol_start: ('title', {'native': 1}))
     try:
         yield game, batch, journal, snapshot, calls
     finally:
@@ -190,3 +190,115 @@ def test_restart_does_not_start_when_sdk_stop_action_receipt_is_missing(restart_
     assert calls == [('stop', PACKAGE)]
     assert journal.events()[-1]['operation'] == 'client_stop_after_protocol'
     assert journal.events()[-1]['state'] == 'in_flight'
+
+
+def _miss(task):
+    return dict(tasker_inited=True, task_id=task, native_ok=False, nodes=[],
+        native_evidence=dict(source='native_task_events', task_id=task, started=True, finished=True,
+                             complete=True, recognition_failed=True, action_started=False))
+
+
+@pytest.mark.parametrize('ready_at', [22, 42, None])
+def test_protocol_cold_launch_waits_without_relaunch(monkeypatch, tmp_path, ready_at):
+    import numpy as np
+    import cv2
+    from pcr_maa import player_log
+    game, batch, journal, nodes, calls, snapshot = drive(monkeypatch, tmp_path)
+    game.session = MaaGameSession(game.tasker, game.stamp)
+    launch = native.run
+    clock = [0]
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    monkeypatch.setattr(native, 'active_now', lambda: clock[0])
+
+    def run(tasker, node, **kwargs):
+        if node != RECOVERY_NODE:
+            return launch(tasker, node, **kwargs)
+        calls.append(node)
+        assert native.RUN_DEADLINE.get() == 60
+        assert nodes[node]['action'] == 'DoNothing'
+        assert nodes[node]['timeout'] == 10000
+        clock[0] += 10
+        if ready_at is not None and clock[0] >= ready_at:
+            clock[0] = ready_at
+            return dict(tasker_inited=True, task_id=100, native_ok=True, nodes=[dict(
+                name=node, completed=True, recognition=[
+                    dict(algorithm='And', name='LabyDateChangedObserved', box=None),
+                    dict(algorithm='And', name='LabyClientTitleObserved', box=[1,2,3,4])])])
+        if clock[0] >= 60:
+            raise RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+        tasker.controller.cached_image = np.full((720,1280,3), clock[0], np.uint8)
+        return _miss(clock[0])
+
+    monkeypatch.setattr(native, 'run', run)
+    try:
+        with journal.locked():
+            if ready_at is not None:
+                assert game._restart_client(batch, snapshot)['session_page'] == 'title'
+            else:
+                with pytest.raises(BatchStopped, match='^game_session_readback_unknown$'):
+                    game._restart_client(batch, snapshot)
+                player_log.capture(game.tasker, 'stopped')
+        player_log.flush()
+    finally:
+        player_log.close()
+    assert calls[:2] == [STOP_NODE, START_NODE]
+    assert set(calls[2:]) == {RECOVERY_NODE}
+    assert clock[0] == (ready_at or 60)
+    pictures = [row for row in rows if row['event']=='image']
+    expected = [] if ready_at==22 else [10,20,30,40] if ready_at==42 else [10,20,30,40,50]
+    assert [row['task_id'] for row in pictures] == expected
+    for row in pictures:
+        assert row['role']=='reference' and row['at_ms']>0
+        path = tmp_path / '.runtime/player-logs/labyrinth' / ('a'*32) / row['name']
+        frame = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        assert frame.shape[1] < 1280 and np.all(frame==row['task_id'])
+
+
+@pytest.mark.parametrize('server, protocol_start, outer, expected', [
+    ('cn-bilibili', False, 180, 30),
+    ('cn-bilibili', True, 17, 17),
+    ('cn-mumu', True, 180, 60),
+    ('cn-vivo', True, 180, 120),
+    ('cn-aligames', True, 38, 38),
+])
+def test_launch_deadlines_stay_scoped(monkeypatch, server, protocol_start, outer, expected):
+    session = MaaGameSession(NS(stopping=False), lambda **k: k, server=server)
+    batch = NS(checkpoint=lambda: None)
+    monkeypatch.setattr(native, 'active_now', lambda: 10)
+    seen = []
+
+    def observe(_, node, **kwargs):
+        seen.append((node, native.RUN_DEADLINE.get()-10))
+        if session.server.channel:
+            assert kwargs['seconds'] == expected
+        damaged = _miss(7)
+        damaged['native_evidence']['complete'] = False
+        return damaged
+
+    monkeypatch.setattr(native, 'run', observe)
+    monkeypatch.setattr(session, '_channel_observe', observe)
+    with native.bounded(outer):
+        with pytest.raises(BatchStopped, match='^game_session_readback_unknown$'):
+            session._entry(batch, recovery=True, protocol_start=protocol_start)
+        assert native.RUN_DEADLINE.get() == 10 + outer
+    assert seen == [(RECOVERY_NODE, expected)]
+
+
+def test_launch_cache_unavailable_does_not_export_stale_screen(tmp_path):
+    from pcr_maa import player_log
+    import numpy as np
+    rows = []
+    player_log.configure(tmp_path, 'b'*32, 'labyrinth', rows.append)
+    try:
+        player_log.observe(dict(task_id=1, native_ok=True, nodes=[dict(name=START_NODE)]), START_NODE)
+        samples = player_log.ClientStartupFrames(0, 60)
+        samples.sample(NS(controller=NS()), 2, 12)
+        samples.finish(False, 60)
+        # Teardown may see a login screen unrelated to the last completed read.
+        player_log.capture(NS(controller=NS(cached_image=np.zeros((720,1280,3),np.uint8))), 'stopped')
+        player_log.flush()
+    finally:
+        player_log.close()
+    assert not any(row['event']=='image' for row in rows)
+    assert not list(tmp_path.rglob('*.png'))

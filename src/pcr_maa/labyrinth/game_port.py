@@ -209,6 +209,10 @@ class MaaGamePort:
         component=self._launch_component()
         command=launch_command(component)
         nodes=game_session_pipeline(snapshot.account_id,server=self.server.server_id)
+        # A completed miss gives us a safe sampling point between read-only
+        # tasks. The ordinary disconnect recovery pipeline stays at 30 seconds.
+        if not self.server.channel:
+            nodes['LabyGameSessionRecoveryObserved']['timeout']=10000
         nodes.update({
             'LabyGamePortStopClientOnce':dict(recognition='DirectHit',action='StopApp',
                 package=self.server.package,max_hit=1,next=[],pre_delay=0,post_delay=0),
@@ -256,7 +260,7 @@ class MaaGamePort:
         # The known input ACK is already durable. Waiting is readonly: Stop or
         # an unknown page cannot turn that ACK into an unresolved launch input.
         self._checkpoint(batch)
-        page,observed=self.session._entry(batch,recovery=True)
+        page,observed=self.session._entry(batch,recovery=True,protocol_start=True)
         self._checkpoint(batch)
         if page not in ('title','client_home'):raise BatchStopped('game_port_restart_unknown')
         ready=self.stamp(**fields,launch_operation_id=launched['operation_id'],
