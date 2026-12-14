@@ -145,28 +145,35 @@ def test_lost_retire_answer_is_never_resent_without_active_run_proof(tmp_path):
     assert journal.events()[-1]['state'] == 'historical_unknown'
 
 
-def test_unknown_retire_still_active_on_fresh_top_is_sent_once_more(tmp_path):
+def test_unknown_startup_retire_still_active_is_never_resent(tmp_path):
     journal = Journal(tmp_path)
     original = pending(journal)
     before = journal.path.read_bytes()
     port = Port(failure='still_active')
     with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
         prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert journal.path.read_bytes() == before
+    assert [call[0] for call in port.calls] == ['top', 'retire']
     recovery = Journal(tmp_path / 'restart')
-    assert recovery.events()[-1]['state'] == 'in_flight'
+    assert [row['state'] for row in recovery.events()] == ['in_flight']
     port.failure = None
-    # A fresh authenticated TOP still reports enter 169, so the first RETIRE had
-    # no effect and exactly one new RETIRE is allowed before a new run starts.
+    # Both an automatic retry inside the same Start and a later Start read TOP
+    # again. The same still-active enter_id never authorizes a second RETIRE.
+    for _ in range(2):
+        with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
+            prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top', 'top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 1
+    assert [row['state'] for row in recovery.events()] == ['in_flight']
+    assert journal.events() == [original] and journal.path.read_bytes() == before
+    # Once an independent action leaves TOP idle, the lost answer is archived,
+    # not resent, and the next batch can open a new run.
+    port.enter = 0
     prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert [call[0] for call in port.calls] == ['top', 'retire', 'top', 'retire', 'top']
-    assert sum(call[0] == 'retire' for call in port.calls) == 2
-    rows = recovery.events()
-    assert [row['state'] for row in rows] == ['in_flight', 'historical_unknown', 'in_flight', 'settled']
-    assert rows[1]['resolution'] == 'protocol_run_still_active'
-    assert rows[1]['original_result_unknown'] is rows[1]['replay_forbidden'] is True
-    assert rows[1]['evidence']['enter_id'] == 169 and rows[1]['evidence']['verified']
-    assert journal.events()[0] == original
+    assert sum(call[0] == 'retire' for call in port.calls) == 1
+    assert [row['state'] for row in recovery.events()] == ['in_flight', 'historical_unknown']
+    assert recovery.events()[-1]['resolution'] == 'protocol_run_closed'
+    assert recovery.events()[-1]['original_result_unknown'] is True
+    assert recovery.events()[-1]['replay_forbidden'] is True
     history = journal.events()[-1]
     assert history['state'] == 'historical_unknown'
     assert history['resolution'] == 'protocol_run_closed'
@@ -174,35 +181,38 @@ def test_unknown_retire_still_active_on_fresh_top_is_sent_once_more(tmp_path):
     assert 'result' not in history
 
 
-def test_previous_normal_retire_unknown_is_retired_once_after_active_run_proof(tmp_path):
+def test_previous_normal_retire_unknown_with_same_active_run_is_never_repeated(tmp_path):
     journal = Journal(tmp_path)
     original = pending(journal, 'retire')
+    before = journal.path.read_bytes()
     port = Port()
+    for _ in range(2):
+        with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
+            prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'top']
+    assert journal.path.read_bytes() == before
+    port.enter = 0
     prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
+    assert [call[0] for call in port.calls] == ['top', 'top', 'top']
     assert journal.events()[0] == original
     assert journal.events()[-1]['state'] == 'historical_unknown'
     assert journal.events()[-1]['resolution'] == 'protocol_run_closed'
+    assert journal.events()[-1]['original_result_unknown'] is True
+    assert journal.events()[-1]['replay_forbidden'] is True
 
 
-def test_unknown_retire_for_a_different_run_is_closed_then_current_run_retired(tmp_path):
+def test_unknown_startup_retire_waits_for_idle_even_when_top_reports_another_run(tmp_path):
     journal = Journal(tmp_path)
     original = pending(journal)
     recovery = Journal(tmp_path / 'restart')
     stale = pending(recovery, 'restart_retire')
+    before = journal.path.read_bytes()
     port = Port(enter=170)
-    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
-    rows = recovery.events()
-    assert [row['state'] for row in rows] == ['in_flight', 'historical_unknown', 'in_flight', 'settled']
-    assert rows[0] == stale
-    assert rows[1]['operation'] == 'restart_retire' and rows[1]['enter_id'] == 169
-    assert rows[1]['resolution'] == 'protocol_run_replaced'
-    assert rows[1]['evidence']['enter_id'] == 170 and rows[1]['evidence']['verified']
-    assert rows[1]['original_result_unknown'] is rows[1]['replay_forbidden'] is True
-    assert journal.events()[0] == original
-    assert journal.events()[-1]['state'] == 'historical_unknown'
-    assert journal.events()[-1]['resolution'] == 'protocol_run_closed'
+    with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
+        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top']
+    assert recovery.events() == [stale]
+    assert journal.events() == [original] and journal.path.read_bytes() == before
 
 
 @pytest.mark.parametrize('unknown', ['pending_retire', 'recovery_retire'])
@@ -216,35 +226,6 @@ def test_keep_old_run_never_forces_a_second_retire(tmp_path, unknown):
     with pytest.raises(BatchStopped, match='^kept_run_unknown$'):
         prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert port.calls == [('top', 169)] and journal.path.read_bytes() == before
-
-
-@pytest.mark.parametrize('mutation', ['enter', 'other_enter', 'verified', 'fresh_start',
-                                      'binding', 'source', 'frame', 'resolution', 'result_known', 'replay'])
-def test_still_active_history_requires_fresh_same_run_evidence(tmp_path, mutation):
-    journal = Journal(tmp_path)
-    pending(journal)
-    port = Port(failure='still_active')
-    with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
-        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    port.failure = None
-    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    recovery = Journal(tmp_path / 'restart')
-    rows = recovery.events()
-    event = rows[1]
-    if mutation == 'enter': event['evidence']['enter_id'] = 0
-    if mutation == 'other_enter': event['evidence']['enter_id'] = 170
-    if mutation == 'verified': event['evidence']['verified'] = False
-    if mutation == 'fresh_start': event['evidence']['fresh_start'] = True
-    if mutation == 'binding': event['evidence']['binding']['account_id'] = 124
-    if mutation == 'source': event['evidence']['source'] = 'settings'
-    if mutation == 'frame': event['evidence']['frame'] = 0
-    if mutation == 'resolution': event['resolution'] = 'protocol_idle_confirmed'
-    if mutation == 'result_known': event['original_result_unknown'] = False
-    if mutation == 'replay': event['replay_forbidden'] = False
-    import json
-    recovery.path.write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
-    with pytest.raises(ValueError, match='Journal sequence invalid'):
-        recovery.events()
 
 
 def test_stop_during_retire_settles_its_ack_then_next_start_only_queries(tmp_path):
@@ -432,3 +413,57 @@ def test_real_owned_start_reaches_restart_check_instead_of_early_unknown_block(t
         assert calls.index('batch') > calls.index('authenticate')
         assert [call[0] for call in ports[0].calls] == ['top', 'retire', 'top']
     assert owned.request.username == owned.request.password == ''
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+def test_owned_start_never_retries_or_resends_unknown_retire_with_same_active_run(
+        tmp_path, monkeypatch, unknown):
+    from test_labyrinth_owned_startup import runtime
+    from pcr_maa.labyrinth import acquisition
+    from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    original = pending(journal, 'retire' if unknown == 'normal_retire' else 'opening_invite',
+        binding=Binding(123, '127.0.0.1:65530').payload())
+    before = journal.path.read_bytes()
+    ports = []
+
+    class RuntimePort(Port):
+        def __init__(self, client, game, binding, **kwargs):
+            super().__init__(failure='still_active' if unknown == 'startup_retire' else None)
+            self.client, self.binding = client, binding
+            ports.append(self)
+        def close(self): self.client.close()
+
+    monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
+    owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
+    assert owned.run() == dict(outcome='restart_retire_unknown', batch_complete=False)
+    # Automatic retry must stop with the unknown RETIRE instead of logging in
+    # again, retiring again, or opening a replacement run.
+    assert len(ports) == 1 and calls.count('authenticate') == 1 and 'batch' not in calls
+    assert [value['stage'] for value in events].count('retrying') == 0
+    assert journal.events() == [original] and journal.path.read_bytes() == before
+    port = ports[0]
+    recovery = Journal(journal.directory / 'restart')
+    if unknown == 'normal_retire':
+        assert port.calls == [('top', 169)] and recovery.events() == []
+    else:
+        assert [call[0] for call in port.calls] == ['top', 'retire']
+        assert [row['state'] for row in recovery.events()] == ['in_flight']
+    # A later Start reconciles TOP again and still never replays the RETIRE.
+    with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
+        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    retired = 0 if unknown == 'normal_retire' else 1
+    assert sum(call[0] == 'retire' for call in port.calls) == retired
+    assert journal.path.read_bytes() == before
+    # An independent action leaves TOP idle: archive, never resend.
+    port.failure = None
+    port.enter = 0
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert sum(call[0] == 'retire' for call in port.calls) == retired
+    assert journal.events()[-1]['state'] == 'historical_unknown'
+    if unknown == 'startup_retire':
+        assert recovery.events()[-1]['state'] == 'historical_unknown'
+    else:
+        assert recovery.events() == []

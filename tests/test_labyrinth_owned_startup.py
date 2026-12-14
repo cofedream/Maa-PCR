@@ -1110,3 +1110,78 @@ def test_retry_remains_bounded_by_the_configured_attempt_limit(tmp_path, monkeyp
     owned._run_batch = batch
     assert owned.run() == dict(outcome='network_failed', batch_complete=False)
     assert len(attempts) == 2
+
+
+def test_alternating_errors_share_one_cumulative_retry_limit_per_start(tmp_path, monkeypatch):
+    from pcr_maa.labyrinth.batch import BatchStopped
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    outcomes = ('network_failed', 'network_or_protocol_failed')
+
+    def authenticate(binding):
+        calls.append('authenticate')
+        raise BatchStopped(outcomes[(calls.count('authenticate') - 1) % len(outcomes)])
+
+    owned._authenticate = authenticate
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False)
+    assert calls.count('authenticate') == 5
+    assert [value['stage'] for value in events].count('retrying') == 4
+
+
+def test_handoff_timeout_never_retries_to_retire_or_open_another_run(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(1)
+        owned._progress(dict(stage='opening', guild_id=2, attempt=1, completed={2: 0}))
+        owned._progress(dict(stage='handoff', guild_id=2, completed={2: 0}))
+        return dict(outcome='game_handoff_unknown', batch_complete=False, completed={2: 0})
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='game_handoff_unknown', batch_complete=False, completed={2: 0})
+    # No second login/restart check and no second batch: the selected run is
+    # neither retired by _fresh_start nor replaced by another opening.
+    assert len(attempts) == 1
+    assert calls.count('authenticate') == 1
+    assert calls.count('restart_check') == 1
+    assert 'batch' not in calls
+    assert [value['stage'] for value in events].count('retrying') == 0
+
+
+@pytest.mark.parametrize('stage', ['retiring', 'opening', 'handoff'])
+def test_transient_failure_after_an_action_stage_is_not_retried(tmp_path, monkeypatch, stage):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(1)
+        owned._progress(dict(stage=stage))
+        return dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+    assert len(attempts) == 1
+    assert calls.count('authenticate') == 1
+    assert calls.count('restart_check') == 1
+    assert [value['stage'] for value in events].count('retrying') == 0
+
+
+def test_retry_stops_once_any_game_operation_stage_was_reported(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+
+    def batch(*args):
+        attempts.append(1)
+        owned._progress(dict(stage='retiring'))
+        owned._progress(dict(stage='ready'))
+        return dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+    assert len(attempts) == 1
+    assert calls.count('restart_check') == 1
+    assert [value['stage'] for value in events].count('retrying') == 0

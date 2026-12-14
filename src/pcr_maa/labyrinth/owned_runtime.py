@@ -316,9 +316,10 @@ class OwnedRuntime:
         self.timings = Timings()
         self.diagnostics = self.database = None
         self.database_token = None
-        # Last business phase the batch reported. The opening retry loop uses it
-        # to keep retries out of an already started run.
+        # Last business phase reported. The retry loop uses it to keep retries
+        # out of any attempt that may already have produced a game operation.
         self.last_stage = None
+        self._action_started = False
 
     def _database_progress(self, value):
         status=value.get('status')
@@ -367,6 +368,8 @@ class OwnedRuntime:
             'free_role_reward':'reward','clear_congratulations':'reward','clear_character_summary':'reward',
             'clear_reward_animation':'reward','clear_chest_animation':'reward','role_reward':'reward','relic_reward':'reward','link_reward':'reward',
             'joined':'reward','event':'playing'}.get(stage,stage)
+        if type(stage) is str and stage not in self._PRE_ACTION_PROGRESS:
+            self._action_started = True
         if stage in self.timings.labels['business_phase']:
             if self.diagnostics is not None:
                 try:
@@ -391,15 +394,21 @@ class OwnedRuntime:
                      require_fresh_start=not self.request.keep_old_run,
                      animation_setting_off=self.animation_setting_status in ('already_off','fixed')).run()
 
-    # A failed attempt before/while opening is retried inside one Start. The
-    # batch never reached an accepted run, so discarding it and reconciling the
-    # server again is the same decision the next Start would make anyway.
-    _OPENING_STAGES = frozenset(('authenticating','recovering','retiring','ready','opening','handoff'))
+    # Only a transient failure before any game operation can be retried inside
+    # the same Start. Once retirement starts or the batch reports opening or
+    # handoff, the server or client may already have acted: retrying could retire
+    # a newly selected run or repeat an operation whose answer was lost.
+    _PRE_ACTION_STAGES = frozenset(('authenticating','recovering'))
+    _PRE_ACTION_PROGRESS = frozenset((
+        'dependencies','ledger','adapters','animation_probe','animation_apply','local_cache',
+        'resources','connecting','ocr_warmup','ocr_ready','authenticating','recovering','ready','retrying',
+    ))
     _RETRY_LIMIT = 5
     _RETRY_WAIT_SECONDS = 1.0
     _RETRY_BLOCKED = frozenset((
         'stopped','reroll_attempt_limit','reroll_time_limit','opening_not_matching',
         'kept_existing_run','kept_run_unknown','restart_target_mismatch','restart_records_invalid',
+        'restart_retire_unknown','restart_state_unknown','restart_state_changed',
         'blocked_in_flight','account_mismatch','sdk_login_failed','game_version_unavailable',
         'content_update_required','protocol_version_invalid','invalid_server',
         'runtime_components_missing','runtime_ocr_preparation_failed','runtime_resources_timeout',
@@ -417,7 +426,13 @@ class OwnedRuntime:
         completed = result.get('completed')
         if type(completed) is dict and any(type(v) is int and v > 0 for v in completed.values()):
             return False
-        return not reached or self.last_stage in self._OPENING_STAGES
+        if self._action_started:
+            return False
+        if reached:
+            # Batch has not reported its first opening stage yet: only read-only
+            # server checks happened, so a transient failure is still safe.
+            return self.last_stage == 'ready'
+        return self.last_stage in self._PRE_ACTION_STAGES
 
     def _wait_retry(self):
         end = time.monotonic() + self._RETRY_WAIT_SECONDS
@@ -486,29 +501,27 @@ class OwnedRuntime:
                 pass
 
     def _protocol_retry_loop(self, server, journal):
-        """Retry the opening phase inside this one Start until the batch accepts a run.
+        """Retry transient pre-action failures inside this one Start.
 
-        The same failure repeating _RETRY_LIMIT times means retrying cannot help
-        (for example the network is still down), so stop with that reason.
+        The attempt limit is cumulative for this Start, so alternating failure
+        reasons share one budget. Every new Start gets a fresh budget.
         """
         settings = self.request.settings
         started = time.monotonic()
-        retries = streak = 0
-        last_outcome = None
+        attempts = 0
         while True:
+            attempts += 1
             self.last_stage = None
+            self._action_started = False
             result, reached = self._protocol_attempt(server, journal)
             if self.stop() or not self._retryable(result, reached):
                 return result
             outcome = result.get('outcome')
-            streak = streak + 1 if outcome == last_outcome else 1
-            last_outcome = outcome
-            if (streak >= self._RETRY_LIMIT or retries + 1 >= settings.max_attempts
+            if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
                     or time.monotonic() - started >= settings.max_seconds):
                 return result
-            retries += 1
-            player_log.text('开局阶段未完成（' + str(outcome)
-                + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {retries} 次）。')
+            player_log.text('开局前准备未完成（' + str(outcome)
+                + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
             self._progress(dict(stage='retrying'))
             if not self._wait_retry():
                 return result

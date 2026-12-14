@@ -190,11 +190,7 @@ class Journal:
             from .clan_battle import is_simulation_user_exit_history
             return is_simulation_user_exit_history(event, intent)
         if scope == 'labyrinth_restart':
-            from .labyrinth.restart import is_closed_run_history, is_replaced_history, is_still_active_history
-            if event.get('resolution') == 'protocol_run_still_active':
-                return is_still_active_history(event, intent)
-            if event.get('resolution') == 'protocol_run_replaced':
-                return is_replaced_history(event, intent)
+            from .labyrinth.restart import is_closed_run_history
             return is_closed_run_history(event, intent)
         return False
 
