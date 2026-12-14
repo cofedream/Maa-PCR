@@ -314,6 +314,85 @@ def test_same_revision_candidate_mid_write_failure_rolls_back(update_case, monke
     assert_private(update_case)
 
 
+def test_full_checks_unchanged_bytes_without_staging_them(update_case, monkeypatch):
+    player, packet, old, new, _, _ = update_case
+    # This historical notice fits in the install but exceeds MAX_PATH under staged/.
+    name = ('third_party/materials/delivery-notices/originals/'
+            'android-libjpeg-turbo-46be77d8b8287ea3687da6ab245032929363515b/'
+            'jni/vendor/libjpeg-turbo/libjpeg-turbo-1.4.1/release/License.rtf')
+    root = Path(r'D:\edge\Maa-PCR-v0.1.31-win-x64')
+    assert len(str(root / name)) < 260
+    assert len(str(root / '.runtime/player-maintenance' / ('update-' + 'a' * 32) / 'staged' / name)) == 283
+    # Keep the actual fixture short even when CI uses a deeply nested temp directory.
+    installed = 'third_party/License.rtf'
+    old[installed] = new[installed] = b'original'
+    (player / installed).parent.mkdir()
+    (player / installed).write_bytes(old[installed])
+    old_bytes = encode(manifest(old, 7))
+    (player / maintenance.MANIFEST).write_bytes(old_bytes)
+    archive(packet, {**new, installed: b'tampered'}, manifest(new, 12))
+    with pytest.raises(ValueError, match='archive_hash_mismatch'):
+        maintenance.apply_update(player, packet, process_probe=lambda _: [])
+    assert (player / maintenance.MANIFEST).read_bytes() == old_bytes
+    assert not (player / '.runtime/player-maintenance/update-in-progress.json').exists()
+
+    archive(packet, new, manifest(new, 12))
+    original_open = Path.open
+
+    def reject_unchanged_write(path, mode='r', *args, **kwargs):
+        if 'staged' in path.parts and 'x' in mode and path.name == 'License.rtf':
+            raise FileNotFoundError('simulated Windows path limit', name)
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', reject_unchanged_write)
+    result = maintenance.apply_update(player, packet, process_probe=lambda _: [])
+    assert result['archive_kind'] == 'full' and result['revision'] == 12
+    assert (player / installed).read_bytes() == b'original'
+    assert_private(update_case)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows extended paths')
+def test_long_changed_member_uses_extended_paths_through_recovery(update_case, monkeypatch):
+    player, packet, old, new, _, _ = update_case
+    # Choose a depth that fits the final installation but crosses MAX_PATH in both trees.
+    prefix = 'third_party/'
+    name = prefix + 'x' * max(1, 211 - len(str(player / prefix))) + '/License.rtf'
+    old[name], new[name] = b'old license', b'new license'
+    (player / name).parent.mkdir(parents=True)
+    (player / name).write_bytes(old[name])
+    old_bytes = encode(manifest(old, 7))
+    (player / maintenance.MANIFEST).write_bytes(old_bytes)
+    archive(packet, new, manifest(new, 12))
+    marker = player / '.runtime/player-maintenance/update-in-progress.json'
+    unlink = Path.unlink
+    seen = set()
+    original_open = Path.open
+
+    def check_io(path, *args, **kwargs):
+        if path.name == 'License.rtf' and path != player / name:
+            assert len(str(path)) >= 260 and str(path).startswith('\\\\?\\')
+            seen.update({'staged', 'before'}.intersection(path.parts))
+        return original_open(path, *args, **kwargs)
+
+    def interrupt_after_commit(path, *args, **kwargs):
+        if path == marker:
+            raise PermissionError('synthetic interruption')
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', check_io)
+    monkeypatch.setattr(Path, 'unlink', interrupt_after_commit)
+    with pytest.raises(PermissionError, match='synthetic interruption'):
+        maintenance.apply_update(player, packet, process_probe=lambda _: [])
+    assert seen == {'staged', 'before'} and (player / name).read_bytes() == new[name]
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    seen.clear()
+    assert maintenance.recover_update(player, process_probe=lambda _: [])['status'] == 'rolled_back'
+    assert seen == {'before'} and (player / name).read_bytes() == old[name]
+    assert (player / maintenance.MANIFEST).read_bytes() == old_bytes
+    assert not marker.exists()
+    assert_private(update_case)
+
+
 def test_complete_unicode_update_preserves_settings_unknown_and_evidence(update_case):
     player, packet, old, new, _, _ = update_case
     calls = []
@@ -345,11 +424,13 @@ def test_successful_update_cleanup_preserves_unknown_or_busy_staging(update_case
         nonlocal retained
         result = save(path, value, **kwargs)
         if path.name == 'verification.json':
-            staged = path.parent / 'staged'
+            staged = maintenance._transaction_tree(path.parent / 'staged')
             retained = staged / ('unexpected/keep.txt' if residual == 'unexpected'
-                else 'runtime/python/python.exe' if residual in ('changed', 'locked_file')
-                else 'runtime/python')
-            if residual in ('unexpected', 'changed'):
+                else 'src/pcr_maa/player_maintenance.py' if residual in ('changed', 'locked_file')
+                else 'src/pcr_maa')
+            if residual == 'locked_file':
+                retained.write_bytes(new['src/pcr_maa/player_maintenance.py'])
+            elif residual in ('unexpected', 'changed'):
                 retained.parent.mkdir(parents=True, exist_ok=True)
                 retained.write_bytes(b'preserve concurrent content')
         return result
