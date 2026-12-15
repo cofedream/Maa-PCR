@@ -1,4 +1,4 @@
-"""Close an old run before a fresh start without ever replaying unknown operations."""
+"""Close an old run before a fresh start without ever replaying old-session requests."""
 from datetime import datetime, timezone
 import re
 
@@ -46,7 +46,14 @@ def _valid_intent(intent):
     return type(enter) is int and enter >= (0 if intent['operation'] in _CLIENT_NAVIGATION else 1)
 
 
-def pending_intent(journal, binding, *, preflight=False):
+def _valid_binding(value):
+    return (type(value) is dict
+        and set(value) == {'account_id', 'device_id'}
+        and type(value.get('account_id')) is int and value['account_id'] > 0
+        and type(value.get('device_id')) is str and bool(value['device_id']))
+
+
+def pending_intent(journal, binding, *, preflight=False, allow_account_rebind=False):
     try:
         paired, last = journal.paired_tail('operation', 'operation_id', 'binding', stream=preflight)
     except (ValueError, OSError) as error:
@@ -57,20 +64,31 @@ def pending_intent(journal, binding, *, preflight=False):
     if pending is not None:
         if not _valid_intent(pending):
             raise BatchStopped('blocked_in_flight')
-        if pending.get('binding') != binding.payload():
-            raise BatchStopped('restart_target_mismatch')
+        stored = pending.get('binding')
+        if stored != binding.payload():
+            if not (allow_account_rebind and _valid_binding(stored)
+                    and stored['account_id'] == binding.account_id):
+                raise BatchStopped('restart_target_mismatch')
     return pending
 
 
-def retry_ledger_clear(journal, binding):
-    """True only when neither ledger has an in-flight operation to reconcile."""
+def retry_ledger_reconcilable(journal, binding, *, reconcile_pending=False):
+    """True when both ledgers are valid for a protocol-stage retry.
+
+    With reconcile_pending a fresh start may retry while a same-account record
+    is still in flight, because the next authenticated attempt resolves it
+    against server TOP before starting a new operation.
+    """
     recovery = Journal(journal.directory / 'restart')
-    for candidate in (recovery, journal):
+    for candidate, operation in ((recovery, 'restart_retire'), (journal, None)):
         try:
-            pending = pending_intent(candidate, binding, preflight=True)
+            pending = pending_intent(candidate, binding, preflight=True,
+                allow_account_rebind=reconcile_pending)
         except (BatchStopped, ValueError, OSError):
             return False
-        if pending is not None:
+        if operation is not None and pending is not None and pending['operation'] != operation:
+            return False
+        if pending is not None and not reconcile_pending:
             return False
     return True
 
@@ -83,14 +101,35 @@ def is_closed_run_history(event, intent):
             if _intent_enter_id(intent) == 0 else 'protocol_run_closed')
         and event.get('original_result_unknown') is True and event.get('replay_forbidden') is True
         and all(event.get(key) == value for key, value in intent.items() if key != 'state')
-        and type(intent.get('binding')) is dict
-        and type(intent['binding'].get('account_id')) is int and intent['binding']['account_id'] > 0
-        and type(intent['binding'].get('device_id')) is str and bool(intent['binding']['device_id'])
+        and _valid_binding(intent.get('binding'))
         and type(evidence) is dict and evidence.get('source') == 'authenticated_protocol_top'
-        and evidence.get('binding') == intent['binding'] and evidence.get('verified') is True
+        and _valid_binding(evidence.get('binding'))
+        and evidence['binding']['account_id'] == intent['binding']['account_id']
+        and evidence.get('verified') is True
         and type(evidence.get('enter_id')) is int and evidence['enter_id'] == 0
         and evidence.get('fresh_start') is True
         and type(evidence.get('frame')) is int and evidence['frame'] > 0)
+
+
+def is_superseded_history(event, intent):
+    """An old-session intent proven obsolete by a fresh login and active TOP."""
+    evidence = event.get('evidence')
+    target = _intent_enter_id(intent)
+    return (_valid_intent(intent) and event.get('state') == 'historical_unknown'
+        and event.get('recovery_scope') == 'labyrinth_restart'
+        and event.get('resolution') == 'session_reestablished'
+        and event.get('original_result_unknown') is True and event.get('replay_forbidden') is True
+        and all(event.get(key) == value for key, value in intent.items() if key != 'state')
+        and _valid_binding(intent.get('binding'))
+        and type(target) is int and target > 0
+        and type(evidence) is dict and evidence.get('source') == 'authenticated_protocol_top'
+        and _valid_binding(evidence.get('binding'))
+        and evidence['binding']['account_id'] == intent['binding']['account_id']
+        and evidence.get('verified') is True
+        and type(evidence.get('enter_id')) is int and evidence['enter_id'] > 0
+        and evidence.get('fresh_start') is False
+        and type(evidence.get('frame')) is int and evidence['frame'] > 0
+        and evidence.get('session_reestablished') is True)
 
 
 def _top(port, binding):
@@ -104,15 +143,31 @@ def _top(port, binding):
     return value
 
 
-def _archive(journal, pending, top):
+def _archive(journal, pending, top, *, session_reestablished=False):
     if pending is None:
         return
+    evidence = dict(top, source='authenticated_protocol_top')
+    if session_reestablished:
+        evidence['session_reestablished'] = True
     event = dict(pending, state='historical_unknown', recovery_scope='labyrinth_restart',
         resolution='protocol_idle_confirmed' if _intent_enter_id(pending) == 0 else 'protocol_run_closed',
         original_result_unknown=True, replay_forbidden=True,
         resolved_at=datetime.now(timezone.utc).isoformat(),
-        evidence=dict(top, source='authenticated_protocol_top'))
+        evidence=evidence)
     if not is_closed_run_history(event, pending) or journal.last_event() != pending:
+        raise BatchStopped('restart_records_invalid')
+    journal.append(event)
+
+
+def _supersede(journal, pending, top):
+    if pending is None:
+        return
+    event = dict(pending, state='historical_unknown', recovery_scope='labyrinth_restart',
+        resolution='session_reestablished',
+        original_result_unknown=True, replay_forbidden=True,
+        resolved_at=datetime.now(timezone.utc).isoformat(),
+        evidence=dict(top, source='authenticated_protocol_top', session_reestablished=True))
+    if not is_superseded_history(event, pending) or journal.last_event() != pending:
         raise BatchStopped('restart_records_invalid')
     journal.append(event)
 
@@ -120,13 +175,12 @@ def _archive(journal, pending, top):
 def _usable_tail_or_stop(journal, binding, operation=None):
     """The tail intent; an unverifiable record stops the start untouched.
 
-    A different account/device, a damaged record, or an unreadable ledger may
-    still contain an unknown RETIRE. Parking or rewriting that segment would
-    let the next start retire the same active run again, so keep the original
-    ledger and stop instead.
+    A different account, a damaged record, or an unreadable ledger may still
+    contain an unknown RETIRE. The same account on another device is allowed:
+    the new login session owns the account and server TOP decides the state.
     """
     try:
-        pending = pending_intent(journal, binding)
+        pending = pending_intent(journal, binding, allow_account_rebind=True)
     except BatchStopped:
         raise
     except (ValueError, OSError) as error:
@@ -141,19 +195,23 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
 
     The ledger keeps history. Whatever an old segment recorded, the start the
     player requested retires the run the server reports and then opens a new
-    one. A RETIRE whose response was lost is never sent again; an unreadable
-    server state or ledger that cannot be reconciled still stops the start and
-    leaves the original records in place.
+    one. A fresh login invalidates the old session; server TOP plus the kept
+    ledgers decide whether an old intent is superseded. Unreadable server state
+    or ledgers that cannot be reconciled still stop and preserve the records.
     """
     with journal.locked(), recovery.locked():
         retiring = _usable_tail_or_stop(recovery, binding, 'restart_retire')
         pending = _usable_tail_or_stop(journal, binding)
         top = _top(port, binding)
+        session_reestablished = False
         if top['enter_id']:
-            # A lost RETIRE response never authorizes another RETIRE of that run.
-            if retiring is not None or (pending is not None and pending['operation'] == 'retire'
-                                       and pending['enter_id'] == top['enter_id']):
-                raise BatchStopped('restart_retire_unknown')
+            # A fresh login has replaced the old session; archive its in-flight
+            # RETIRE before sending a new one under this session.
+            if retiring is not None or pending is not None:
+                session_reestablished = True
+            if retiring is not None:
+                _supersede(recovery, retiring, top)
+                retiring = None
             progress(dict(stage='retiring'))
             batch = Batch(request.settings, port, recovery, binding, stopped=stop)
             enter = top['enter_id']
@@ -163,6 +221,10 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
             except Exception as error:
                 if isinstance(error, BatchStopped) and error.args == ('stopped',):
                     raise
+                from .protocol import ProtocolFailure
+                if (isinstance(error, ProtocolFailure)
+                        and str(error) in ('network_failed', 'network_or_protocol_failed')):
+                    raise
                 raise BatchStopped('restart_retire_unknown') from error
             batch.checkpoint()
             top = _top(port, binding)
@@ -171,11 +233,11 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
         if stop():
             raise BatchStopped('stopped')
         try:
-            _archive(recovery, retiring, top)
+            _archive(recovery, retiring, top, session_reestablished=session_reestablished)
         except (ValueError, OSError) as error:
             raise BatchStopped('restart_records_invalid') from error
         try:
-            _archive(journal, pending, top)
+            _archive(journal, pending, top, session_reestablished=session_reestablished)
         except (ValueError, OSError) as error:
             raise BatchStopped('restart_records_invalid') from error
 

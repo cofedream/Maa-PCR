@@ -520,7 +520,7 @@ class OwnedRuntime:
                     or time.monotonic() - started >= settings.max_seconds):
                 return result
             if (self.last_stage in self._PROTOCOL_ACTION_PROGRESS
-                    and not self._retry_ledger_clear(journal)):
+                    and not self._retry_ledger_reconcilable(journal)):
                 return result
             player_log.text('开局前准备未完成（' + str(outcome)
                 + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
@@ -534,11 +534,12 @@ class OwnedRuntime:
         from .restart import prepare_restart
         prepare_restart(self.request, self.port, journal, self.stop, self._progress)
 
-    def _retry_ledger_clear(self, journal):
+    def _retry_ledger_reconcilable(self, journal):
         from .batch import Binding
-        from .restart import retry_ledger_clear
+        from .restart import retry_ledger_reconcilable
         binding = Binding(self.request.account_id, self.request.connection['serial'])
-        return retry_ledger_clear(journal, binding)
+        return retry_ledger_reconcilable(journal, binding,
+            reconcile_pending=not self.request.keep_old_run)
 
     def _run_screen(self, server, area):
         from .batch import BatchStopped

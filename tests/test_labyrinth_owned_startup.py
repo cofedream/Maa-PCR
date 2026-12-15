@@ -1234,28 +1234,82 @@ def test_transient_failure_after_game_client_takes_over_is_not_retried(
 
 @pytest.mark.parametrize('stage', ['retiring', 'opening'])
 @pytest.mark.parametrize('pending_in', ['ledger', 'recovery'])
-def test_protocol_stage_retry_needs_both_ledgers_clear(tmp_path, monkeypatch, stage, pending_in):
+def test_protocol_stage_retry_reconciles_same_account_pending_record(
+        tmp_path, monkeypatch, stage, pending_in):
+    from pcr_maa.labyrinth.batch import Binding
     from pcr_maa.preset_execution import Journal
     owned, events, calls = runtime(tmp_path, monkeypatch)
     monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
     attempts = []
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    target = journal if pending_in == 'ledger' else Journal(journal.directory / 'restart')
+    intent = dict(state='in_flight',
+        operation='retire' if pending_in == 'ledger' else 'restart_retire',
+        operation_id='a' * 32,
+        binding=Binding(123, '127.0.0.1:65530').payload(), enter_id=169)
+    with target.locked():
+        target.append(intent)
 
-    def batch(binding, journal):
+    def batch(*args):
         attempts.append(1)
         owned._progress(dict(stage=stage))
-        target = journal if pending_in == 'ledger' else Journal(journal.directory / 'restart')
-        intent = dict(state='in_flight',
-            operation='retire' if pending_in == 'ledger' else 'restart_retire',
-            operation_id='a' * 32, binding=binding.payload(), enter_id=169)
-        with target.locked():
-            target.append(intent)
+        return dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+    assert len(attempts) == 5
+    assert calls.count('authenticate') == 5
+    assert calls.count('restart_check') == 5
+    assert [value['stage'] for value in events].count('retrying') == 4
+
+
+def test_protocol_stage_retry_blocks_pending_from_other_account(tmp_path, monkeypatch):
+    from pcr_maa.preset_execution import Journal
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    intent = dict(state='in_flight', operation='retire', operation_id='a' * 32,
+        binding=dict(account_id=124, device_id='127.0.0.1:65530'), enter_id=169)
+    with journal.locked():
+        journal.append(intent)
+
+    def batch(*args):
+        attempts.append(1)
+        owned._progress(dict(stage='opening'))
         return dict(outcome='network_failed', batch_complete=False, completed={2: 0})
 
     owned._run_batch = batch
     assert owned.run() == dict(outcome='network_failed', batch_complete=False, completed={2: 0})
     assert len(attempts) == 1
     assert calls.count('authenticate') == 1
-    assert calls.count('restart_check') == 1
+    assert [value['stage'] for value in events].count('retrying') == 0
+
+
+def test_protocol_stage_retry_blocks_pending_when_keep_old_run(tmp_path, monkeypatch):
+    from pcr_maa.preset_execution import Journal
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    owned.request.keep_old_run = True
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    attempts = []
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    intent = dict(state='in_flight', operation='retire', operation_id='a' * 32,
+        binding=dict(account_id=123, device_id='127.0.0.1:65530'), enter_id=169)
+    with journal.locked():
+        journal.append(intent)
+
+    def batch(*args):
+        attempts.append(1)
+        owned._progress(dict(stage='opening'))
+        return dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False, completed={2: 0})
+    assert len(attempts) == 1
+    assert calls.count('authenticate') == 1
     assert [value['stage'] for value in events].count('retrying') == 0
 
 

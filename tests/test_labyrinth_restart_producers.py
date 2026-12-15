@@ -258,18 +258,35 @@ def test_real_navigation_legacy_intent_cannot_cross_owner_binding(tmp_path, monk
     assert port.calls == [] and journal.path.read_bytes() == before
 
 
-@pytest.mark.parametrize('scope', ['account', 'device'])
-def test_real_navigation_legacy_intent_stops_a_fresh_start_and_preserves_ledger(
-        tmp_path, monkeypatch, scope):
+def test_real_navigation_legacy_intent_cross_account_stops_a_fresh_start(
+        tmp_path, monkeypatch):
     journal = Journal(tmp_path)
     original, _ = interrupted_navigation(journal, monkeypatch, enter=169)
     original.pop('enter_id')
     journal.path.write_text(json.dumps(original) + '\n', encoding='utf-8')
     before = journal.path.read_bytes()
     port = Port()
-    port.binding = Binding(124 if scope == 'account' else 123,
-        'other-device' if scope == 'device' else 'synthetic-device')
+    port.binding = Binding(124, 'synthetic-device')
     with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
         prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert port.calls == [] and journal.path.read_bytes() == before
     assert not list((journal.directory / 'history').glob('*-transactions.jsonl'))
+
+
+def test_real_navigation_legacy_intent_same_account_device_change_reconciles(
+        tmp_path, monkeypatch):
+    journal = Journal(tmp_path)
+    original, _ = interrupted_navigation(journal, monkeypatch, enter=169)
+    original.pop('enter_id')
+    journal.path.write_text(json.dumps(original) + '\n', encoding='utf-8')
+    port = Port()
+    old_binding = port.binding
+    port.binding = Binding(123, 'other-device')
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
+    rows = journal.events()
+    assert rows[0] == original
+    assert rows[-1]['state'] == 'historical_unknown'
+    assert rows[-1]['binding'] == old_binding.payload()
+    assert rows[-1]['evidence']['binding'] == Binding(123, 'other-device').payload()
+    assert rows[-1]['evidence']['session_reestablished'] is True
