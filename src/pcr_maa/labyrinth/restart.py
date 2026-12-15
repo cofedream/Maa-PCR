@@ -104,40 +104,22 @@ def _archive(journal, pending, top):
     journal.append(event)
 
 
-def _park(journal):
-    """Keep an unusable segment on disk as history instead of vetoing a start.
+def _usable_tail_or_stop(journal, binding, operation=None):
+    """The tail intent; an unverifiable record stops the start untouched.
 
-    The caller holds the journal lock. History is never read or deleted; this is
-    not a reset of old unknowns, only the end of the segment that the discarded
-    run used. The next fresh start records into a new segment.
-    """
-    try:
-        if not journal.path.exists() or journal.path.stat().st_size == 0:
-            return
-        history = journal.directory / 'history'
-        history.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')
-        journal.path.replace(history / f'{stamp}-transactions.jsonl')
-        journal.reset_cache()
-    except OSError as error:
-        raise BatchStopped('restart_records_invalid') from error
-
-
-def _usable_tail_or_park(journal, binding, operation=None):
-    """The tail intent, or None after the segment is parked.
-
-    A segment from another account/device, a damaged one, or an unexpected
-    start-time record cannot decide whether the player may start. It is set
-    aside; this start never waits on it.
+    A different account/device, a damaged record, or an unreadable ledger may
+    still contain an unknown RETIRE. Parking or rewriting that segment would
+    let the next start retire the same active run again, so keep the original
+    ledger and stop instead.
     """
     try:
         pending = pending_intent(journal, binding)
-    except (BatchStopped, ValueError, OSError):
-        _park(journal)
-        return None
+    except BatchStopped:
+        raise
+    except (ValueError, OSError) as error:
+        raise BatchStopped('restart_records_invalid') from error
     if operation is not None and pending is not None and pending['operation'] != operation:
-        _park(journal)
-        return None
+        raise BatchStopped('restart_records_invalid')
     return pending
 
 
@@ -146,12 +128,13 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
 
     The ledger keeps history. Whatever an old segment recorded, the start the
     player requested retires the run the server reports and then opens a new
-    one. A RETIRE whose response was lost is never sent again, and an unreadable
-    server state still stops the start.
+    one. A RETIRE whose response was lost is never sent again; an unreadable
+    server state or ledger that cannot be reconciled still stops the start and
+    leaves the original records in place.
     """
     with journal.locked(), recovery.locked():
-        retiring = _usable_tail_or_park(recovery, binding, 'restart_retire')
-        pending = _usable_tail_or_park(journal, binding)
+        retiring = _usable_tail_or_stop(recovery, binding, 'restart_retire')
+        pending = _usable_tail_or_stop(journal, binding)
         top = _top(port, binding)
         if top['enter_id']:
             # A lost RETIRE response never authorizes another RETIRE of that run.
@@ -176,12 +159,12 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
             raise BatchStopped('stopped')
         try:
             _archive(recovery, retiring, top)
-        except (BatchStopped, ValueError, OSError):
-            _park(recovery)
+        except (ValueError, OSError) as error:
+            raise BatchStopped('restart_records_invalid') from error
         try:
             _archive(journal, pending, top)
-        except (BatchStopped, ValueError, OSError):
-            _park(journal)
+        except (ValueError, OSError) as error:
+            raise BatchStopped('restart_records_invalid') from error
 
 
 def prepare_restart(request, port, journal, stop, progress):

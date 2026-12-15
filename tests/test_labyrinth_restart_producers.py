@@ -213,17 +213,17 @@ def test_conflicting_invalid_or_absent_run_fields_block_keep_old_run_before_serv
 @pytest.mark.parametrize('operation,fields', [('retire', dict(enter_id=True)),
     ('purchase', dict(enter_id='169')), ('enter', {}), ('unknown_operation', dict(enter_id=-1)),
     ('opening_invite', dict(enter_id=169, protocol_enter_id=170))])
-def test_invalid_run_records_are_set_aside_by_a_fresh_start(tmp_path, operation, fields):
+def test_invalid_run_records_stop_a_fresh_start_without_touching_ledger(tmp_path, operation, fields):
     journal = Journal(tmp_path)
     with journal.locked():
         journal.append(dict(state='in_flight', operation=operation, operation_id='a' * 32,
                             binding=Port.binding.payload(), **fields))
-    port = Port(0)
-    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert port.calls == [('top', 0)]
-    assert not journal.events()
-    history = list((journal.directory / 'history').glob('*-transactions.jsonl'))
-    assert len(history) == 1
+    before = journal.path.read_bytes()
+    port = Port()
+    with pytest.raises(BatchStopped, match='^blocked_in_flight$'):
+        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == [] and journal.path.read_bytes() == before
+    assert not list((journal.directory / 'history').glob('*-transactions.jsonl'))
 
 
 @pytest.mark.parametrize('operation', ['client_stop_after_protocol', 'client_start_after_protocol',
@@ -259,17 +259,17 @@ def test_real_navigation_legacy_intent_cannot_cross_owner_binding(tmp_path, monk
 
 
 @pytest.mark.parametrize('scope', ['account', 'device'])
-def test_real_navigation_legacy_intent_is_set_aside_by_a_fresh_start(tmp_path, monkeypatch, scope):
+def test_real_navigation_legacy_intent_stops_a_fresh_start_and_preserves_ledger(
+        tmp_path, monkeypatch, scope):
     journal = Journal(tmp_path)
     original, _ = interrupted_navigation(journal, monkeypatch, enter=169)
     original.pop('enter_id')
     journal.path.write_text(json.dumps(original) + '\n', encoding='utf-8')
     before = journal.path.read_bytes()
-    port = Port(0)
+    port = Port()
     port.binding = Binding(124 if scope == 'account' else 123,
         'other-device' if scope == 'device' else 'synthetic-device')
-    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert port.calls == [('top', 0)]
-    assert not journal.events()
-    history = list((journal.directory / 'history').glob('*-transactions.jsonl'))
-    assert len(history) == 1 and history[0].read_bytes() == before
+    with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
+        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == [] and journal.path.read_bytes() == before
+    assert not list((journal.directory / 'history').glob('*-transactions.jsonl'))

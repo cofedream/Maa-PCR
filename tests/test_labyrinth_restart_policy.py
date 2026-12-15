@@ -298,26 +298,57 @@ def test_unqualified_top_never_archives_or_retires(tmp_path, wrong):
 
 
 @pytest.mark.parametrize('wrong', ['account', 'device'])
-def test_other_target_only_blocks_keep_old_run_and_is_set_aside_otherwise(tmp_path, wrong):
+@pytest.mark.parametrize('keep', [False, True])
+def test_other_target_blocks_start_and_preserves_original_ledger(tmp_path, wrong, keep):
     binding = dict(account_id=124 if wrong == 'account' else 123,
                    device_id='other-device' if wrong == 'device' else 'synthetic-device')
-    # keep_old_run still refuses to guess about another target's run.
-    journal = Journal(tmp_path / 'keep')
+    journal = Journal(tmp_path)
     pending(journal, binding=binding)
     before = journal.path.read_bytes()
     port = Port()
     with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
-        prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
+        prepare_restart(request(keep), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert not port.calls and journal.path.read_bytes() == before
-    # A fresh start discards the run instead of waiting on another target's record.
-    journal = Journal(tmp_path / 'fresh')
-    pending(journal, binding=binding)
+    assert not list((journal.directory / 'history').glob('*-transactions.jsonl'))
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+def test_device_change_never_retires_the_same_active_run_again(tmp_path, unknown):
+    old_binding = Binding(123, 'old-device')
+    new_binding = Binding(123, 'new-device')
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    if unknown == 'normal_retire':
+        original = pending(journal, 'retire', binding=old_binding.payload())
+    else:
+        original = pending(journal, 'opening_invite', binding=old_binding.payload())
+        pending(recovery, 'restart_retire', binding=old_binding.payload())
+    before = journal.path.read_bytes()
+    recovery_before = recovery.path.read_bytes() if recovery.path.exists() else None
     port = Port()
+    port.binding = new_binding
+    for _ in range(2):
+        with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
+            prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == []
+    assert journal.path.read_bytes() == before
+    if recovery_before is not None:
+        assert recovery.path.read_bytes() == recovery_before
+    # Switching back to the original device can reconcile the same ledger, but
+    # the still-active run still never authorizes a second RETIRE.
+    port.binding = old_binding
+    with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
+        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 0
+    # Once an independent action leaves TOP idle, the old records are archived
+    # without sending RETIRE.
+    port.enter = 0
     prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
-    assert not journal.events()
-    history = list((journal.directory / 'history').glob('*-transactions.jsonl'))
-    assert len(history) == 1 and history[0].read_bytes().startswith(before)
+    assert [call[0] for call in port.calls] == ['top', 'top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 0
+    assert journal.events()[0] == original
+    assert journal.events()[-1]['state'] == 'historical_unknown'
 
 
 @pytest.mark.parametrize('mutation', ['active', 'source', 'frame', 'binding', 'intent', 'result_known', 'replay'])
@@ -366,21 +397,28 @@ def test_stop_before_recovery_does_not_query_or_send(tmp_path):
 
 
 @pytest.mark.parametrize('keep', [False, True])
-def test_malformed_history_never_blocks_a_fresh_start_and_is_set_aside(tmp_path, keep):
+@pytest.mark.parametrize('damaged', ['journal', 'recovery'])
+def test_malformed_history_stops_and_preserves_original_records(tmp_path, keep, damaged):
     journal = Journal(tmp_path)
-    tmp_path.mkdir(exist_ok=True)
-    journal.path.write_bytes(b'{partial-original-record')
+    target = journal if damaged == 'journal' else Journal(tmp_path / 'restart')
+    target.directory.mkdir(parents=True, exist_ok=True)
+    target.path.write_bytes(b'{partial-original-record')
     port = Port()
-    if keep:
-        with pytest.raises(BatchStopped, match='^restart_records_invalid$'):
-            prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
-        assert journal.path.read_bytes() == b'{partial-original-record' and not port.calls
-    else:
+    with pytest.raises(BatchStopped, match='^restart_records_invalid$'):
+        prepare_restart(request(keep), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert target.path.read_bytes() == b'{partial-original-record' and not port.calls
+    assert not list((target.directory / 'history').glob('*-transactions.jsonl'))
+
+
+def test_unexpected_recovery_operation_stops_and_preserves_original_records(tmp_path):
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    pending(recovery, 'purchase')
+    before = recovery.path.read_bytes()
+    port = Port()
+    with pytest.raises(BatchStopped, match='^restart_records_invalid$'):
         prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-        assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
-        assert not journal.events()
-        history = list((journal.directory / 'history').glob('*-transactions.jsonl'))
-        assert len(history) == 1 and history[0].read_bytes() == b'{partial-original-record'
+    assert recovery.path.read_bytes() == before and not port.calls
 
 
 @pytest.mark.parametrize('keep', [False, True])
@@ -467,3 +505,51 @@ def test_owned_start_never_retries_or_resends_unknown_retire_with_same_active_ru
         assert recovery.events()[-1]['state'] == 'historical_unknown'
     else:
         assert recovery.events() == []
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+def test_owned_start_device_change_never_retries_or_resends_unknown_retire(
+        tmp_path, monkeypatch, unknown):
+    from test_labyrinth_owned_startup import runtime
+    from pcr_maa.labyrinth import acquisition
+    from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    old_binding = Binding(123, '127.0.0.1:65530')
+    owned.request.connection['serial'] = '127.0.0.1:65531'
+    if unknown == 'normal_retire':
+        original = pending(journal, 'retire', binding=old_binding.payload())
+        recovery, recovery_before = None, None
+    else:
+        original = pending(journal, 'opening_invite', binding=old_binding.payload())
+        recovery = Journal(journal.directory / 'restart')
+        pending(recovery, 'restart_retire', binding=old_binding.payload())
+        recovery_before = recovery.path.read_bytes()
+    before = journal.path.read_bytes()
+    ports = []
+
+    class RuntimePort(Port):
+        def __init__(self, client, game, binding, **kwargs):
+            super().__init__()
+            self.client, self.binding = client, binding
+            ports.append(self)
+        def close(self): self.client.close()
+
+    monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
+    owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
+    assert owned.run() == dict(outcome='restart_target_mismatch', batch_complete=False)
+    # The automatic retry and a later Start must neither re-authenticate into a
+    # fresh attempt nor send RETIRE for the same account's still-active run.
+    assert len(ports) == 1 and calls.count('authenticate') == 1 and 'batch' not in calls
+    assert [value['stage'] for value in events].count('retrying') == 0
+    assert journal.events() == [original] and journal.path.read_bytes() == before
+    if recovery is not None:
+        assert recovery.path.read_bytes() == recovery_before
+    port = ports[0]
+    assert port.calls == []
+    with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
+        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == [] and journal.path.read_bytes() == before
+    if recovery is not None:
+        assert recovery.path.read_bytes() == recovery_before
