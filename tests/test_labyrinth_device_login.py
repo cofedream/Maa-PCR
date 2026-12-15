@@ -1,0 +1,330 @@
+"""Device-token request schema, owner ordering and protocol login (offline only)."""
+import asyncio
+import hashlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+from pcr_maa.labyrinth import device_token, protocol
+from pcr_maa.labyrinth.owned_runtime import ConfigurationError, parse_request
+
+# The production client inserts this vendor path when it is constructed; the
+# protocol tests import the sync package directly before that.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor' / 'autopcr_sync'))
+
+UID = '123456789'
+KEY = 'synthetic-access-key-not-a-real-value'
+FUTURE = 4_102_444_800_000
+
+
+def body(tmp_path, **options):
+    adb = tmp_path / 'adb.exe'
+    adb.write_bytes(b'offline fixture, never executed')
+    value = dict(version=1,
+        settings=dict(version=1, goals=[dict(guild_id=1, clears=1)],
+                      strategy=dict(auto_database_update=False, response_interval_ms=500)),
+        account_id=123, server='cn-bilibili',
+        connection=dict(adb_path=str(adb.resolve()), serial='127.0.0.1:65530'),
+        token_source='device')
+    value.update(options)
+    return value
+
+
+def test_device_request_parses_without_credentials(tmp_path):
+    value = body(tmp_path)
+    parsed = parse_request(value)
+    try:
+        assert parsed.token_source == 'device'
+        assert parsed.username == parsed.password == ''
+        assert parsed.account_id == 123 and parsed.server == 'cn-bilibili'
+        assert 'credentials' not in value
+    finally:
+        parsed.clear()
+
+
+def test_device_request_rejects_credentials_and_clears_them(tmp_path):
+    secrets = dict(username='fixture-uid', password='fixture-password')
+    with pytest.raises(ConfigurationError):
+        parse_request(body(tmp_path, credentials=secrets))
+    assert secrets == {}
+
+
+@pytest.mark.parametrize('options', [
+    {'server': 'cn-aligames'}, {'server': 'cn-xiaomi'}, {'access_mode': 'screen'},
+    {'account_id': None}, {'account_id': '123'}, {'account_id': True},
+    {'token_source': 'DEVICE'}, {'token_source': None}, {'token_source': True},
+    {'token_source': 1}, {'token_source': ''}, {'token_source': ['device']},
+])
+def test_invalid_device_combinations_are_rejected(tmp_path, options):
+    with pytest.raises(ConfigurationError):
+        parse_request(body(tmp_path, **options))
+
+
+def test_password_mode_is_the_default_and_explicit_password_still_works(tmp_path):
+    plain = body(tmp_path)
+    plain.pop('token_source')
+    plain['credentials'] = dict(username='fixture-uid', password='fixture-password')
+    parsed = parse_request(plain)
+    try:
+        assert parsed.token_source == 'password' and parsed.username == 'fixture-uid'
+    finally:
+        parsed.clear()
+    explicit = body(tmp_path, token_source='password')
+    explicit['credentials'] = dict(username='fixture-uid', password='fixture-password')
+    parsed = parse_request(explicit)
+    try:
+        assert parsed.token_source == 'password'
+    finally:
+        parsed.clear()
+    missing = body(tmp_path, token_source='password')
+    with pytest.raises(ConfigurationError):
+        parse_request(missing)
+
+
+def test_screen_mode_never_accepts_a_device_token_source(tmp_path):
+    value = body(tmp_path, access_mode='screen', keep_old_run=True, token_source='device')
+    value.pop('account_id')
+    with pytest.raises(ConfigurationError):
+        parse_request(value)
+
+
+# --- protocol client -------------------------------------------------------
+
+def client(token=None):
+    return protocol.LabyrinthClient('', '', sdk_token=token)
+
+
+def token():
+    return device_token.DeviceToken(UID, KEY, FUTURE)
+
+
+def test_client_constructor_rejects_token_with_password_or_other_channel():
+    from pcr_maa.labyrinth.device_token import DeviceToken
+    with pytest.raises(protocol.ProtocolFailure, match='^invalid_configuration$'):
+        protocol.LabyrinthClient('user', 'password', sdk_token=DeviceToken(UID, KEY, FUTURE))
+    with pytest.raises(protocol.ProtocolFailure, match='^invalid_configuration$'):
+        protocol.LabyrinthClient('user', 'password', server='cn-aligames', sdk_token=DeviceToken(UID, KEY, FUTURE))
+    with pytest.raises(protocol.ProtocolFailure, match='^invalid_configuration$'):
+        client(('123', KEY))
+    with pytest.raises(protocol.ProtocolFailure, match='^device_token_unreadable$'):
+        client(DeviceToken('not-digits', KEY, FUTURE))
+
+
+def stub_for_token(monkeypatch, value, calls):
+    async def auth_request(request):
+        name = type(request).__name__
+        calls.append(name)
+        if name == 'SourceIniIndexRequest':
+            return NS(server=['l3-prod-all-gs-gzlj.bilibiligame.net'])
+        assert name == 'SourceIniGetMaintenanceStatusRequest'
+        return NS(required_manifest_ver='202610151200', res_ver='10002200')
+
+    async def game_login(uid, key, expected):
+        calls.append('game_login')
+        assert (uid, key, expected) == (UID, KEY, 123)
+
+    monkeypatch.setattr(value.auth, 'request', auth_request)
+    monkeypatch.setattr(value, '_login_game', game_login)
+
+
+def test_device_token_login_skips_password_and_cache_and_clears_token(monkeypatch, tmp_path):
+    from autopcr_sync.core import readonly
+    from pcr_maa import sdk_session_store
+    calls = []
+    holder = token()
+    value = protocol.LabyrinthClient('', '', sdk_token=holder, cache_root=tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('password login or token cache must not run in device mode')
+
+    monkeypatch.setattr(readonly, 'login1', forbidden)
+    monkeypatch.setattr(sdk_session_store, 'SdkSessionStore', forbidden)
+    stub_for_token(monkeypatch, value, calls)
+    asyncio.run(value.login(123))
+    assert calls == ['SourceIniIndexRequest', 'SourceIniGetMaintenanceStatusRequest', 'game_login']
+    assert value.logged_in and value.phase == 'protocol'
+    assert (value._sdk_uid, value._sdk_access_key) == (UID, KEY)
+    assert holder.uid == holder.access_key == '' and holder.expires == 0
+    assert value._device_token is None
+    assert value.auth.username == value.auth.password == ''
+    assert value.auth.headers['DEVICE-ID'] == hashlib.md5(UID.encode('utf-8')).hexdigest()
+    assert not (tmp_path / 'data' / 'auth').exists()
+    value.close()
+    assert value._sdk_uid == value._sdk_access_key == ''
+
+
+def test_device_token_rejection_never_falls_back_to_password(monkeypatch):
+    from autopcr_sync.core import readonly
+    from autopcr_sync.core.readonly import SdkSessionRejected
+    calls = []
+
+    async def rejected(uid, key, expected):
+        calls.append(('rejected', uid, key))
+        raise SdkSessionRejected('synthetic rejection')
+
+    async def auth_request(request):
+        calls.append(type(request).__name__)
+        if type(request).__name__ == 'SourceIniIndexRequest':
+            return NS(server=['l3-prod-all-gs-gzlj.bilibiligame.net'])
+        return NS(required_manifest_ver='202610151200', res_ver='10002200')
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('password login must not run after device token rejection')
+
+    holder = token()
+    value = protocol.LabyrinthClient('', '', sdk_token=holder)
+    monkeypatch.setattr(readonly, 'login1', forbidden)
+    monkeypatch.setattr(value.auth, 'request', auth_request)
+    monkeypatch.setattr(value, '_login_game', rejected)
+    with pytest.raises(protocol.ProtocolFailure, match='^device_token_rejected$'):
+        asyncio.run(value.login(123))
+    assert calls == ['SourceIniIndexRequest', 'SourceIniGetMaintenanceStatusRequest', ('rejected', UID, KEY)]
+    assert value.phase == 'closed' and not value.logged_in
+    assert holder.uid == holder.access_key == ''
+    assert value._sdk_uid == value._sdk_access_key == ''
+    assert 'SID' not in value.auth.headers
+
+
+def test_device_token_rejection_on_resume_is_reported_not_retried(monkeypatch):
+    from autopcr_sync.core.readonly import SdkSessionRejected
+    calls = []
+    value = protocol.LabyrinthClient('', '', sdk_token=token())
+    stub_for_token(monkeypatch, value, calls)
+    asyncio.run(value.login(123))
+    assert asyncio.run(value.suspend_for_game()) is True
+
+    async def rejected(uid, key, expected):
+        calls.append('resume_rejected')
+        raise SdkSessionRejected('synthetic rejection')
+
+    monkeypatch.setattr(value, '_login_game', rejected)
+    with pytest.raises(protocol.ProtocolFailure, match='^device_token_rejected$'):
+        asyncio.run(value.resume_protocol())
+    assert calls[-1] == 'resume_rejected' and calls.count('game_login') == 1
+    assert value.phase == 'closed' and not value.logged_in
+
+
+def test_device_token_resume_uses_only_the_in_memory_token(monkeypatch):
+    calls = []
+    value = protocol.LabyrinthClient('', '', sdk_token=token())
+    stub_for_token(monkeypatch, value, calls)
+    asyncio.run(value.login(123))
+    assert asyncio.run(value.suspend_for_game()) is True
+    value._login_game = None
+    stub_for_token(monkeypatch, value, calls)
+    assert asyncio.run(value.resume_protocol()) is True
+    assert calls.count('game_login') == 2
+    assert value.phase == 'protocol' and value.logged_in
+
+
+# --- owner preflight -------------------------------------------------------
+
+def runtime(tmp_path, monkeypatch, **kwargs):
+    from test_labyrinth_owned_startup import runtime as startup_runtime
+    return startup_runtime(tmp_path, monkeypatch, **kwargs)
+
+
+def make_device(owned):
+    owned.request.token_source = 'device'
+    owned.request.username = owned.request.password = ''
+
+
+def capture_client(monkeypatch, calls, seen):
+    import pcr_maa.labyrinth.protocol as protocol_module
+
+    class Client:
+        def __init__(self, username, password, **kwargs):
+            calls.append('client')
+            seen.append((username, password, kwargs.get('sdk_token')))
+
+        def close(self):
+            calls.append('client_close')
+
+    monkeypatch.setattr(protocol_module, 'LabyrinthClient', Client)
+
+
+def test_owner_reads_device_token_before_controller_and_passes_it_to_client(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    seen = []
+    token_holder = token()
+
+    def read(adb_path, serial, package, *, stopped):
+        calls.append('device_token')
+        seen.append((adb_path, serial, package, callable(stopped)))
+        return token_holder
+
+    monkeypatch.setattr(device_token, 'read_sdk_token', read)
+    capture_client(monkeypatch, calls, [])
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert seen == [('synthetic-adb.exe', '127.0.0.1:65530', 'com.bilibili.priconne', True)]
+    assert calls.index('device_token') < calls.index('controller') < calls.index('client')
+    stages = [value['stage'] for value in events if 'stage' in value]
+    assert stages.index('token_probe') < stages.index('animation_probe') < stages.index('local_cache')
+    assert 'stop' not in calls
+
+
+def test_owner_has_no_password_after_building_device_client(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    seen = []
+    monkeypatch.setattr(device_token, 'read_sdk_token', lambda *a, **k: token())
+    capture_client(monkeypatch, calls, seen)
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert seen == [('', '', seen[0][2])] and seen[0][2] is not None
+    assert owned.request.username == owned.request.password == ''
+    assert owned.device_token is None
+
+
+@pytest.mark.parametrize('code', sorted(device_token.REASONS - {device_token.STOPPED}))
+def test_owner_stops_before_controller_web_request_and_input_on_token_failure(tmp_path, monkeypatch, code):
+    from pcr_maa.labyrinth import animation_setting
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    monkeypatch.setattr(device_token, 'read_sdk_token', lambda *a, **k: code)
+    monkeypatch.setattr(animation_setting, 'ensure_animation_off',
+                        lambda *a, **k: pytest.fail('animation probe ran after token failure'))
+    capture_client(monkeypatch, calls, [])
+    assert owned.run() == dict(outcome=code, batch_complete=False)
+    for forbidden in ('animation', 'controller', 'connect', 'client', 'authenticate', 'batch'):
+        assert forbidden not in calls
+    assert 'token_probe' in [value['stage'] for value in events if 'stage' in value]
+
+
+def test_owner_maps_reader_stop_to_stopped_and_exception_to_unreadable(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    monkeypatch.setattr(device_token, 'read_sdk_token', lambda *a, **k: device_token.STOPPED)
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert 'controller' not in calls
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+
+    def broken(*args, **kwargs):
+        raise OSError('synthetic reader failure')
+
+    monkeypatch.setattr(device_token, 'read_sdk_token', broken)
+    assert owned.run() == dict(outcome='device_token_unreadable', batch_complete=False)
+    assert 'controller' not in calls
+
+
+def test_owner_clears_device_token_when_a_later_step_fails(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch, resource_timeout=True)
+    make_device(owned)
+    holder = token()
+    monkeypatch.setattr(device_token, 'read_sdk_token', lambda *a, **k: holder)
+    assert owned.run() == dict(outcome='runtime_resources_timeout', batch_complete=False)
+    assert holder.uid == holder.access_key == '' and holder.expires == 0
+    assert owned.device_token is None and 'client' not in calls
+
+
+def test_owner_log_never_contains_the_token_values(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    monkeypatch.setattr(device_token, 'read_sdk_token', lambda *a, **k: token())
+    capture_client(monkeypatch, calls, [])
+    owned.run()
+    logs = ' '.join(str(value) for value in events)
+    assert KEY not in logs and UID not in logs

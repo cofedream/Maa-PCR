@@ -31,6 +31,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string RouteSummary => UseScreenRoute
         ? "常规局使用已登录的游戏画面，遇到哪位首领就打哪位，保留当前进度。"
         : "使用账号协议读取地图，按所选路线和首领条件执行。";
+    public string[] TokenSources { get; } = { "账号密码登录", "从模拟器读取令牌（需 root）" };
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UseDeviceToken), nameof(UsePasswordLogin), nameof(LoginHint), nameof(AccountSummary))]
+    private string tokenSource = "账号密码登录";
+    public bool UseDeviceToken => TokenSource == TokenSources[1];
+    public bool UsePasswordLogin => !UseDeviceToken;
+    public bool CanUseDeviceToken => Server == "cn-bilibili";
     public bool CanEditCredentials => !credentialsDeferred;
     private string? saved;
     private int? loadedMaxSeconds;
@@ -44,12 +51,15 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public IReadOnlyList<PcrLabyrinthServer> Servers => PcrLabyrinthServer.All;
     [ObservableProperty] private string accountName = "账号 1";
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SelectedServer),nameof(LoginLabel),nameof(PasswordLabel),nameof(LoginHint))]
+    [NotifyPropertyChangedFor(nameof(SelectedServer),nameof(LoginLabel),nameof(PasswordLabel),nameof(LoginHint),nameof(CanUseDeviceToken))]
     private string server = "cn-bilibili";
     public PcrLabyrinthServer? SelectedServer { get => Servers.FirstOrDefault(item=>item.Id==Server); set { if (value is not null) Server=value.Id; } }
     public string LoginLabel => Server=="cn-bilibili" ? "登录账号" : "渠道登录 UID";
     public string PasswordLabel => Server=="cn-bilibili" ? "密码" : "渠道 access_key";
-    public string LoginHint => Server=="cn-bilibili" ? "填写 B 站账号和密码；账号须与模拟器中的游戏一致。"
+    public string LoginHint => Server=="cn-bilibili"
+        ? UseDeviceToken
+            ? "从所选模拟器读取已登录账号的 SDK 令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不保存 B 站密码，令牌只在本次运行内存中使用。"
+            : "填写 B 站账号和密码；账号须与模拟器中的游戏一致。"
         : "填写本渠道授权得到的 UID 和 access_key；游戏玩家 ID 仍填个人简介中的 ID。切换渠道后请重新填写凭据。";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool isPaused;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool pausePending;
@@ -72,11 +82,49 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (!ready || switchingAccount) return;
         networkCheckCancel?.Cancel();
         var wasReady=ready; ready=false;
-        try { Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDeferred=false; credentialsDirty=true; }
+        try {
+            // The Bilibili client's SDK database is the only device-token source.
+            if (value != "cn-bilibili" && UseDeviceToken) TokenSource=TokenSources[0];
+            Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDeferred=false; credentialsDirty=true;
+            if (UseDeviceToken) credentialsDirty=false;
+        }
         finally { ready=wasReady; }
         OnPropertyChanged(nameof(CanEditCredentials));
-        CredentialsStatus="服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
+        OnPropertyChanged(nameof(UseDeviceToken));
+        OnPropertyChanged(nameof(UsePasswordLogin));
+        OnPropertyChanged(nameof(LoginHint));
+        OnPropertyChanged(nameof(AccountSummary));
+        CredentialsStatus=UseDeviceToken
+            ? "服务器已更改，请重新填写该服务器的玩家 ID；登录令牌将在开始时从模拟器读取。"
+            : "服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
         NetworkCheckStatus="";
+    }
+    partial void OnTokenSourceChanged(string value) {
+        if (!ready) return;
+        if (UseDeviceToken && Server != "cn-bilibili") {
+            var restore=ready; ready=false;
+            try { TokenSource=TokenSources[0]; } finally { ready=restore; }
+            CredentialsStatus="从模拟器读取令牌仅支持国服 Bilibili；已保持账号密码登录。";
+            OnPropertyChanged(nameof(TokenSource));
+            return;
+        }
+        if (UseDeviceToken) {
+            // Device mode stores no password: drop plaintext from memory and
+            // persist only the player ID (the old encrypted password is replaced).
+            var wasReady=ready; ready=false;
+            try { Username=""; Password=""; ShowCredentials=false; } finally { ready=wasReady; }
+            credentialsDirty=true;
+            if (vm.CanEditPcrTarget) SaveCredentials();
+            CredentialsStatus="从模拟器读取登录令牌：需要模拟器已开启 root 且游戏已登录；不会保存 B 站密码。";
+        } else {
+            CredentialsStatus="已切换到账号密码登录；请填写 B 站账号和密码，保存时会加密。";
+        }
+        OnPropertyChanged(nameof(UseDeviceToken));
+        OnPropertyChanged(nameof(UsePasswordLogin));
+        OnPropertyChanged(nameof(LoginHint));
+        OnPropertyChanged(nameof(AccountSummary));
+        vm.NotifyPcrSelectionChanged();
+        if (vm.CanEditPcrTarget) SaveCore(automatic:true);
     }
     partial void OnAutoDatabaseUpdateChanged(bool value) {
         if (ready) networkCheckCancel?.Cancel();
@@ -164,8 +212,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string SaveButtonText => credentialsDirty || Status.StartsWith("保存失败", StringComparison.Ordinal) ? "重试保存" : "重新保存";
     public string AccountSummary => UseScreenRoute ? "常规局直接使用游戏内账号，无需填写登录凭据。"
         : credentialsDirty ? "账号有未保存修改，请展开后重试。"
-        : string.IsNullOrWhiteSpace(ExpectedPlayerId) || string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password) ? "账号待填写，展开后设置。"
-        : "账号已填写，默认隐藏。";
+        : string.IsNullOrWhiteSpace(ExpectedPlayerId)
+            || (!UseDeviceToken && (string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password))) ? "账号待填写，展开后设置。"
+        : UseDeviceToken ? "从模拟器读取登录令牌（需 root），不保存密码。" : "账号已填写，默认隐藏。";
     [ObservableProperty] private string progress = "尚未开始";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(NetworkCheckText), nameof(HasNetworkCheckStatus))]
@@ -279,10 +328,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             // 方案标签与默认名单，避免界面停在上一账号的「已自定义」。
             foreach (var goal in Goals) goal.RefreshOpeningPlan();
             ExpectedPlayerId=Username=Password="";
+            if (UseDeviceToken && Server != "cn-bilibili") TokenSource=TokenSources[0];
             credentialsDeferred = UseScreenRoute && !string.IsNullOrEmpty(account.Credentials);
             if (!UseScreenRoute) LoadCredentials(account.Credentials);
             else CredentialsStatus = credentialsDeferred
                 ? "已保留原协议账号。需要查看或编辑时点击“查看”。" : "本账号尚未保存协议凭据。";
+            if (!UseScreenRoute && UseDeviceToken)
+                CredentialsStatus="登录令牌在开始时从模拟器读取（需要模拟器已开启 root 且游戏已登录）。不保存 B 站密码。";
             ShowCredentials=false; credentialsDirty=false; DeleteAccountPending=false;
             Status=Servers.Any(item=>item.Id==Server) ? "已载入所选账号的黎明界设置。" : "未知服务器，请重新选择服务器并填写凭据。";
             relicPriorityMigrated=HasRelicPriorityNotice;
@@ -295,6 +347,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(RouteSummary));
         OnPropertyChanged(nameof(CanEditCredentials));
         OnPropertyChanged(nameof(AccountSummary));
+        OnPropertyChanged(nameof(UseDeviceToken));
+        OnPropertyChanged(nameof(UsePasswordLogin));
+        OnPropertyChanged(nameof(CanUseDeviceToken));
+        OnPropertyChanged(nameof(LoginHint));
     }
     internal void EnsureProtocolCredentials() {
         if (!credentialsDeferred || selectedAccount == null) return;
@@ -308,6 +364,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(AccountSummary));
     }
     private void LoadSettings(JObject d) {
+        TokenSource=(string?)d["token_source"]=="device" ? TokenSources[1] : TokenSources[0];
         Difficulty=d["difficulty"]?.ToString() ?? "1"; Reroll=(bool?)d["reroll"] ?? true;
         KeepOldRun=(bool?)d["keep_old_run"] ?? false;
         SkipJoinAnimationSetup=(bool?)d["skip_join_animation_setup"] ?? false;
@@ -451,6 +508,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (!ready || e.PropertyName is nameof(ShowCredentials) or nameof(CredentialMask) or nameof(CredentialsVisibilityText) or nameof(CredentialsStatus)
                 or nameof(RosterStatus) or nameof(HasRosterStatus) or nameof(AccountSummary) or nameof(SaveButtonText)
                 or nameof(UseScreenRoute) or nameof(RouteSummary) or nameof(CanEditCredentials)
+                or nameof(UseDeviceToken) or nameof(UsePasswordLogin) or nameof(CanUseDeviceToken)
                 or nameof(SelectedAccount) or nameof(SelectedServer) or nameof(LoginLabel) or nameof(PasswordLabel) or nameof(LoginHint)
                 or nameof(IsPaused) or nameof(PausePending) or nameof(PauseLabel) or nameof(DeleteAccountPending) or nameof(DeleteAccountText)
                 or nameof(BossFilterStatus) or nameof(HasBossFilterStatus)
@@ -695,7 +753,14 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             if (!long.TryParse(ExpectedPlayerId,NumberStyles.None,CultureInfo.InvariantCulture,out var accountId) || accountId<=0)
                 throw new InvalidOperationException("请填写游戏玩家 ID（个人简介，非B站 UID），必须为正整数。");
             request["account_id"]=accountId;
-            request["credentials"]=new JObject { ["username"]=Username,["password"]=Password };
+            if (UseDeviceToken) {
+                // A device request never carries credentials: the worker reads
+                // the signed-in client's SDK token (root) at start.
+                if (Server != "cn-bilibili") throw new InvalidOperationException("从模拟器读取登录令牌仅支持国服 Bilibili；请改用账号密码登录。");
+                request["token_source"]="device";
+            } else {
+                request["credentials"]=new JObject { ["username"]=Username,["password"]=Password };
+            }
         }
         return request;
     }
@@ -711,6 +776,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             var data=Snapshot();
             data["keep_old_run"]=KeepOldRun;
             data["skip_join_animation_setup"]=SkipJoinAnimationSetup;
+            data["token_source"]=UseDeviceToken ? "device" : "password";
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();
             data["draft_goals"]=new JArray(Goals.Select(g=>new JObject { ["guild_id"]=g.GuildId,["enabled"]=g.Enabled,["clears"]=g.Clears,["mode"]=g.Mode }));
             var value=data.ToString(Formatting.None);

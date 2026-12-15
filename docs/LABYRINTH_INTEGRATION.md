@@ -1,3 +1,11 @@
+## 2026-12-15 从模拟器读取登录令牌（设备令牌模式，离线验证；实机待验收）
+
+B 服协议模式新增可选登录方式“从模拟器读取令牌（需 root）”，作为账号密码登录之外的另一条令牌来源。2026-12-08 先完成可行性实测：客户端把 SDK 登录结果（`uid`、明文 `access_key`、`expires`、`renewal_expires`、`login_time` 等）保存在 `/data/data/<包名>/databases/users.db` 的 `users` 表；普通 `shell` 读取被拒，`adb root` 后可读（该实例上 `su` 不可用），2026-12-15 复核确认游戏登录会刷新该行。方案、安全评估与完整证据见[设备令牌模式](LABYRINTH_DEVICE_TOKEN.md)。
+
+实现：`src/pcr_maa/labyrinth/device_token.py` 只读复制到私有临时目录，用 SQLite 只读连接只取 `uid`、`access_key`、`expires`（多账号时用 `login_time` 选唯一最近一行，缺失/并列即 `device_token_ambiguous`），校验格式、有效期（预留 60 秒）与固定原因码，临时目录必然删除；`protocol.py` 的 `LabyrinthClient(..., sdk_token=...)` 在设备分支跳过 `_password_login` 与 `SdkSessionStore`，被 `SdkSessionRejected` 时返回 `device_token_rejected`，不回退密码；`owned_runtime.py` 增加 `token_source=password|device` 的请求校验（设备模式禁带 `credentials`、仅 `cn-bilibili`、`screen` 模式不接受），在创建 Maa 控制器之前执行 `_prepare_device_token`（新增 `token_probe` 进度，30 秒预算），失败以固定原因码在连接和任何输入前停止。GUI 在“账号与服务器”新增“登录方式”下拉，按账号保存；设备模式下隐藏账号/密码输入，切换时清空并重新加密保存凭据（只保留玩家 ID），请求不带 `credentials`；账号资料读取（`PcrGuideSyncOwner`）在设备模式下给出明确不支持提示。未读取或使用 WebView Cookie（含 `SESSDATA`），不落盘令牌，不写诊断包。
+
+离线检查：`tests/test_labyrinth_device_token.py` 32 项、`tests/test_labyrinth_device_login.py` 34 项，加上受影响的 `test_labyrinth_owned_startup.py`、`test_labyrinth_parity_integration.py`、`test_sdk_session_store.py`、`test_labyrinth_restart_policy.py`、`test_labyrinth_screen_run.py` 共 310 项通过；GUI 构建与测试见 `scripts/verify.py gui` 回执。范围：仅 B 服；需要模拟器 root 且该模拟器登录过游戏；渠道服与账号资料读取暂仍只用账号密码。**尚未在实机用设备令牌完成协议登录或整局**，实机验收步骤见[设备令牌模式](LABYRINTH_DEVICE_TOKEN.md) 5.5；实机通过前不更新发行验收，也不宣称实机可用。
+
 ## 2026-11-28 免协议常规局候选
 
 玩家在游戏内登录，使用原来的“开始黎明界”按钮。候选模式未选指定 Boss 时，程序从游戏画面核实玩家身份、活动状态和当前进度；明确勾选指定 Boss 时走原协议流程。独立决策器在本机运行，接收已辨认的当前候选，选人、购物、移动及结果确认由 Maa-PCR 操作。局部地图直接使用可见连线，上游路径搜索需要足以确认整个区域的拓扑。上游编队还受难度和可识别的战斗编号限制。安装方法和版本见[玩家指南](PLAYER_GUIDE.md)和[组件清单](../licenses/local-services/SOURCES.json)。

@@ -210,6 +210,52 @@ try
     liveOwner.LabyrinthSettings.HideCredentials();
     Dispatcher.UIThread.RunJobs();
     Require(liveInputs.All(input => input.PasswordChar == '*'), "real_avalonia_hide_action_masks_all_fields");
+    // 设备令牌模式：按账号保存、请求不带凭据、不保存密码、渠道服自动回退。
+    var tokenSelector = view.Descendants(avalonia + "ComboBox").SingleOrDefault(node => (string?)node.Attribute("Name") == "TokenSourceSelector");
+    Require(tokenSelector is not null
+        && ((string?)tokenSelector.Attribute("ItemsSource"))?.Contains("LabyrinthSettings.TokenSources") == true
+        && ((string?)tokenSelector.Attribute("SelectedItem"))?.Contains("LabyrinthSettings.TokenSource") == true,
+        "device_token_selector_is_bound");
+    Require(new[] { "UsernameInput", "PasswordInput" }.All(name => view.Descendants(avalonia + "TextBox")
+            .Single(node => (string?)node.Attribute("Name") == name).Ancestors()
+            .Any(ancestor => (string?)ancestor.Attribute("IsVisible") == "{Binding LabyrinthSettings.UsePasswordLogin}")),
+        "password_inputs_hidden_in_device_mode");
+    var deviceConfig = new InstanceConfiguration("pcr-device-token-check");
+    var deviceSettings = new PcrLabyrinthSettings(Owner(deviceConfig));
+    Require(deviceSettings.TokenSource == deviceSettings.TokenSources[0] && !deviceSettings.UseDeviceToken
+        && deviceSettings.UsePasswordLogin && deviceSettings.CanUseDeviceToken, "device_token_defaults_to_password_login");
+    var adbFixture = Path.Combine(root, "device-adb.exe");
+    File.WriteAllBytes(adbFixture, Array.Empty<byte>());
+    deviceSettings.ExpectedPlayerId = player;
+    deviceSettings.Username = username;
+    deviceSettings.Password = password;
+    var passwordRequest = deviceSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require(passwordRequest["token_source"] == null && (string?)passwordRequest["credentials"]?["password"] == password,
+        "password_login_request_keeps_credentials_and_has_no_device_source");
+    deviceSettings.TokenSource = deviceSettings.TokenSources[1];
+    Require(deviceSettings.UseDeviceToken && !deviceSettings.UsePasswordLogin
+        && deviceSettings.Username == "" && deviceSettings.Password == "", "device_token_switch_clears_plaintext_password");
+    var deviceRequest = deviceSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require((string?)deviceRequest["token_source"] == "device" && deviceRequest["credentials"] == null
+        && (long?)deviceRequest["account_id"] == long.Parse(player),
+        "device_request_has_no_credentials_and_keeps_player_id");
+    var deviceStored = ProtectedData.Unprotect(Convert.FromBase64String(
+        deviceConfig.GetValue(PcrLabyrinthSettings.CredentialsKey, "")), null, DataProtectionScope.CurrentUser);
+    try
+    {
+        var decodedDevice = JObject.Parse(Encoding.UTF8.GetString(deviceStored));
+        Require((string?)decodedDevice["expected_player_id"] == player && (string?)decodedDevice["username"] == ""
+            && (string?)decodedDevice["password"] == "", "device_mode_persists_only_player_id_not_password");
+    }
+    finally { CryptographicOperations.ZeroMemory(deviceStored); }
+    var deviceReload = new PcrLabyrinthSettings(Owner(deviceConfig));
+    Require(deviceReload.UseDeviceToken && deviceReload.ExpectedPlayerId == player && deviceReload.Password == "",
+        "device_token_choice_and_player_id_survive_restart");
+    deviceReload.Server = "cn-aligames";
+    Require(!deviceReload.UseDeviceToken && !deviceReload.CanUseDeviceToken, "channel_server_forces_password_credentials");
+    deviceSettings.Server = "cn-aligames";
+    Require(!deviceSettings.UseDeviceToken && deviceSettings.Password == "" && !deviceSettings.CanUseDeviceToken,
+        "channel_switch_on_device_mode_returns_to_password_login");
     // 开局三人候选：图鉴/公会名单/内嵌布局/保存格式；不连接设备，也不读游戏设置。
     PcrLabyrinthCharacterCatalog.UseRepositoryRoot(args[1]);
     var rosterConfig = new InstanceConfiguration("pcr-labyrinth-rosters");

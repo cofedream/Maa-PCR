@@ -1,6 +1,6 @@
 # 黎明界：从模拟器读取登录令牌（方案与实测证据）
 
-> 状态：**方案文档，尚未实现**。本轮只记录可行性、实测证据、设计、测试与验收计划；没有改动 Python、GUI、请求格式、账号库或玩家数据。
+> 状态：**已实现（离线验证），实机待验收**（2026-12-15）。2026-12-08 先形成本文方案；2026-12-15 在 `docs/labyrinth-device-token` 分支按方案完成 Python、GUI、测试与文档。实机验收步骤见 5.5，尚未在实机执行。
 >
 > 决定（2026-12-08，需求方确认）：
 > - 按“设备令牌模式”全套实现推进：B 服协议模式可选“从模拟器读取登录令牌（需 root）”，密码模式保留为另一种显式选择。
@@ -31,6 +31,10 @@
 - v0.2.10 起已有“免协议识屏”模式，常规局完全不填账号密码（[PLAYER_GUIDE.md](PLAYER_GUIDE.md)）。本方案只解决**协议模式**（指定 Boss、指定公会与难度、协议开局）的凭据问题，不替代识屏模式。
 
 ## 2. 实测验证（2026-12-08，只读）
+
+### 2.0 2026-12-15 复核
+
+同一台 MuMu 12 实例再次只读确认：`adb root` 后 `users` 表仍是 1 条账号记录，`access_key` 仍为 35 字符明文；`expires` 仍是 2026-12-30 18:52:02 +08，但 `renewal_expires` 已更新为 2026-12-25 19:41:29 +08、`login_time` 更新为 2026-12-15 21:20:24 +08——**打开游戏登录确实会刷新本地账号库**，读取时不能只看 `expires` 是否变化。该实例上 `su -c id`、`su 0 id` 都返回 1，可靠路径仍是 `adb root` 后直接读文件；`HeartDatabase.db` 复核只是埋点（`HeartBean`），不是玩家存档。检查后已 `adb unroot`，普通 shell 再次读取被拒，临时副本已删除。
 
 ### 2.1 环境
 
@@ -196,7 +200,8 @@ def read_sdk_token(adb_path, serial, package, *, stopped, log=lambda text: None)
 | `device_token_root_unavailable` | `adb root` 失败或仍非 root | 在模拟器设置里开启 root，或改回账号密码模式 |
 | `device_token_stopped` | 玩家停止 | （停止，不提示） |
 | `device_token_timeout` | 30 秒预算用尽 | 模拟器无响应，稍后重试 |
-| `device_token_database_missing` | 设备上没有 `users.db` | 先在这台模拟器打开游戏并完成一次登录 |
+| `device_token_database_missing` | 设备上没有 `users.db`，或 `users` 表没有账号行 | 先在这台模拟器打开游戏并完成一次登录 |
+| `device_token_stopped` | 读取期间玩家停止（Owner 映射为通用的 `stopped` 结果） | （停止，不提示） |
 | `device_token_schema_unknown` | 表/列/类型与预期不符 | 客户端版本可能已变化，请导出日志反馈；本次不猜 |
 | `device_token_unreadable` | 复制、打开或完整性校验失败（重试一次后） | 无法读取登录数据，请重试或改用账号密码 |
 | `device_token_expired` | `expires` 已过（含 60 秒余量） | 请在模拟器里打开游戏重新登录一次再开始 |
@@ -209,21 +214,21 @@ def read_sdk_token(adb_path, serial, package, *, stopped, log=lambda text: None)
 `users` 表以 `uid` 为主键，多账号时会多行。首版策略：
 
 1. 1 行：直接使用。
-2. 多行：按 `login_time`/`last_login` 取最近一行；仍无法唯一确定时返回 `device_token_ambiguous`，不逐行试探（避免用错账号触发风控）。
+2. 多行：按 `login_time` 取最近一行（实测 `last_login` 是标记位而非时间，因此不使用它）；`login_time` 缺失、不是数字或并列时返回 `device_token_ambiguous`，不逐行试探（避免用错账号触发风控）。
 3. 选中后仍由既有 `viewer_id` 校验兜底；不符只报 `account_mismatch`，不重试其它行。
+4. 表存在但没有任何账号行（0 行）与没有数据库同样处理，返回 `device_token_database_missing`。
 
 该策略待评审；替代方案是读取 `HeartDatabase.db` 的最新心跳 UID 辅助选择，但会引入额外的隐私字段读取，首版不采用。
 
-### 4.7 GUI（C#）
+### 4.7 GUI（C#，已实现）
 
-- `PcrLabyrinthSettings` 增加按账号保存的设置 `token_source`（默认 `password`，旧配置缺省即密码模式）。
-- `PcrLabyrinthView.axaml` 的“账号与服务器”区域新增下拉：`账号密码登录` / `从模拟器读取（需 root）`。
-  - 选设备模式时：隐藏或禁用用户名/密码输入与“查看/隐藏”按钮，显示说明“需要模拟器已开启 root，且游戏至少登录过一次；玩家 ID 仍需填写”。
-  - 切回密码模式时恢复原有输入与自动加密保存行为。
-- `PcrLabyrinthOwner`：请求只在密码模式带 `credentials`；设备模式请求带 `token_source="device"`。
-- 新增失败原因码到现有中文文案表（[PcrLabyrinthOwner.cs](../gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthOwner.cs)），文案与 4.5 一致。
-- 账号库（`PcrLabyrinthAccounts`）与凭据保存逻辑不变；设备模式下不再写密码字段（不删除玩家已保存的旧密码，只在使用设备模式时不发送、不重新保存）。
-- 渠道服选择“从模拟器读取”时直接不可用（灰掉并说明暂不支持），保持现有渠道 UID/access_key 行为。
+- `PcrLabyrinthSettings` 增加按账号保存的设置 `token_source`（默认 `password`，旧配置缺省即密码模式）；`TokenSources` 下拉实际为 `账号密码登录` / `从模拟器读取令牌（需 root）`。
+- `PcrLabyrinthView.axaml` 的“账号与服务器”区域新增“登录方式”下拉；设备模式下隐藏账号/密码输入，只保留玩家 ID 输入。
+- 切换到设备模式时：清空内存里的账号/密码，并立即重新加密保存凭据（只保留玩家 ID，旧的加密密码被替换为空）；切回密码模式后需重新填写账号和密码。设备模式下不再发送、也不再保存密码。
+- `PcrLabyrinthOwner`：请求只在密码模式带 `credentials`；设备模式请求带 `token_source="device"`，不带 `credentials`。新增 `token_probe` 进度（等待上限 45 秒），并把 4.5 的原因码映射为中文提示。CPU 重试条件也认可设备模式。
+- 渠道服：`CanUseDeviceToken` 仅为 `cn-bilibili`；切换到其他服务器时自动回到账号密码登录，`BuildStartRequest` 也会拒绝设备模式 + 其他服务器。
+- 相关功能限于黎明界协议登录。账号资料读取（`PcrGuideSyncOwner`）仍只走账号密码，设备模式下会明确提示“当前使用从模拟器读取令牌，账号资料读取只支持账号密码登录”，不会静默失败或回退密码。
+- 账号库格式与 `docs/gui-source-files.json` 无需新增登记（没有新增 GUI 文件）。
 
 ### 4.8 不缓存令牌
 
@@ -259,6 +264,12 @@ def read_sdk_token(adb_path, serial, package, *, stopped, log=lambda text: None)
 - 受影响专项：`tests/test_labyrinth_device_token.py`、`test_labyrinth_owned_startup.py`、`test_labyrinth_animation_setting.py`、`test_sdk_session_store.py`、请求解析相关套件。
 - 仓库要求：`scripts/verify.py public --jobs 4`、`scripts/verify.py gui`；按 [TESTING_POLICY.md](TESTING_POLICY.md) 只使用合成控制器/假 runner，不发现或连接真实 ADB。
 
+已执行的离线结果（2026-12-15）：
+
+- 新增 `tests/test_labyrinth_device_token.py`（32 项）与 `tests/test_labyrinth_device_login.py`（34 项）；配合 `test_labyrinth_owned_startup.py`、`test_labyrinth_parity_integration.py`、`test_sdk_session_store.py`、`test_labyrinth_restart_policy.py`、`test_labyrinth_screen_run.py` 共 310 项通过。
+- 全量公开回归 `scripts/verify.py public --jobs 4`：**通过**（10273 passed、463 skipped、0 failed；回执 `.runtime/verification/20261215T134156.906128Z/result.json`）。
+- GUI：`MFAAvalonia.Desktop` 构建通过；`PcrUpdate.Tests` 通过；`PcrLabyrinthCredentials.Tests` 224 项（含新增 10 项设备令牌检查）、`PcrLabyrinthAccounts.Tests` 68 项、`PcrLabyrinthRatings.Tests` 28 项通过。`PcrProfileSwitch.Tests` 在本机停在既有的 `AgentShutdownChecks`（`Owned Agent TCP connection is absent`，本机 TCP 所有者表未列出子进程连接）；主检出旧回执 `rerun-venv-1/2` 同样复现该失败，与本次改动无关，其余项目已手动补跑通过。
+
 ### 5.5 实机验收（实施后）
 
 1. MuMu 12 已 root：设备模式读出令牌 → 协议登录 → 核对玩家 ID → 完成一局黎明界；确认全程没有密码输入、没有验证码。
@@ -268,23 +279,21 @@ def read_sdk_token(adb_path, serial, package, *, stopped, log=lambda text: None)
 5. 令牌过期场景：得到 `device_token_expired`，提示重新登录；重新登录后再开始成功。
 6. 证据与验收范围写入 [LABYRINTH_INTEGRATION.md](LABYRINTH_INTEGRATION.md)，发布验收按 `delivery/acceptance.json` 规则执行；不能由离线检查推定实机通过。
 
-## 6. 预估变更清单
+## 6. 变更清单（已实现）
 
 | 文件 | 变更 |
 | --- | --- |
-| `src/pcr_maa/labyrinth/device_token.py` | 新增：root 检测 + DB 只读 + 白名单取值 + 原因码 |
-| `src/pcr_maa/labyrinth/protocol.py` | `sdk_token` 参数；登录分支跳过密码与缓存；新固定原因码 |
-| `src/pcr_maa/labyrinth/owned_runtime.py` | `OwnedRequest.token_source`；请求校验；`_prepare_device_token`；日志与停止 |
-| `tests/test_labyrinth_device_token.py` | 新增单测 |
-| `tests/test_labyrinth_owned_startup.py`、`test_sdk_session_store.py` 等 | 补充请求/协议/启动顺序用例 |
-| `gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthSettings.cs` | 按账号保存 `token_source`；字段显示规则 |
-| `gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthView.axaml` | 令牌来源下拉与说明 |
-| `gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthOwner.cs` | 请求字段、失败文案映射 |
-| `gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthAccounts.cs`（如涉及） | 账号库设置读写 |
-| `docs/gui-source-files.json` | 登记 GUI 文件 |
-| `docs/SDK_SESSION_CACHE.md` | 指向本文；说明设备模式不写缓存 |
-| `docs/PLAYER_GUIDE.md`、`使用说明.md`、`README.md`、`CHANGELOG.md` | 玩家可见说明与版本记录 |
-| `docs/LABYRINTH_INTEGRATION.md` | 实施后的日期条目与实机证据 |
+| `src/pcr_maa/labyrinth/device_token.py` | 新增：root 检测 + 临时副本 + SQLite 只读白名单取值 + 过期/格式校验 + 固定原因码 + `DeviceToken.clear()` |
+| `src/pcr_maa/labyrinth/protocol.py` | `LabyrinthClient(..., sdk_token=...)`；设备分支跳过 `_password_login` 与 `SdkSessionStore`；拒绝时 `device_token_rejected` 不回退；`close()` 清除令牌；`DEVICE-ID=md5(uid)` |
+| `src/pcr_maa/labyrinth/owned_runtime.py` | `OwnedRequest.token_source`；`parse_request` 校验组合；`_prepare_device_token()` 在控制器前执行；`sdk_token` 传给客户端；日志与清理 |
+| `src/pcr_maa/labyrinth/timing.py` | `business_phase` 增加 `token_probe`（否则该进度会被计时过滤而不发出） |
+| `tests/test_labyrinth_device_token.py` | 新增 32 项：假 adb runner + 合成 SQLite（可靠/过期/多行/缺表缺列/损坏重试/超时/停止/只读命令/临时副本清理/不泄露） |
+| `tests/test_labyrinth_device_login.py` | 新增 34 项：请求组合校验、协议令牌登录/拒绝/恢复、Owner 顺序与失败原因、令牌清理与日志不含令牌 |
+| `gui/.../Pcr/PcrLabyrinthSettings.cs` | `TokenSources`/`TokenSource` 按账号保存；`UseDeviceToken`/`UsePasswordLogin`/`CanUseDeviceToken`；切换时清空并重写加密凭据（只留玩家 ID）；请求与校验 |
+| `gui/.../Pcr/PcrLabyrinthView.axaml` | “登录方式”下拉；设备模式隐藏账号/密码输入 |
+| `gui/.../Pcr/PcrLabyrinthOwner.cs` | 设备请求字段；`token_probe` 阶段与进度；新原因码中文文案；CPU 重试条件 |
+| `gui/.../Pcr/PcrGuideSyncOwner.cs` | 设备模式下账号资料读取给出明确不支持提示（不静默失败、不回退密码） |
+| `docs/SDK_SESSION_CACHE.md`、`docs/PLAYER_GUIDE.md`、`README.md`、`docs/LABYRINTH_INTEGRATION.md` | 玩家说明与实现记录（未新增 GUI 文件，`docs/gui-source-files.json` 无需改动） |
 
 ## 7. 复现与安全提醒
 
@@ -309,4 +318,5 @@ adb -s <serial> unroot                            # 恢复
 - 技术可行：B 服客户端的 SDK 登录令牌以明文存在 `databases/users.db` 的 `users` 表里，root 后 ADB 只读即可取得；位置、结构、权限、有效期和刷新时机都已在 MuMu 12 上实测确认。
 - 改动可控：协议层只需要一个“令牌来源”分支；请求校验、GUI 选项、失败文案和测试是主要工作量；不需要改任何游戏协议语义。
 - 安全上确实减少了 PC 侧的密码存储与验证码环节，代价是模拟器 root 门槛和“仍需玩家 ID”的要求；令牌本身仍是有期限的活凭据。
-- 待落实：按第 4～5 节实施，并在 MuMu 12 上完成 5.5 的实机验收后，才能按仓库规则更新玩家说明与版本记录。
+- 已落地（2026-12-15）：Python 读取/协议/Owner、GUI 选项与文案、离线单测与文档；尚未在实机上以设备令牌完成一次协议登录/整局。按仓库规则，实机验收（5.5）完成前不宣称实机通过，也不把它写入发行验收。
+- 已知限制：仅 B 服（`cn-bilibili`）；需要模拟器 root（实测走 `adb root`，不是 `su`）；玩家必须已在该模拟器上登录过游戏，令牌过期需重新登录；账号资料读取功能（`PcrGuideSyncOwner`）暂只支持账号密码模式并会明确提示。

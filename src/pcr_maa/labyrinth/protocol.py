@@ -37,9 +37,22 @@ class Endpoint(Enum):
     RETIRE='labyrinth/retire'
 
 class LabyrinthClient:
-    def __init__(self,username,password,*,content_version='',app_version=None,http=None,manual_captcha=None,captcha_http=None,timings=None,server='cn-bilibili',before_game_login=None,cache_root=None):
+    def __init__(self,username,password,*,content_version='',app_version=None,http=None,manual_captcha=None,captcha_http=None,timings=None,server='cn-bilibili',before_game_login=None,cache_root=None,sdk_token=None):
         try:self.server=get_server(server)
         except ValueError:raise ProtocolFailure('unknown_game_server') from None
+        if sdk_token is not None:
+            # Device-token mode exists only for the Bilibili server and never
+            # coexists with a password: the token is read from the client's own
+            # SDK database before the owner builds this client.
+            from .device_token import DeviceToken
+            if (self.server.channel or type(sdk_token) is not DeviceToken or username or password):
+                raise ProtocolFailure('invalid_configuration')
+            if (type(sdk_token.uid) is not str or not sdk_token.uid.isascii() or not sdk_token.uid.isdecimal()
+                    or not 0 < len(sdk_token.uid) <= 19 or type(sdk_token.access_key) is not str
+                    or not 0 < len(sdk_token.access_key) <= 4096):
+                raise ProtocolFailure('device_token_unreadable')
+        self._device_token=sdk_token
+        self._device_login=sdk_token is not None
         if self.server.channel:
             if (type(username) is not str or not 0<len(username.strip())<=512
                     or type(password) is not str or not 0<len(password.strip())<=4096
@@ -55,6 +68,9 @@ class LabyrinthClient:
         self.auth=ReadOnlyClient(username,password,content_version=content_version)
         self.auth.root=self.server.root
         self.auth.headers.update({'RES-KEY':self.server.res_key,'PLATFORM-ID':self.server.platform_id})
+        if sdk_token is not None:
+            # Keep the client device identity stable per account without a password.
+            self.auth.headers['DEVICE-ID']=hashlib.md5(sdk_token.uid.encode('utf-8')).hexdigest()
         if app_version is not None:
             from .app_version import validate_version
             try:self.auth.headers['APP-VER']=validate_version(app_version)
@@ -260,8 +276,12 @@ class LabyrinthClient:
             self.auth.viewer_id=0
             try:
                 username,password=self.auth.username,self.auth.password
+                device=self._device_token
                 if self.server.channel:
                     uid,key=username,password
+                elif device is not None:
+                    # Device mode: no password login and no DPAPI token cache.
+                    uid,key=device.uid,device.access_key
                 else:
                     if self.cache_root is not None:
                         from ..sdk_session_store import SdkSessionStore
@@ -294,6 +314,9 @@ class LabyrinthClient:
                 try:
                     load=await self._login_game(uid,key,expected_viewer_id)
                 except SdkSessionRejected:
+                    if device is not None:
+                        # Never fall back to a password or another account row.
+                        raise ProtocolFailure('device_token_rejected') from None
                     if cached is None:raise
                     self._check_open()
                     cache.clear()
@@ -305,6 +328,9 @@ class LabyrinthClient:
                     load=await self._login_game(uid,key,expected_viewer_id)
                 self._check_open()
                 if cache is not None:cache.save(uid,key)
+                if device is not None:
+                    device.clear()
+                    self._device_token=None
                 # SID and request state are never restored from the SDK token cache.
                 self._sdk_uid,self._sdk_access_key=uid,key
                 self._expected_viewer_id=expected_viewer_id
@@ -326,6 +352,7 @@ class LabyrinthClient:
                 self.auth.username=self.auth.password=''
                 username=password=''
                 cached=None
+                device=None
                 uid=key=None
 
     async def suspend_for_game(self):
@@ -362,8 +389,12 @@ class LabyrinthClient:
                 self.close();raise
             except asyncio.CancelledError:
                 self.close();raise
-            except Exception:
-                self.close();raise ProtocolFailure('protocol_resume_failed') from None
+            except Exception as error:
+                from autopcr_sync.core.readonly import SdkSessionRejected
+                self.close()
+                if self._device_login and isinstance(error,SdkSessionRejected):
+                    raise ProtocolFailure('device_token_rejected') from None
+                raise ProtocolFailure('protocol_resume_failed') from None
 
     @staticmethod
     def _request_fields(endpoint,fields):
@@ -504,6 +535,9 @@ class LabyrinthClient:
         self._session_generation=None
         self.logged_in=False
         self._sdk_uid=self._sdk_access_key=''
+        if self._device_token is not None:
+            self._device_token.clear()
+            self._device_token=None
         self._expected_viewer_id=None
         self.auth.username=self.auth.password=''
         self.auth.viewer_id=0

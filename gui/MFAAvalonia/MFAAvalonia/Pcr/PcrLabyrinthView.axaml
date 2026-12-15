@@ -54,11 +54,15 @@
        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthServer"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
       </ComboBox>
       <TextBlock Text="{Binding LabyrinthSettings.LoginHint}" TextWrapping="Wrap" FontSize="12" />
+      <TextBlock Text="登录方式（仅国服 Bilibili 可选“从模拟器读取令牌”）" TextWrapping="Wrap" FontSize="12" />
+      <ComboBox Name="TokenSourceSelector" ItemsSource="{Binding LabyrinthSettings.TokenSources}" SelectedItem="{Binding LabyrinthSettings.TokenSource, Mode=TwoWay}" HorizontalAlignment="Stretch" IsEnabled="{Binding LabyrinthSettings.CanUseDeviceToken}" ToolTip.Tip="从模拟器读取令牌需要模拟器已开启 root、且游戏至少登录过一次；不保存 B 站密码。" />
       <Button Content="{Binding LabyrinthSettings.CredentialsVisibilityText}" Command="{Binding LabyrinthSettings.ToggleCredentialsCommand}" HorizontalAlignment="Left" />
       <TextBlock Text="游戏玩家 ID（个人简介，非 B 站 UID）" TextWrapping="Wrap" />
       <TextBox Name="ExpectedPlayerIdInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.ExpectedPlayerId, Mode=TwoWay}" MaxLength="19" Watermark="请输入个人简介中的数字 ID" />
+      <StackPanel Spacing="8" IsVisible="{Binding LabyrinthSettings.UsePasswordLogin}">
       <TextBlock Text="{Binding LabyrinthSettings.LoginLabel}" /><TextBox Name="UsernameInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Username, Mode=TwoWay}" />
       <TextBlock Text="{Binding LabyrinthSettings.PasswordLabel}" /><TextBox Name="PasswordInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Password, Mode=TwoWay}" />
+      </StackPanel>
       <TextBlock Text="{Binding LabyrinthSettings.CredentialsStatus}" TextWrapping="Wrap" FontSize="12" />
       <StackPanel Orientation="Horizontal" Spacing="8">
        <Button Content="重新保存账号" Command="{Binding LabyrinthSettings.SaveCommand}" />

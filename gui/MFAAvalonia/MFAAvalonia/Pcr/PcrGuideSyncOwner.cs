@@ -83,6 +83,8 @@ internal static class PcrGuideSyncOwner
             var settings = processor.ViewModel.LabyrinthSettings;
             settings.EnsureProtocolCredentials();
             settings.HideCredentials();
+            if (settings.UseDeviceToken)
+                throw new InvalidOperationException("当前黎明界账号使用“从模拟器读取令牌”，账号资料读取目前只支持账号密码登录；请在“账号与服务器”里改用账号密码登录后再读取。");
             request = Request(input, settings.ExpectedPlayerId, settings.Username, settings.Password);
             current = run = new Run(vm, token);
             vm.IsRunning = true;
