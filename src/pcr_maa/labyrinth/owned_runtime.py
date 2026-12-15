@@ -405,21 +405,16 @@ class OwnedRuntime:
     ))
     _RETRY_LIMIT = 5
     _RETRY_WAIT_SECONDS = 1.0
-    _RETRY_BLOCKED = frozenset((
-        'stopped','reroll_attempt_limit','reroll_time_limit','opening_not_matching',
-        'kept_existing_run','kept_run_unknown','restart_target_mismatch','restart_records_invalid',
-        'restart_retire_unknown','restart_state_unknown','restart_state_changed',
-        'blocked_in_flight','account_mismatch','sdk_login_failed','game_version_unavailable',
-        'content_update_required','protocol_version_invalid','invalid_server',
-        'runtime_components_missing','runtime_ocr_preparation_failed','runtime_resources_timeout',
-        'screen_pending_readback_unknown','adapter_failed','opening_roster_required',
-    ))
+    # Only failures already known to be transient network/protocol errors may
+    # trigger another login. Everything else, including an unknown outcome,
+    # stops this Start after one attempt.
+    _RETRY_TRANSIENT = frozenset(('network_failed', 'network_or_protocol_failed'))
 
     def _retryable(self, result, reached):
         if result.get('batch_complete') is True:
             return False
         outcome = result.get('outcome')
-        if type(outcome) is not str or outcome.startswith('captcha') or outcome in self._RETRY_BLOCKED:
+        if type(outcome) is not str or outcome not in self._RETRY_TRANSIENT:
             return False
         # A retried attempt starts a fresh batch, so only retry while no goal
         # count has moved: no clear can be silently repeated or lost.
@@ -524,6 +519,8 @@ class OwnedRuntime:
                 + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
             self._progress(dict(stage='retrying'))
             if not self._wait_retry():
+                return result
+            if time.monotonic() - started >= settings.max_seconds:
                 return result
 
     def _prepare_restart(self, journal):

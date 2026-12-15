@@ -1067,6 +1067,48 @@ def test_login_communication_failure_stops_after_five_consecutive_retries(tmp_pa
     assert calls.count('authenticate') == 5 and calls.count('batch') == 0
 
 
+@pytest.mark.parametrize('waited', [1.0, 1.1])
+def test_retry_wait_ending_at_or_after_deadline_never_logs_in_again(tmp_path, monkeypatch, waited):
+    from dataclasses import replace
+    from pcr_maa.labyrinth import owned_runtime
+    from pcr_maa.labyrinth.batch import BatchStopped
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr(owned_runtime.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(owned_runtime.time, 'sleep',
+        lambda _: clock.__setitem__(0, waited))
+    owned.request.settings = replace(owned.request.settings, max_seconds=1)
+    attempts = []
+
+    def authenticate(binding):
+        calls.append('authenticate')
+        attempts.append(clock[0])
+        raise BatchStopped('network_failed')
+
+    owned._authenticate = authenticate
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False)
+    assert attempts == [0.0]
+    assert calls.count('client') == calls.count('authenticate') == 1
+    assert [value['stage'] for value in events].count('retrying') == 1
+
+
+@pytest.mark.parametrize('outcome', ['channel_credentials_invalid',
+    'manual_verification_required', 'unrecognized_failure'])
+def test_non_transient_login_failures_are_never_retried(tmp_path, monkeypatch, outcome):
+    from pcr_maa.labyrinth.batch import BatchStopped
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+
+    def authenticate(binding):
+        calls.append('authenticate')
+        raise BatchStopped(outcome)
+
+    owned._authenticate = authenticate
+    assert owned.run() == dict(outcome=outcome, batch_complete=False)
+    assert calls.count('client') == calls.count('authenticate') == 1
+    assert [value['stage'] for value in events].count('retrying') == 0
+
+
 def test_retry_never_repeats_a_run_that_already_moved_a_goal_count(tmp_path, monkeypatch):
     owned, events, calls = runtime(tmp_path, monkeypatch)
     monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
