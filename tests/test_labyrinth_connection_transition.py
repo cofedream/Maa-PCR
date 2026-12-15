@@ -126,6 +126,48 @@ def test_pending_item_reward_waits_through_recognized_map_without_input(monkeypa
     assert result.kind == 'item_reward' and runtime.reads == 3
 
 
+@pytest.mark.parametrize('idle,stalls,parent,expected', [
+    (True,1,600,'won'), (True,2,600,'battle_timeout'),
+    (False,1,600,'battle_timeout'), (True,1,18,'battle_timeout'),
+])
+def test_battle_read_stall_only_rechecks_an_idle_owner_once(monkeypatch, idle, stalls, parent, expected):
+    clock = [0]
+    reads, starts, failures = [], [], []
+    def observe(*, timeout, probe_kinds):
+        reads.append(timeout)
+        if len(reads) <= stalls:
+            clock[0] += timeout
+            error = RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+            error.native_task = ('LabySceneObserved', 406 + len(reads))
+            error.native_stop = {'idle': idle}
+            raise error
+        return scene.Scene('battle_victory', receipt(), {})
+    def start(batch, enter, block, read):
+        starts.append((enter, block))
+        return read(enter, block)
+    monkeypatch.setattr(autoplay.native, 'active_now', lambda: clock[0])
+    monkeypatch.setattr(autoplay.player_log, 'wait_failure', lambda **kw: failures.append(kw))
+    token = autoplay.native.RUN_DEADLINE.set(parent)
+    try:
+        adapter = actions(NS(observe=observe), Batch(), owner())
+        adapter.team.start_once = start
+        def run():
+            return adapter.start_battle(NS(enter_id=7), NS(block_id=101, block_type=2))
+        if expected == 'won':
+            assert run()['outcome'] == 'won' and not failures
+        else:
+            with pytest.raises(autoplay.BatchStopped, match='^battle_timeout$'):
+                run()
+            assert len(failures) == 1
+            assert failures[0]['timeout_task'] == 406 + len(reads)
+            assert failures[0]['native_idle'] is idle and failures[0]['last_task'] is None
+        assert starts == [(7, 101)]
+        assert reads == ([30, 30] if idle and parent > 30 else [min(30, parent)])
+        assert autoplay.native.RUN_DEADLINE.get() == parent
+    finally:
+        autoplay.native.RUN_DEADLINE.reset(token)
+
+
 def test_persistent_connection_obeys_battle_deadline(monkeypatch):
     clock = [0]
     runtime = Runtime([scene.Scene('connecting', receipt(), {})])

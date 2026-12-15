@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "server": "cn-bilibili",
-  "content_version": "202611301558",
+  "content_version": "202612111840",
   "source": {
     "kind": "official_game_database",
-    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202611301558/manifest/masterdata_assetmanifest",
-    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/65/6566aa1ea84a3e62",
-    "asset_sha256": "45fc052fd66921cf4077e4ea611442d4f87c4054ce3b3684364861d68383f03e",
-    "database_sha256": "73b67824b316b9f6a95f589f1453b65b3e559503793f774f2f5ee78070d73b90",
+    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202612111840/manifest/masterdata_assetmanifest",
+    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/c0/c02cd86e2c5c7c52",
+    "asset_sha256": "f1adae9ffa4bb240ff10b15a7306dbf937fea25d05b208fbae168c8be96d1d11",
+    "database_sha256": "5e9a7e289ba706e66db8016d74ea047782c22bb45181bee0d03750f6b1349b7e",
     "version": "202611301558"
   },
   "units": [

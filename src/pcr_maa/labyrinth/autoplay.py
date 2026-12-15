@@ -622,17 +622,30 @@ class MaaRunActions:
         self.last_failed_team[node.block_id]=signature
 
     def start_battle(self,route,node):
-        from .scene import _RULES
+        from .scene import _RULES, SCENE_READ_STALL_RETRIES
         if self.team is None:raise BatchStopped('team_not_prepared')
         self.battle_result_scene=None
         def read(enter,block):
             started=native.active_now();deadline=min(native.RUN_DEADLINE.get(),started+300)
             token=native.RUN_DEADLINE.set(deadline);team_grace=True;team_visible_since=started
+            last=None;observations=0;stalls=0
             try:
                 while True:
                     self.batch.checkpoint();sampled_at=native.active_now();remaining=deadline-sampled_at
                     if remaining<=0:raise BatchStopped('battle_timeout')
-                    scene=self.runtime.observe(timeout=min(30,remaining),probe_kinds=tuple(_RULES));_native_ok(scene.native)
+                    try:
+                        scene=self.runtime.observe(timeout=min(30,remaining),probe_kinds=tuple(_RULES))
+                    except RuntimeError as error:
+                        # Only repeat the observation, never the battle start or a poll action.
+                        self.batch.checkpoint()
+                        if (stalls>=SCENE_READ_STALL_RETRIES or not native.retry_after_stall(error,self.tasker)
+                                or native.active_now()>=deadline):
+                            raise
+                        stalls+=1
+                        player_log.text('战斗结算画面读取超时，原任务已停止并空闲，重新读取一次。')
+                        continue
+                    _native_ok(scene.native)
+                    last=scene;observations+=1
                     self.batch.checkpoint();now=native.active_now()
                     if now>=deadline:raise BatchStopped('battle_timeout')
                     if scene.kind in ('battle_victory','battle_defeat','boss_summary'):
@@ -661,6 +674,15 @@ class MaaRunActions:
                         ('Inspection deadline exceeded before task input',),
                     ('Context deadline exceeded after synchronous return; outcome unknown',)):raise
                 self.batch.checkpoint()
+                pending=getattr(error,'native_task',None)
+                if pending:
+                    player_log.wait_failure(stage='page_readback',reason='battle_timeout',
+                        wait_note='等待战斗结算',expected_pages='battle_victory/battle_defeat/boss_summary',
+                        wait_ms=max(0,round((native.active_now()-started)*1000)),
+                        budget_ms=max(0,round((deadline-started)*1000)),observations=observations,
+                        last_page=last.kind if last else None,last_task=last.native.get('task_id') if last else None,
+                        timeout_node=pending[0],timeout_task=pending[1],
+                        native_idle=getattr(error,'native_stop',{}).get('idle') is True)
                 raise BatchStopped('battle_timeout') from error
             finally:native.RUN_DEADLINE.reset(token)
         return self.team.start_once(self.batch,route.enter_id,node.block_id,read)
