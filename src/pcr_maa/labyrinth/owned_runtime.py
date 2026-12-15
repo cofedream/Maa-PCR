@@ -368,7 +368,8 @@ class OwnedRuntime:
             'free_role_reward':'reward','clear_congratulations':'reward','clear_character_summary':'reward',
             'clear_reward_animation':'reward','clear_chest_animation':'reward','role_reward':'reward','relic_reward':'reward','link_reward':'reward',
             'joined':'reward','event':'playing'}.get(stage,stage)
-        if type(stage) is str and stage not in self._PRE_ACTION_PROGRESS:
+        if (type(stage) is str and stage not in self._PRE_ACTION_PROGRESS
+                and stage not in self._PROTOCOL_ACTION_PROGRESS):
             self._action_started = True
         if stage in self.timings.labels['business_phase']:
             if self.diagnostics is not None:
@@ -394,11 +395,12 @@ class OwnedRuntime:
                      require_fresh_start=not self.request.keep_old_run,
                      animation_setting_off=self.animation_setting_status in ('already_off','fixed')).run()
 
-    # Only a transient failure before any game operation can be retried inside
-    # the same Start. Once retirement starts or the batch reports opening or
-    # handoff, the server or client may already have acted: retrying could retire
-    # a newly selected run or repeat an operation whose answer was lost.
+    # Only a transient failure before the game client takes over can be retried
+    # inside the same Start. Retiring/opening still belong to the exclusive
+    # protocol login session; handoff/playing belong to the game client and
+    # cannot be retried without risking a second operation or discarding play.
     _PRE_ACTION_STAGES = frozenset(('authenticating','recovering'))
+    _PROTOCOL_ACTION_PROGRESS = frozenset(('retiring','opening'))
     _PRE_ACTION_PROGRESS = frozenset((
         'dependencies','ledger','adapters','animation_probe','animation_apply','local_cache',
         'resources','connecting','ocr_warmup','ocr_ready','authenticating','recovering','ready','retrying',
@@ -426,8 +428,10 @@ class OwnedRuntime:
         if reached:
             # Batch has not reported its first opening stage yet: only read-only
             # server checks happened, so a transient failure is still safe.
-            return self.last_stage == 'ready'
-        return self.last_stage in self._PRE_ACTION_STAGES
+            return (self.last_stage == 'ready'
+                    or self.last_stage in self._PROTOCOL_ACTION_PROGRESS)
+        return (self.last_stage in self._PRE_ACTION_STAGES
+                or self.last_stage in self._PROTOCOL_ACTION_PROGRESS)
 
     def _wait_retry(self):
         end = time.monotonic() + self._RETRY_WAIT_SECONDS
@@ -515,6 +519,9 @@ class OwnedRuntime:
             if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
                     or time.monotonic() - started >= settings.max_seconds):
                 return result
+            if (self.last_stage in self._PROTOCOL_ACTION_PROGRESS
+                    and not self._retry_ledger_clear(journal)):
+                return result
             player_log.text('开局前准备未完成（' + str(outcome)
                 + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
             self._progress(dict(stage='retrying'))
@@ -526,6 +533,12 @@ class OwnedRuntime:
     def _prepare_restart(self, journal):
         from .restart import prepare_restart
         prepare_restart(self.request, self.port, journal, self.stop, self._progress)
+
+    def _retry_ledger_clear(self, journal):
+        from .batch import Binding
+        from .restart import retry_ledger_clear
+        binding = Binding(self.request.account_id, self.request.connection['serial'])
+        return retry_ledger_clear(journal, binding)
 
     def _run_screen(self, server, area):
         from .batch import BatchStopped

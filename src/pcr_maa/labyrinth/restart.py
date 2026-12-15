@@ -62,6 +62,19 @@ def pending_intent(journal, binding, *, preflight=False):
     return pending
 
 
+def retry_ledger_clear(journal, binding):
+    """True only when neither ledger has an in-flight operation to reconcile."""
+    recovery = Journal(journal.directory / 'restart')
+    for candidate in (recovery, journal):
+        try:
+            pending = pending_intent(candidate, binding, preflight=True)
+        except (BatchStopped, ValueError, OSError):
+            return False
+        if pending is not None:
+            return False
+    return True
+
+
 def is_closed_run_history(event, intent):
     evidence = event.get('evidence')
     return (_valid_intent(intent) and event.get('state') == 'historical_unknown'
