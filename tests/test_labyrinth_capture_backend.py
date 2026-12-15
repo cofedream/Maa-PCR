@@ -113,20 +113,19 @@ def test_owner_rejects_relative_extras_paths(tmp_path):
         parse(request(tmp_path) | {'capture_backend': 'emulator-extras', 'capture_extras': extras})
 
 
-def test_owner_accepts_androws_and_ldplayer_vendor_shapes(tmp_path):
-    androws = parse(request(tmp_path) | {
-        'capture_backend': 'emulator-extras', 'capture_extras': {'androws': {'enable': True}}})
-    assert androws.capture_extras == {'androws': {'enable': True, 'app_package': 'com.bilibili.priconne'}}
+def test_owner_rejects_androws_and_ldplayer_vendor_shapes(tmp_path):
+    with pytest.raises(ConfigurationError):
+        parse(request(tmp_path) | {
+            'capture_backend': 'emulator-extras', 'capture_extras': {'androws': {'enable': True}}})
     root = tmp_path / 'LDPlayer'
     root.mkdir()
     library = root / 'ldopengl64.dll'
     library.write_bytes(b'offline fixture, never loaded')
-    ld = parse(request(tmp_path) | {
-        'capture_backend': 'emulator-extras',
-        'capture_extras': {'ldplayer': {'enable': True, 'path': str(root), 'lib': str(library),
-                                        'index': 0, 'pid': 4321}}})
-    assert ld.capture_extras == {'ldplayer': {'enable': True, 'path': str(root), 'lib': str(library),
-                                              'index': 0, 'pid': 4321}}
+    with pytest.raises(ConfigurationError):
+        parse(request(tmp_path) | {
+            'capture_backend': 'emulator-extras',
+            'capture_extras': {'ldplayer': {'enable': True, 'path': str(root), 'lib': str(library),
+                                            'index': 0, 'pid': 4321}}})
 
 
 # --- runtime wiring -------------------------------------------------------
@@ -221,8 +220,9 @@ def test_runtime_rejects_extras_when_the_display_cannot_be_verified(tmp_path, mo
 
 
 def test_runtime_rejects_extras_on_a_non_default_logical_display(tmp_path, monkeypatch):
+    extras = runtime_extras(tmp_path)
     owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='emulator-extras',
-        capture_extras={'androws': {'enable': True}}, expected_mask=64)
+        capture_extras=extras, expected_mask=64)
     from pcr_maa.labyrinth import screen_display
     monkeypatch.setattr(screen_display, 'discover_display', lambda *args: (1, '42'))
     assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)

@@ -1,3 +1,7 @@
+## 2026-12-15 PR #113 评审修复：emulator-extras 仅开放已验证的本机 MuMu 12 路径
+
+评审指出 `PcrCaptureExtras` 的 LDPlayer 路径只从 ADB 串号冒号后的端口推导实例号（例如 `192.168.1.20:5555` 与 `127.0.0.1:5555` 都会得到本机实例 0），而 `ldconsole list2` 不提供 ADB 串号，无法证明所选 ADB 目标就是本机雷电实例——截图与输入可能落在不同设备。修复：`PcrCaptureExtras.Resolve` 在解析实例、调用任何厂商管理器之前，按安装特征拒绝 LDPlayer 9／Androws，仅保留已验证的本机 MuMu 12 路径；MuMu 仍要求串号为 `127.0.0.1:端口` 并在 MuMuManager 实例表唯一匹配。LDPlayer 的实例推导与 `ldconsole list2` 调用代码移除；`PcrCaptureBackends` 说明与 `capture_backend.validate_extras`（只接受 `mumu`）同步收紧。回归：`CaptureSchemeChecks` 覆盖 LDPlayer 局域网地址复用本机 5555 端口、LDPlayer/Androws 本机地址、MuMu 局域网地址均在解析实例／连接控制器前拒绝；Python 侧改为只接受 MuMu、拒绝 LDPlayer/Androws extras。离线检查：Python 截图相关专项 203 passed；`scripts/verify.py public --jobs 4` 通过（10659 passed、463 skipped、0 失败）；`MFAAvalonia.Desktop` 构建通过；`PcrLabyrinthCredentials.Tests` 246 passed（含新增 6 项）、`PcrLabyrinthAccounts.Tests` 68 passed、`PcrLabyrinthRatings.Tests` 28 passed；`PcrProfileSwitch.Tests` 在本机失败于未改动流程的 `AgentShutdownChecks`（`Owned Agent TCP connection is absent`）。
+
 ## 2026-12-08 未启动游戏也可使用模拟器原生截图（只读探针 + 离线验证，待实机）
 
 玩家反馈游戏关闭时选 `emulator-extras` 无法开始；而黎明界原本就是流程内启动游戏、启动后才需要截图。只读探针（`InputMethod=None`，不点击不滑动）：PCR 未启动、前台为 MuMu 桌面时，extras 指向实例 0，连接 353 ms、连续 6 帧 1280×720 成功（Maa 日志先报 `get_display_id -1`，随后回退到实例默认显示）。因此协议模式**不再要求游戏已在前台**：未在前台时记一条日志并按流程继续；游戏已在前台时仍核对逻辑显示 0；前台/焦点/显示无法核对时仍 fail-closed（`capture_backend_display_unsupported`）。按画面运行（screen）前提不变，仍要求游戏已在前台。该结论取代 2026-12-06 条目中的“协议模式需游戏在前台”。
@@ -12,13 +16,13 @@
 
 ## 2026-12-06 截图方案（公共模块，离线验证，待实机）
 
-黎明界设置区新增“截图方案（MAA 控制器，下次开始生效）”：默认 `raw-gzip`（与旧版一致），可选 `emulator-extras`（模拟器原生截图，自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 已测试）、`minicap-stream`、`encode`，下方只读显示该方案的实测性能说明；选择按所选账号保存（`capture_backend`），未知/旧值载入时回退默认。设置层参考打轴器分支 `feat/axis-runner`（PR 阶段、尚未合入 main）抽取为 main 上的公共模块：`PcrCaptureBackends.cs`／`PcrCaptureScheme.cs`／`PcrCaptureExtras.cs` 与共享控件 `PcrCaptureSchemeSelector.axaml`；后端名单与掩码同时由 `src/pcr_maa/capture_backend.py` 维护，详见[截图方案](CAPTURE_SCHEMES.md)。
+黎明界设置区新增“截图方案（MAA 控制器，下次开始生效）”：默认 `raw-gzip`（与旧版一致），可选 `emulator-extras`（模拟器原生截图，当前仅开放已验证的本机 MuMu 12）、`minicap-stream`、`encode`，下方只读显示该方案的实测性能说明；选择按所选账号保存（`capture_backend`），未知/旧值载入时回退默认。设置层参考打轴器分支 `feat/axis-runner`（PR 阶段、尚未合入 main）抽取为 main 上的公共模块：`PcrCaptureBackends.cs`／`PcrCaptureScheme.cs`／`PcrCaptureExtras.cs` 与共享控件 `PcrCaptureSchemeSelector.axaml`；后端名单与掩码同时由 `src/pcr_maa/capture_backend.py` 维护，详见[截图方案](CAPTURE_SCHEMES.md)。
 
-执行侧：开始请求新增 `capture_backend`；选择 `emulator-extras` 时 Owner 按所选设备 adb.exe 识别厂商并把**不含包名**的 `capture_extras` 交给子进程。Python `parse_request` 严格校验后端与 extras，把游戏包名固定为所选渠道服包名（请求不得自带），按方案请求单方法掩码（`raw-gzip` 保持 Encode|RawWithGzip 兼容对），控制器选项合并 extras 后创建；连接后由 `capture_performance` 侧车从原生日志记录实际选中的方法（覆盖 Encode／RawWithGzip／RawByNetcat／MinicapStream／MuMuPlayerExtras／LDPlayerExtras／AndrowsExtras）。
+执行侧：开始请求新增 `capture_backend`；选择 `emulator-extras` 时 Owner 按所选设备 adb.exe 识别已验证的本机 MuMu 12 并把**不含包名**的 `capture_extras` 交给子进程。Python `parse_request` 严格校验后端与 extras，把游戏包名固定为所选渠道服包名（请求不得自带），按方案请求单方法掩码（`raw-gzip` 保持 Encode|RawWithGzip 兼容对），控制器选项合并 extras 后创建；连接后由 `capture_performance` 侧车从原生日志记录实际选中的方法（日志解析仍覆盖 Encode／RawWithGzip／RawByNetcat／MinicapStream／MuMuPlayerExtras／LDPlayerExtras／AndrowsExtras）。
 
 失败语义：非默认显示屏（`logical != 0` 或 `physical != 0`）使用只支持默认屏的方案时，创建控制器前停止（`capture_backend_display_unsupported`）；`emulator-extras` 另要求游戏已在默认显示屏前台（按画面运行时沿用原有前台/显示屏核对，协议模式做一次只读显示读取），核对不到就以 `capture_backend_foreground_required` 停止；两者都不会回退到其它截图方案，也不发游戏输入。协议模式下若自动关闭角色加入动画会先退出游戏，选择 `emulator-extras` 时需要勾选“跳过自动关闭角色加入动画”并保持游戏打开并登录；按画面运行本来要求游戏已在前台，因此不受影响。
 
-检查（离线）：`tests/test_capture_backend.py`、`tests/test_labyrinth_capture_backend.py`、`tests/test_capture_performance_r53.py`、`tests/test_labyrinth_owned_startup.py` 等 201 项通过；`scripts/verify.py public --jobs 4` 通过（记录 `20261206T120457.448016Z`：10800 passed、463 skipped、0 失败）；`scripts/verify.py gui` 通过（记录 `20261206T120501.855329Z`，其中 `PcrLabyrinthCredentials.Tests` 225 项覆盖共享控件、下拉框显示标签、按账号保存/回退、请求字段与 extras fail-closed）。**待实机**：黎明界分别用 `raw-gzip` 与 `emulator-extras`（MuMu 12）跑通一次开局到完成，确认 extras 连接期速度测试、默认显示屏要求、协议模式下“游戏须已在前台（必要时勾选跳过自动关闭角色加入动画）”的提示，以及失败现场没有回退或重复输入；LDPlayer/Androws 仍按“预配置未测试”处理。
+检查（离线）：`tests/test_capture_backend.py`、`tests/test_labyrinth_capture_backend.py`、`tests/test_capture_performance_r53.py`、`tests/test_labyrinth_owned_startup.py` 等 201 项通过；`scripts/verify.py public --jobs 4` 通过（记录 `20261206T120457.448016Z`：10800 passed、463 skipped、0 失败）；`scripts/verify.py gui` 通过（记录 `20261206T120501.855329Z`，其中 `PcrLabyrinthCredentials.Tests` 225 项覆盖共享控件、下拉框显示标签、按账号保存/回退、请求字段与 extras fail-closed）。**待实机**：黎明界分别用 `raw-gzip` 与 `emulator-extras`（MuMu 12）跑通一次开局到完成，确认 extras 连接期速度测试、默认显示屏要求、协议模式下“游戏须已在前台（必要时勾选跳过自动关闭角色加入动画）”的提示，以及失败现场没有回退或重复输入；LDPlayer/Androws 暂不开放（见顶部 2026-12-15 条目）。
 
 ## 2026-11-28 免协议常规局候选
 

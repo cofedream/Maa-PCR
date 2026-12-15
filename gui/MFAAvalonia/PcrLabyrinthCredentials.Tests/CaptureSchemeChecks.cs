@@ -107,5 +107,52 @@ internal static class CaptureSchemeChecks
         try { extras.BuildStartRequest(adbPath, serial, false, true); }
         catch (InvalidOperationException) { refused = true; }
         require(refused, "labyrinth_emulator_extras_fails_closed_before_start");
+
+        // Only the verified local MuMu 12 route is open. An LDPlayer install on
+        // a LAN address that reuses the local instance-0 port (5555) must be
+        // refused before any instance lookup or controller/child work. LDPlayer
+        // and Androws stay closed even for local addresses because ldconsole's
+        // list2 does not prove which instance owns the selected ADB serial.
+        var resolve = extrasType.GetMethod("Resolve", BindingFlags.Static | BindingFlags.NonPublic)!;
+        bool ResolveRefused(JObject binding, string messagePart)
+        {
+            try { resolve.Invoke(null, [binding]); return false; }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException inner)
+            { return inner.Message.Contains(messagePart, StringComparison.Ordinal); }
+        }
+        JObject Binding(string adb, string target) => new() {
+            ["connection"] = new JObject { ["adb_path"] = adb, ["serial"] = target } };
+        var fixtureRoot = Path.Combine(Path.GetTempPath(), "pcr-capture-extras-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var ldplayer = Path.Combine(fixtureRoot, "LDPlayer9");
+            Directory.CreateDirectory(ldplayer);
+            var ldAdb = Path.Combine(ldplayer, "adb.exe");
+            File.WriteAllBytes(ldAdb, []);
+            File.WriteAllBytes(Path.Combine(ldplayer, "ldconsole.exe"), []);
+            File.WriteAllBytes(Path.Combine(ldplayer, "ldopengl64.dll"), []);
+            require(ResolveRefused(Binding(ldAdb, "192.168.1.20:5555"), "只开放已验证的 MuMu 12"),
+                "ldplayer_lan_address_with_local_port_rejected_before_resolving_instance");
+            require(ResolveRefused(Binding(ldAdb, "127.0.0.1:5555"), "只开放已验证的 MuMu 12"),
+                "ldplayer_route_stays_closed_until_serial_instance_mapping_is_verified");
+            var startRefused = false;
+            try { extras.BuildStartRequest(ldAdb, "192.168.1.20:5555", false, true); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("只开放已验证的 MuMu 12", StringComparison.Ordinal))
+            { startRefused = true; }
+            require(startRefused, "labyrinth_ldplayer_lan_target_rejected_before_controller_connection");
+
+            var androwsAdb = Path.Combine(fixtureRoot, "Androws", "adb.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(androwsAdb)!);
+            File.WriteAllBytes(androwsAdb, []);
+            require(ResolveRefused(Binding(androwsAdb, "127.0.0.1:5555"), "只开放已验证的 MuMu 12"),
+                "androws_route_stays_closed_until_serial_instance_mapping_is_verified");
+
+            var mumuAdb = Path.Combine(fixtureRoot, "MuMu Player 12", "shell", "adb.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(mumuAdb)!);
+            File.WriteAllBytes(mumuAdb, []);
+            require(ResolveRefused(Binding(mumuAdb, "192.168.1.20:16384"), "只支持本机 MuMu"),
+                "mumu_lan_address_rejected_before_reading_the_instance_inventory");
+        }
+        finally { try { Directory.Delete(fixtureRoot, true); } catch { } }
     }
 }

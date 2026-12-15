@@ -11,10 +11,9 @@ def test_default_is_the_first_ui_backend_and_ui_is_a_subset():
     assert set(backend.UI).issubset(set(backend.ALL))
     # raw-netcat is protocol-only: accepted but not offered in the settings UI.
     assert 'raw-netcat' in backend.ALL and 'raw-netcat' not in backend.UI
-    # emulator-extras is one backend; the Owner auto-detects the vendor and only
-    # the MuMu 12 route has device evidence.
+    # emulator-extras is one backend; only the verified local MuMu 12 route is open.
     assert backend.TESTED_EMULATOR_EXTRAS_KIND == 'mumu'
-    assert backend.EMULATOR_EXTRAS_KINDS == ('mumu', 'ldplayer', 'androws')
+    assert backend.EMULATOR_EXTRAS_KINDS == ('mumu',)
 
 
 def test_screencap_masks_are_distinct_maafw_single_methods():
@@ -56,19 +55,13 @@ def test_lossless_adb_schemes_still_bind_an_explicit_display():
     assert not backend.requires_default_display('encode')
 
 
-def extras(tmp_path, vendor='mumu'):
+def extras(tmp_path):
     root = tmp_path / 'MuMu Player 12'
     library = root / 'shell' / 'sdk' / 'external_renderer_ipc.dll'
     library.parent.mkdir(parents=True, exist_ok=True)
     library.write_bytes(b'offline fixture, never loaded')
-    if vendor == 'mumu':
-        return {'mumu': {'enable': True, 'path': str(root), 'lib': str(library), 'index': 0,
-                         'app_cloned_index': 0}}
-    ld = tmp_path / 'LDPlayer'
-    ld.mkdir(exist_ok=True)
-    ld_library = ld / 'ldopengl64.dll'
-    ld_library.write_bytes(b'offline fixture, never loaded')
-    return {'ldplayer': {'enable': True, 'path': str(ld), 'lib': str(ld_library), 'index': 1, 'pid': 4321}}
+    return {'mumu': {'enable': True, 'path': str(root), 'lib': str(library), 'index': 0,
+                     'app_cloned_index': 0}}
 
 
 def test_extras_are_accepted_only_for_emulator_extras_and_bind_the_game_package(tmp_path):
@@ -76,12 +69,18 @@ def test_extras_are_accepted_only_for_emulator_extras_and_bind_the_game_package(
     value = backend.validate_extras('emulator-extras', extras(tmp_path), package='com.bilibili.priconne')
     assert value['mumu']['app_package'] == 'com.bilibili.priconne'
     assert value['mumu']['path'] == str(tmp_path / 'MuMu Player 12')
-    ld = backend.validate_extras('emulator-extras', extras(tmp_path, 'ldplayer'),
-                                 package='com.bilibili.priconne')
-    assert ld == extras(tmp_path, 'ldplayer')  # LDPlayer resolves its own window; no package needed
-    androws = backend.validate_extras('emulator-extras', {'androws': {'enable': True}},
-                                      package='com.bilibili.priconne.mi')
-    assert androws == {'androws': {'enable': True, 'app_package': 'com.bilibili.priconne.mi'}}
+
+
+@pytest.mark.parametrize('value', [
+    {'androws': {'enable': True}},
+    {'ldplayer': {'enable': True, 'path': 'C:/LDPlayer9', 'lib': 'C:/LDPlayer9/ldopengl64.dll',
+                  'index': 0, 'pid': 4321}},
+])
+def test_extras_reject_unverified_emulator_vendors(value):
+    # LDPlayer's port-derived instance index and Androws' path-only detection do
+    # not prove the ADB serial reaches that local process; both stay closed.
+    with pytest.raises(ValueError, match='capture_extras_invalid'):
+        backend.validate_extras('emulator-extras', value, package='com.bilibili.priconne')
 
 
 @pytest.mark.parametrize('package', ['', 'bogus', 'example..pkg', None, 1])
@@ -106,9 +105,9 @@ def test_extras_must_not_be_supplied_for_other_backends(tmp_path):
 
 def test_controller_options_merge_extras_without_mutating_the_input():
     options = {'command': {'ScreencapRawWithGzip': ['{ADB}']}}
-    merged = backend.with_extras(options, 'emulator-extras', {'androws': {'enable': True}})
+    merged = backend.with_extras(options, 'emulator-extras', {'mumu': {'enable': True}})
     assert merged == {'command': {'ScreencapRawWithGzip': ['{ADB}']},
-                      'extras': {'androws': {'enable': True}}}
+                      'extras': {'mumu': {'enable': True}}}
     assert 'extras' not in options
     assert backend.with_extras(options, 'raw-gzip', None) == options
     with pytest.raises(ValueError, match='capture_extras_required'):

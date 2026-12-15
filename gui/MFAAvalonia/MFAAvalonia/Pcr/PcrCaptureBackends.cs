@@ -15,9 +15,9 @@ internal static class PcrCaptureBackends
     internal const string Encode = "encode";
     internal const string RawNetcat = "raw-netcat";
     internal const string MinicapStream = "minicap-stream";
-    // One backend for the emulator-native path: the Owner auto-detects the vendor
-    // (MuMu 12 / LDPlayer 9 / Androws) from the selected device. Only MuMu 12 has
-    // device evidence here; the other routes are pre-configured but untested.
+    // One backend for the emulator-native path. Only the verified local MuMu 12
+    // route is open; LDPlayer 9 / Androws are not enabled until their ADB serial
+    // has a verified correspondence to a local emulator instance.
     internal const string EmulatorExtras = "emulator-extras";
     internal const string Default = RawGzip;
 
@@ -28,8 +28,9 @@ internal static class PcrCaptureBackends
     // The subset offered in the settings dropdown, in display order.
     internal static readonly string[] Ui = { RawGzip, EmulatorExtras, MinicapStream, Encode };
 
-    // Emulator vendors the extras resolver can recognise. Only "mumu" is tested.
-    internal static readonly string[] EmulatorExtrasKinds = { "mumu", "ldplayer", "androws" };
+    // Emulator vendors the extras resolver currently opens. LDPlayer/Androws
+    // paths are only detected to fail closed before any vendor manager runs.
+    internal static readonly string[] EmulatorExtrasKinds = { "mumu" };
     internal const string TestedEmulatorExtrasKind = "mumu";
 
     // Log names MaaFramework may print for the emulator-native mask; the actual
@@ -78,12 +79,11 @@ internal static class PcrCaptureBackends
     };
 
     // Measured on this project's MuMu 12 baseline (see docs/CAPTURE_BACKENDS.md).
-    // The auto-detected LDPlayer/Androws routes must stay explicit about being
-    // untested.
+    // Only the verified MuMu 12 route is open; state the closed routes plainly.
     internal static string PerformanceNote(string backend) => backend switch
     {
         EmulatorExtras =>
-            "模拟器原生截图（EmulatorExtras），按设备栏所选实例自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 实测 p50 约 6–7ms、无损，LDPlayer/Androws 为预配置但**未经本机验证**，识别或读取异常在输入前停止；需游戏在默认显示屏（0）。",
+            "模拟器原生截图（EmulatorExtras），目前仅开放已验证的本机 MuMu 12：按设备栏所选实例的 ADB 端口唯一匹配，实测 p50 约 6–7ms、无损；LDPlayer 9／Androws 尚未验证、暂不开放，识别或读取异常在输入前停止；需游戏在默认显示屏（0）。",
         MinicapStream =>
             "流式 JPEG，实测 p50 约 12–16ms；有损、静屏可能返回旧帧，会改变模板/槽位阈值判定，不推荐。",
         Encode =>

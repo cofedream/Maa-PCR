@@ -21,11 +21,11 @@ UI = ('raw-gzip', 'emulator-extras', 'minicap-stream', 'encode')
 
 DEFAULT = 'raw-gzip'
 
-# Emulator-native capture is one backend; the Owner auto-detects the emulator
-# vendor (MuMu 12, LDPlayer 9 or Androws) from the selected device. MuMu 12 is
-# the only route with device evidence here; the other two are pre-configured but
-# untested.
-EMULATOR_EXTRAS_KINDS = ('mumu', 'ldplayer', 'androws')
+# Emulator-native capture is one backend. Only the verified local MuMu 12 route is
+# open: the Owner maps the selected 127.0.0.1 ADB port to a MuMuManager instance.
+# LDPlayer 9 and Androws stay closed until their ADB serial has a verified
+# correspondence to a local emulator instance.
+EMULATOR_EXTRAS_KINDS = ('mumu',)
 TESTED_EMULATOR_EXTRAS_KIND = 'mumu'
 
 # MaaFramework MaaAdbScreencapMethod values. Keeping plain ints here avoids a
@@ -59,7 +59,6 @@ EXPECTED_LOG_NAMES = {
 
 _PACKAGE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+')
 _MUMU_FIELDS = {'enable', 'path', 'lib', 'index', 'app_cloned_index'}
-_LDPLAYER_FIELDS = {'enable', 'path', 'lib', 'index', 'pid'}
 
 
 def validate(value):
@@ -147,16 +146,8 @@ def validate_extras(backend, value, *, package):
         _integer(config['index'], 0, 255)
         _integer(config['app_cloned_index'], 0, 255)
         return {'mumu': dict(config, app_package=package)}
-    if vendor == 'ldplayer':
-        _enable(config, _LDPLAYER_FIELDS)
-        _path(config['path'], directory=True)
-        _path(config['lib'], directory=False, name='ldopengl64.dll')
-        _integer(config['index'], 0, 255)
-        _integer(config['pid'], 1, 2**31 - 1)
-        return {'ldplayer': dict(config)}
-    if vendor == 'androws':
-        _enable(config, {'enable'})
-        return {'androws': {'enable': True, 'app_package': package}}
+    # LDPlayer and Androws are intentionally rejected here as well: their ADB
+    # serial does not have a verified correspondence to a local instance.
     raise ValueError('capture_extras_invalid')
 
 
