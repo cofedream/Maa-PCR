@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -251,11 +254,91 @@ try
     var deviceReload = new PcrLabyrinthSettings(Owner(deviceConfig));
     Require(deviceReload.UseDeviceToken && deviceReload.ExpectedPlayerId == player && deviceReload.Password == "",
         "device_token_choice_and_player_id_survive_restart");
+    var tencentConfig = new InstanceConfiguration("pcr-tencent-device-token-check");
+    var tencentSettings = new PcrLabyrinthSettings(Owner(tencentConfig));
+    tencentSettings.Server = "cn-tencent";
+    Require(tencentSettings.CanUseDeviceToken, "tencent_channel_allows_device_token");
+    tencentSettings.ExpectedPlayerId = player;
+    tencentSettings.TokenSource = tencentSettings.TokenSources[1];
+    Require(tencentSettings.UseDeviceToken && tencentSettings.Username == "" && tencentSettings.Password == "",
+        "tencent_device_token_switch_clears_plaintext_password");
+    var tencentRequest = tencentSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require((string?)tencentRequest["server"] == "cn-tencent"
+        && (string?)tencentRequest["token_source"] == "device" && tencentRequest["credentials"] == null
+        && (long?)tencentRequest["account_id"] == long.Parse(player),
+        "tencent_device_request_has_no_credentials_and_keeps_player_id");
+    var tencentReload = new PcrLabyrinthSettings(Owner(tencentConfig));
+    Require(tencentReload.Server == "cn-tencent" && tencentReload.UseDeviceToken
+        && tencentReload.ExpectedPlayerId == player && tencentReload.Password == "",
+        "tencent_device_token_choice_and_player_id_survive_restart");
+    tencentSettings.Server = "cn-aligames";
+    Require(!tencentSettings.UseDeviceToken && !tencentSettings.CanUseDeviceToken && tencentSettings.Password == "",
+        "unsupported_channel_switch_on_tencent_device_mode_returns_to_password_login");
     deviceReload.Server = "cn-aligames";
     Require(!deviceReload.UseDeviceToken && !deviceReload.CanUseDeviceToken, "channel_server_forces_password_credentials");
     deviceSettings.Server = "cn-aligames";
     Require(!deviceSettings.UseDeviceToken && deviceSettings.Password == "" && !deviceSettings.CanUseDeviceToken,
         "channel_switch_on_device_mode_returns_to_password_login");
+    // 设备令牌模式切换时立即做 root 预检（注入假 runner，不访问真实 ADB）。
+    var rootRunnerField = typeof(PcrLabyrinthSettings).GetField("rootCheckRunner", fields);
+    var currentDeviceField = typeof(TaskQueueViewModel).GetField("_currentDevice", fields);
+    Require(rootRunnerField is not null && currentDeviceField is not null, "root_check_test_seams_available");
+    var rootAdbDirectory = Path.Combine(root, "root-check-adb");
+    Directory.CreateDirectory(rootAdbDirectory);
+    var rootAdbFixture = Path.Combine(rootAdbDirectory, "adb.exe");
+    File.WriteAllBytes(rootAdbFixture, Array.Empty<byte>());
+    object SyntheticRootDevice() => new MaaFramework.Binding.AdbDeviceInfo("synthetic-root-device", rootAdbFixture,
+        "127.0.0.1:5555", (MaaFramework.Binding.AdbScreencapMethods)0, (MaaFramework.Binding.AdbInputMethods)0, "{}");
+    var noTargetSettings = new PcrLabyrinthSettings(Owner(new InstanceConfiguration("pcr-root-no-target")));
+    noTargetSettings.TokenSource = noTargetSettings.TokenSources[1];
+    Require(noTargetSettings.UseDeviceToken
+        && noTargetSettings.CredentialsStatus.Contains("请先在设备栏选择有效的 ADB 目标"),
+        "root_check_without_target_is_explained");
+    var rootSeen = new List<(string Adb, string Serial)>();
+    var rootOwner = Owner(new InstanceConfiguration("pcr-root-precheck"));
+    currentDeviceField!.SetValue(rootOwner, SyntheticRootDevice());
+    var rootSettings = new PcrLabyrinthSettings(rootOwner);
+    rootRunnerField!.SetValue(rootSettings, new Func<string, string, CancellationToken, Task<PcrRootCheckResult>>(
+        (adb, serial, token) => {
+            rootSeen.Add((adb, serial));
+            return Task.FromResult(new PcrRootCheckResult(PcrRootCheckResult.RootUnavailable,
+                "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试，或改用账号密码登录。"));
+        }));
+    rootSettings.Server = "cn-tencent";
+    rootSettings.TokenSource = rootSettings.TokenSources[1];
+    Require(rootSettings.UseDeviceToken && rootSeen.Count == 1
+        && rootSeen[0] == (rootAdbFixture, "127.0.0.1:5555")
+        && rootSettings.CredentialsStatus.Contains("无法获得模拟器的 root 权限"),
+        "root_check_runs_immediately_on_device_token_switch");
+    var rootedOwner = Owner(new InstanceConfiguration("pcr-root-precheck-ok"));
+    currentDeviceField.SetValue(rootedOwner, SyntheticRootDevice());
+    var rootedSettings = new PcrLabyrinthSettings(rootedOwner);
+    rootRunnerField.SetValue(rootedSettings, new Func<string, string, CancellationToken, Task<PcrRootCheckResult>>(
+        (adb, serial, token) => Task.FromResult(new PcrRootCheckResult(PcrRootCheckResult.Rooted,
+            "已检测到模拟器 root 权限；开始任务时仍会再次检查。"))));
+    rootedSettings.TokenSource = rootedSettings.TokenSources[1];
+    Require(rootedSettings.CredentialsStatus.Contains("已检测到模拟器 root 权限"),
+        "root_check_success_is_reported_inline");
+    rootedSettings.Server = "cn-tencent";
+    Require(rootedSettings.CredentialsStatus.Contains("已检测到模拟器 root 权限"),
+        "root_check_reruns_when_device_mode_stays_active_across_server_switch");
+    var staleGate = new TaskCompletionSource<PcrRootCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var staleOwner = Owner(new InstanceConfiguration("pcr-root-precheck-stale"));
+    currentDeviceField.SetValue(staleOwner, SyntheticRootDevice());
+    var staleSettings = new PcrLabyrinthSettings(staleOwner);
+    rootRunnerField.SetValue(staleSettings, new Func<string, string, CancellationToken, Task<PcrRootCheckResult>>(
+        (adb, serial, token) => staleGate.Task));
+    staleSettings.TokenSource = staleSettings.TokenSources[1];
+    Require(staleSettings.CredentialsStatus == "正在检查所选模拟器的 root 权限…",
+        "root_check_pending_state_is_visible");
+    staleSettings.TokenSource = staleSettings.TokenSources[0];
+    staleGate.SetResult(new PcrRootCheckResult(PcrRootCheckResult.RootUnavailable,
+        "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试，或改用账号密码登录。"));
+    for (var pump = 0; pump < 20; pump++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+    Dispatcher.UIThread.RunJobs();
+    Require(staleSettings.UsePasswordLogin && staleSettings.CredentialsStatus.Contains("已切换到账号密码登录")
+        && !staleSettings.CredentialsStatus.Contains("无法获得模拟器的 root 权限"),
+        "root_check_result_is_discarded_after_switching_back_to_password");
     // 开局三人候选：图鉴/公会名单/内嵌布局/保存格式；不连接设备，也不读游戏设置。
     PcrLabyrinthCharacterCatalog.UseRepositoryRoot(args[1]);
     var rosterConfig = new InstanceConfiguration("pcr-labyrinth-rosters");

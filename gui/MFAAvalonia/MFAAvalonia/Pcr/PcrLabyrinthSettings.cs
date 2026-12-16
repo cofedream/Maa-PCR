@@ -9,9 +9,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MaaFramework.Binding;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MFAAvalonia.Configuration;
+using MFAAvalonia.ViewModels.UsersControls;
 using MFAAvalonia.ViewModels.Pages;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -37,7 +39,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private string tokenSource = "账号密码登录";
     public bool UseDeviceToken => TokenSource == TokenSources[1];
     public bool UsePasswordLogin => !UseDeviceToken;
-    public bool CanUseDeviceToken => Server == "cn-bilibili";
+    private static bool SupportsDeviceToken(string server) => server == "cn-bilibili" || server == "cn-tencent";
+    public bool CanUseDeviceToken => SupportsDeviceToken(Server);
     public bool CanEditCredentials => !credentialsDeferred;
     private string? saved;
     private int? loadedMaxSeconds;
@@ -56,11 +59,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public PcrLabyrinthServer? SelectedServer { get => Servers.FirstOrDefault(item=>item.Id==Server); set { if (value is not null) Server=value.Id; } }
     public string LoginLabel => Server=="cn-bilibili" ? "登录账号" : "渠道登录 UID";
     public string PasswordLabel => Server=="cn-bilibili" ? "密码" : "渠道 access_key";
-    public string LoginHint => Server=="cn-bilibili"
-        ? UseDeviceToken
-            ? "从所选模拟器读取已登录账号的 SDK 令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不保存 B 站密码，令牌只在本次运行内存中使用。"
-            : "填写 B 站账号和密码；账号须与模拟器中的游戏一致。"
-        : "填写本渠道授权得到的 UID 和 access_key；游戏玩家 ID 仍填个人简介中的 ID。切换渠道后请重新填写凭据。";
+    public string LoginHint => UseDeviceToken
+        ? Server=="cn-tencent"
+            ? "从所选模拟器读取已登录的微信或 QQ 游戏状态，并向应用宝渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不保存账号密码，令牌只在本次运行内存中使用。"
+            : "从所选模拟器读取已登录账号的 SDK 令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不保存 B 站密码，令牌只在本次运行内存中使用。"
+        : Server=="cn-bilibili"
+            ? "填写 B 站账号和密码；账号须与模拟器中的游戏一致。"
+            : "填写本渠道授权得到的 UID 和 access_key；游戏玩家 ID 仍填个人简介中的 ID。切换渠道后请重新填写凭据。";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool isPaused;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool pausePending;
     public string PauseLabel => PausePending ? "正在等待暂停…" : IsPaused ? "继续" : "暂停";
@@ -81,10 +86,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     partial void OnServerChanged(string value) {
         if (!ready || switchingAccount) return;
         networkCheckCancel?.Cancel();
+        CancelRootCheck();
         var wasReady=ready; ready=false;
         try {
-            // The Bilibili client's SDK database is the only device-token source.
-            if (value != "cn-bilibili" && UseDeviceToken) TokenSource=TokenSources[0];
+            // Device-token sources exist for the Bilibili client and 应用宝.
+            if (!SupportsDeviceToken(value) && UseDeviceToken) TokenSource=TokenSources[0];
             Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDeferred=false; credentialsDirty=true;
             if (UseDeviceToken) credentialsDirty=false;
         }
@@ -98,13 +104,15 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             ? "服务器已更改，请重新填写该服务器的玩家 ID；登录令牌将在开始时从模拟器读取。"
             : "服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
         NetworkCheckStatus="";
+        if (UseDeviceToken) BeginRootCheck();
     }
     partial void OnTokenSourceChanged(string value) {
         if (!ready) return;
-        if (UseDeviceToken && Server != "cn-bilibili") {
+        CancelRootCheck();
+        if (UseDeviceToken && !SupportsDeviceToken(Server)) {
             var restore=ready; ready=false;
             try { TokenSource=TokenSources[0]; } finally { ready=restore; }
-            CredentialsStatus="从模拟器读取令牌仅支持国服 Bilibili；已保持账号密码登录。";
+            CredentialsStatus="从模拟器读取令牌仅支持国服 Bilibili 与应用宝渠道服；已保持账号密码登录。";
             OnPropertyChanged(nameof(TokenSource));
             return;
         }
@@ -115,7 +123,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             try { Username=""; Password=""; ShowCredentials=false; } finally { ready=wasReady; }
             credentialsDirty=true;
             if (vm.CanEditPcrTarget) SaveCredentials();
-            CredentialsStatus="从模拟器读取登录令牌：需要模拟器已开启 root 且游戏已登录；不会保存 B 站密码。";
+            CredentialsStatus="从模拟器读取登录令牌：需要模拟器已开启 root 且游戏已登录；不会保存账号密码。";
         } else {
             CredentialsStatus="已切换到账号密码登录；请填写 B 站账号和密码，保存时会加密。";
         }
@@ -125,6 +133,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(AccountSummary));
         vm.NotifyPcrSelectionChanged();
         if (vm.CanEditPcrTarget) SaveCore(automatic:true);
+        if (UseDeviceToken) BeginRootCheck();
     }
     partial void OnAutoDatabaseUpdateChanged(bool value) {
         if (ready) networkCheckCancel?.Cancel();
@@ -228,6 +237,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     // toggle it was started from has changed; the in-flight child is cancelled.
     private const string StaleNetworkCheckStatus="自检期间已切换账号、渠道或更改数据库设置，本次结果已丢弃，请重新自检。";
     private CancellationTokenSource? networkCheckCancel;
+    // Root precheck on switching to the root-backed token mode mirrors the
+    // worker's adb root acquisition; the worker still rechecks at task start.
+    private CancellationTokenSource? rootCheckCancel;
+    private int rootCheckGeneration;
+    internal Func<string,string,CancellationToken,Task<PcrRootCheckResult>> rootCheckRunner = PcrLabyrinthRootCheck.RunAsync;
     private PcrLabyrinthCharacterCatalog? characterCatalog;
     public PcrLabyrinthCharacterCatalog CharacterCatalog => characterCatalog ??= CreateCharacterCatalog();
     [ObservableProperty]
@@ -328,7 +342,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             // 方案标签与默认名单，避免界面停在上一账号的「已自定义」。
             foreach (var goal in Goals) goal.RefreshOpeningPlan();
             ExpectedPlayerId=Username=Password="";
-            if (UseDeviceToken && Server != "cn-bilibili") TokenSource=TokenSources[0];
+            if (UseDeviceToken && !SupportsDeviceToken(Server)) TokenSource=TokenSources[0];
             credentialsDeferred = UseScreenRoute && !string.IsNullOrEmpty(account.Credentials);
             if (!UseScreenRoute) LoadCredentials(account.Credentials);
             else CredentialsStatus = credentialsDeferred
@@ -341,6 +355,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         } finally { ready=wasReady; switchingAccount=false; }
         FlushRelicPriorityMigration();
         NotifyAccessRoute();
+        if (ready && UseDeviceToken && !UseScreenRoute) BeginRootCheck(); else CancelRootCheck();
     }
     private void NotifyAccessRoute() {
         OnPropertyChanged(nameof(UseScreenRoute));
@@ -558,6 +573,51 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             NetworkCheckPending=false;
         }
     }
+    private void CancelRootCheck() {
+        rootCheckGeneration++;
+        var cancel=rootCheckCancel; rootCheckCancel=null;
+        if (cancel is not null) { try { cancel.Cancel(); } catch { } }
+    }
+    private void BeginRootCheck() {
+        CancelRootCheck();
+        if (!ready || UseScreenRoute || !UseDeviceToken) return;
+        if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) return;
+        if (vm.CurrentDevice is not AdbDeviceInfo device
+            || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(device.AdbPath,device.AdbSerial,out var adbPath,out var serial)) {
+            CredentialsStatus="请先在设备栏选择有效的 ADB 目标，再检查模拟器 root 权限；开始任务时仍会再次检查。";
+            return;
+        }
+        var generation=rootCheckGeneration;
+        var startedServer=Server;
+        var startedAccount=SelectedAccount;
+        var cancel=new CancellationTokenSource();
+        rootCheckCancel=cancel;
+        CredentialsStatus="正在检查所选模拟器的 root 权限…";
+        _=CheckRootAsync(generation,adbPath,serial,startedServer,startedAccount,cancel);
+    }
+    private async Task CheckRootAsync(int generation,string adbPath,string serial,string startedServer,
+        PcrLabyrinthAccount? startedAccount,CancellationTokenSource cancel) {
+        try {
+            var result=await rootCheckRunner(adbPath,serial,cancel.Token);
+            if (cancel.IsCancellationRequested || generation!=rootCheckGeneration) return;
+            if (!ready || !UseDeviceToken || Server!=startedServer || !ReferenceEquals(SelectedAccount,startedAccount)) return;
+            if (vm.CurrentDevice is not AdbDeviceInfo current
+                || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(current.AdbPath,current.AdbSerial,out var nowPath,out var nowSerial)
+                || !string.Equals(nowPath,adbPath,StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(nowSerial,serial,StringComparison.Ordinal)) {
+                CredentialsStatus="所选 ADB 目标已更改；开始任务时会重新检查 root 权限。";
+                return;
+            }
+            CredentialsStatus=result.Message;
+        } catch (OperationCanceledException) {
+        } catch {
+            if (cancel.IsCancellationRequested || generation!=rootCheckGeneration || !ready || !UseDeviceToken) return;
+            CredentialsStatus="检查模拟器 root 权限未完成；请稍后重试。开始任务时仍会再次检查。";
+        } finally {
+            if (ReferenceEquals(rootCheckCancel,cancel)) rootCheckCancel=null;
+            cancel.Dispose();
+        }
+    }
     public void HideCredentials() => ShowCredentials=false;
     private void ClearSdkSession(PcrLabyrinthAccount account) {
         if (string.IsNullOrEmpty(account.Credentials)) return;
@@ -756,7 +816,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             if (UseDeviceToken) {
                 // A device request never carries credentials: the worker reads
                 // the signed-in client's SDK token (root) at start.
-                if (Server != "cn-bilibili") throw new InvalidOperationException("从模拟器读取登录令牌仅支持国服 Bilibili；请改用账号密码登录。");
+                if (!SupportsDeviceToken(Server)) throw new InvalidOperationException("从模拟器读取登录令牌仅支持国服 Bilibili 与应用宝渠道服；请改用账号密码登录。");
                 request["token_source"]="device";
             } else {
                 request["credentials"]=new JObject { ["username"]=Username,["password"]=Password };

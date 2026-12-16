@@ -66,8 +66,9 @@ class OwnedRequest:
     skip_join_animation_setup: bool = False
     access_mode: str = 'protocol'
     # 'password' keeps the existing encrypted credentials; 'device' reads the
-    # signed-in Bilibili client's SDK token from the emulator (root required)
-    # and carries no password at all.
+    # signed-in client's token from the emulator (root required) and carries
+    # no password at all.  Bilibili reads its SDK database; 应用宝 exchanges
+    # the emulator's WeChat/YSDK state for the channel token.
     token_source: str = 'password'
 
     def clear(self):
@@ -110,10 +111,10 @@ def parse_request(value):
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 skip_join_animation_setup=skip_join_animation_setup, access_mode='screen')
         if token_source == 'device':
-            # The Bilibili client's SDK database is the only device source; a
-            # device request must not carry a password, and other channels keep
-            # their own UID/access_key credentials.
-            if has_credentials or server != 'cn-bilibili':
+            # Device sources exist only for the Bilibili client database and
+            # the 应用宝 client's YSDK/UO exchange.  A device request must not
+            # carry a password; other channels keep their own credentials.
+            if has_credentials or server not in ('cn-bilibili', 'cn-tencent'):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 skip_join_animation_setup=skip_join_animation_setup, token_source='device')
@@ -611,7 +612,7 @@ class OwnedRuntime:
             self._log('检查黎明界角色加入动画时出错；建议在游戏内手动关闭，任务继续。')
 
     def _prepare_device_token(self, server):
-        """Read the signed-in client's SDK token (root) before connecting Maa.
+        """Read the signed-in client's token (root) before connecting Maa.
 
         Unlike the optional animation probe this is a required step: every
         failure stops the run with a fixed reason code before a controller is
@@ -620,19 +621,30 @@ class OwnedRuntime:
         """
         from .batch import BatchStopped
         from .device_token import REASONS, STOPPED, UNREADABLE, DeviceToken, read_sdk_token
+        from . import tencent_token
+        reasons = REASONS
         try:
-            result = read_sdk_token(
-                self.request.connection['adb_path'], self.request.connection['serial'],
-                server.package, stopped=self.stop)
+            if server.server_id == 'cn-tencent':
+                reasons = tencent_token.REASONS
+                result = tencent_token.read_tencent_token(
+                    self.request.connection['adb_path'], self.request.connection['serial'],
+                    server.package, stopped=self.stop)
+            else:
+                result = read_sdk_token(
+                    self.request.connection['adb_path'], self.request.connection['serial'],
+                    server.package, stopped=self.stop)
         except Exception:
             result = UNREADABLE
         self._checkpoint()
         if result == STOPPED:
             raise BatchStopped('stopped')
         if not isinstance(result, DeviceToken):
-            raise BatchStopped(result if result in REASONS else UNREADABLE)
+            raise BatchStopped(result if result in reasons else UNREADABLE)
         self.device_token = result
-        self._log('已从模拟器读取登录令牌；本次任务使用该令牌登录，不会保存密码或令牌到本机。')
+        if server.server_id == 'cn-tencent':
+            self._log('已从模拟器读取微信或 QQ 登录态并换取渠道登录令牌；本次任务使用该令牌登录，不会保存密码或令牌到本机。')
+        else:
+            self._log('已从模拟器读取登录令牌；本次任务使用该令牌登录，不会保存密码或令牌到本机。')
 
     def run(self):
         if self.stop():return dict(outcome='stopped',batch_complete=False)

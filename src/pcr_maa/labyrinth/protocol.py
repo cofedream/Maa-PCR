@@ -41,19 +41,22 @@ class LabyrinthClient:
         try:self.server=get_server(server)
         except ValueError:raise ProtocolFailure('unknown_game_server') from None
         if sdk_token is not None:
-            # Device-token mode exists only for the Bilibili server and never
-            # coexists with a password: the token is read from the client's own
-            # SDK database before the owner builds this client.
+            # Device-token mode exists for the Bilibili client database and the
+            # 应用宝 client's YSDK/UO exchange, never for other channels, and
+            # never coexists with a password: the token is read before the
+            # owner builds this client.
             from .device_token import DeviceToken
-            if (self.server.channel or type(sdk_token) is not DeviceToken or username or password):
+            device_server=self.server.server_id in ('cn-bilibili','cn-tencent')
+            if (not device_server or type(sdk_token) is not DeviceToken or username or password):
                 raise ProtocolFailure('invalid_configuration')
+            max_uid_len=32 if self.server.channel else 19
             if (type(sdk_token.uid) is not str or not sdk_token.uid.isascii() or not sdk_token.uid.isdecimal()
-                    or not 0 < len(sdk_token.uid) <= 19 or type(sdk_token.access_key) is not str
+                    or not 0 < len(sdk_token.uid) <= max_uid_len or type(sdk_token.access_key) is not str
                     or not 0 < len(sdk_token.access_key) <= 4096):
                 raise ProtocolFailure('device_token_unreadable')
         self._device_token=sdk_token
         self._device_login=sdk_token is not None
-        if self.server.channel:
+        if self.server.channel and sdk_token is None:
             if (type(username) is not str or not 0<len(username.strip())<=512
                     or type(password) is not str or not 0<len(password.strip())<=4096
                     or any(c in username+password for c in '\r\n\x00')):
@@ -277,11 +280,11 @@ class LabyrinthClient:
             try:
                 username,password=self.auth.username,self.auth.password
                 device=self._device_token
-                if self.server.channel:
-                    uid,key=username,password
-                elif device is not None:
+                if device is not None:
                     # Device mode: no password login and no DPAPI token cache.
                     uid,key=device.uid,device.access_key
+                elif self.server.channel:
+                    uid,key=username,password
                 else:
                     if self.cache_root is not None:
                         from ..sdk_session_store import SdkSessionStore

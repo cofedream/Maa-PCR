@@ -360,6 +360,7 @@
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthRatings.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthRatingsView.axaml",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthRatingsView.axaml.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthRootCheck.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthRoster.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthSettings.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthView.axaml",

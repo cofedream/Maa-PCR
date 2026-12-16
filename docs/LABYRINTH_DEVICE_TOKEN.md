@@ -1,11 +1,12 @@
 # 黎明界：从模拟器读取登录令牌（方案与实测证据）
 
-> 状态：**已实现（离线验证），实机待验收**（2026-12-15）。2026-12-08 先形成本文方案；2026-12-15 在 `docs/labyrinth-device-token` 分支按方案完成 Python、GUI、测试与文档。实机验收步骤见 5.5，尚未在实机执行。
+> 状态：B 服 **已实现（离线验证），实机待验收**（2026-12-15）；应用宝渠道服（`cn-tencent`）**已实现并完成实机登录验证**（2026-12-16，仅登录到索引，未跑整局，见第 9 节）。2026-12-08 先形成本文方案；2026-12-15 在 `docs/labyrinth-device-token` 分支按方案完成 B 服 Python、GUI、测试与文档。B 服实机验收步骤见 5.5，尚未在实机执行。
 >
 > 决定（2026-12-08，需求方确认）：
 > - 按“设备令牌模式”全套实现推进：B 服协议模式可选“从模拟器读取登录令牌（需 root）”，密码模式保留为另一种显式选择。
 > - 设备模式下**完全不保存密码、不做静默回退**；令牌失效时提示玩家去游戏里重新登录。
 > - 首版范围只做国服 Bilibili（`cn-bilibili`），渠道服后续单独支持。
+> - 2026-12-16 追加：应用宝渠道服（`cn-tencent`，微信或 QQ 登录）接入同一“从模拟器读取令牌（需 root）”入口：读取模拟器里的微信/QQ（YSDK）登录态，向 UO `bind.session` 换取渠道 `user_id`/`session_id` 后走现有游戏登录；范围、数据与安全边界见第 9 节。其它渠道服仍只用账号密码/UID+access_key。
 >
 > 本文不包含任何真实 `uid`、`access_key`、cookie、会话或截图。实测中读到的敏感值一律省略，只记录位置、结构、类型、长度与时间关系。
 
@@ -320,3 +321,82 @@ adb -s <serial> unroot                            # 恢复
 - 安全上确实减少了 PC 侧的密码存储与验证码环节，代价是模拟器 root 门槛和“仍需玩家 ID”的要求；令牌本身仍是有期限的活凭据。
 - 已落地（2026-12-15）：Python 读取/协议/Owner、GUI 选项与文案、离线单测与文档；尚未在实机上以设备令牌完成一次协议登录/整局。按仓库规则，实机验收（5.5）完成前不宣称实机通过，也不把它写入发行验收。
 - 已知限制：仅 B 服（`cn-bilibili`）；需要模拟器 root（实测走 `adb root`，不是 `su`）；玩家必须已在该模拟器上登录过游戏，令牌过期需重新登录；账号资料读取功能（`PcrGuideSyncOwner`）暂只支持账号密码模式并会明确提示。
+
+## 9. 应用宝渠道服（cn-tencent）设备令牌（2026-12-16）
+
+### 9.1 背景与已证实的链路
+
+应用宝客户端（`com.tencent.tmgp.bilibili.priconne`，11.7.2 / versionCode 354）不走 B 服 `users.db`。它的登录栈是腾讯 YSDK + B 站 UO SDK；微信与 QQ 两条登录路径共用同一 UO `bind.session` 换票，只有 `tencent_type`、账户来源和 token 不同。实测与 APK 反汇编确认：
+
+1. 微信登录完成后，YSDK 的 `UserLoginRet.getAccessToken()`（微信平台取 token type 3）返回 114 字符的真实 `access_token`；`WXUser.access_token` 列是 YSDK 落盘的**加密值**（175 字符，Base64 带换行；解码后 128 字节密文），不能直接当 token 用。真实 token 存在同客户端 `app_webview/Default/Cookies` 的 `.qq.com` `access_token` Cookie 中（与 `openkey` 相同，114 字符）。`UserLoginRet.getPayToken()` 在此路径不参与 UO 换票。
+2. 切换到 QQ 登录后（2026-12-16 实测）：`WXUser` 旧行仍在但 `is_active=0`、`access_token/refresh_token` 为空；`QQUser` 的 `qq_user_info` 新增一行 `is_active=1`。YSDK `UserLoginRet.platform=1`，`getAccessToken()` 取 token type 1（对应日志 `Token_QQ_Access`，32 字符，到期时间 1802563936 与 `QQUser.access_token_expire` 一致）；`QQUser.access_token` 列为 65 字符的落盘加密值，不可直接使用。真实 QQ token 同样是 `.qq.com` 的 `access_token` Cookie（32 字符）；此时 `openkey`（32 字符）**不等于** `access_token`，`openid`（32 字符）等于 `QQUser.open_id`。`QQUser.pay_token`/`pay_token_expire` 不用于 UO 换票。切换回微信时反向同理。
+3. `WGGameYSdkImp.bindSession` 以当前账户的 `open_id` 为 `channel_user_id`、真实 `access_token` 为 `channel_token`、`tencent_type=weixin|qq`，加 `pf`/`pf_key`（由 `User` 内存对象携带，不进入该请求表单）调用 `BSGameSdkProxyHelper.doGetBSOpenId` → `BSGameSdkProxyApi$8.doRequest`：`POST https://l1-uosdk-api.biligame.net/api/client/bind.session`。
+4. 请求表单由 `defaultQueryParams()` 与 `getLoginParams()` 组成（`app_id`、`cp_id`、`channel_id`、`oaid`、`udid`、`channel_sdk_type=udid`、`sdk_version=3.5.6`、`bd_info`、`bd_id`、`oldBuvid`、`curBuvid`、`channel_sdk_version=1.9.0`、`timestamp`、`auth_stats`、`channel_user_id`、`channel_token`、`channel_username`、`tencent_type`、`age`），另由 `SignUtils.addSign` 对非空值按键名排序、拼接所有值后接 `BSGameInfo.appkey`（manifest `BILIGAME_APPKEY` → `appkey`）做 MD5 得 `sign`。签名排除 `item_name`、`item_desc`、`feign_sign`、`token`、`sign`、`appkey`。请求头 `User-Agent: Mozilla/5.0 UO-SDK-Client`、`X-Game-Trace-Id`、`X-Game-Request-Id`。
+5. 成功响应 `code=0`，顶层 `user_id` 是 22 位数字（与 `uo_sdk_config_data.xml` 的 `user_account_uid`/`SP_KEY_UID` 一致），`session_id` 是 32 字符 ASCII。`parseOpenId` 把 `session_id` 写入 `User.sessionid`；`MainActivity.onLoginSuccess` 把 `{"uid": User.userID, "token": User.sessionid}` 内存传给 Unity，即游戏的 `uid`/`access_key`。
+6. 实测：微信登录时用这两个值走 `ToolSdkLoginRequest` 及后续 `CheckGameStartRequest`/`LoadIndexRequest`/`HomeIndexRequest` 成功；QQ 登录同样通过 `ToolSdkLoginRequest`（uid/session 被接受）和 `CheckGameStartRequest` 的登录校验，但该测试 QQ 账号尚未完成教程，停在既有的 `tutorial_incomplete` 规则，未继续到索引（见 9.6）。
+
+### 9.2 数据来源与最小读取
+
+新增模块 `src/pcr_maa/labyrinth/tencent_token.py`。root 后只拉取以下文件到进程私有临时副本，解析后立即删除，全程不写设备文件、不启动或停止游戏、不发送输入：
+
+| 文件 | 只读取的字段/用途 |
+| --- | --- |
+| `app_webview/Default/Cookies` | 只查询 `host_key IN ('.qq.com','qq.com') AND name='access_token'` 的 `value`，要求恰好一行且为非空 ASCII；**不读** `.bilibili.com` 的任何 Cookie（含 `SESSDATA`、`buvid`），也不读其它域名。 |
+| `databases/WXUser`（表 `wx_user_info`） | `open_id`、`access_token_expire`（秒，转毫秒）、`nickname`、`is_active`；不读取 `access_token`/`refresh_token`/`pf`/`pf_key` 等列。文件不存在按空处理。 |
+| `databases/QQUser`（表 `qq_user_info`） | 同上的 `open_id`、`access_token_expire`、`nickname`、`is_active`；不读取 `access_token`/`pay_token`/`pay_token_expire`/`pf`/`pf_key` 等列。文件不存在按空处理。 |
+| `shared_prefs/device_data.xml`（`bd_info_cache` JSON） | `udid`、`bd_id`、`old_buvid`、`cur_buvid`、`oaid`，以及原始 JSON 字符串作为 UO 的 `bd_info`。这些是设备指纹信息，只随登录请求发给固定 UO 域名，不写入日志或诊断包。 |
+
+两张账户表合并后，只在**恰好一个** `is_active=1` 行时选中它（当前平台决定 `tencent_type=weixin|qq`）；没有 active 行返回 `device_token_database_missing`，多于一个返回 `device_token_ambiguous`。有效期取选中账户的 `access_token_expire`（YSDK token 到期时间，扣减 60 秒余量）；过期直接返回 `device_token_expired`，不发送换票请求。返回的 `DeviceToken`：`uid`=响应 `user_id`（1..32 位纯数字，本客户端实测 22 位），`access_key`=响应 `session_id`（非空 ASCII，1..4096），`expires`=上述毫秒时间戳。
+
+固定请求身份来自应用宝 11.7.2（354）manifest/resources：`app_id=4058`、`cp_id=1`、`channel_id=48`、`sdk_version=3.5.6`、`channel_sdk_version=1.9.0`、`BILIGAME_APPKEY`（见模块常量）。客户端升级改变这些值或签名规则时，换票会失败为 `device_token_exchange_failed`，不猜测重试；仍可显式改用账号密码或 UID+access_key 登录。
+
+安全边界：
+
+- 应用宝微信（`tencent_type=weixin`）与 QQ（`tencent_type=qq`）登录路径均已校准（2026-12-16 实测）；手机号登录/其它腾讯登录方式未实现，`PhoneUser` 不读取。没有 active 的 `WXUser`/`QQUser` 行时按未登录处理。
+- Cookie 中只有 `.qq.com` 的真实 YSDK `access_token` 被读取；微信场景它与 `WXUser.access_token` 的关系已由 YSDK 反汇编（`zm.e`：DB 的 `b` 字段解密后为 type 3 token）与游戏日志（`Token_WX_Access` 114 字符）交叉确认；QQ 场景以日志 `Token_QQ_Access`（32 字符）、`access_token_expire` 与成功换票实测确认，不能改读 `openkey`（QQ 下二者不同）。
+- 模块不记录 `open_id`、Cookie token、`session_id`、`user_id` 或响应正文；所有失败仅返回固定原因码；`repr(DeviceToken)` 为 `<redacted>`；临时目录由 `TemporaryDirectory` 必然清理。
+- 不写 `SdkSessionStore`/DPAPI，不缓存到本机；令牌只在 Owner 内存中活到任务结束或登录成功即清除。
+- 与 B 服共用 `DeviceToken` 与“一次读取、失败即停、密码模式下显式回退”的规则；本渠道设备模式失败不静默改用密码。
+
+### 9.3 失败原因码
+
+沿用 B 服原因码 `device_token_adb_missing`、`device_token_root_unavailable`、`device_token_stopped`、`device_token_timeout`、`device_token_database_missing`、`device_token_schema_unknown`、`device_token_unreadable`、`device_token_expired`、`device_token_ambiguous`、`device_token_rejected`（网关拒绝最终 session_id/令牌）；新增：
+
+| 原因码 | 触发条件 | GUI/玩家提示要点 |
+| --- | --- | --- |
+| `device_token_exchange_failed` | UO `bind.session` 网络失败/非 200/非 JSON/`code != 0`/缺或非法 `user_id`/`session_id`（包括签名错误、token 被 UO 拒绝） | 未能用模拟器里的微信或 QQ 登录状态换取应用宝渠道登录令牌；请确认网络正常、在游戏里重新登录一次后再开始，或改用账号密码登录。 |
+
+原因码到中文提示的映射在 `PcrLabyrinthOwner.cs`；GUI 的 `token_probe` 阶段仍为 45 秒等待上限，模块默认总预算 30 秒（其中 HTTP 最长 15 秒）。
+
+### 9.4 代码接入
+
+- `protocol.py`：`LabyrinthClient(..., sdk_token=...)` 允许 `cn-bilibili`（UID 1..19 位）与 `cn-tencent`（UID 1..32 位）且只允许空账号/密码；`cn-tencent` 设备模式跳过 `channel_credentials_invalid` 校验；`login()` 优先使用 `device.uid/access_key`，再走 `SourceIniIndexRequest → 维护状态 → _login_game → viewer_id 校验`；`_login_game` 对 `cn-tencent` 仍强制 `before_game_login` 的 `am force-stop` 证明；`DEVICE-ID=md5(uid)`；设备令牌被拒时 `device_token_rejected`，不回退密码或缓存；`close()`/成功后清除令牌。
+- `owned_runtime.py`：`parse_request` 的 `token_source=device` 接受 `cn-bilibili` 与 `cn-tencent`（仍拒绝带 `credentials`、`screen` 与其它渠道）；`_prepare_device_token(server)` 在控制器前按 `server.server_id` 选择 `device_token.read_sdk_token`（B 服）或 `tencent_token.read_tencent_token`（应用宝）；任一固定原因失败以 `BatchStopped(code)` 在连接/动画/登录前停止；成功日志仅说明来源，不含值。
+- GUI：`PcrLabyrinthSettings.SupportsDeviceToken` 支持 `cn-bilibili` 与 `cn-tencent`；登录方式下拉保留两项，切换到应用宝且选择设备模式时清空并只持久化玩家 ID，请求为 `token_source=device`、不带 `credentials`；切到不支持渠道自动回密码模式；`LoginHint`/下拉提示说明应用宝会读取微信或 QQ 登录态并向渠道换取令牌。`PcrLabyrinthOwner.cs` 增加 `device_token_exchange_failed` 文案。切换到设备令牌模式（以及设备模式保持时切换服务器/账号）后，GUI 立即用当前所选 ADB 目标做一次 root 预检：与 worker 相同的 `adb shell id → adb root → wait-for-device → adb shell id`；检查中/成功/失败结果写在该区域的登录凭据状态文字里（不弹模态框），未选择有效 ADB 目标时提示先选择设备，切回账号密码或更改目标后丢弃过期结果。无论预检结果如何，开始任务时 worker 仍执行原检查。账号资料读取（`PcrGuideSyncOwner`）仍只支持账号密码模式并明确提示。
+
+### 9.5 离线检查
+
+- 新增 `tests/test_labyrinth_tencent_token.py`（32 项）：假 adb `runner` + 临时目录合成 SQLite/XML 夹具 + 假 HTTP `post`；覆盖成功读取与签名、只读命令与临时副本清理、root 失败、缺文件/缺 Cookie/无账号、过期/非法有效期、schema 异常、多账号歧义、HTTP/业务码/响应结构失败、停止与超时、无 ADB 路径、非法包名，以及 `repr` 不泄露值；另有 QQ 激活态选择、QQ 过期、双平台同时 active 歧义、单个账户库缺失可回退另一平台、全部 inactive 等用例。
+- 更新 `tests/test_labyrinth_device_login.py`（52 项）：请求解析允许 `cn-tencent` 设备模式；协议层 22 位 uid 通道设备登录、跳过密码/缓存、清理令牌、`DEVICE-ID=md5(uid)`、非法 uid 拒绝；Owner 对应用宝选择 `read_tencent_token`（不调用 B 服读取器）、前置停止顺序、全部 `TENCENT_REASONS` 的提前停止、日志不含值。
+- 离线回归（2026-12-16，含 QQ 支持复跑）：`tests/test_labyrinth_tencent_token.py`、`test_labyrinth_device_login.py`、`test_labyrinth_device_token.py`（32 项）共 116 项通过；加 `test_labyrinth_channels_parity.py`、`test_labyrinth_owned_startup.py`、`test_labyrinth_animation_setting.py`、`test_sdk_session_store.py`、`test_labyrinth_restart_policy.py`、`test_labyrinth_screen_run.py` 共 425 项通过。
+- GUI `PcrLabyrinthCredentials.Tests` 增加：`cn-tencent` 可启用设备令牌、设备请求不带凭据且保留玩家 ID、选择与玩家 ID 跨重启保留、切到不支持的渠道自动回密码模式；以及切换设备令牌模式时立即 root 预检（假 runner 注入，验证无 ADB 目标提示、失败/成功状态、切换服务器复检、切回密码后丢弃过期结果）；本轮通过 248 项。实机辅助函数 `PcrLabyrinthRootCheck.RunAsync` 另行在 MuMu 12 上验证：从普通 shell 自动 `adb root` 后返回 rooted；无效 ADB 目标返回连接失败提示，缺失 adb.exe 返回 ADB 缺失提示。`MFAAvalonia.Desktop` 构建、`PcrUpdate.Tests`（含 startup-actions）、`PcrLabyrinthAccounts.Tests` 68 项、`PcrLabyrinthRatings.Tests` 28 项通过。`scripts/verify.py gui` 在本机仍在既有的 `PcrProfileSwitch.Tests` → `AgentShutdownChecks`（`Owned Agent TCP connection is absent`）处中止，与本次改动无关（2026-12-15 记录同样失败）；其余上述项目已手动补跑通过。
+- 全量公开回归 `scripts/verify.py public --jobs 4`（QQ 支持复跑）：**通过**（4 个分片合计 10715 passed、463 skipped、0 failed；回执 `.runtime/verification/20261216T035701.258414Z/result.json`）。
+
+### 9.6 实机验证（2026-12-16，MuMu 12 / Android 12）
+
+仅本地 ADB 与模拟器上已登录的微信/QQ 游戏账号；不写设备文件、不输入点击、不把任何真实凭据写入仓库或文档：
+
+1. 设备 `127.0.0.1:16384` 上 `adb root` 后，`tencent_token.read_tencent_token(...)`（新实现）返回 `DeviceToken`：`uid` 长度 22、`access_key` 长度 32、`expires` 在当前有效期内，耗时约 0.8 秒；`repr` 为 `<redacted>`。
+2. 以该 `DeviceToken` 构造 `LabyrinthClient('', '', server='cn-tencent', sdk_token=..., before_game_login=...)`；登录前回调先用 `am force-stop` 关闭应用宝并确认进程已退出；随后 `login(expected_viewer_id)` 返回 `LOGIN_OK`，耗时约 1.5 秒，`phase=protocol`、`viewer_id` 与期望玩家 ID 一致、返回 `LoadIndexResponse`。
+3. 实现前的一次性探针先复现了同一链路（见 9.1）；实现后的模块复测同样成功。最终登录只使用 UO 换得的 `uid`/`session_id`；腾讯 `access_token` 只用于 UO `bind.session` 换票，不直接提交给游戏网关。
+4. 验证后已重新拉起游戏到 `MainActivity`、`adb unroot` 回到普通 shell、删除全部临时副本；仓库无真实凭据。
+5. **QQ 登录复核（2026-12-16 08:16 之后）**：模拟器上切换为 QQ 登录后，`WXUser` 旧行变为 `is_active=0`/空 token，`QQUser` 的 `qq_user_info` 有唯一 active 行（`access_token_expire` 约 60 天后）；Cookie `.qq.com access_token` 为 32 字符且不再等于 `openkey`。实现后的 `read_tencent_token` 自动选中 QQ 行，返回 `DeviceToken`（uid_len=22、key_len=32、expires 约 60 天后，耗时约 1.5 秒）；调用 `LabyrinthClient('', '', server='cn-tencent', sdk_token=...)` 并在 `before_game_login` 中 `am force-stop` 后，`ToolSdkLoginRequest` 与 `CheckGameStartRequest` 均被游戏网关接受，随后返回既有的 `tutorial_incomplete`——该测试 QQ 账号尚未完成教程，因此本次没有继续到 `LoadIndexRequest`/索引。这个结果不是 token 被拒（`device_token_rejected`）或换票失败。验证后已再次把游戏拉起到 `MainActivity`、`adb unroot` 并删除临时副本。
+
+**验证范围**：微信登录验证到游戏服务器登录并返回索引；QQ 登录验证到网关接受 `ToolSdkLoginRequest` 并通过 `CheckGameStartRequest`，因测试账号教程未完成停在 `tutorial_incomplete`。两者都未跑一整局黎明界，也未覆盖游戏重启后的自动刷新/旧 session 是否立即失效、手机号登录、非 MuMu 模拟器、未 root/未登录/过期/换票失败等实机场景。这些按 9.3 的固定原因码与 5.5 的实机验收清单单独验收；离线测试不代替实机整局验收。
+
+### 9.7 已知限制
+
+- 仅应用宝 11.7.2（354）+ 微信或 QQ 登录已校准；手机号登录未实现；客户端更新可能改变 app 标识/签名或登录态保存方式。失败即停止并提示，不静默回退密码。
+- 依赖 YSDK `access_token` 有效期（微信实测约 2 小时，QQ 实测约 60 天；游戏运行时可能自动刷新）；过期需先在游戏里重新登录/刷新。UO `session_id` 的实际到期与是否能代替游戏内登录会有服务端策略变化，本次未测长期复用或整局。
+- 读 Cookie 仅限 `.qq.com` 的 `access_token`（为换票所必需）；与 B 服文档“不读 WebView Cookie”的边界不同，应用宝只读此一项、绝不读 `.bilibili.com`/SESSDATA。若玩家不接受读取该 Cookie，使用账号密码或 UID+access_key 模式。
+- 账号资料读取（`PcrGuideSyncOwner`）与其它渠道服仍不支持设备令牌；`cn-tencent` 设备模式下需先关闭并重启游戏后由程序在登录时再次强制关闭（与其它敏感渠道相同）。

@@ -124,6 +124,7 @@ internal static class PcrLabyrinthOwner
         "device_token_ambiguous"=>"模拟器里登录了多个账号，无法确定使用哪一个；请只保留当前游戏账号，或改用账号密码登录。",
         "device_token_timeout"=>"读取模拟器的登录数据超时；请检查模拟器状态后重试，或改用账号密码登录。",
         "device_token_rejected"=>"游戏服务器没有接受从模拟器读取的登录令牌；请在游戏里重新登录一次后再开始。本次没有改用密码登录。",
+        "device_token_exchange_failed"=>"未能用模拟器里的微信或 QQ 登录状态换取应用宝渠道登录令牌；请确认网络正常、在游戏里重新登录一次后再开始，或改用账号密码登录。",
         "channel_client_close_required"=>"所选渠道需要先关闭游戏客户端，关闭状态尚未确认，本次已停止。",
         "login_failed"=>"协议登录未通过校验，本次未开始游戏任务。请检查网络或导出黎明界诊断记录。",
         "sdk_login_failed"=>"账号登录服务未接受本次登录，本次未开始游戏任务。请核对账号资料；若刚完成人工验证码，请稍后重新开始。",

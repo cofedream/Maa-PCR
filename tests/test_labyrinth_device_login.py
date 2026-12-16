@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from pcr_maa.labyrinth import device_token, protocol
+from pcr_maa.labyrinth import device_token, protocol, tencent_token
 from pcr_maa.labyrinth.owned_runtime import ConfigurationError, parse_request
 
 # The production client inserts this vendor path when it is constructed; the
@@ -51,8 +51,20 @@ def test_device_request_rejects_credentials_and_clears_them(tmp_path):
     assert secrets == {}
 
 
+def test_tencent_channel_device_request_parses_without_credentials(tmp_path):
+    parsed = parse_request(body(tmp_path, server='cn-tencent'))
+    try:
+        assert parsed.token_source == 'device'
+        assert parsed.username == parsed.password == ''
+        assert parsed.server == 'cn-tencent'
+    finally:
+        parsed.clear()
+
+
 @pytest.mark.parametrize('options', [
-    {'server': 'cn-aligames'}, {'server': 'cn-xiaomi'}, {'access_mode': 'screen'},
+    {'server': 'cn-aligames'}, {'server': 'cn-xiaomi'}, {'server': 'cn-huawei'},
+    {'server': 'cn-4399'}, {'server': 'cn-mumu'}, {'server': 'cn-vivo'},
+    {'server': 'cn-oppo'}, {'access_mode': 'screen'},
     {'account_id': None}, {'account_id': '123'}, {'account_id': True},
     {'token_source': 'DEVICE'}, {'token_source': None}, {'token_source': True},
     {'token_source': 1}, {'token_source': ''}, {'token_source': ['device']},
@@ -153,6 +165,49 @@ def test_device_token_login_skips_password_and_cache_and_clears_token(monkeypatc
     assert not (tmp_path / 'data' / 'auth').exists()
     value.close()
     assert value._sdk_uid == value._sdk_access_key == ''
+
+
+def test_tencent_device_token_login_uses_22_digit_uid_and_channel_server(monkeypatch, tmp_path):
+    from autopcr_sync.core import readonly
+    from pcr_maa import sdk_session_store
+    tencent_uid = '2026121522324301000000'
+    calls = []
+    holder = device_token.DeviceToken(tencent_uid, KEY, FUTURE)
+    value = protocol.LabyrinthClient('', '', server='cn-tencent', sdk_token=holder, cache_root=tmp_path,
+                                     before_game_login=lambda *args: True)
+
+    async def auth_request(request):
+        calls.append(type(request).__name__)
+        if type(request).__name__ == 'SourceIniIndexRequest':
+            return NS(server=['l1-prod-uo-gs-gzlj.bilibiligame.net'])
+        return NS(required_manifest_ver='202610151200', res_ver='10002200')
+
+    async def game_login(uid, key, expected):
+        calls.append('game_login')
+        assert (uid, key, expected) == (tencent_uid, KEY, 123)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('password login or token cache must not run in device mode')
+
+    monkeypatch.setattr(readonly, 'login1', forbidden)
+    monkeypatch.setattr(sdk_session_store, 'SdkSessionStore', forbidden)
+    monkeypatch.setattr(value.auth, 'request', auth_request)
+    monkeypatch.setattr(value, '_login_game', game_login)
+    asyncio.run(value.login(123))
+    assert calls == ['SourceIniIndexRequest', 'SourceIniGetMaintenanceStatusRequest', 'game_login']
+    assert value.logged_in and value.phase == 'protocol'
+    assert (value._sdk_uid, value._sdk_access_key) == (tencent_uid, KEY)
+    assert holder.uid == holder.access_key == '' and holder.expires == 0
+    assert value.auth.headers['DEVICE-ID'] == hashlib.md5(tencent_uid.encode('utf-8')).hexdigest()
+    assert not (tmp_path / 'data' / 'auth').exists()
+    value.close()
+
+
+def test_tencent_device_token_rejects_non_decimal_or_overlong_uid():
+    from pcr_maa.labyrinth.device_token import DeviceToken
+    for uid in ('not-digits', '1' * 33):
+        with pytest.raises(protocol.ProtocolFailure, match='^device_token_unreadable$'):
+            protocol.LabyrinthClient('', '', server='cn-tencent', sdk_token=DeviceToken(uid, KEY, FUTURE))
 
 
 def test_device_token_rejection_never_falls_back_to_password(monkeypatch):
@@ -264,6 +319,51 @@ def test_owner_reads_device_token_before_controller_and_passes_it_to_client(tmp_
     stages = [value['stage'] for value in events if 'stage' in value]
     assert stages.index('token_probe') < stages.index('animation_probe') < stages.index('local_cache')
     assert 'stop' not in calls
+
+
+def test_owner_uses_tencent_exchange_for_tencent_device_request(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    owned.request.server = 'cn-tencent'
+    seen = []
+    clients = []
+    holder = device_token.DeviceToken('2026121522324301000000', KEY, FUTURE)
+
+    def read(adb_path, serial, package, *, stopped):
+        calls.append('tencent_token')
+        seen.append((adb_path, serial, package, callable(stopped)))
+        return holder
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('Bilibili reader must not run for cn-tencent')
+
+    monkeypatch.setattr(tencent_token, 'read_tencent_token', read)
+    monkeypatch.setattr(device_token, 'read_sdk_token', forbidden)
+    monkeypatch.setattr('pcr_maa.labyrinth.app_version.read_installed_version',
+                        lambda *args, **kwargs: '11.7.2')
+    capture_client(monkeypatch, calls, clients)
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert seen == [('synthetic-adb.exe', '127.0.0.1:65530', 'com.tencent.tmgp.bilibili.priconne', True)]
+    assert calls.index('tencent_token') < calls.index('controller') < calls.index('client')
+    assert clients == [('', '', holder)]
+    assert 'device_token' not in calls
+    logs = ' '.join(str(value) for value in events)
+    assert KEY not in logs and holder.uid not in logs
+
+
+@pytest.mark.parametrize('code', sorted(tencent_token.REASONS - {tencent_token.STOPPED}))
+def test_owner_stops_before_controller_on_tencent_exchange_failure(tmp_path, monkeypatch, code):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    owned.request.server = 'cn-tencent'
+    monkeypatch.setattr(tencent_token, 'read_tencent_token', lambda *a, **k: code)
+    monkeypatch.setattr(device_token, 'read_sdk_token',
+                        lambda *a, **k: pytest.fail('Bilibili reader ran for cn-tencent'))
+    capture_client(monkeypatch, calls, [])
+    assert owned.run() == dict(outcome=code, batch_complete=False)
+    for forbidden in ('animation', 'controller', 'connect', 'client', 'authenticate', 'batch'):
+        assert forbidden not in calls
+    assert 'token_probe' in [value['stage'] for value in events if 'stage' in value]
 
 
 def test_owner_has_no_password_after_building_device_client(tmp_path, monkeypatch):
