@@ -46,8 +46,7 @@ EXPIRY_MARGIN_MS = 60_000
 
 # Fixed identities read from the 应用宝 client 11.7.2 (versionCode 354)
 # metadata/resources.  A client update may change them; the exchange then
-# fails with the fixed reason code and password/uid+access_key login stays
-# available as the explicit fallback.
+# fails closed with the fixed reason code.  cn-tencent is device-token only.
 APP_ID = '4058'
 CP_ID = '1'
 CHANNEL_ID = '48'

@@ -1,3 +1,9 @@
+## 2026-12-16 深夜 复审与实机 root 设备令牌登录
+
+代码复审范围 `28c0d5b..6262547`：Spec 轴未发现问题；Standards 轴无硬违规，保留两项非阻塞判断（GUI root 预检与 worker 跨语言重复、遗留 Label 别名 `TokenSource`/`TokenSources`）并修正两处当前文档措辞及 `tencent.py` 的一条旧回退注释。复审后本次运行受影响 Python 11 个文件共 **503 passed、17 subtests passed**。
+
+**实机（MuMu 12 实例 0，同时安装 `com.bilibili.priconne` 与 `com.tencent.tmgp.bilibili.priconne`）**：B 服 root 设备令牌读取约 0.17 秒，协议登录约 3.5 秒成功，`viewer_id` 与保存的玩家 ID 一致并返回 `LoadIndexResponse`；应用宝读取约 0.6 秒，强制关闭应用宝后设备令牌协议登录约 0.8 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest`，当前 QQ 账号教程未完成而停在 `tutorial_incomplete`。未改账号配置、未运行整局；结束后已 `adb unroot` 恢复 shell，临时目录无残留，未记录真实 uid/key。详见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)。
+
 ## 2026-12-16 晚补充 渠道排序、禁用样式与历史账密保留
 
 按需求方反馈：未适配渠道放到渠道下拉底部并优先显示已适配渠道；禁用项必须有明显不同的视觉样式；切换登录方式不得丢失原账密；历史账密应迁移保留而不是清空。该记录取代下方记录中“设备模式清空旧密码/重写为空”的旧行为描述。设备令牌模块的当前设计与实测证据已统一整理到 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)，不再放在原 `LABYRINTH_DEVICE_TOKEN.md` 下。
@@ -10,7 +16,7 @@
 
 按需求方补充：未适配的渠道不得在渠道下拉中选择，并需附带 tips；账号渠道与登录方式改为 JSON 配置驱动，而不是 GUI/Python 各自硬编码。该记录取代下方“登录方式收敛”记录中“未适配渠道仍可选、开始时才停止”的描述。
 
-实现：新增唯一配置源 `src/pcr_maa/device_token/channels.json`（schema v1：`modes` 含 `account_password`/`device_token` 的 label 与 tip；`channels` 每项含 id、label、enabled、modes，禁用项必填 tip）。Python 新增 `pcr_maa/device_token/channels.py` 校验并加载配置，`SUPPORTED_SERVERS`/`READER_SERVERS`/`allowed_modes` 由配置派生，`parse_request` 与 `LabyrinthClient` 不再写死 B 服或渠道名单；`pyproject.toml` 增加包数据声明。GUI 新增 `PcrAccountChannels.cs`，从嵌入的同一 JSON 构建 `PcrAccountChannelCatalog`、`PcrLoginMode`、`PcrLabyrinthServer`；`PcrLabyrinthView.axaml` 的渠道下拉通过 `ItemContainerTheme` 绑定每项 `IsEnabled`/`Tip` 并设置 `ToolTip.ShowOnDisabled=True`，七个未适配渠道（小米/华为/vivo/OPPO/九游/4399/MuMu）在真实下拉容器中禁用且悬停显示各自 tip，无法选中；登录方式下拉改为绑定 `AvailableLoginModes`/`SelectedLoginMode`，应用宝只渲染并固定设备令牌，B 服渲染账密与设备令牌两项。`SelectedServer` 与 `BuildStartRequest` 拒绝禁用渠道；旧配置中禁用渠道账号仍能打开查看，但直接拒绝开始并显示其 tip。`docs/gui-source-files.json`、`scripts/build_source_candidate.py` 与清单测试已纳入新 C# 文件及共享 JSON。账号资料读取（`PcrGuideSyncOwner`）保持仅支持 B 服账号密码：B 服设备模式提示可在 B 服切回账密后读取，其余渠道在渠道下拉中已不可选，不会到达该错误。
+实现：新增唯一配置源 `src/pcr_maa/device_token/channels.json`（schema v1：`modes` 含 `account_password`/`device_token` 的 label 与 tip；`channels` 每项含 id、label、enabled、modes，禁用项必填 tip）。Python 新增 `pcr_maa/device_token/channels.py` 校验并加载配置，`SUPPORTED_SERVERS`/`READER_SERVERS`/`allowed_modes` 由配置派生，`parse_request` 与 `LabyrinthClient` 不再写死 B 服或渠道名单；`pyproject.toml` 增加包数据声明。GUI 新增 `PcrAccountChannels.cs`，从嵌入的同一 JSON 构建 `PcrAccountChannelCatalog`、`PcrLoginMode`、`PcrLabyrinthServer`；`PcrLabyrinthView.axaml` 的渠道下拉通过 `ItemContainerTheme` 绑定每项 `IsEnabled`/`Tip` 并设置 `ToolTip.ShowOnDisabled=True`，七个未适配渠道（小米/华为/vivo/OPPO/九游/4399/MuMu）在真实下拉容器中禁用且悬停显示各自 tip，无法选中；登录方式下拉改为绑定 `AvailableLoginModes`/`SelectedLoginMode`，应用宝只渲染并固定设备令牌，B 服渲染账密与设备令牌两项。`SelectedServer` 与 `BuildStartRequest` 拒绝禁用渠道；旧配置中禁用渠道账号仍能打开查看，但直接拒绝开始并显示其 tip。`docs/gui-source-files.json`、`scripts/build_source_candidate.py` 与清单测试已纳入新 C# 文件及共享 JSON。账号资料读取（`PcrGuideSyncOwner`）保持仅支持 B 服账号密码：B 服设备模式提示可在 B 服切回账密后读取；应用宝等仅支持设备令牌的已启用渠道会收到明确不支持提示，未适配渠道在渠道下拉中已不可选。
 
 验证（最终复跑）：Python 13 个文件共 **540 passed、17 subtests passed**（含配置与九个渠道一致、禁用项集合、非 B 账密拒绝、源码清单/交付、渠道预设）；`MFAAvalonia.Desktop` Release 构建 0 错误；`PcrLabyrinthCredentials.Tests` **256 项通过**（含 JSON 目录内容、未启用渠道带 tip、下拉禁用选择、动态绑定与持久化）；`PcrLabyrinthAccounts.Tests` **69 项通过**（含真实 Avalonia 下拉中禁用项的 `IsEnabled=false` 与可读取的提示文本）。未重跑全量公开回归或其它 GUI 测试项目。账号与设备令牌相关 Python 测试已从 `test_labyrinth_*` 独立命名为 `tests/test_device_login.py`、`tests/test_device_token.py`、`tests/test_device_token_tencent.py`，不再挂在黎明界测试命名下。
 
