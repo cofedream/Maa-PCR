@@ -8,7 +8,7 @@ from pcr_maa.labyrinth.batch import Batch, BatchStopped, Binding
 from pcr_maa.labyrinth.config import Goal, Settings
 from pcr_maa.labyrinth.owned_runtime import OwnedRequest, StopSignal, parse_request, ConfigurationError
 from pcr_maa.labyrinth.protocol import ProtocolFailure
-from pcr_maa.labyrinth.restart import prepare_restart
+from pcr_maa.labyrinth.restart import RestartTarget, prepare_restart
 from pcr_maa.preset_execution import Journal
 
 
@@ -547,6 +547,102 @@ def test_owned_start_force_retries_unknown_retire_within_one_start(
         'in_flight', 'historical_unknown', 'in_flight', 'settled']
     assert rows[1]['resolution'] == 'session_reestablished'
     assert rows[1]['evidence']['session_reestablished'] is True
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+def test_automatic_retry_stops_when_new_session_reports_a_different_run(
+        tmp_path, monkeypatch, unknown):
+    from test_labyrinth_owned_startup import runtime
+    from pcr_maa.labyrinth import acquisition
+    from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    binding = Binding(123, '127.0.0.1:65530')
+    original = pending(journal, 'retire' if unknown == 'normal_retire' else 'opening_invite',
+        binding=binding.payload())
+    targets = iter((169, 170))
+    ports = []
+
+    class RuntimePort(Port):
+        def __init__(self, client, game, binding, **kwargs):
+            super().__init__(enter=next(targets))
+            self.client, self.binding = client, binding
+            ports.append(self)
+        def retire(self, enter, oid):
+            self.calls.append(('retire', enter, oid))
+            if enter == 169:
+                raise ProtocolFailure('network_failed')
+            return super().retire(enter, oid)
+        def close(self): self.client.close()
+
+    monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
+    owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
+    assert owned.run() == dict(outcome='restart_state_changed', batch_complete=False)
+    # The first attempt pinned run 169 and its RETIRE answer was lost. The
+    # automatic retry logs in again and sees run 170: stop without archiving
+    # the in-flight record or retiring the new run.
+    assert len(ports) == 2 and calls.count('authenticate') == 2
+    assert calls.count('batch') == 0
+    assert [value['stage'] for value in events].count('retrying') == 1
+    assert ports[0].calls[0] == ('top', 169)
+    assert ports[0].calls[1][:2] == ('retire', 169)
+    assert ports[1].calls == [('top', 170)]
+    assert not any(call[:2] == ('retire', 170) for port in ports for call in port.calls)
+    assert journal.events() == [original]
+    recovery = Journal(journal.directory / 'restart')
+    rows = recovery.events()
+    assert [row['state'] for row in rows] == ['in_flight']
+    assert rows[0]['operation'] == 'restart_retire' and rows[0]['enter_id'] == 169
+
+
+def test_player_new_start_may_retire_a_run_preserved_by_retry_stop(tmp_path):
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    original = pending(journal, 'opening_invite', enter_id=169)
+    target = RestartTarget()
+    first = Port(failure='transient_lost_after')
+    with pytest.raises(ProtocolFailure, match='^network_failed$'):
+        prepare_restart(request(), first, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert target.enter_id == 169
+    assert [call[0] for call in first.calls] == ['top', 'retire']
+    assert recovery.events()[-1]['state'] == 'in_flight'
+    # A new login inside the same Start sees another active run and must stop
+    # without changing either ledger or retiring it.
+    retry = Port(enter=170)
+    before = (journal.path.read_bytes(), recovery.path.read_bytes())
+    with pytest.raises(BatchStopped, match='^restart_state_changed$'):
+        prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert retry.calls == [('top', 170)]
+    assert (journal.path.read_bytes(), recovery.path.read_bytes()) == before
+    # The player clicks Start again: this is a new Start with no pinned run,
+    # so it may retire the server's current run 170 after checking TOP.
+    manual = Port(enter=170)
+    prepare_restart(request(), manual, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in manual.calls] == ['top', 'retire', 'top']
+    assert [call[1] for call in manual.calls if call[0] == 'retire'] == [170]
+    assert journal.events()[0] == original
+    assert journal.events()[-1]['state'] == 'historical_unknown'
+    assert [row['state'] for row in recovery.events()] == [
+        'in_flight', 'historical_unknown', 'in_flight', 'settled']
+
+
+def test_retry_target_does_not_adopt_a_new_run_after_an_idle_first_top(tmp_path):
+    journal = Journal(tmp_path)
+    target = RestartTarget()
+    prepare_restart(request(), Port(enter=0), journal, StopSignal(io.StringIO()),
+        lambda _: None, retry_target=target)
+    assert target.enter_id == 0
+    retry = Port(enter=170)
+    with pytest.raises(BatchStopped, match='^restart_state_changed$'):
+        prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert retry.calls == [('top', 170)]
+    assert not journal.events()
+    assert not Journal(tmp_path / 'restart').events()
 
 
 @pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])

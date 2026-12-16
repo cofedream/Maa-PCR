@@ -320,6 +320,7 @@ class OwnedRuntime:
         # out of any attempt that may already have produced a game operation.
         self.last_stage = None
         self._action_started = False
+        self._retry_target = None
 
     def _database_progress(self, value):
         status=value.get('status')
@@ -505,34 +506,40 @@ class OwnedRuntime:
         The attempt limit is cumulative for this Start, so alternating failure
         reasons share one budget. Every new Start gets a fresh budget.
         """
+        from .restart import RestartTarget
         settings = self.request.settings
         started = time.monotonic()
         attempts = 0
-        while True:
-            attempts += 1
-            self.last_stage = None
-            self._action_started = False
-            result, reached = self._protocol_attempt(server, journal)
-            if self.stop() or not self._retryable(result, reached):
-                return result
-            outcome = result.get('outcome')
-            if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
-                    or time.monotonic() - started >= settings.max_seconds):
-                return result
-            if (self.last_stage in self._PROTOCOL_ACTION_PROGRESS
-                    and not self._retry_ledger_reconcilable(journal)):
-                return result
-            player_log.text('开局前准备未完成（' + str(outcome)
-                + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
-            self._progress(dict(stage='retrying'))
-            if not self._wait_retry():
-                return result
-            if time.monotonic() - started >= settings.max_seconds:
-                return result
+        self._retry_target = RestartTarget()
+        try:
+            while True:
+                attempts += 1
+                self.last_stage = None
+                self._action_started = False
+                result, reached = self._protocol_attempt(server, journal)
+                if self.stop() or not self._retryable(result, reached):
+                    return result
+                outcome = result.get('outcome')
+                if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
+                        or time.monotonic() - started >= settings.max_seconds):
+                    return result
+                if (self.last_stage in self._PROTOCOL_ACTION_PROGRESS
+                        and not self._retry_ledger_reconcilable(journal)):
+                    return result
+                player_log.text('开局前准备未完成（' + str(outcome)
+                    + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
+                self._progress(dict(stage='retrying'))
+                if not self._wait_retry():
+                    return result
+                if time.monotonic() - started >= settings.max_seconds:
+                    return result
+        finally:
+            self._retry_target = None
 
     def _prepare_restart(self, journal):
         from .restart import prepare_restart
-        prepare_restart(self.request, self.port, journal, self.stop, self._progress)
+        prepare_restart(self.request, self.port, journal, self.stop, self._progress,
+            retry_target=self._retry_target)
 
     def _retry_ledger_reconcilable(self, journal):
         from .batch import Binding

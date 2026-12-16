@@ -18,6 +18,25 @@ _CLIENT_NAVIGATION = frozenset({
 _CLIENT_AFTER_PROTOCOL = frozenset({'client_stop_after_protocol', 'client_start_after_protocol'})
 
 
+class RestartTarget:
+    """The server run selected by the first authenticated TOP of one Start.
+
+    Automatic retries reuse the same object so a fresh login may reconcile that
+    run, but a different non-zero run is left untouched for the player.
+    """
+    __slots__ = ('enter_id',)
+
+    def __init__(self):
+        self.enter_id = None
+
+    def observe(self, top):
+        enter_id = top['enter_id']
+        if self.enter_id is None:
+            self.enter_id = enter_id
+        elif enter_id and enter_id != self.enter_id:
+            raise BatchStopped('restart_state_changed')
+
+
 def _intent_enter_id(intent):
     operation = intent['operation']
     keys = ('enter_id', 'protocol_enter_id')
@@ -190,7 +209,7 @@ def _usable_tail_or_stop(journal, binding, operation=None):
     return pending
 
 
-def _fresh_start(request, port, journal, recovery, binding, stop, progress):
+def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, retry_target=None):
     """keep_old_run is off: the authenticated server state alone decides.
 
     The ledger keeps history. Whatever an old segment recorded, the start the
@@ -203,6 +222,10 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
         retiring = _usable_tail_or_stop(recovery, binding, 'restart_retire')
         pending = _usable_tail_or_stop(journal, binding)
         top = _top(port, binding)
+        # Check the pinned run before archiving anything or sending RETIRE:
+        # another active run must survive this Start for the player to confirm.
+        if retry_target is not None:
+            retry_target.observe(top)
         session_reestablished = False
         if top['enter_id']:
             # A fresh login has replaced the old session; archive its in-flight
@@ -242,13 +265,14 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress):
             raise BatchStopped('restart_records_invalid') from error
 
 
-def prepare_restart(request, port, journal, stop, progress):
+def prepare_restart(request, port, journal, stop, progress, *, retry_target=None):
     if stop():
         raise BatchStopped('stopped')
     binding = port.binding
     recovery = Journal(journal.directory / 'restart')
     if not request.keep_old_run:
-        _fresh_start(request, port, journal, recovery, binding, stop, progress)
+        _fresh_start(request, port, journal, recovery, binding, stop, progress,
+            retry_target=retry_target)
         return
     # The player asked to keep the old run: only then may old unknowns stop the
     # start, because discarding them is exactly what keep_old_run forbids.
