@@ -8,10 +8,11 @@ import re
 
 from maa.custom_recognition import CustomRecognition
 
-from .clan_battle_native import (ClanBattlePage, NativeClanBattle, OPENING_CLOCK_PATTERN, _boss_name_node,
-    _boss_name_pattern, _current_period, _detail, _node, _result_detail, _roi, result_damage_line,
-    result_damage_nodes, reviewed_damage_line_nodes)
-from .clan_battle_characters import ClanBattleCharacters, box_inside_roi
+from . import native
+from .clan_battle_native import (ClanPageFields, NativeClanBattle, OPENING_CLOCK_PATTERN, _boss_name_node,
+    _boss_name_pattern, _current_period, _detail, _node, navigate_once, _page_label, _result_detail, _roi, result_damage_line,
+    result_damage_nodes, reviewed_damage_line_nodes, opening_control_nodes)
+from .clan_battle_characters import ClanBattleCharacters, box_inside_roi, opening_matches
 from .guide_trial_native import NativeGuideTrial
 from .frame_recognition import same_frame_context
 
@@ -124,19 +125,7 @@ def formal_opening_pipeline(calibration, plan, *, require_scope=True, carryover=
                 or hashlib.sha256(path.read_bytes()).hexdigest() != sample['sha256']):
             raise ValueError('clan_battle_inheritance_sample_changed')
     # Character callbacks are already held by the real Owner resource and route to the current slot.
-    for name, mode, click in (('CBOpeningRead', 'opening_read', False),
-            ('CBOpeningConfirmed', 'opening_read', False), ('CBOpeningAuto', 'opening_auto', True),
-            ('CBOpeningSet', 'opening_set', True), ('CBOpeningSpeed', 'opening_speed', True),
-            ('CBResumeOpening', 'opening_resume', True), ('CBOpeningMatch', 'opening_match', False),
-            ('CBDailyOpeningBinding', 'formal_pause', False),
-            ('CBDailyOpeningRetryBinding', 'formal_pause_retry', False)):
-        nodes[name] = dict(recognition='Custom', custom_recognition='ClanBattleCharacters',
-            custom_recognition_param=dict(mode=mode), action='Click' if click else 'DoNothing', target=True,
-            next=['CBOpeningConfirmed'] if name in ('CBOpeningAuto', 'CBOpeningSet', 'CBOpeningSpeed') else [],
-            timeout=15000, pre_delay=0, post_delay=300 if click else 0,
-            on_error=['LabyDisconnect6002Observed'])
-        if click:
-            nodes[name]['max_hit'] = 1
+    nodes.update(opening_control_nodes(formal=True))
     nodes['CBDailyPauseOpening'] = dict(recognition='And',
         all_of=[*[f'CBFormalOpening_opening_guards_{i}' for i in range(2 if carryover else 3)],
             *([] if carryover else ['CBDailyOpeningStartClock']), 'CBDailyOpeningBinding'], action='Click', target=targets['pause'],
@@ -216,8 +205,8 @@ def daily_pipeline(calibration, plan):
     for page, spec in pages.items():
         for kind in ('labels', 'rejects'):
             for index, label in enumerate(spec[kind]):
-                nodes[f'CBDaily_{page}_{kind}_{index}'] = _node(label,
-                    ocr_threshold=.8 if page == 'adventure' and kind == 'labels' else .9)
+                nodes[f'CBDaily_{page}_{kind}_{index}'] = (
+                    _page_label(page, label) if kind == 'labels' else _node(label))
         for field, roi in spec['fields'].items():
             expected = PATTERNS.get(field)
             if field == 'boss' and 'nameplate_levels' in calibration.get('pages', {}).get('boss_detail', {}):
@@ -244,10 +233,7 @@ def daily_pipeline(calibration, plan):
     return nodes
 
 
-class ClanBattleDailyPage(CustomRecognition):
-    hit = ClanBattlePage.hit
-    word = ClanBattlePage.word
-
+class ClanBattleDailyPage(ClanPageFields, CustomRecognition):
     def __init__(self, calibration, plan):
         super().__init__()
         self.calibration, self.plan = calibration, plan
@@ -352,9 +338,8 @@ class NativeClanDailyPages(NativeGuideTrial):
         self.directory.mkdir(parents=True, exist_ok=True)
         if not tasker.resource.override_pipeline(nodes):
             raise RuntimeError('clan_battle_daily_pipeline_rejected')
-        owner = getattr(tasker, '_resource_holder', None) or tasker.resource
-        if not owner.register_custom_recognition('ClanBattleDailyPage', self.page):
-            raise RuntimeError('clan_battle_callback_registration_failed:ClanBattleDailyPage')
+        with native.callback_scope(tasker, permanent=True) as callbacks:
+            callbacks.register_custom_recognition('ClanBattleDailyPage', self.page)
 
     def read_page(self, page):
         if page not in PAGE_FIELDS:
@@ -810,12 +795,7 @@ class _DailyTeamReader(ClanBattleCharacters):
             return None
         if not carryover and frozen is None:
             port.opening_clock = (pending['intent_id'], actual)
-        if mode != 'opening_read' and not all(key in params for key in ('unit_ids', 'sets', 'auto', 'battle_speed')):
-            return None
-        if ('battle_speed' in params and type(params['battle_speed']) is not int
-                or 'remaining_seconds' in params and type(params['remaining_seconds']) is not int):
-            return None
-        if any(key in params and state[key] != params[key] for key in ('unit_ids', 'sets', 'auto', 'battle_speed', 'remaining_seconds')):
+        if not opening_matches(state, params):
             return None
         if not carryover and mode in ('opening_set', 'opening_auto', 'opening_speed'):
             from .clan_battle import require_first_ub
@@ -957,13 +937,10 @@ class NativeClanDailyAdapter(NativeClanBattle):
         self.callback = _DailyCharacters(self)
         self.inheritance_callback = _DailyInheritance(self)
         self.inheritance_recovered = False
-        owner = getattr(tasker, '_resource_holder', None) or tasker.resource
-        if not owner.register_custom_recognition('ClanBattleDailyPage', self.page):
-            raise RuntimeError('clan_battle_callback_registration_failed:ClanBattleDailyPage')
-        if not owner.register_custom_recognition('ClanBattleCharacters', self.callback):
-            raise RuntimeError('clan_battle_callback_registration_failed:ClanBattleCharacters')
-        if not owner.register_custom_recognition('ClanBattleInheritance', self.inheritance_callback):
-            raise RuntimeError('clan_battle_callback_registration_failed:ClanBattleInheritance')
+        with native.callback_scope(tasker, permanent=True) as callbacks:
+            callbacks.register_custom_recognition('ClanBattleDailyPage', self.page)
+            callbacks.register_custom_recognition('ClanBattleCharacters', self.callback)
+            callbacks.register_custom_recognition('ClanBattleInheritance', self.inheritance_callback)
 
     def invalidate_consumption_authorizations(self):
         from uuid import uuid4
@@ -1008,7 +985,6 @@ class NativeClanDailyAdapter(NativeClanBattle):
     def configure_slot(self, plan, *, capability='formal'):
         from .clan_battle import load_snapshot, support_requirement
         from .clan_battle_calibration import load_calibration
-        from .clan_battle_characters import ClanBattleCharacters
         from .clan_battle_native import calibration_pipeline, timing_capability
         from .labyrinth.game_session import game_session_pipeline
         calibration = (load_calibration(plan, capability='carryover') if capability == 'carryover'
@@ -1139,17 +1115,14 @@ class NativeClanDailyAdapter(NativeClanBattle):
     def inheritance_menu(self):
         self.enter_lobby()
         self._leave_lobby_to_adventure('CBPage_adventure')
-        self.run('LabyClientOpenMainMenuOnce', click=True)
-        self.wait(['LabyClientMainMenuObserved'], seconds=10)
+        navigate_once(self, 'LabyClientOpenMainMenuOnce', 'LabyClientMainMenuObserved')
         self._verify_account(self.plan)
         self.open_inheritance()
 
     def inheritance_lobby(self):
         self.close_inheritance()
-        self.run('LabyClientMenuToAdventureOnce', click=True)
-        self.wait(['CBPage_adventure'], seconds=10)
-        self.run('CBAction_open_clan', click=True)
-        self.wait(['CBPage_lobby'], seconds=10)
+        navigate_once(self, 'LabyClientMenuToAdventureOnce', 'CBPage_adventure')
+        navigate_once(self, 'CBAction_open_clan', 'CBPage_lobby')
 
     def inheritance_manager(self):
         if self.inheritance is None:
@@ -1199,40 +1172,28 @@ class NativeClanDailyAdapter(NativeClanBattle):
             self.close_inheritance()
             hit = 'LabyClientMainMenuObserved'
         if hit == 'CBPage_support':
-            self.run('CBAction_support_back', click=True)
-            self.wait(['CBPage_formation'], seconds=10)
-            hit = 'CBPage_formation'
+            hit = navigate_once(self, 'CBAction_support_back', 'CBPage_formation')
         if hit == 'CBPage_formation':
             self.run('CBAction_cancel_formation', click=True)
             hit = self.wait(['CBPage_carry_selection' if selection and self.action is not None
                 and self.action['kind'] == 'carryover' else 'CBPage_boss_detail'], seconds=10)
         if hit == 'CBPage_carry_selection':
-            self.run('CBAction_close_carry_selection', click=True)
-            self.wait(['CBPage_boss_detail'], seconds=10)
-            hit = 'CBPage_boss_detail'
+            hit = navigate_once(self, 'CBAction_close_carry_selection', 'CBPage_boss_detail')
         if hit == 'CBPage_boss_detail':
-            self.run('CBAction_back_to_lobby', click=True)
-            self.wait(['CBPage_lobby'], seconds=10)
-            hit = 'CBPage_lobby'
+            hit = navigate_once(self, 'CBAction_back_to_lobby', 'CBPage_lobby')
         if hit == 'LabyClientGameHomeObserved':
-            self.run('LabyClientHomeToAdventure', click=True)
-            self.wait(['CBPage_adventure'], seconds=10)
-            hit = 'CBPage_adventure'
+            hit = navigate_once(self, 'LabyClientHomeToAdventure', 'CBPage_adventure')
         if not self.account_binding_valid(self.plan):
             if hit == 'CBPage_lobby':
                 self._leave_lobby_to_adventure('CBPage_adventure')
             if hit != 'LabyClientMainMenuObserved':
-                self.run('LabyClientOpenMainMenuOnce', click=True)
-                self.wait(['LabyClientMainMenuObserved'], seconds=10)
+                navigate_once(self, 'LabyClientOpenMainMenuOnce', 'LabyClientMainMenuObserved')
             self._verify_account(self.plan)
             hit = 'LabyClientMainMenuObserved'
         if hit == 'LabyClientMainMenuObserved':
-            self.run('LabyClientMenuToAdventureOnce', click=True)
-            self.wait(['CBPage_adventure'], seconds=10)
-            hit = 'CBPage_adventure'
+            hit = navigate_once(self, 'LabyClientMenuToAdventureOnce', 'CBPage_adventure')
         if hit == 'CBPage_adventure':
-            self.run('CBAction_open_clan', click=True)
-            self.wait(['CBPage_lobby'], seconds=10)
+            navigate_once(self, 'CBAction_open_clan', 'CBPage_lobby')
 
     def inventory(self):
         carry = bool(self.calibration['daily']['execution']['carry_slots'])
@@ -1250,8 +1211,8 @@ class NativeClanDailyAdapter(NativeClanBattle):
             raise RuntimeError('clan_battle_daily_carry_inventory_unknown')
         self.stock_observed_at = self.now().isoformat()
         stocks = [] if hit == 'CBPage_carry_empty' else reading['stocks']
-        self.run('CBAction_close_empty_carry' if hit == 'CBPage_carry_empty' else 'CBAction_close_carry', click=True)
-        self.wait(['CBPage_lobby'], seconds=10)
+        close = 'CBAction_close_empty_carry' if hit == 'CBPage_carry_empty' else 'CBAction_close_carry'
+        navigate_once(self, close, 'CBPage_lobby')
         return stocks, receipt, self.last_receipt
 
     def require_selected_carry(self, bound):
@@ -1509,10 +1470,8 @@ class NativeClanDailyAdapter(NativeClanBattle):
         self.prepare_inheritance()
         self.page.bound = dict(period=job['period'], formal=True,
             **{key: action[key] for key in ('boss', 'round', 'phase', 'instance_id')})
-        self.run('CBAction_open_boss', click=True)
-        self.wait(['CBPage_boss_detail'], seconds=10)
-        self.run('CBAction_open_formal', click=True)
-        self.wait(['CBPage_target'], seconds=10)
+        navigate_once(self, 'CBAction_open_boss', 'CBPage_boss_detail')
+        navigate_once(self, 'CBAction_open_formal', 'CBPage_target')
         retained_before, target_receipt = None, None
         if (action['kind'] == 'regular' and self.support_unit_id is None
                 and getattr(self, '_regular_empty_observation', None) is not None):
@@ -1532,20 +1491,17 @@ class NativeClanDailyAdapter(NativeClanBattle):
                 raise RuntimeError('clan_battle_daily_target_counters_changed')
             retained_before = deepcopy(before)
         if action['kind'] == 'regular':
-            self.run('CBAction_open_formation', click=True)
-            self.wait(['CBPage_formation'], seconds=10)
+            navigate_once(self, 'CBAction_open_formation', 'CBPage_formation')
             self.form_team()
         else:
             self.run('CBAction_open_carry_for_target', click=True)
             selection = 'carry_selection' in self.calibration['daily']['execution']
             self.wait(['CBPage_carry_selection' if selection else 'CBPage_carry'], seconds=10)
             if selection and _detail(self.last_receipt).get('reuse_team') is not True:
-                self.run('CBAction_enable_carry_team', click=True)
-                self.wait(['CBPage_carry_selection'], seconds=10)
+                navigate_once(self, 'CBAction_enable_carry_team', 'CBPage_carry_selection')
                 if _detail(self.last_receipt).get('reuse_team') is not True:
                     raise RuntimeError('clan_battle_daily_carry_reuse_unknown')
-            self.run('CBAction_select_carry', click=True)
-            self.wait(['CBPage_formation'], seconds=10)
+            navigate_once(self, 'CBAction_select_carry', 'CBPage_formation')
         team = self.read_team()
         self.page.require_team(team)
         ready = dict(binding, **action, slot_confirmed_for=job['confirmed_for'], verified=True,

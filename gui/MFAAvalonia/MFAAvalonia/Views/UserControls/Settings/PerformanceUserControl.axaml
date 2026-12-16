@@ -36,12 +36,25 @@
                         FontSize="16"
                         FontWeight="DemiBold"
                         Text="{markup:I18n {x:Static helper:LangKeys.UseGpuForInference}}"
+                        TextWrapping="Wrap"
                         VerticalAlignment="Center" />
                 </StackPanel>
             </DockPanel>
             <CheckBox Margin="0 0 0 8" IsChecked="{Binding UseDirectML}" IsVisible="{Binding  IsDirectMLSupported}" HorizontalAlignment="Center"
                       Content="{markup:I18n {x:Static helper:LangKeys.UseDirectMLSupportedDevice}}" VerticalAlignment="Center"> 
             </CheckBox>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" IsVisible="{Binding IsWindows}">
+                <StackPanel Spacing="4" VerticalAlignment="Center">
+                    <TextBlock FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap" Text="MuMu 截图加速（试用）" />
+                    <TextBlock FontSize="13" TextWrapping="Wrap"
+                               Text="适用于 B 服、MuMu 12 的 0 号实例和 1920 × 1080 独立游戏窗口。启动时测速，无法加速时使用 ADB。" />
+                </StackPanel>
+                <ToggleSwitch Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                              AutomationProperties.Name="MuMu 截图加速（试用）"
+                              IsEnabled="{Binding Idle, Source={x:Static helper:Instances.RootViewModel}}"
+                              IsChecked="{Binding UseMuMuCapture, Mode=TwoWay}"
+                              ToolTip.Tip="下次启动日常、公会战或免协议黎明界时测速选择。点击和滑动仍使用 ADB。" />
+            </Grid>
             <DockPanel IsVisible="{Binding IsWindows}">
                 <ToggleSwitch
                     Classes="Switch"

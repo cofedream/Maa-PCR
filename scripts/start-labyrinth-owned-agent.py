@@ -53,4 +53,5 @@ def main(*, runner=run_owned):
 
 
 if __name__=='__main__':
-    raise SystemExit(main())
+    from functools import partial
+    raise SystemExit(main(runner=partial(run_owned, exclusive_process=True)))

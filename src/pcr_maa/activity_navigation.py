@@ -1,8 +1,9 @@
 """Known adventure entry absence is a normal, non-consuming route."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 import re
 import traceback
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from . import native
 
 
@@ -16,6 +17,7 @@ class ActivityEventEntry(CustomRecognition):
 
     def analyze(self, context, argv):
         try:
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             guard = context.run_recognition('ActivityAdventureGuard', argv.image)
             if not guard or not guard.hit:
                 return None
@@ -56,6 +58,7 @@ class ActivityEntryAbsent(CustomRecognition):
 
     def analyze(self, context, argv):
         try:
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             guard = context.run_recognition('ActivityAdventureGuard', argv.image)
             if not guard or not guard.hit:
                 return None
@@ -105,6 +108,7 @@ class ActivityHomePage(CustomRecognition):
     def analyze(self, context, argv):
         try:
             # Keep the existing home OCR isolated from adventure's overlapping ROIs.
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             result = context.run_recognition('ObserveHome', argv.image)
             if result and result.hit:
                 return self.AnalyzeResult(result.box, dict(page='home'))
@@ -115,30 +119,20 @@ class ActivityHomePage(CustomRecognition):
 
 
 @contextmanager
-def _reader(tasker, name, callback):
-    resource = tasker.resource
-    if not resource.register_custom_recognition(name, callback):
-        raise RuntimeError('Cannot register activity availability reader')
-    try:
-        yield
-    finally:
-        resource.unregister_custom_recognition(name)
-
-
-@contextmanager
 def absent_entry(tasker, module, target=None):
-    with ExitStack() as readers:
-        readers.enter_context(_reader(tasker, 'ActivityEntryAbsent', ActivityEntryAbsent(module, target)))
+    with native.callback_scope(tasker) as callbacks:
+        callbacks.register_custom_recognition('ActivityEntryAbsent', ActivityEntryAbsent(module, target))
         if module == 'event':
             from .event_native import ClosedAdventurePage, StoryEventNavigation
-            readers.enter_context(_reader(tasker, 'ClosedAdventurePage', ClosedAdventurePage()))
-            readers.enter_context(_reader(tasker, 'ActivityEventEntry', ActivityEventEntry(target)))
-            readers.enter_context(_reader(tasker, 'StoryEventNavigation', StoryEventNavigation()))
+            callbacks.register_custom_recognition('ClosedAdventurePage', ClosedAdventurePage())
+            callbacks.register_custom_recognition('ActivityEventEntry', ActivityEventEntry(target))
+            callbacks.register_custom_recognition('StoryEventNavigation', StoryEventNavigation())
         yield
 
 
 def prepare_home(tasker):
-    with _reader(tasker, 'ActivityHomePage', ActivityHomePage()):
+    with native.callback_scope(tasker) as callbacks:
+        callbacks.register_custom_recognition('ActivityHomePage', ActivityHomePage())
         return native.run(tasker, 'ActivityPrepareHome', reset_hits=('ActivityAdventureHome',))
 
 

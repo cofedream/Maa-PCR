@@ -24,7 +24,9 @@ public static partial class PcrAlphaOwner
         public readonly Func<PcrDisplayRead, CancellationToken, Task<string>>? DisplayReader = OfflineDisplayReader;
         public readonly CancellationTokenSource Cancel = new();
         public bool ValidatePhysicalViewport { get; init; } = true;
+        public bool TryFastCapture { get; init; }
         public PcrMuMuDisplay.Mapping? Mapping;
+        public PcrMuMuCapture? Capture;
         public TimeSpan MappingChecked;
         public Task? MappingWatch;
         public GuiTarget? Target;

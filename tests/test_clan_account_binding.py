@@ -17,7 +17,7 @@ def bound_port(tmp_path, monkeypatch, *, certified=True):
     port = NativeClanBattle(tasker, tmp_path)
     calls = []
     monkeypatch.setattr(port, 'run', lambda name, **kwargs: calls.append(name) or {'profile': True})
-    monkeypatch.setattr(port, 'wait', lambda *args, **kwargs: None)
+    monkeypatch.setattr(port, 'wait', lambda names, **kwargs: names[0])
     monkeypatch.setattr('pcr_maa.clan_battle_native.profile_player_id', lambda receipt: 123)
     return port, owner, calls
 
@@ -30,6 +30,17 @@ def test_three_slots_share_one_actual_profile_read_with_same_live_owner(tmp_path
         assert port.account_binding_valid(plan)
     assert calls == ['LabyClientOpenProfileOnce', PROFILE_NODE, 'LabyClientProfileBackOnce']
     assert port.account_receipt == {'profile': True}
+
+
+@pytest.mark.parametrize("missing", [PROFILE_NODE, "LabyClientMainMenuObserved"])
+def test_incomplete_profile_navigation_never_grants_a_binding(tmp_path, monkeypatch, missing):
+    port, _, calls = bound_port(tmp_path, monkeypatch)
+    monkeypatch.setattr(port, "wait", lambda names, **kwargs: None if missing in names else names[0])
+    with pytest.raises(RuntimeError, match="clan_battle_unexpected_destination"):
+        port._verify_account(dict(account_id="123"))
+    assert calls == (["LabyClientOpenProfileOnce"] if missing == PROFILE_NODE
+                     else ["LabyClientOpenProfileOnce", PROFILE_NODE, "LabyClientProfileBackOnce"])
+    assert port.account is None and port._account_binding is None
 
 
 def test_reconnect_or_new_owner_requires_a_new_real_profile_read(tmp_path, monkeypatch):

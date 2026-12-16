@@ -125,6 +125,9 @@ class Discard(io.TextIOBase):
         pass
 
 
+_HISTORY_INTERVAL = 32
+
+
 class StopSignal:
     """Stop revokes the owner; pause waits only between settled operations."""
     def __init__(self, stream, emit=lambda value:None, *, response_interval_ms=300):
@@ -143,6 +146,8 @@ class StopSignal:
         self.pause_started = None
         self.paused_seconds = 0.0
         self.last_observation = -float('inf')
+        self.history_owner = None
+        self.history_reads = 0
         self.diagnostics = None
         self.thread = threading.Thread(target=self._read, daemon=True,
                                        name='labyrinth-owner-stop')
@@ -215,7 +220,23 @@ class StopSignal:
         if node.get('rate_limit')!=self.response_interval_ms:
             if not tasker.resource.override_pipeline({entry:dict(rate_limit=self.response_interval_ms)}):
                 raise RuntimeError('response_interval_configuration_failed')
+        if tasker is self.history_owner and threading.get_ident() == self.owner_thread:
+            self._trim_history(tasker)
         self.last_observation = self.now()
+
+    def _trim_history(self, tasker):
+        # Previous run() detached its receipt and failure images. Never clear
+        # inside an input transaction or from a nested recognition callback.
+        with self.lock:
+            if self.transaction_depth or self.event.is_set() or self.finished:
+                return
+            self.history_reads += 1
+            if self.history_reads >= _HISTORY_INTERVAL:
+                from ..native import idle_history_clearer
+                clear = idle_history_clearer(tasker)
+                if clear is not None:
+                    self.history_reads = 0
+                    clear()
 
     @contextlib.contextmanager
     def defer(self):
@@ -279,6 +300,7 @@ class StopSignal:
             self.pause_requested = False
             self.condition.notify_all()
             self.callbacks.clear()
+            self.history_owner = None
 
 
 def _valid_guild_counts(completed):
@@ -307,7 +329,10 @@ class OwnedRuntime:
         self.root = Path(root or Path(__file__).resolve().parents[3])
         self.client = self.port = self.tasker = self.controller = self.native_timings = None
         self.ocr_diagnostics = None
+        self.exclusive_process = False
         self.ocr_success = False
+        self._binding_lock = threading.RLock()
+        self._client_plan = None
         # animation_setting.ensure_animation_off() result: when the local pref /
         # root path cannot confirm "不播放" the in-run UI fallback is armed later.
         self.animation_setting_status = None
@@ -315,6 +340,11 @@ class OwnedRuntime:
         self.timings = Timings()
         self.diagnostics = self.database = None
         self.database_token = None
+
+    def _enable_protocol_history_limit(self):
+        if (self.exclusive_process and isinstance(self.stop, StopSignal)
+                and getattr(self.tasker, '_own', False)):
+            self.stop.history_owner = self.tasker
 
     def _database_progress(self, value):
         status=value.get('status')
@@ -333,8 +363,42 @@ class OwnedRuntime:
         # The Runner itself is closed only by its owning main thread in finally.
         if self.client is not None:
             self.client.close()
-        if self.tasker is not None:
-            self.tasker.post_stop()
+        with self._binding_lock:
+            if self.tasker is not None:
+                self.tasker.post_stop()
+
+    def _bind_launched_client(self, resource):
+        from .. import mumu_capture, native, player_log
+        from .batch import BatchStopped
+        from .client_capture import capture_plan, connect, launched_display
+
+        connection, server = self.request.connection, self.request.server
+        if server != 'cn-bilibili' or not mumu_capture.local_adb(connection):
+            return
+        with self.timings.measure('client_display_binding'):
+            display = launched_display(connection, server, self._checkpoint)
+            self._checkpoint()
+            if display[0] == 0 and self._client_plan is None:
+                # The original ADB commands already address the default display.
+                return
+            plan = capture_plan(connection, server, display, self._checkpoint, protocol=True)
+            self._checkpoint()
+            if self._client_plan == plan:
+                return
+            controller = connect(self.root, self.run_id, self.native_timings.trace_path, connection, plan)
+            self._checkpoint()
+            if launched_display(connection, server, self._checkpoint) != display:
+                raise BatchStopped('screen_display_viewport_unknown')
+            with self._binding_lock:
+                if self.stop() or native.tasker_blocked(self.tasker):
+                    raise BatchStopped('stopped')
+                try:
+                    self.native_timings.rebind_controller(resource, controller)
+                except RuntimeError as error:
+                    raise BatchStopped('controller_connection_failed') from error
+                self.controller = controller
+                self._client_plan = plan
+            player_log.text(f'协议已交回游戏，输入屏 {display[0]}，截图屏 {display[1]}。')
 
     def _log(self, text):
         """Live owner trace for the GUI log panel; never a result channel.
@@ -513,6 +577,7 @@ class OwnedRuntime:
                 self._progress(dict(stage='ready'))
                 return run_screen_batch(screen, decision, store, settings, account_id=account,
                     checkpoint=self._checkpoint, clock=self.stop.now, progress=self._progress, log=self._log,
+                    sleep=self.timings.screen_wait,
                     observe_frame=observe_frame, paid_departure_home=paid_home,
                     restored_move_home=move_home, current_binding=binding,
                     restored_joined_home=joined_home, restored_grant_home=grant_home,
@@ -596,13 +661,11 @@ class OwnedRuntime:
     def run(self):
         if self.stop():return dict(outcome='stopped',batch_complete=False)
         self._progress(dict(stage='dependencies'))
-        from .batch import Batch, Binding, BatchStopped
+        from .batch import Binding, BatchStopped
         from ..preset_execution import Journal
         from .timing import NativeTimings
         from .. import native, player_log
-        from maa.controller import AdbController
         from maa.tasker import Tasker
-        from maa.define import MaaAdbScreencapMethodEnum, MaaAdbInputMethodEnum
         self._progress(dict(stage='ledger'))
         area = self.root/'.runtime/labyrinth-work'
         from .servers import get_server
@@ -613,7 +676,7 @@ class OwnedRuntime:
         lease = Journal(area/'owner-lock')
         self.stop.on_stop(self._cancel)
         try:
-            with lease.locked():
+            with lease.locked(), contextlib.ExitStack() as options:
                 self._checkpoint()
                 recovery = Journal(journal.directory/'restart')
                 if self.request.access_mode == 'screen':
@@ -686,44 +749,20 @@ class OwnedRuntime:
                 self._checkpoint()
                 connection=self.request.connection
                 self._progress(dict(stage='connecting'))
-                from ..capture_performance import begin_capture_report, finish_capture_report
-                # Android 14+ `screencap` prints a multi-display warning to
-                # stderr when no display id is given; adb's non-PTY shell merges
-                # device stderr into the capture stream, corrupting the PNG/gzip
-                # that Maa decodes. Drop that stderr on the device side.
-                capture_config={'command': {
-                    'ScreencapEncode': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap -p 2>/dev/null'],
-                    'ScreencapRawWithGzip': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap 2>/dev/null | gzip -1']}}
-                display_binding = dict(basis='default_screen_only', logical=0, physical=None)
+                from .client_capture import capture_plan, connect
+                display = None
                 if self.request.access_mode == 'screen':
-                    from ..device import fixed_config
                     from .screen_display import discover_display
                     try:
-                        logical, physical = discover_display(connection, server)
+                        display = discover_display(connection, server)
                     except BatchStopped:
                         player_log.text('未能核对游戏所在的屏幕。请将所选国服游戏切到前台后重新开始。')
                         raise
-                    if physical != '0':
-                        capture_config = fixed_config(logical, physical, preset_list=True)
-                    display_binding = dict(basis='foreground_game_display', logical=logical, physical=physical)
-                    player_log.text(f'黎明界游戏画面已绑定：输入屏 {logical}，截图屏 {physical}。')
+                    player_log.text(f'黎明界游戏画面已绑定：输入屏 {display[0]}，截图屏 {display[1]}。')
                     self._checkpoint()
-                capture_report=begin_capture_report(self.root,self.run_id,trace,
-                    options=capture_config,serial=connection['serial'],display_binding=display_binding)
-                self.controller=AdbController(connection['adb_path'],connection['serial'],
-                    MaaAdbScreencapMethodEnum.Encode | MaaAdbScreencapMethodEnum.RawWithGzip,
-                    MaaAdbInputMethodEnum.AdbShell,config=capture_config)
-                if not self.controller.set_screenshot_target_short_side(720):
-                    raise BatchStopped('controller_configuration_failed')
-                try:connected=native.wait_job(self.controller.post_connection(),seconds=30).succeeded
-                except TimeoutError:raise BatchStopped('controller_connection_timeout') from None
-                finally:
-                    capture=finish_capture_report(capture_report)
-                    method=(capture or {}).get('actual_backend')
-                    if method in ('Encode','RawWithGzip'):
-                        player_log.text(f'ADB 选用的截图方式：{method}。')
-                if not connected:
-                    raise BatchStopped('controller_connection_failed')
+                plan = capture_plan(connection, server, display, self._checkpoint,
+                                    protocol=self.request.access_mode == 'protocol')
+                self.controller = connect(self.root, self.run_id, trace, connection, plan)
                 self._checkpoint()
                 self.tasker=Tasker()
                 if not self.tasker.bind(resource,self.controller) or not self.tasker.inited:
@@ -747,11 +786,15 @@ class OwnedRuntime:
                         self.run_id, 'labyrinth', fingerprints(native.RESOURCE)).attach(self.tasker)
                 except Exception:
                     pass
+                if self.exclusive_process:
+                    from ..frame_recognition import outer_frame_diagnostics
+                    options.enter_context(outer_frame_diagnostics(self.tasker))
                 if self.request.access_mode == 'screen':
                     result = self._run_screen(server, area)
                     self.ocr_success = result.get('batch_complete') is True
                     self._finish_timings()
                     return result
+                self._enable_protocol_history_limit()
                 from .protocol import LabyrinthClient
                 from .acquisition import ProtocolAcquisitionPort
                 from .captcha import HumanCaptcha
@@ -772,6 +815,7 @@ class OwnedRuntime:
                 self.port.finish_timings=self._finish_timings
                 self.port.game=MaaGamePort(self.tasker,self.port.stamp,server=server,stopped=self.stop,
                     animation_setting=self.animation_setting_status)
+                self.port.game.on_client_started = lambda: self._bind_launched_client(resource)
                 self.client.before_game_login=self.port.game.prepare_protocol_login
                 self._authenticate(binding)
                 self._checkpoint()
@@ -825,6 +869,11 @@ class OwnedRuntime:
                 except Exception:
                     pass
             if self.native_timings is not None:
+                try:
+                    if not self.native_timings.save_performance_summary(self.request.access_mode):
+                        self.timing_collection = 'incomplete'
+                except Exception:
+                    self.timing_collection = 'incomplete'
                 try:self.native_timings.close()
                 except Exception:self.timing_collection = 'incomplete'
             try:
@@ -845,10 +894,12 @@ class OwnedRuntime:
                         self.database_token=None
 
 
-def run_owned(request, stream, emit, *, runtime_factory=OwnedRuntime):
+def run_owned(request, stream, emit, *, runtime_factory=OwnedRuntime, exclusive_process=False):
     strategy=getattr(getattr(request,'settings',None),'strategy',None)
     stop=StopSignal(stream,emit,response_interval_ms=getattr(strategy,'response_interval_ms',300))
     runtime=runtime_factory(request,stop,emit)
+    if exclusive_process:
+        runtime.exclusive_process = True
     try:
         with contextlib.redirect_stdout(Discard()),contextlib.redirect_stderr(Discard()):
             if sys.platform == 'win32':

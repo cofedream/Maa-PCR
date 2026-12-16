@@ -12,6 +12,8 @@ import re
 from maa.custom_recognition import CustomRecognition
 from maa.define import AlgorithmEnum
 from .batch import BatchStopped
+from .readback import single_task_node
+from .pipeline_guard import pipeline_guard
 
 THRESHOLD = .85
 GRID_ROI = (55,205,1150,378)
@@ -131,13 +133,9 @@ def _rows_readback(raw):
 
 def roster_readback(receipt):
     """Read only visible cards; neither total availability nor IDs are inferred."""
-    if (type(receipt) is not dict or receipt.get('native_ok') is not True
-        or receipt.get('tasker_inited') is not True or type(receipt.get('task_id')) is not int
-        or receipt['task_id']<=0):_unknown()
-    nodes=receipt.get('nodes')
-    if (type(nodes) is not list or len(nodes)!=1 or type(nodes[0]) is not dict
-        or nodes[0].get('name')!='LabyRosterObserved' or nodes[0].get('completed') is not True):_unknown()
-    return _rows_readback(nodes[0].get('recognition'))
+    node=single_task_node(receipt,'LabyRosterObserved')
+    if node is None:_unknown()
+    return _rows_readback(node.get('recognition'))
 
 
 def _validated(page):
@@ -177,17 +175,10 @@ class RosterCloseRecognition(CustomRecognition):
 @contextmanager
 def roster_guard(tasker,page):
     """Recheck the observed visible card layout; never renew a consumed budget."""
-    page=_validated(page);resource=tasker.resource;original={_CLOSE:resource.get_node_data(_CLOSE)}
-    params=dict(qualified=True,card_boxes=[list(box) for box in page.card_boxes])
-    if not original[_CLOSE] or not resource.override_pipeline({_CLOSE:dict(custom_recognition_param=params)}):
-        raise BatchStopped('roster_guard_failed')
-    try:yield
-    except BaseException:
-        try:resource.override_pipeline(original)
-        except Exception:pass
-        raise
-    else:
-        if not resource.override_pipeline(original):raise BatchStopped('roster_guard_restore_failed')
+    page = _validated(page)
+    params = dict(qualified=True, card_boxes=[list(box) for box in page.card_boxes])
+    with pipeline_guard(tasker.resource, {_CLOSE: dict(custom_recognition_param=params)}, 'roster'):
+        yield
 
 
 
@@ -206,7 +197,8 @@ class MaaRoster:
         if page!='roster' and observation['filter']!='ALL':
             observation=nav.move(batch,enter_id,page,observation,filter='ALL')
         observation=nav.edge(batch,enter_id,page,observation,'up');seen=set()
-        for observation in nav.scroll_views(batch,enter_id,page,observation,'down',limit=48,reason='roster_complete_unknown'):
+        views = nav.scroll_views(batch, enter_id, page, observation, 'down', limit=48, reason='roster_complete_unknown')
+        for observation in views:
             if not nav.trusted_content(observation) or any(not card['trusted'] for card in observation['cards']):raise BatchStopped('roster_identity_unknown')
             seen.update(c['character_id'] for c in observation['cards'])
         if not set(expected_ids)<=seen:raise BatchStopped('roster_owned_mismatch')

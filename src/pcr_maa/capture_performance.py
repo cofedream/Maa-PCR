@@ -11,6 +11,59 @@ _SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The f
 _METHODS = {'Encode': 2, 'RawWithGzip': 4}
 
 
+class CaptureTransfer:
+    """Pair Maa 5.16's private capture pipes. Duration excludes image decoding."""
+    _header = re.compile(r'^\[[\d-]+ [\d:.]+\]\[DBG\]\[Px(\d+)\]\[Tx(\d+)\]')
+    _started = re.compile(r'\[MaaNS::ChildPipeIOStream::ChildPipeIOStream\] '
+                          r'\[exec_=(.+?)\] \[args_=(\[.*\])\] \[child_\.id\(\)=\d+\]\s*$')
+    _finished = re.compile(r'\[MaaNS::CtrlUnitNs::UnitBase::startup_and_read_pipe\] '
+                           r'\[output\.size\(\)=(\d{1,10})\] \[duration=(\d{1,9})ms\]\s*$')
+
+    def __init__(self):
+        self.pending = set()
+
+    @staticmethod
+    def _capture(exe, encoded):
+        try:
+            args = json.loads(encoded)
+        except (ValueError, RecursionError):
+            return False
+        if type(args) is not list or not all(type(arg) is str for arg in args):
+            return False
+        path = exe.replace('\\', '/').lower()
+        name = path.rsplit('/', 1)[-1]
+        if path.endswith('/runtime/capture/pcrmumuframe.exe'):
+            return len(args) == 3 and all(re.fullmatch(r'[1-9][0-9]{0,19}', x) for x in args)
+        if name in ('adb.exe', 'hd-adb.exe'):
+            return (len(args) == 4 and args[0] == '-s' and args[2] == 'exec-out'
+                    and re.fullmatch(r'screencap (?:-p )?(?:-d \d{1,20}|2>/dev/null)(?: \| gzip -1)?',
+                                     args[3]) is not None)
+        return (name == 'python.exe' and len(args) == 7 and args[:3] == ['-I', '-S', '-B']
+                and args[3].replace('\\', '/').endswith(('/src/pcr_maa/mumu_capture.py',
+                                                        '/src/pcr_maa/labyrinth/mumu_capture.py'))
+                and all(x.isascii() and x.isdecimal() for x in args[4:]))
+
+    def read(self, line):
+        opening = 'ChildPipeIOStream::ChildPipeIOStream]' in line
+        if not opening and 'UnitBase::startup_and_read_pipe]' not in line:
+            return None
+        header = self._header.match(line)
+        if not header:
+            return None
+        key = header.groups()
+        waiting = key in self.pending
+        self.pending.discard(key)
+        if opening:
+            started = self._started.search(line)
+            if started and self._capture(*started.groups()):
+                self.pending.add(key)
+        elif waiting:
+            finished = self._finished.search(line)
+            if finished and int(finished[1]) > 0:
+                return int(finished[2])
+        return None
+
+
 def _files(directory):
     return sorted(path for path in directory.iterdir() if _FAMILY.fullmatch(path.name) and path.is_file())
 
@@ -21,10 +74,13 @@ def _identity(stat):
     return stat.st_dev, stat.st_ino
 
 
-def selected_backend(lines, *, requested, input_methods, serial):
+def selected_backend(lines, *, requested, input_methods, serial, local_protocol_raw=False):
     """A request mask never substitutes for the selected speed-test result."""
-    if (type(requested) is not int or type(input_methods) is not int
-            or (requested, input_methods) not in {(6, 1), (2, 0), (4, 0)}):
+    from .device import SERIAL
+    scopes = {(6, 1), (2, 0), (4, 0)}
+    if local_protocol_raw is True and serial == SERIAL:
+        scopes.add((4, 1))
+    if type(requested) is not int or type(input_methods) is not int or (requested, input_methods) not in scopes:
         raise ValueError('unsupported_measurement_scope')
     creates, selections, pids = [], [], set()
     for index, line in enumerate(lines):
@@ -104,8 +160,12 @@ class CapturePerformance:
                         start_offset=start, end_offset=start + end, sha256=hashlib.sha256(data).hexdigest()))
                     lines.extend(data.decode('utf-8').splitlines())
             report['actual_screencap_method'] = selected_backend(lines, requested=self.requested,
-                input_methods=self.input_methods, serial=self.serial)
+                input_methods=self.input_methods, serial=self.serial,
+                local_protocol_raw=self.display_binding.get('local_protocol_raw', False))
             report['actual_backend'] = 'Encode' if report['actual_screencap_method'] == 2 else 'RawWithGzip'
+            if self.display_binding.get('raw_provider') == 'MuMuExternalRenderer':
+                report['capture_provider'] = ('MuMuExternalRenderer' if report['actual_backend'] == 'RawWithGzip'
+                                              else 'ADB')
             report['observation'] = 'observed'
         except Exception:
             report['observation'] = 'unknown'

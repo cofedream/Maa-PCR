@@ -23,6 +23,7 @@ internal static class PcrLabyrinthOwner
 {
     private sealed class Run(TaskQueueViewModel vm) {
         internal readonly TaskQueueViewModel ViewModel = vm;
+        internal bool FastCapture { get; init; }
         internal readonly CancellationTokenSource Cancel = new();
         internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal PcrWindowsChild? Child;
@@ -87,6 +88,11 @@ internal static class PcrLabyrinthOwner
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
         "mid_run_not_supported" or "kept_existing_run"=>"已保留旧局，当前状态无法续跑。可手动完成旧局，或关闭“保留旧局”后再次开始。",
         "kept_run_unknown"=>"已保留旧局，上次操作结果尚未确认。可手动处理旧局，或关闭“保留旧局”后再次开始。",
+        "screen_display_focus_unknown" or "screen_display_activity_unknown"=>
+            "未能确认游戏在前台，已停止。请等 PCR 窗口稳定。如果协议已经开局，先勾选“保留旧局”，保持原设置再开始，程序会核对能否继续。",
+        "screen_display_viewport_unknown" or "screen_display_read_failed"=>
+            "无法确认游戏窗口与输入屏幕对应，已停止。请检查模拟器和设备连接。协议已开局时，请先勾选“保留旧局”并核对进度。",
+        "opening_changed"=>"两次核对的开局信息不一致，已停止。请保留原记录，确认账号、设备和游戏进度。",
         "restart_retire_unknown"=>"上次撤退结果尚未确认，本次没有重复撤退或开新局。请稍后再次开始核对；若仍有旧局，请在游戏里手动撤退后再次开始。",
         "restart_state_unknown"=>"旧局状态未确认，本次没有开新局。请检查网络和游戏状态后再次开始。",
         "restart_state_changed"=>"准备期间出现了新的活动局，本次没有再次撤退。请确认没有其他人或程序在操作，再次开始。",
@@ -195,7 +201,7 @@ internal static class PcrLabyrinthOwner
                 bool webgpu=Instances.PerformanceUserControlModel.UseWebGpu;
                 request=settings.BuildStartRequest(path,serial,webgpu,
                     !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU });
-                current=run=new Run(vm);
+                current=run=new Run(vm) { FastCapture = Instances.PerformanceUserControlModel.UseMuMuCapture };
                 settings.IsPaused=false;
                 settings.PausePending=false;
                 vm.IsRunning=true;
@@ -249,7 +255,7 @@ internal static class PcrLabyrinthOwner
                 cancel.Token.ThrowIfCancellationRequested();
                 var child=run.Child=new PcrWindowsChild();
                 child.StartWithEnvironment(PcrRuntimePaths.ResolvePython(root),root,
-                    PcrNetworkProxy.DirectEnvironment(),arguments);
+                    PcrMuMuCapture.EnvironmentFor(run.FastCapture),arguments);
                 await child.Send(request.ToString(Formatting.None)).WaitAsync(cancel.Token);
                 if (request.Value<bool>("cpu_only")) request.Remove("credentials");
                 return child;

@@ -15,6 +15,7 @@ from .batch import BatchStopped
 NODE='LabyEventObserved';NAME='LabyrinthEvent'
 DATA=Path(__file__).resolve().parents[3]/'assets/labyrinth'
 ROI=[75,65,1130,500]
+BUTTON_PRESENCE = .35
 
 @lru_cache(maxsize=1)
 def catalogue():
@@ -46,11 +47,12 @@ def contained(target,observed):
 def recognize_event(text):
     observed=normalized(text)
     if len(observed)<12:return None
+    actual = set(re.findall('[0-9]+', observed))
     ranked=[]
     for event in catalogue()['events']:
         title=contained(normalized(event['name']),observed);choices=[]
         for c in event['choices']:
-            name,desc=normalized(c['name']),normalized(c['description']);nums=set(re.findall('[0-9]+',name+desc));actual=set(re.findall('[0-9]+',observed))
+            name,desc=normalized(c['name']),normalized(c['description']);nums=set(re.findall('[0-9]+',name+desc))
             digits=len(nums&actual)/len(nums) if nums else 1
             choices.append(contained(name,observed)*.48+contained(desc,observed)*.37+digits*.15)
         choice=sum(choices)/len(choices);ranked.append((title*.35+choice*.65,title,choice,event))
@@ -73,9 +75,23 @@ def button_fraction(image,box,*,enabled=False):
             hits+=(b>=200 and b-r>=60) if enabled else (b>=105 and b>=r+18 and b>=g-25)
     return hits/128
 
+def _possible_layout(image):
+    """Every valid choice needs a visible button, including disabled choices."""
+    layouts = catalogue()['layouts']
+    for layout in layouts:
+        # An unexpected calibration is not evidence of absence.
+        rois = layout.get('selectButtonRois')
+        if (layout.get('calibrationRequired') is not False or not rois
+                or len(rois) != layout.get('optionCount')):
+            return True
+        if all(button_fraction(image, pixel_rect(roi)) >= BUTTON_PRESENCE for roi in rois):
+            return True
+    return not layouts
+
+
 class EventRecognition(CustomRecognition):
     def __init__(self,stopped=None,*,diagnostics=None):super().__init__();self.stopped=stopped;self.last=None;self.stable=0;self.diagnostics=diagnostics
-    def analyze(self,context,argv):
+    def analyze(self, context, argv, *, passive_probe=False):
         ocr_ms=None;word_count=None;text_length=None
         def finish(box,detail,reason):
             diagnostics=self.diagnostics or getattr(getattr(context,'tasker',None),'_labyrinth_diagnostics',None)
@@ -88,6 +104,9 @@ class EventRecognition(CustomRecognition):
             return self.AnalyzeResult(box,detail)
         if self.stopped is not None and self.stopped():return finish(None,{'status':'unknown'},'stopped')
         if tuple(argv.image.shape[:2])!=(720,1280):return finish(None,{'status':'unknown'},'invalid_image')
+        if passive_probe and not _possible_layout(argv.image):
+            self.last, self.stable = None, 0
+            return finish(None, {'status': 'unknown'}, 'event_button_absent')
         started=perf_counter()
         try:reco=context.run_recognition('LabyEventWords',argv.image)
         except BaseException:
@@ -109,7 +128,7 @@ class EventRecognition(CustomRecognition):
         choices=[]
         for choice,roi in zip(sorted(event['choices'],key=lambda c:c['slot']),layout['selectButtonRois']):
             box=pixel_rect(roi);present=button_fraction(argv.image,box);enabled=button_fraction(argv.image,box,enabled=True)
-            if present<.35:return finish(None,dict(status='unknown',reason='event_button_absent',words=words,match=match),'event_button_absent')
+            if present<BUTTON_PRESENCE:return finish(None,dict(status='unknown',reason='event_button_absent',words=words,match=match),'event_button_absent')
             choices.append(dict(choice_id=int(choice['id']),slot=choice['slot']-1,box=box,label=choice['name'],button_confidence=present,enabled_confidence=enabled))
         self.stable=self.stable+1 if self.last==match['event_id'] else 1;self.last=match['event_id']
         frame=hashlib.sha256(argv.image.tobytes()).hexdigest()

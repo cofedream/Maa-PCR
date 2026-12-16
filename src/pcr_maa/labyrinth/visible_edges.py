@@ -9,7 +9,7 @@ from hashlib import sha256
 import cv2
 import numpy as np
 from maa.custom_recognition import CustomRecognition
-from .map_collection import inventory_readback
+from .map_collection import candidate_row, inventory_readback
 
 class VisibleEdgeFailure(ValueError):pass
 
@@ -172,11 +172,8 @@ class MaaVisibleEdgesRecognition(CustomRecognition):
 def visible_edges_readback(raw,*,hit):
     """Strict official wrapper readback; a hit never grants all-edge evidence."""
     def unknown():raise VisibleEdgeFailure('edge_native_readback_unknown')
-    if (type(hit) is not bool or type(raw) is not dict or set(raw)!={'all','filtered','best'}
-            or type(raw['all']) is not list or len(raw['all'])!=1):unknown()
-    row=raw['all'][0]
-    if type(row) is not dict or set(row)!={'box','detail'} or type(row['detail']) is not dict:unknown()
-    if raw['filtered']!=([row] if hit else []) or raw['best']!=(row if hit else None):unknown()
+    row=candidate_row(raw,hit)
+    if row is None:unknown()
     report=row['detail']
     if (report.get('complete') is not False or report.get('edges_complete') is not False
             or report.get('safe_to_navigate') is not False or report.get('handoff_qualified') is not False):unknown()

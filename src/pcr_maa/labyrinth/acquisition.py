@@ -11,6 +11,7 @@ from .batch import BatchStopped,current_position_basis
 from .snapshots import OpeningSnapshot,canonical_map
 from .handoff import match_current_marker_consensus,VisibleBindingFailure
 from .portrait_cache import joined_portrait_readback
+from .interrupted_launch import InterruptedLaunch, interrupted_launch
 
 @dataclass(frozen=True)
 class _CreationAck:
@@ -32,6 +33,7 @@ class _ObservedOpening:
     snapshot:OpeningSnapshot
     operation_id:str
     source_record:dict
+    launch:InterruptedLaunch|None=None
 
 class ProtocolAcquisitionPort:
     def __init__(self,client,game,binding,*,stopped=lambda:False):
@@ -41,6 +43,7 @@ class ProtocolAcquisitionPort:
         self.sequence=0;self.game_frame=-1;self.openings={};self.creations={};self.closed=False
         self._game_enter_id=None
         self._creation_acks={};self._opening_receipts={};self._created_snapshots={};self._observed_openings={}
+        self._prior_launch=None
         self._play_started=False;self._play_finished=False
         self._resume_after_clear=False;self._resume_after_defeat=False
         self._handoff_receipt=None
@@ -84,6 +87,14 @@ class ProtocolAcquisitionPort:
         self.sequence+=1
         return dict(verified=True,binding=self.binding.payload(),frame=self.sequence,**fields)
 
+    def _checked_launch(self,top):
+        if self._prior_launch is None:return None
+        launch,generation,journal=self._prior_launch
+        if (not launch.matches(top) or generation is not self.client.session_generation
+                or (journal.last_event() or {}).get('operation_id')!=launch.launch_id):
+            self._fail('opening_changed')
+        return launch
+
     def top(self):
         self._checkpoint()
         if self.client.phase=='game':
@@ -101,6 +112,7 @@ class ProtocolAcquisitionPort:
             self._creation_acks.pop(self._game_enter_id,None);self._opening_receipts.pop(self._game_enter_id,None);self._created_snapshots.pop(self._game_enter_id,None);self._observed_openings.pop(self._game_enter_id,None)
             self._game_enter_id=None
         value=self._call(self.client.top)
+        self._checked_launch(value)
         enter=value.get('enter_id')
         if enter is None:enter=0
         if type(enter) is not int or enter<0:self._fail('top_unknown')
@@ -131,12 +143,21 @@ class ProtocolAcquisitionPort:
                 top['enter_id'],top['guild_id'],top['difficulty'],oid,nodes,self.creations[top['enter_id']])
         return created
 
+    def remember_interrupted_launch(self,journal,top,settings):
+        self._protocol()
+        generation=getattr(self.client,'session_generation',None)
+        if generation is not None and self.game.server.server_id=='cn-bilibili':
+            launch=interrupted_launch(journal,self.binding,top,settings)
+            if launch is not None:self._prior_launch=(launch,generation,journal)
+
     def observe_existing_opening(self,guild,difficulty,oid,*,policy=None):
         """Read a real untouched opening; no ENTER receipt or mid-run state is invented."""
         if type(oid) is not str or not oid:self._fail('opening_identity_required')
         generation=getattr(self.client,'session_generation',None)
         before=self._call(self.client.top)
         if type(before) is not dict:self._fail('top_unknown')
+        launch=self._checked_launch(before)
+        self._prior_launch=None
         enter=before.get('enter_id')
         if enter is None or type(enter) is int and enter==0:return None
         if type(enter) is not int or enter<=0:self._fail('top_unknown')
@@ -149,18 +170,25 @@ class ProtocolAcquisitionPort:
                 or hasattr(self.client,'session_generation') and generation is not self.client.session_generation):
             self._fail('opening_changed')
         if type(resumed) is not dict:self._fail('opening_identity_unknown')
-        block=resumed.get('block_id')
-        if type(block) is int and block>0:return None
-        try:snapshot=OpeningSnapshot.read(self.binding.account_id,enter,after,resumed)
-        except ValueError as error:self._fail(str(error))
+        try:
+            if launch is not None:
+                snapshot=OpeningSnapshot.read_interrupted(self.binding.account_id,launch,after,resumed)
+            else:
+                block=resumed.get('block_id')
+                if type(block) is int and block>0:return None
+                snapshot=OpeningSnapshot.read(self.binding.account_id,enter,after,resumed)
+        except ValueError as error:
+            if launch is not None and str(error)=='mid_run_not_supported':return None
+            self._fail(str(error))
         if policy is not None:
             from .routes import select_route
             if select_route(enter,snapshot.nodes,difficulty,policy,source='protocol') is None:return None
         receipt=self.stamp(**dict(snapshot.payload(),operation_id=oid,source='protocol',opening_origin='observed_existing'))
+        if launch is not None:receipt.update(launch.fields())
         source_record=dict(receipt)
         self.openings[enter]=snapshot;self.creations[enter]=source_record
         self._opening_receipts[enter]=receipt
-        self._observed_openings[enter]=_ObservedOpening(self.client,generation,self.binding.account_id,snapshot,oid,source_record)
+        self._observed_openings[enter]=_ObservedOpening(self.client,generation,self.binding.account_id,snapshot,oid,source_record,launch)
         return receipt
 
     def _require_ack(self,enter_id):
@@ -192,11 +220,17 @@ class ProtocolAcquisitionPort:
             if (type(observed) is not _ObservedOpening or observed.client is not self.client
                     or observed.generation is not getattr(self.client,'session_generation',None)
                     or observed.account_id!=self.binding.account_id or observed.snapshot is not snapshot
-                    or snapshot.protocol_current_block_id not in (None,0)
                     or self.creations.get(snapshot.enter_id) is not observed.source_record
                     or any(observed.source_record.get(k)!=v for k,v in dict(source='protocol',opening_origin='observed_existing',
                         operation_id=observed.operation_id,enter_id=snapshot.enter_id,guild_id=snapshot.guild_id,
                         difficulty=snapshot.difficulty,binding=self.binding.payload()).items())):
+                self._fail('opening_creation_unknown')
+            launch=observed.launch
+            if launch is None:
+                if snapshot.protocol_current_block_id not in (None,0):self._fail('opening_creation_unknown')
+            elif (type(launch) is not InterruptedLaunch or not launch.matches(observed.source_record)
+                    or snapshot.protocol_current_block_id!=snapshot.initial_start_block_id
+                    or any(observed.source_record.get(k)!=v for k,v in launch.fields().items())):
                 self._fail('opening_creation_unknown')
             if batch is not None:
                 if (batch.port is not self or batch.binding!=self.binding
@@ -204,7 +238,8 @@ class ProtocolAcquisitionPort:
                             lambda event: event.get('state')=='settled' and event.get('operation')=='existing_opening'
                             and event.get('operation_id')==observed.operation_id and event.get('binding')==self.binding.payload()
                             and type(event.get('result')) is dict and event['result'].get('enter_id')==snapshot.enter_id
-                            and event['result'].get('source')=='protocol' and event['result'].get('opening_origin')=='observed_existing')):
+                            and event['result'].get('source')=='protocol' and event['result'].get('opening_origin')=='observed_existing'
+                            and (launch is None or event['result']==observed.source_record))):
                     self._fail('opening_creation_unknown')
             return snapshot
         ack=self._require_ack(snapshot.enter_id)
@@ -473,6 +508,7 @@ class ProtocolAcquisitionPort:
             self.openings.clear()
             self.creations.clear()
             self._creation_acks.clear();self._opening_receipts.clear();self._created_snapshots.clear();self._observed_openings.clear()
+            self._prior_launch=None
             self._resume_after_clear=False
             self._handoff_receipt=None
             self._game_enter_id=None

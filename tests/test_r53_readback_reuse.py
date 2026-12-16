@@ -36,6 +36,7 @@ class Resource:
 
     def unregister_custom_recognition(self, name):
         self.unregistered.append(name)
+        return True
 
 
 def fit(monkeypatch, receipts, target=5, current=3):

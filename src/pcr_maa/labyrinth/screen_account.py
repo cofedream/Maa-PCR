@@ -125,12 +125,12 @@ def _wait(port, node):
     from .scene import OBSERVATION_TIMEOUT_SECONDS
 
     _checkpoint(port)
-    if node != 'LabyHomeObserved':
+    if node not in ('LabyHomeObserved', 'LabyClientResumeHomeObserved'):
         _root(native.run(port.tasker, node), node)
         _checkpoint(port)
         return
 
-    # The home card can remain behind the manga loading screen for a full SDK read.
+    # The home card can remain behind a loading page or the preview exit fade.
     deadline = min(native.RUN_DEADLINE.get(), native.active_now() + OBSERVATION_TIMEOUT_SECONDS)
     token = native.RUN_DEADLINE.set(deadline)
     try:
@@ -261,6 +261,20 @@ def _closed_encounter(port, move, action, before, returned):
     return port.reconcile(action, before, returned)
 
 
+def result_continuation(state, pending):
+    """Choose one verified successor for an interrupted animation or Boss summary."""
+    action = pending['action'].get('type')
+    if action == 'battle_next':
+        from .screen_battle import pending_boss_summary, verified_boss_items
+        if pending_boss_summary(state, pending):
+            return verified_boss_items
+    elif action == 'advance_clear_screen':
+        from .screen_settlement import pending_chest_animation, verified_chest_result
+        if pending_chest_animation(state, pending):
+            return verified_chest_result
+    return None
+
+
 def read_formation_continuation(port, app_root, directory, server, serial):
     """Recognize an existing run's verified map position, battle or pending action."""
     from .screen_formation import formation_continuation_context
@@ -280,12 +294,20 @@ def read_formation_continuation(port, app_root, directory, server, serial):
     shop_exit = None
     paid_quote = None
     unpaid_quote = None
+    result_match = None
     event_join_archive = None
     if settled_map:
         if (not state.get('map_anchor') or state.get('shop_balance_due') is not None
                 or move is not None and (not isinstance(move, dict) or not _closed_encounter(port, move, action, before, last_page))):
             return None
-    elif (not pending and action.get('type') == 'shop_buy_confirm') or action.get('type') == 'shop_buy_close':
+    elif pending and action.get('type') == 'shop_buy_confirm':
+        from .screen_shop import paid_receipt_matches
+        from .screen_shop_resume import debited_shelf, pending_payment, read_closed_receipt
+
+        paid_quote = pending_payment(state, pending)
+        if not paid_quote:
+            return None
+    elif action.get('type') in ('shop_buy_confirm', 'shop_buy_close'):
         from .screen_shop import paid_receipt_matches
         previous_action = state.get('last_action') or {}
         previous_page = state.get('last_before') or {}
@@ -315,6 +337,10 @@ def read_formation_continuation(port, app_root, directory, server, serial):
         if (action.get('type') != 'start_battle' or state.get('battle_started') is not True
                 or before.get('handler') != 'battle' or before.get('scene') != 'team'
                 or last_page.get('handler') != 'battle' or not port.reconcile(action, before, last_page)):
+            return None
+    elif action['type'] in ('battle_next', 'advance_clear_screen'):
+        result_match = result_continuation(state, pending)
+        if result_match is None:
             return None
     elif action['type'] == 'close_joined':
         if (state.get('last_action') == dict(type='event_select', event_id=1112, choice_id=11122)
@@ -354,6 +380,13 @@ def read_formation_continuation(port, app_root, directory, server, serial):
                 if (seen.get('handler') != 'shop' or seen.get('scene') != 'shop' or seen.get('shop_state') != 'shop'
                         or not port.reconcile(action, before, seen)):
                     return None
+            elif pending and seen.get('shop_state') == 'shop':
+                if not debited_shelf(state, paid_quote, seen):
+                    raise BatchStopped('screen_old_run_resume_unknown')
+                receipt = read_closed_receipt(app_root, row, paid_quote, lambda: _checkpoint(port))
+                if not receipt:
+                    raise BatchStopped('screen_old_run_resume_unknown')
+                seen = dict(seen, closed_shop_receipt=receipt)
             elif not paid_receipt_matches(seen, paid_quote):
                 return None
         elif unpaid_quote:
@@ -377,6 +410,9 @@ def read_formation_continuation(port, app_root, directory, server, serial):
                         operation_id=pending['id'], observed=second,
                         event_join_followup=dict(followup, binding=row['binding'], run_id=row['run_id'],
                                                  revision=row['revision']))
+        elif result_match:
+            if not result_match(before, seen):
+                raise BatchStopped('screen_old_run_resume_unknown')
         elif action['type'] == 'close_joined':
             region = state.get('challenge_region')
             units = action['unit_ids']

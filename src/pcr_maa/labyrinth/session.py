@@ -13,16 +13,18 @@ from .batch import BatchStopped
 from .servers import get_server
 
 
+def _label(text, roi):
+    return dict(recognition='OCR', expected=text, roi=roi, threshold=.8,
+                action='DoNothing', next=[], timeout=1000, pre_delay=0, post_delay=0)
+
+
 def reconnect_pipeline():
-    def label(text,roi):
-        return dict(recognition='OCR',expected=text,roi=roi,threshold=.8,
-                    action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
     return {
-        'LabyDisconnectTitle':label('^错误提示$',[560,172,180,48]),
-        'LabyDisconnectCode6002':label(r'^错误代码[:：]\s*6002$',[450,302,400,42]),
-        'LabyDisconnectMessage':label('^连接中断[。.]?$',[480,337,320,42]),
-        'LabyDisconnectReturnMessage':label('^回到标题界面[。.]?$',[440,365,410,42]),
-        'LabyDisconnectReturnLabel':label('^返回标题$',[505,467,280,62]),
+        'LabyDisconnectTitle':_label('^错误提示$',[560,172,180,48]),
+        'LabyDisconnectCode6002':_label(r'^错误代码[:：]\s*6002$',[450,302,400,42]),
+        'LabyDisconnectMessage':_label('^连接中断[。.]?$',[480,337,320,42]),
+        'LabyDisconnectReturnMessage':_label('^回到标题界面[。.]?$',[440,365,410,42]),
+        'LabyDisconnectReturnLabel':_label('^返回标题$',[505,467,280,62]),
         'LabyDisconnect6002Observed':dict(recognition='And',all_of=[
             'LabyDisconnectTitle','LabyDisconnectCode6002','LabyDisconnectMessage',
             'LabyDisconnectReturnMessage','LabyDisconnectReturnLabel'],
@@ -42,16 +44,13 @@ def observe_disconnect(tasker):
 def title_pipeline(expected_player_id):
     if type(expected_player_id) is not int or not 0<expected_player_id<=2**63-1:
         raise ValueError('account_identity_required')
-    def label(text,roi):
-        return dict(recognition='OCR',expected=text,roi=roi,threshold=.8,
-                    action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
     identifier=r'^ID[:：]\s*'+r'\s*'.join(str(expected_player_id))+'$'
     nodes=reconnect_pipeline()
     nodes.update({
-        'LabyClientTitleLogo':label('公主.*连结',[400,442,470,105]),
-        'LabyClientTitleStartLabel':label(r'^(点击屏幕\s*)?开始游戏$',[435,633,430,59]),
-        'LabyClientTitleVersion':label(r'^Ver[:：]\s*[0-9]+\.[0-9]+\.[0-9]+$',[1110,632,170,37]),
-        'LabyClientTitlePlayerId':label(identifier,[1065,683,215,36]),
+        'LabyClientTitleLogo':_label('公主.*连结',[400,442,470,105]),
+        'LabyClientTitleStartLabel':_label(r'^(点击屏幕\s*)?开始游戏$',[435,633,430,59]),
+        'LabyClientTitleVersion':_label(r'^Ver[:：]\s*[0-9]+\.[0-9]+\.[0-9]+$',[1110,632,170,37]),
+        'LabyClientTitlePlayerId':_label(identifier,[1065,683,215,36]),
         'LabyClientTitleObserved':dict(recognition='And',all_of=[
             'LabyClientTitleLogo','LabyClientTitleStartLabel','LabyClientTitleVersion','LabyClientTitlePlayerId'],
             action='DoNothing',next=[],timeout=5000,pre_delay=0,post_delay=0),
@@ -85,20 +84,48 @@ def title_player_id(receipt):
 
 
 def notice_pipeline():
-    def label(text,roi):
-        return dict(recognition='OCR',expected=text,roi=roi,threshold=.8,
-                    action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
     return {
-        'LabyClientNoticeTitle':label('^通知$',[570,35,170,48]),
-        'LabyClientNoticeUpdates':label('^更新信息$',[270,89,185,42]),
-        'LabyClientNoticeCalendar':label('^活动日历$',[865,89,205,42]),
-        'LabyClientNoticeCloseLabel':label('^关闭$',[505,610,285,63]),
+        'LabyClientNoticeTitle':_label('^通知$',[570,35,170,48]),
+        'LabyClientNoticeUpdates':_label('^更新信息$',[270,89,185,42]),
+        'LabyClientNoticeCalendar':_label('^活动日历$',[865,89,205,42]),
+        'LabyClientNoticeCloseLabel':_label('^关闭$',[505,610,285,63]),
         'LabyClientNoticeCloseOnce':dict(recognition='And',all_of=[
             'LabyClientNoticeCloseLabel','LabyClientNoticeTitle',
             'LabyClientNoticeUpdates','LabyClientNoticeCalendar'],
             action='Click',target=True,max_hit=1,next=[],timeout=3000,rate_limit=250,
             pre_delay=0,post_delay=0),
     }
+
+
+def login_stamp_pipeline():
+    """Bilibili daily welcome on the stamp board, before the first HOME.
+
+    Target only the double arrow inside the white button. The board, greeting
+    and button must all be present on the input frame too.
+    """
+    prefix = 'LabyClientStamp'
+    nodes = {}
+    def match(field, roi, low, high, count):
+        nodes[prefix+field] = dict(recognition='ColorMatch', method=4, roi=roi, lower=low,
+            upper=high, count=count, connected=False, action='DoNothing', next=[],
+            pre_delay=0, post_delay=0)
+    match('Arrow', [1199, 38, 35, 21], [64,119,215], [160,203,255], 300)
+    match('Button', [1180, 28, 14, 34], [225,225,225], [255,255,255], 415)
+    for field, roi, pattern in (
+            ('Number', [474,117,107,34], r'^[1-9][0-9]{0,3}\s*张$'),
+            ('Speaker', [139,474,208,31], '^可可萝$'),
+            ('Greeting', [145,506,125,29], r'^欢迎回来[，,]?$'),
+            ('Player', [145,535,58,27], '^主人$'),
+            # A shared text detector joins the adjacent flower to this word.
+            ('Start', [432,177,80,52], r'^Start[!！]$')):
+        nodes[prefix+field] = dict(_label(pattern, roi), only_rec=True, threshold=.85)
+    anchors = list(nodes)
+    nodes[prefix+'Observed'] = dict(recognition='And', all_of=anchors,
+        action='DoNothing', next=[], timeout=1500, pre_delay=0, post_delay=0)
+    nodes[prefix+'SkipOnce'] = dict(recognition='And', all_of=anchors.copy(),
+        action='Click', target=True, max_hit=1, next=[], timeout=3000, rate_limit=250,
+        pre_delay=0, post_delay=0)
+    return nodes
 
 
 def home_announcement_pipeline():

@@ -121,7 +121,31 @@ def unpaid_relic_quote_matches(view, quote, *, preview_balance=False):
     return not preview_balance or shop.quote_preview_balance_matches(reading, gold, price)
 
 
-def saved_unpaid_relic_quote(state):
+def _receipt_quote(quote):
+    """Use the confirmed icon's catalog spelling only for post-payment reads."""
+    if (quote.get('identity_method') != 'native_observed_catalog' or quote.get('kind') != 'relic'
+            or 'reward_id' not in quote):
+        return quote
+    from .relic_recognition import load_catalog
+
+    ident = quote.get('catalog_id')
+    if (type(ident) is not int or type(quote['reward_id']) is not int or quote['reward_id'] != ident
+            or quote.get('reward_type') != 26 or type(quote.get('bonus')) is not int
+            or not isinstance(quote.get('name'), str) or not quote['name']):
+        return None
+    catalog = load_catalog().by_id
+    fact = catalog.get(ident)
+    if not fact or (fact.mark, fact.bonus) != (quote.get('mark'), quote['bonus']):
+        return None
+    if fact.name == quote['name']:
+        return quote
+    # Never treat a second known item as an OCR variant of this one.
+    if any(other.name == quote['name'] for other in catalog.values()):
+        return None
+    return dict(quote, name=fact.name)
+
+
+def saved_unpaid_relic_quote(state, *, payment=None):
     """Verify the settled shelf selection before treating its preview as a continuation."""
     from .config import valid_guild_id
     from .screen_map_registration import _nodes
@@ -150,7 +174,15 @@ def saved_unpaid_relic_quote(state):
             or previous['frame'] == last['frame']):
         return None
     quote = action.get('quote')
-    if not unpaid_relic_quote_matches(last, quote):
+    if not isinstance(quote, dict):
+        return None
+    expected = quote
+    if payment is not None:
+        if (payment != dict(quote, identity_method='native_observed_catalog')
+                or 'reward_id' not in quote):
+            return None
+        expected = _receipt_quote(payment)
+    if not unpaid_relic_quote_matches(last, expected):
         return None
     reading = previous.get('shop_reading') or {}
     if (not isinstance(reading, dict) or previous.get('scene') != 'shop' or previous.get('handler') != 'shop'
@@ -166,6 +198,9 @@ def saved_unpaid_relic_quote(state):
     if len(items) != 1:
         return None
     item = items[0]
+    if payment is not None and (item.get('identity_source') != 'static_icon'
+                                or item.get('catalog_name') != expected['name']):
+        return None
     if (item.get('verified') is not True or item.get('purchasable') is not True
             or item.get('kind') != 'relic' or item.get('name') != quote['name'] or item.get('price') != quote['price']
             or not isinstance(item.get('relic'), dict)
@@ -180,6 +215,11 @@ def _dialog_matches(reading, quote, state):
     try:
         body, price = shop.confirmation_terms(reading)
         if state == 'complete':
+            expected = _receipt_quote(quote)
+            if expected is not quote:
+                # An OCR correction must name the exact catalog item and show
+                # both balances, even when the ordinary dialog omits them.
+                return paid_receipt_matches(observed_fields(reading), quote)
             if '购买了' not in body or not shop.paid_details_match(reading, quote):
                 return False
             if quote.get('identity_method') not in ('native_observed_catalog', 'native_observed_icon'):
@@ -216,7 +256,9 @@ def paid_receipt_matches(view, quote):
             or len(words['Confirm']) != 1 or words['Confirm'][0]['text'] != '确认'):
         return False
     try:
-        return shop.confirmation_terms(reading)[1] == price and shop.paid_details_match(reading, quote, require_all=True)
+        expected = _receipt_quote(quote)
+        return (expected is not None and shop.confirmation_terms(reading)[1] == price
+                and shop.paid_details_match(reading, expected, require_all=True))
     except (BatchStopped, ValueError):
         return False
 
@@ -357,8 +399,9 @@ def dispatch(port, action, before):
                               catalog_id=quote['catalog_id'], identity_method=quote['identity_method'])
     if op == 'shop_buy_close' and _dialog_matches(reading, quote, 'complete'):
         name = None if quote['identity_method'] in ('native_observed_catalog', 'native_observed_icon') else quote['name']
+        expected = _receipt_quote(quote)
         return adapter._input('complete', reading['words']['Confirm'][0]['box'], price=cost, name=name,
-                              paid_quote={key: quote[key] for key in ('gold', 'price', 'name')},
+                              paid_quote={key: expected[key] for key in ('gold', 'price', 'name')},
                               full_receipt=paid_receipt_matches(before, quote))
     if op == 'shop_refresh_confirm' and _dialog_matches(reading, quote, 'refresh_confirmation'):
         return adapter._input('refresh_confirmation', reading['words']['Confirm'][0]['box'],

@@ -74,7 +74,8 @@ def discover_display(connection, server):
 
     def read(*args):
         try:
-            result = subprocess.run([*prefix, *args], capture_output=True, timeout=5, check=True,
+            result = subprocess.run([*prefix, *args], stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=5, check=True,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (OSError, subprocess.SubprocessError) as error:
             raise BatchStopped('screen_display_read_failed') from error

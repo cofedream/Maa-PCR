@@ -1,11 +1,11 @@
 """One bounded abyss outpost transaction, independent of event/main slots."""
 from copy import deepcopy
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 import re
 import time
 from uuid import uuid4
 
-from .game_day import current_game_day
+from .game_day import current_game_day, observation_guard
 from .onekey_history import validate_stable_device
 
 SCOPE = 'abyss-outpost'
@@ -185,33 +185,12 @@ def execute_abyss(port, journal, *, game_day, context=None, execute=False, devic
                             raise
                         report.setdefault('historical_evidence_unavailable', []).append(
                             dict(game_day=event['game_day'], error=str(exc)))
-            started = time.monotonic()
-            last_wall = datetime.now(timezone.utc)
-            if current_game_day(last_wall) != game_day:
-                raise ValueError('current_game_day_required')
+            fresh = observation_guard(game_day, report, read_day=current_game_day,
+                                      now=datetime.now, monotonic=time.monotonic)
 
-            def fresh():
-                nonlocal last_wall
-                now = datetime.now(timezone.utc)
-                reason = ('wall_clock_rollback_need_new_observation' if now < last_wall else
-                          'game_day_changed_need_new_observation' if current_game_day(now) != game_day else
-                          'reading_expired' if time.monotonic() - started > 180 else None)
-                last_wall = now
-                if reason:
-                    report['observation_invalid_reason'] = reason
-                return 'observation_invalid_reason' not in report
-
-            pending = next((e for e in reversed(events) if e.get('state') == 'settled'), None)
-            if pending and pending.get('disposition') != checkpoints.DISPOSITION:
-                pending = None
-            if pending and callable(getattr(port, 'recover_result', None)):
-                index = events.index(pending)
-                prefix = b''.join(journal.path.read_bytes().splitlines(keepends=True)[:index])
-                recovery = checkpoints.ResultCheckpoint(journal, kind='abyss', original=events[index-1], prefix=prefix).read()
-                report['result_recovery'] = port.recover_result(recovery)
-                if not report['result_recovery'].get('recovery_verified'):
-                    report.update(outcome='result_verified_followup_incomplete', recovery_available=True, retry_permitted=False)
-                    return report
+            _, recovery_checkpoint = checkpoints.pending_result(journal, events, 'abyss')
+            if not checkpoints.resume_result(port, report, recovery_checkpoint):
+                return report
             reading = port.read()
             report['reading'] = reading
             if not fresh():
@@ -301,11 +280,7 @@ def execute_abyss(port, journal, *, game_day, context=None, execute=False, devic
             try:
                 result = port.submit(quote)
             except NativeInputNotSent as exc:
-                journal.append_not_sent(intent, exc.receipt)
-                report.update(outcome='native_input_not_sent', consumption_sent=False,
-                              input_execution='not_sent', native_evidence=exc.receipt,
-                              settlement_verified=False, retry_permitted=False)
-                return report
+                return checkpoints.not_sent(journal, intent, report, exc.receipt)
             report['submission'] = result
             report['consumer_dispatched'] = result.get('consumption_dispatched') is True
             if not fresh():
@@ -337,17 +312,9 @@ def execute_abyss(port, journal, *, game_day, context=None, execute=False, devic
             if not report['home_verified']:
                 report['outcome'] = 'executed_home_failed'
     except (Exception, KeyboardInterrupt) as exc:
-        if hasattr(exc, 'native_stop'):
-            report['native_stop'] = exc.native_stop
-        if hasattr(exc, 'receipt'):
-            report['native_evidence'] = exc.receipt
-        report.update(outcome='executed_home_failed' if report['settlement_verified'] else
-                      'unknown_settlement' if report['consumption_sent'] else 'blocked_or_failed',
-                      error=str(exc) or 'interrupted')
+        checkpoints.record_failure(report, exc)
         if report['consumption_sent'] and not report['settlement_verified']:
             report.update(original_execution_unresolved=True, retry_permitted=False)
     finally:
-        if checkpoint is not None and callable(getattr(port, 'bind_result_checkpoint', None)):
-            port.bind_result_checkpoint(None)
-        checkpoints.annotate(report, checkpoint)
+        checkpoints.finish(port, report, checkpoint)
     return report

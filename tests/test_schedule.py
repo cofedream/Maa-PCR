@@ -52,6 +52,22 @@ def replay(resource, names, start='schedule'):
     return result, controller
 
 
+def assert_schedule_stopped(result, start, stop):
+    # A successful StopTask can precede the SDK writing the final node detail.
+    path = (['InspectScheduleHome', 'ScheduleEnter'] if start == 'home'
+            else ['InspectScheduleOpen'])
+    completed = [node['name'] for node in result['nodes'] if node['completed']]
+    assert completed[:len(path)] == path and 'ScheduleDone' not in completed
+    proof = result['native_evidence']
+    assert result['tasker_inited'] and result['native_ok']
+    assert proof['entry'] == path[0] and proof['task_id'] == result['task_id'] > 0
+    assert proof['source'] == 'native_task_events' and proof['complete']
+    assert proof['started'] and proof['finished'] and not proof['failed']
+    assert proof['stop_action'] == stop
+    assert stop in proof['non_input_actions']
+    assert proof['action_started'] is (start == 'home')
+
+
 @pytest.mark.parametrize('start,stages,clicks', [
     ('home', [['schedule-03-home-settled.png'], ['schedule-date-change-dialog.png']], [[1017, 575]]),
     ('schedule', [['schedule-date-change-dialog.png']], []),
@@ -62,10 +78,8 @@ def test_real_game_day_change_stops_schedule_with_specific_reason(resource, star
     result = inspect_schedule(bind(resource, controller), start=start)
     save_receipt(result | {'clicks': controller.clicks, 'swipes': controller.swipes},
                  'schedule-date-red-green')
-    completed = [node['name'] for node in result['nodes'] if node['completed']]
-    assert completed[:2] == (['InspectScheduleHome', 'ScheduleEnter'] if start == 'home'
-                             else ['InspectScheduleOpen', 'ScheduleUnknown'])
-    assert 'ScheduleUnknown' in completed and 'ScheduleDone' not in completed
+    assert_schedule_stopped(result, start, 'ScheduleDayChanged')
+    assert not result['pages'] and controller.frame <= 2
     assert result['native_ok'] and not result['inspection_complete']
     assert result['incomplete_reason'] == 'game_day_changed_requires_relogin'
     assert result['schedule_executed'] is False and result['daily_complete'] is False
@@ -82,7 +96,7 @@ def test_unverified_popup_without_both_day_change_labels_is_not_misattributed(re
     result, controller = replay(resource, [image])
     assert result['native_ok'] and not result['inspection_complete']
     assert result['incomplete_reason'] == 'page_unverified'
-    assert 'ScheduleUnknown' in [n['name'] for n in result['nodes'] if n['completed']]
+    assert_schedule_stopped(result, 'schedule', 'ScheduleUnknown')
     assert controller.clicks == controller.swipes == []
 
 
@@ -286,6 +300,57 @@ def test_schedule_action_whitelist_and_caps():
         assert p[name]['begin'][0] == p[name]['end'][0] == 667
     assert all(n.get('action', 'DoNothing') in {'Click', 'Swipe', 'Custom', 'DoNothing', 'StopTask'} for n in p.values())
     assert p['ScheduleRead']['max_hit'] == 17
+
+
+def test_cross_day_stop_is_an_alternative_to_reading_each_page():
+    schedule = json.loads((ROOT / 'assets/resource/pipeline/schedule.json').read_bytes())
+    for parent in ('InspectScheduleOpen', 'ScheduleEnter', 'ScheduleUp', 'ScheduleDown'):
+        assert schedule[parent]['next'] == ['ScheduleRead', 'ScheduleDayChanged']
+    stop = schedule['ScheduleDayChanged']
+    assert stop['action'] == 'StopTask' and stop['next'] == []
+    assert stop['custom_recognition'] == 'SchedulePage'
+
+
+@pytest.mark.parametrize('title,body', [(False, False), (False, True), (True, False), (True, True)])
+def test_cross_day_stop_needs_both_verified_labels_on_one_frame(monkeypatch, title, body):
+    from pcr_maa.schedule import SchedulePage
+    page = SchedulePage()
+    image = np.empty((720, 1280, 3), np.uint8)
+
+    def label(context, frame, name, roi, pattern):
+        assert frame is image
+        return {'ScheduleDayChangeTitle': title, 'ScheduleDayChangeBody': body}[name]
+
+    monkeypatch.setattr(page, 'day_change_text', label)
+    result = page.read(None, SimpleNamespace(image=image, node_name='ScheduleDayChanged'))
+    assert bool(result) == (title and body)
+    assert page.error == ('game_day_changed_requires_relogin' if title and body else None)
+
+
+def test_schedule_only_skips_delays_on_passive_nodes():
+    folder = ROOT / 'assets/resource/pipeline'
+    schedule = json.loads((folder / 'schedule.json').read_bytes())
+    onekey = json.loads((folder / 'schedule_onekey.json').read_bytes())
+    for name in ('InspectScheduleHome', 'InspectScheduleOpen', 'ScheduleRead', 'ScheduleDone',
+                 'CloseSchedule', 'ScheduleHomeGate'):
+        node = schedule[name]
+        assert node['pre_delay'] == node['post_delay'] == 0, name
+        if name == 'ScheduleRead':
+            assert node['custom_action'] == 'CollectSchedule'
+        else:
+            assert node.get('action', 'DoNothing') == 'DoNothing'
+    for name, node in onekey.items():
+        if name in ('OneKeyPreflight', 'OneKeyRead', 'OneKeyExecRead', 'OneKeyExecSnapshot') or name.startswith('OneKeyDo_'):
+            assert node['action'] == 'DoNothing'
+            assert node['pre_delay'] == node['post_delay'] == 0, name
+            if name.startswith('OneKeyDo_'):
+                target = 'OneKeyInput_' + name.removeprefix('OneKeyDo_')
+                ready = ['OneKeySkipResultReady'] if name.endswith('_skip_finish') else []
+                assert node['next'] == ready + [target]
+                assert onekey[target]['recognition'] == 'Custom'
+    for name, delay in {'ScheduleEnter': 600, 'ScheduleCloseClick': 600,
+                        'ScheduleUp': 500, 'ScheduleDown': 500}.items():
+        assert schedule[name]['post_delay'] == delay and 'pre_delay' not in schedule[name]
 
 
 @pytest.mark.parametrize('changed_page', ['settings', 'close_occluded', 'settings_occluded'])

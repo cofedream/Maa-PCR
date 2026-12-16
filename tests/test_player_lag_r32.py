@@ -122,6 +122,21 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
  fields=('max_hit','repeat','threshold','action','target','next','on_error')
  for filename,expected in baseline.items():
   pipeline=json.loads((native.RESOURCE/'pipeline'/filename).read_text(encoding='utf-8'))
+  # A cross-day prompt is a terminal observation. Strip only that new final
+  # branch after checking it in full, then compare every original guard.
+  if filename in ('schedule.json','return_home.json'):
+   if filename=='schedule.json':
+    stop='ScheduleDayChanged'
+    gates=('InspectScheduleOpen','ScheduleEnter','ScheduleUp','ScheduleDown')
+    detector=dict(recognition='Custom',custom_recognition='SchedulePage')
+   else:
+    stop='ReturnHomeDayChanged'
+    gates=('ReturnHomeGate',)
+    detector=dict(recognition='And',all_of=['ScheduleDayChangeTitle','ScheduleDayChangeBody'])
+   assert pipeline.pop(stop)==dict(detector,action='StopTask',pre_delay=0,post_delay=0,next=[])
+   for name in gates:
+    assert pipeline[name]['next'][-1]==stop
+    pipeline[name]['next']=pipeline[name]['next'][:-1]
   if filename=='presets.json':
    # R55 removes the EXP anchor; all remaining guard and input fields stay frozen.
    assert 'HomeReadyAnchor' not in pipeline

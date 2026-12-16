@@ -27,6 +27,7 @@ from maa.custom_recognition import CustomRecognition
 
 from .. import native
 from .batch import BatchStopped
+from .readback import single_task_node
 from .timing import Timings
 
 DEFAULT_TIMEOUT_SECONDS=60
@@ -246,17 +247,9 @@ def _root(receipt,node,*,require_hit=True):
     matched" as an unknown frame it can wait through, instead of a broken
     readback.  A different node or broken native evidence always raises.
     """
-    if (type(receipt) is not dict or receipt.get('native_ok') is not True
-            or receipt.get('tasker_inited') is not True
-            or type(receipt.get('task_id')) is not int or receipt['task_id']<=0):
-        raise BatchStopped('join_animation_readback_unknown')
-    nodes=receipt.get('nodes')
-    if (type(nodes) is not list or len(nodes)!=1 or type(nodes[0]) is not dict
-            or nodes[0].get('name')!=node):
-        raise BatchStopped('join_animation_readback_unknown')
-    if require_hit and nodes[0].get('completed') is not True:
-        raise BatchStopped('join_animation_readback_unknown')
-    return nodes[0]
+    match=single_task_node(receipt,node,require_hit=require_hit)
+    if match is None:raise BatchStopped('join_animation_readback_unknown')
+    return match
 
 
 def _matched(root):

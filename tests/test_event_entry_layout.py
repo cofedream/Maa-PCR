@@ -155,6 +155,7 @@ def test_partial_callback_registration_releases_already_registered_owners(reject
             return True
         def unregister_custom_recognition(self, name):
             del self.callbacks[name]
+            return True
     resource = Resource()
     with pytest.raises(RuntimeError, match='Cannot register'):
         with absent_entry(SimpleNamespace(resource=resource), 'event'):

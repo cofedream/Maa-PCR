@@ -212,7 +212,10 @@ public sealed partial class PcrClanGuideView : UserControl
         };
         if (deferLoad) _ = ReloadAsync(); else Reload();
     }
-    private void RestoreImages() => _ = RestoreImagesAsync();
+    private void RestoreImages()
+    {
+        if (!replacingJob) _ = RestoreImagesAsync();
+    }
     private void ReleaseImages()
     {
         imageVersion++;
@@ -353,8 +356,13 @@ public sealed partial class PcrClanGuideView : UserControl
             video.Text = localCapture ? "" : (string?)job["source"]?["url"] ?? "";
             fields["reference_damage"].IsReadOnly = localCapture;
             ReleaseImages();
-            bitmap = data.Image; previewBitmap = data.Preview; data.Image = data.Preview = null;
-            image.Source = bitmap; preview.Source = previewBitmap;
+            if (sourceDetails.IsExpanded)
+            {
+                bitmap = data.Image; previewBitmap = data.Preview; data.Image = data.Preview = null;
+                image.Source = bitmap; preview.Source = previewBitmap;
+                // The user may have expanded the details after the background read began.
+                if (bitmap == null && previewBitmap == null) _ = RestoreImagesAsync();
+            }
             imageNote.Text = localCapture ? DescribeCapture((JObject)job["source"]!) :
                 $"原图：P{job["source"]?["page"]} · {job["source"]?["at_seconds"]} 秒。请对照原图核对五人、星级和操作。练度、EX 和强化差异只作提示。";
             if (job["members"] is JArray candidateMembers && candidateMembers.Any(m => m["unit_id"]?.Type != JTokenType.Integer && m["proposal_unit_id"]?.Type == JTokenType.Integer))

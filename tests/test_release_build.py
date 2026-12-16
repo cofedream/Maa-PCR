@@ -21,6 +21,35 @@ import release_ci
 from test_player_patch_builder import case, save_manifest
 
 
+def test_capture_worker_is_optional_and_built_from_a_fresh_snapshot(tmp_path, monkeypatch):
+    workspace = tmp_path / 'source'
+    player = tmp_path / 'player'
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: None)
+    assert builder.build_capture_worker(workspace, player, tmp_path) == []
+    assert not player.exists()
+
+    def compile_fixture(command, *, cwd, log):
+        assert cwd == workspace and Path(command[1]) == workspace / builder.CAPTURE_INPUTS[1]
+        assert log == tmp_path / 'capture-build.log'
+        binary = tmp_path / 'capture/bin/PcrMuMuFrame.exe'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'test')
+
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: tmp_path)
+    monkeypatch.setattr(builder, 'run', compile_fixture)
+    rows = builder.build_capture_worker(workspace, player, tmp_path)
+    assert (player / builder.CAPTURE_WORKER).read_bytes() == b'test'
+    assert {row['path']: row['sha256'] for row in rows} == {
+        name: builder.digest(ROOT / name) for name in builder.CAPTURE_INPUTS}
+
+    def changed(command, *, cwd, log):
+        (cwd / builder.CAPTURE_INPUTS[0]).write_bytes(b'changed')
+
+    monkeypatch.setattr(builder, 'run', changed)
+    with pytest.raises(ValueError, match='capture_source_changed_during_build'):
+        builder.build_capture_worker(workspace, player, tmp_path)
+
+
 def test_packaged_player_guide_links_resolve_from_the_package_root():
     guide = (ROOT / 'docs/PLAYER_GUIDE.md').read_bytes()
     packaged = builder.player_guide_at_root(guide)

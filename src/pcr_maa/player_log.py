@@ -339,7 +339,8 @@ def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
                         _state['node'] = None
                     else:
                         _remember_business_picture(_state, receipt, entry, recognition_frames, kind)
-                if node in ('LabyClientNoticeCloseOnce', 'LabyClientAnnouncementCloseOnce'):
+                if node in ('LabyClientNoticeCloseOnce', 'LabyClientAnnouncementCloseOnce',
+                             'LabyClientStampSkipOnce'):
                     # These recognitions prove the popup before the click changes the screen.
                     _state['startup_picture'] = (node, None)
                     for row, frame in reversed(recognition_frames):

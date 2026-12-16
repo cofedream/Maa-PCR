@@ -1,8 +1,8 @@
 """One bounded event-hard transaction; no slots, controller input or retry API."""
 import re
 import time
-from datetime import date, datetime, timezone
-from .game_day import current_game_day
+from datetime import date, datetime
+from .game_day import current_game_day, observation_guard
 from .preset_scan import key
 
 SCOPE = 'event-hard'
@@ -145,33 +145,12 @@ def execute_event(port, journal, *, context=None, game_day, execute=False, previ
                 return report
             if any(e.get('scope') != SCOPE for e in events):
                 raise ValueError('Foreign journal namespace')
-            start = time.monotonic()
-            last_wall = datetime.now(timezone.utc)
-            if current_game_day(last_wall) != game_day:
-                raise ValueError('current_game_day_required')
+            fresh = observation_guard(game_day, report, read_day=current_game_day,
+                                      now=datetime.now, monotonic=time.monotonic)
 
-            def fresh():
-                nonlocal last_wall
-                now = datetime.now(timezone.utc)
-                reason = ('wall_clock_rollback_need_new_observation' if now < last_wall else
-                          'game_day_changed_need_new_observation' if current_game_day(now) != game_day else
-                          'reading_expired' if time.monotonic()-start > 180 else None)
-                last_wall = now
-                if reason:
-                    report['observation_invalid_reason'] = reason
-                return 'observation_invalid_reason' not in report
-
-            pending = next((e for e in reversed(events) if e.get('state') == 'settled'), None)
-            if pending and pending.get('disposition') != checkpoints.DISPOSITION:
-                pending = None
-            if pending and callable(getattr(port, 'recover_result', None)):
-                index = events.index(pending)
-                prefix = b''.join(journal.path.read_bytes().splitlines(keepends=True)[:index])
-                recovery = checkpoints.ResultCheckpoint(journal, kind='event', original=events[index-1], prefix=prefix).read()
-                report['result_recovery'] = port.recover_result(recovery)
-                if not report['result_recovery'].get('recovery_verified'):
-                    report.update(outcome='result_verified_followup_incomplete', recovery_available=True, retry_permitted=False)
-                    return report
+            _, recovery_checkpoint = checkpoints.pending_result(journal, events, 'event')
+            if not checkpoints.resume_result(port, report, recovery_checkpoint):
+                return report
             r = port.read()
             report['reading'] = r
             if not fresh():
@@ -242,11 +221,7 @@ def execute_event(port, journal, *, context=None, game_day, execute=False, previ
             try:
                 result = port.submit(q)
             except NativeInputNotSent as exc:
-                journal.append_not_sent(intent, exc.receipt)
-                report.update(outcome='native_input_not_sent', consumption_sent=False,
-                              input_execution='not_sent', native_evidence=exc.receipt,
-                              settlement_verified=False, retry_permitted=False)
-                return report
+                return checkpoints.not_sent(journal, intent, report, exc.receipt)
             report['submission'] = result
             if not fresh():
                 report['outcome'] = 'unknown_post_context'
@@ -278,15 +253,7 @@ def execute_event(port, journal, *, context=None, game_day, execute=False, previ
             if not report['home_verified']:
                 report['outcome'] = 'executed_home_failed'
     except (Exception, KeyboardInterrupt) as exc:
-        if hasattr(exc, 'native_stop'):
-            report['native_stop'] = exc.native_stop
-        if hasattr(exc, 'receipt'):
-            report['native_evidence'] = exc.receipt
-        report.update(outcome='executed_home_failed' if report['settlement_verified'] else
-                      'unknown_settlement' if report['consumption_sent'] else 'blocked_or_failed',
-                      error=str(exc) or 'interrupted')
+        checkpoints.record_failure(report, exc)
     finally:
-        if checkpoint is not None and callable(getattr(port, 'bind_result_checkpoint', None)):
-            port.bind_result_checkpoint(None)
-        checkpoints.annotate(report, checkpoint)
+        checkpoints.finish(port, report, checkpoint)
     return report

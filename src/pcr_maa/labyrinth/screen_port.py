@@ -70,6 +70,7 @@ class ScreenGamePort:
         self.progress = {}
         self.decision_enabled = False
         self._latest = self._issued = self._characters = None
+        self._formation_edit = None
         self._prepared = set()
         self._observations_since_history_trim = 0
 
@@ -131,7 +132,8 @@ class ScreenGamePort:
             raise BatchStopped('screen_frame_unknown')
         return frame_pixel_sha256(image)
 
-    def _observers(self, kind):
+    def _observers(self, scene):
+        kind = scene.kind
         # The generic scene classifier does not classify the refresh quote. A
         # shop transaction can recognize that specific dialog independently.
         action = self.progress.get('pending_action') or self.progress.get('last_action') or {}
@@ -143,6 +145,15 @@ class ScreenGamePort:
             first = 'inventory'
         elif kind == 'unknown' and operation.startswith('shop_'):
             first = 'shop'
+        elif kind == 'unknown' and operation == 'start_battle':
+            # Entry and guild probes replace the controller's cached frame.
+            # Check the moving HUD while its classifier digest still matches.
+            # An ambiguous result with a Next control keeps its usual priority.
+            from .screen_battle import owns_battle_start
+            payload = getattr(scene, 'payload', {})
+            if (owns_battle_start(self.progress) and payload.get('same_frame') is True
+                    and 'next' not in payload.get('controls', {})):
+                first = 'battle'
         if first is not None:
             yield first
         for name in _HANDLERS:
@@ -150,7 +161,7 @@ class ScreenGamePort:
                 yield name
 
     def _classify(self, *, expect_joined=False, expect_idle_home=False, expect_shop_modal=None,
-                  expect_item_reward=False):
+                  expect_item_reward=False, probe_kinds=None):
         self._checkpoint()
         options = {'expect_joined': True} if expect_joined else {}
         if expect_idle_home:
@@ -160,7 +171,7 @@ class ScreenGamePort:
             options['expect_shop_modal'] = expect_shop_modal
         if expect_item_reward:
             options['expect_item_reward'] = True
-        scene = self.runtime.observe(probe_kinds=tuple(_RULES), **options)
+        scene = self.runtime.observe(probe_kinds=probe_kinds or tuple(_RULES), **options)
         self._checkpoint()
         self.last_scene = scene
         if scene.kind in ('date_changed', 'disconnected'):
@@ -169,6 +180,12 @@ class ScreenGamePort:
 
     def observe(self, *, shop_quote_preview=False):
         self._issued = self._latest = None
+        edit, self._formation_edit = getattr(self, '_formation_edit', None), None
+        if edit is not None and not shop_quote_preview:
+            from .screen_formation import read_after_edit
+            reading = read_after_edit(self, edit)
+            if reading is not None:
+                return self._finish_observation(reading)
         pending = self.progress.get('pending_action') or {}
         last = self.progress.get('last_action') or {}
         last_page = self.progress.get('last_after') or {}
@@ -185,7 +202,7 @@ class ScreenGamePort:
         # A coarse page classification alone cannot prove its specific facts
         # (map position, shop balance, or action). Re-observe before acting.
         observation = dict(scene='unknown', raw_scene=scene.kind)
-        for name in self._observers(scene.kind):
+        for name in self._observers(scene):
             if name == 'map' and (scene.kind == 'map' or getattr(self, '_read_preview_relic_marks', False)):
                 self._prepare('inventory')
             handler = self._prepare(name)
@@ -214,6 +231,9 @@ class ScreenGamePort:
                 value = self._prepare('inventory').map_facts(self, value)
             observation = dict(value, handler=name)
             break
+        return self._finish_observation(observation)
+
+    def _finish_observation(self, observation):
         observation['frame'] = self._digest()
         observation = screen_opening_invite.guard_map_after_grant(self, observation)
         self._checkpoint()
@@ -232,9 +252,9 @@ class ScreenGamePort:
         if self._observations_since_history_trim < interval:
             return False
         self._checkpoint()
-        from ..native import tasker_blocked
-        clear = getattr(self.tasker, 'clear_cache', None)
-        if clear is None or getattr(self.tasker, 'running', None) is not False or tasker_blocked(self.tasker):
+        from ..native import idle_history_clearer
+        clear = idle_history_clearer(self.tasker)
+        if clear is None:
             return False
         self._observations_since_history_trim = 0
         if not clear():

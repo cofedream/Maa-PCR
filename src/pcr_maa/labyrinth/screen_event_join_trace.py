@@ -237,20 +237,18 @@ def _chain(tasks, first_read, before_read, owned):
                 first_followup_task=followups[0], last_followup_task=followups[-1], stop_task=tasks[-1]['id'])
 
 
-def _archive(owner, context, intent, checkpoint):
-    source, first, before = intent
+def closed_tasks(owner, serial, source, kind):
+    """Anchor an uninterrupted sequence to one scene frame on the bound device."""
     logs = owner/'native/maa'
     path = logs/'maafw.log'
     if not path.resolve().is_relative_to(owner.resolve()):
         return None
     raw = _content(path, _LIMIT)
-    binding = context['binding']
-    serial = binding['device']
     if b'[Logger] Close log' not in raw[-32768:] or source.encode() not in raw or not _serial(raw, serial):
         return None
     anchors = [(pid, stamp, row['task_id']) for pid, stamp, event, row in _events(raw, marker=source.encode())
                if event == _NODE and row.get('name') == _SCENE and
-               _frame(_read(row, _SCENE)) == source and _read(row, _SCENE).get('kind') == 'event']
+               _frame(_read(row, _SCENE)) == source and _read(row, _SCENE).get('kind') == kind]
     if len(anchors) != 1:
         return None
     pid, stamp, original = anchors[0]
@@ -264,6 +262,19 @@ def _archive(owner, context, intent, checkpoint):
     if device[0] not in uuids or not isinstance(device[1], str) or not device[1]:
         return None
     tasks = _tasks(_events(raw), pid, original, device)
+    if tasks:
+        return tasks, sha256(raw).hexdigest(), pid, stamp, device
+
+
+def _archive(owner, context, intent, checkpoint):
+    source, first, before = intent
+    logs = owner/'native/maa'
+    binding = context['binding']
+    chain = closed_tasks(owner, binding['device'], source, 'event')
+    if not chain:
+        return None
+    tasks, digest, pid, stamp, device = chain
+    original = tasks[0]['id']
     origin = _action(tasks[0], 'DoNothing') if tasks else None
     event = _read(origin, _SCENE).get('payload', {}).get('event', {}) if origin else {}
     if (event.get('event_id') != 1112 or event.get('trusted') is not True
@@ -276,7 +287,7 @@ def _archive(owner, context, intent, checkpoint):
     if not profile:
         return None
     return dict(result, owner_run=owner.name, profile_task=profile[0], profile_sdk_sha256=profile[1],
-                sdk_sha256=sha256(raw).hexdigest(), source_frame=source, source_task=original,
+                sdk_sha256=digest, source_frame=source, source_task=original,
                 joined_before_task=before)
 
 

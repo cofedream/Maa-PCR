@@ -54,12 +54,13 @@ def test_channel_identity_and_duplicate_activities_are_rejected():
 
 
 def test_discovery_uses_selected_transport_for_both_readbacks(monkeypatch):
-    from subprocess import CompletedProcess
+    from subprocess import CompletedProcess, DEVNULL
     calls = []
 
     def run(args, **options):
         calls.append(args)
         assert options['timeout'] > 0
+        assert options['stdin'] == DEVNULL
         output = ACTIVITIES if args[-2:] == ['activity', 'activities'] else INPUT
         return CompletedProcess(args, 0, output.encode(), b'')
 

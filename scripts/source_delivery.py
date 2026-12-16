@@ -48,7 +48,10 @@ DELIVERY_FILES = frozenset((
     'delivery/runtime-downloads.json', 'delivery/acceptance.json',
     *(baseline_filename(revision) for revision in BASELINE_HASHES),
 ))
+CAPTURE_WORKER = 'runtime/capture/PcrMuMuFrame.exe'
+CAPTURE_INPUTS = ('scripts/PcrMuMuFrame.cpp', 'scripts/PcrMuMuFrame.vcxproj')
 TEXT_SUFFIXES = frozenset((
+    '.cpp', '.vcxproj',
     '.py', '.cs', '.md', '.txt', '.json', '.toml', '.yml', '.yaml', '.xml',
     '.axaml', '.xaml', '.csproj', '.sln', '.props', '.targets', '.proj',
     '.ps1', '.bat', '.sh', '.config', '.ini', '.rst', '.html', '.css', '.js', '.lock',

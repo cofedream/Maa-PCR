@@ -61,6 +61,19 @@ def test_read_only_ab_scope_requires_null_input_and_matching_method(requested, m
             requested=requested, input_methods=0, serial='emulator-5554')
 
 
+def test_local_raw_report_still_needs_the_selected_method_and_default_local_binding():
+    from pcr_maa.device import SERIAL
+    args = dict(requested=4, input_methods=1, serial=SERIAL, local_protocol_raw=True)
+    lines = [create(4, 1, serial=SERIAL), selection()]
+    assert selected_backend(lines, **args) == 4
+    for change in ({'local_protocol_raw': False}, {'local_protocol_raw': 1}, {'serial': '192.0.2.1:16384'}):
+        with pytest.raises(ValueError, match='unsupported_measurement_scope'):
+            selected_backend(lines, **(args | change))
+    for tail in ([], [selection('Encode')], [selection(pid=1)], [selection(), selection()]):
+        with pytest.raises(ValueError):
+            selected_backend(lines[:1] + tail, **args)
+
+
 def report(tmp_path):
     path = tmp_path / 'run/native/maa/maafw.log'
     path.parent.mkdir(parents=True)
@@ -68,6 +81,15 @@ def report(tmp_path):
     return path, CapturePerformance(tmp_path, 'synthetic-run', path,
         options={'command': {'ScreencapEncode': ['synthetic']}}, serial='emulator-5554',
         display_binding=dict(basis='default_screen_only', logical=0, physical=None))
+
+
+@pytest.mark.parametrize('method, provider', [('Encode', 'ADB'), ('RawWithGzip', 'MuMuExternalRenderer')])
+def test_opt_in_provider_is_reported_only_for_selected_method(tmp_path, method, provider):
+    path, capture = report(tmp_path)
+    capture.display_binding['raw_provider'] = 'MuMuExternalRenderer'
+    path.write_text(create() + selection(method), encoding='utf-8')
+    result = capture.finish()
+    assert result['capture_provider'] == provider and result['actual_backend'] == method
 
 
 def test_connection_report_uses_initial_offsets_and_rotation_identity(tmp_path):

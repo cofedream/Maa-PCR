@@ -207,12 +207,13 @@ internal static class PcrMuMuDisplay
     }
 
     internal static MaaController CreateStandardController(JObject binding, string agentPath, Mapping mapping,
-        Func<string, string, AdbScreencapMethods, AdbInputMethods, string, MaaCustomController>? offlineFactory)
+        Func<string, string, AdbScreencapMethods, AdbInputMethods, string, MaaCustomController>? offlineFactory,
+        PcrMuMuCapture? capture = null)
     {
         if (offlineFactory == null) RequireTransport(binding);
         var adb = (string)binding["connection"]!["adb_path"]!;
         var serial = (string)binding["connection"]!["serial"]!;
-        var options = StandardOptions(mapping);
+        var options = offlineFactory == null && capture != null ? capture.Options(mapping) : StandardOptions(mapping);
         return offlineFactory != null
             ? offlineFactory(adb, serial, StandardCapture, AdbInputMethods.AdbShell, options)
                 ?? throw new InvalidOperationException("Offline factory returned null")

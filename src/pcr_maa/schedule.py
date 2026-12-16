@@ -5,9 +5,9 @@ import math
 import re
 from uuid import uuid4
 
-import cv2
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from maa.define import AlgorithmEnum
 
 from . import native
@@ -81,10 +81,16 @@ class SchedulePage(CustomRecognition):
             return None
 
     def read(self, context, argv):
+        context = same_frame_context(context, argv.image, request_debug_images=True)
+        # The SDK only tries this terminal alternative after ScheduleRead
+        # misses. Keep both labels on this frame, with no navigation action.
+        if argv.node_name == 'ScheduleDayChanged':
+            if not self.day_change_detected(context, argv.image):
+                return None
+            self.error = 'game_day_changed_requires_relogin'
+            return self.AnalyzeResult([540, 170, 180, 65], {'reason': self.error})
         guard = context.run_recognition('ScheduleGuard', argv.image)
         if not guard or not guard.hit:
-            if self.day_change_detected(context, argv.image):
-                self.error = 'game_day_changed_requires_relogin'
             return None
         ocr = context.run_recognition('ScheduleOCR', argv.image)
         words = ocr.raw_detail.get('all', []) if ocr else []
@@ -158,6 +164,7 @@ class Decision(CustomRecognition):
         try:
             if self.collector.decision != json.loads(argv.custom_recognition_param):
                 return None
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             guard = context.run_recognition('ScheduleGuard', argv.image)
             if not guard or not guard.hit:
                 return None
@@ -168,24 +175,24 @@ class Decision(CustomRecognition):
             return None
 
 
+def release_readers(readers, report):
+    """A completed click with an unreliable SDK cleanup cannot authorize more work."""
+    try:
+        readers.close()
+    except RuntimeError:
+        report.update(outcome='unknown', reason='reader_release_failed')
+
+
 def inspect_schedule(tasker, *, start, source='offline replay'):
     if start not in ('home', 'schedule'):
         raise ValueError('start must be home or schedule')
     collector = Collector()
     page, decision = SchedulePage(), Decision(collector)
-    resource = tasker.resource
-    if not (resource.register_custom_recognition('SchedulePage', page)
-            and resource.register_custom_recognition('ScheduleDecision', decision)
-            and resource.register_custom_action('CollectSchedule', collector)):
-        raise RuntimeError('Cannot register native schedule readers')
-    try:
+    with native.callback_scope(tasker) as callbacks:
+        callbacks.register_custom_recognition('SchedulePage', page)
+        callbacks.register_custom_recognition('ScheduleDecision', decision)
+        callbacks.register_custom_action('CollectSchedule', collector)
         result = run(tasker, 'InspectScheduleHome' if start == 'home' else 'InspectScheduleOpen')
-    finally:
-        removed_page = resource.unregister_custom_recognition('SchedulePage')
-        removed_decision = resource.unregister_custom_recognition('ScheduleDecision')
-        removed_collector = resource.unregister_custom_action('CollectSchedule')
-        if not (removed_page and removed_decision and removed_collector):
-            raise RuntimeError('Cannot release schedule readers')
     names = [n['name'] for n in result['nodes'] if n['completed']]
     complete = result['native_ok'] and 'ScheduleDone' in names and collector.decision == 'done' and not page.error
     def section(key):

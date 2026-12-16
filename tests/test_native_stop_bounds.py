@@ -80,6 +80,114 @@ def isolated(monkeypatch, request):
     native.RUN_DEADLINE.reset(token)
 
 
+def test_controller_poll_respects_sub_interval_deadline(isolated):
+    with pytest.raises(TimeoutError):
+        native.wait_job(Job(done=False), seconds=.007)
+    assert isolated.now == pytest.approx(.007)
+
+
+def test_terminal_event_is_only_a_hint_until_the_job_finishes(monkeypatch, isolated):
+    events = [(f'Tasker.Task.{status}', dict(task_id=41, entry='probe'))
+              for status in ('Starting', 'Succeeded')]
+    job = Job(done=False, detail=SimpleNamespace(nodes=[]))
+    tasker = Tasker(job=job, events=events)
+    monkeypatch.setattr(native, 'Tasker', Tasker)
+    def publish_result(delay):
+        assert 0 < delay <= .002
+        isolated.sleep(delay)
+        job._done = True
+        tasker.running = False
+    monkeypatch.setattr(native.time, 'sleep', publish_result)
+    assert native.run(tasker, 'probe')['native_ok']
+    assert tasker.posts == ['probe'] and 0 < isolated.now < .05
+    assert not tasker.task_sinks and not tasker.context_sinks
+
+
+def test_failed_proof_registration_removes_first_sink_before_dispatch(monkeypatch):
+    tasker = Tasker()
+    monkeypatch.setattr(native, 'Tasker', Tasker)
+    tasker.add_context_sink = lambda sink: None
+    with pytest.raises(RuntimeError, match='proof unavailable before dispatch'):
+        native.run(tasker, 'probe')
+    assert not tasker.posts and not tasker.task_sinks and not tasker.context_sinks
+
+
+@pytest.mark.parametrize('intent', ['read', 'required', 'reset'])
+def test_stop_at_job_end_never_confirms_or_redispatches(monkeypatch, isolated, intent):
+    tasker = Tasker()
+    monkeypatch.setattr(native, 'Tasker', Tasker)
+    dispatch = tasker.post_task
+    def cancel(entry):
+        job = dispatch(entry)
+        tasker.stopping = True
+        return job
+    def settle(seconds):
+        isolated.sleep(seconds)
+        tasker.stopping = False
+    tasker.post_task = cancel
+    tasker.job.get = lambda: pytest.fail('no lazy SDK lookup while stopping')
+    monkeypatch.setattr(native, '_STOP_SLEEP', settle)
+    if intent == 'read':
+        receipt = native.run(tasker, 'probe')
+    else:
+        with pytest.raises(RuntimeError, match='outcome unknown') as error:
+            native.run(tasker, 'probe', require_input=intent == 'required',
+                       reset_hits=('probe',) if intent == 'reset' else ())
+        assert not isinstance(error.value, native.NativeInputNotSent)
+        receipt = error.value.receipt
+    assert not receipt['native_ok'] and not receipt['nodes']
+    assert receipt['input_execution'] == 'unknown' and not receipt['native_evidence']['complete']
+    with pytest.raises(RuntimeError, match='blocked'):
+        native.run(tasker, 'probe')
+    assert tasker.posts == ['probe'] and tasker.stops == 0
+    assert not tasker.task_sinks and not tasker.context_sinks
+
+
+def test_unfinished_stop_at_receipt_is_quarantined(monkeypatch, isolated):
+    tasker = Tasker()
+    monkeypatch.setattr(native, 'Tasker', Tasker)
+    def delayed_stop(*args, **kwargs):
+        tasker.stopping = tasker.running = True
+        kwargs['check']()
+        pytest.fail('a cancelled receipt cannot continue')
+    monkeypatch.setattr(native, '_receipt', delayed_stop)
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        native.run(tasker, 'probe')
+    assert native.tasker_blocked(tasker) and 0 < isolated.now <= .3
+    assert tasker.posts == ['probe'] and not tasker.task_sinks and not tasker.context_sinks
+
+
+def test_interruption_in_stop_drain_retains_owner(monkeypatch):
+    tasker = Tasker()
+    monkeypatch.setattr(native, 'Tasker', Tasker)
+    def stop(*args, **kwargs):
+        tasker.stopping = True
+        kwargs['check']()
+    def interrupt(seconds):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(native, '_receipt', stop)
+    monkeypatch.setattr(native, '_STOP_SLEEP', interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        native.run(tasker, 'probe')
+    assert native.tasker_blocked(tasker) and tasker.posts == ['probe'] and tasker.stops == 0
+    assert not tasker.task_sinks and not tasker.context_sinks
+
+
+def test_callback_failure_stops_owner_even_when_native_job_succeeds():
+    tasker = Tasker()
+    post = tasker.post_task
+    def callback_failure(entry):
+        tasker._pcr_debug_restore_failed = True
+        return post(entry)
+    tasker.post_task = callback_failure
+    with pytest.raises(RuntimeError, match='outcome unknown') as error:
+        native.run(tasker, 'probe')
+    assert error.value.native_stop['idle'] and tasker.stops == 1
+    with pytest.raises(RuntimeError, match='blocked'):
+        native.run(tasker, 'probe')
+    assert tasker.posts == ['probe'] and not tasker.task_sinks and not tasker.context_sinks
+
+
 def test_native_timeout_stop_never_finishes_is_bounded_and_not_reused(isolated):
     tasker = Tasker(job=Job(done=False), stop_job=Job(done=False))
     token = native.RUN_DEADLINE.set(.1)
