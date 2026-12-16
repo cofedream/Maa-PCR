@@ -80,17 +80,20 @@ def setup():
     Tasker.set_stdout_level(LoggingLevelEnum.Off)
 
 
-def wait_job(job, *, seconds=30):
+def wait_job(job, *, seconds=30, short_frame=False):
     deadline = min(active_now() + seconds, RUN_DEADLINE.get())
     # Controller-only jobs have no paired Tasker.Task notification. Probe short
     # operations promptly, then back off to a bounded, low-frequency poll.
-    interval = .005
+    # The outer controller waits on this frame as well. Avoid two rounds of
+    # exponential backoff for the 10–20 ms inner capture.
+    ceiling = .003 if short_frame else .02
+    interval = min(.005, ceiling)
     while not job.done:
         remaining = deadline - active_now()
         if remaining <= 0:
             raise TimeoutError(f'Native job exceeded {seconds} seconds or inspection deadline')
         time.sleep(min(interval, remaining))
-        interval = min(.02, interval * 2)
+        interval = min(ceiling, interval * 2)
     return job
 
 

@@ -5,10 +5,23 @@ import os
 from pathlib import Path
 import re
 
+from . import capture_backend
+
 
 _FAMILY = re.compile(r'maafw(?:\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{1,3})?\.log\Z')
-_SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The fastest method is (Encode|RawWithGzip) \[cost=\d+ms\]')
-_METHODS = {'Encode': 2, 'RawWithGzip': 4}
+# Derive the log names and masks from the shared backend contract so adding a
+# scheme cannot leave the connection report behind.
+_METHODS = {name: capture_backend.SCREENCAP_METHODS[backend]
+            for backend in capture_backend.ALL
+            for name in capture_backend.expected_log_names(backend)}
+_SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The fastest method is ('
+                       + '|'.join(re.escape(name) for name in _METHODS)
+                       + r') \[cost=\d+ms\]')
+# (requested mask, input methods) pairs this connection may legitimately create.
+# Labyrinth and other owners run input; the read-only A/B probe runs input=None.
+_SCOPES = {(capture_backend.requested_mask(backend), 1) for backend in capture_backend.ALL} | {
+    (capture_backend.SCREENCAP_METHODS[method], inputs)
+    for method in ('encode', 'raw-gzip') for inputs in (0, 1)} | {(capture_backend.SCREENCAP_METHODS['emulator-extras'], 0)}
 
 
 class CaptureTransfer:
@@ -74,13 +87,10 @@ def _identity(stat):
     return stat.st_dev, stat.st_ino
 
 
-def selected_backend(lines, *, requested, input_methods, serial, local_protocol_raw=False):
-    """A request mask never substitutes for the selected speed-test result."""
-    from .device import SERIAL
-    scopes = {(6, 1), (2, 0), (4, 0)}
-    if local_protocol_raw is True and serial == SERIAL:
-        scopes.add((4, 1))
-    if type(requested) is not int or type(input_methods) is not int or (requested, input_methods) not in scopes:
+def selected_method(lines, *, requested, input_methods, serial):
+    """Return (screencap mask, Maa method name) selected by the speed test."""
+    if (type(requested) is not int or type(input_methods) is not int
+            or (requested, input_methods) not in _SCOPES):
         raise ValueError('unsupported_measurement_scope')
     creates, selections, pids = [], [], set()
     for index, line in enumerate(lines):
@@ -97,13 +107,35 @@ def selected_backend(lines, *, requested, input_methods, serial, local_protocol_
             match = _SELECTED.search(line)
             if pid is None or match is None:
                 raise ValueError('selection_unrecognized')
-            selections.append((index, pid[1], _METHODS[match[1]]))
+            selections.append((index, pid[1], _METHODS[match[1]], match[1]))
     if len(creates) != 1 or len(selections) != 1 or pids != {creates[0][1]}:
         raise ValueError('connection_window_ambiguous')
-    index, pid, method = selections[0]
+    index, pid, method, name = selections[0]
     if index <= creates[0][0] or pid != creates[0][1] or not requested & method:
         raise ValueError('selected_backend_mismatch')
-    return method
+    return method, name
+
+
+def selected_backend(lines, *, requested, input_methods, serial):
+    """A request mask never substitutes for the selected speed-test result."""
+    return selected_method(lines, requested=requested, input_methods=input_methods, serial=serial)[0]
+
+
+def observed_mumu_display(lines, config, logical):
+    """The SDK caches a package display and may silently return display 0 on error."""
+    packages, instances, displays = [], [], []
+    for line in lines:
+        if '[MuMuPlayerExtras.cpp]' not in line:
+            continue
+        if '::set_app_package]' in line:
+            packages.append(line.partition('::set_app_package]')[2].strip())
+        elif '::parse]' in line:
+            instances.append(line.rpartition('[mumu_index_=')[2].strip())
+        elif '::get_display_id]' in line:
+            displays.append(line.partition('::get_display_id]')[2].strip())
+    return (packages == [f"[package={config['app_package']}] [cloned_index=0]"]
+            and instances == [f"{config['index']}]"]
+            and displays == [f'[display_id={logical}]'])
 
 
 class CapturePerformance:
@@ -159,13 +191,17 @@ class CapturePerformance:
                     report['native_log_segments'].append(dict(file=path.name, file_identity=list(identity),
                         start_offset=start, end_offset=start + end, sha256=hashlib.sha256(data).hexdigest()))
                     lines.extend(data.decode('utf-8').splitlines())
-            report['actual_screencap_method'] = selected_backend(lines, requested=self.requested,
-                input_methods=self.input_methods, serial=self.serial,
-                local_protocol_raw=self.display_binding.get('local_protocol_raw', False))
-            report['actual_backend'] = 'Encode' if report['actual_screencap_method'] == 2 else 'RawWithGzip'
+            report['actual_screencap_method'], report['actual_backend'] = selected_method(
+                lines, requested=self.requested, input_methods=self.input_methods, serial=self.serial)
             if self.display_binding.get('raw_provider') == 'MuMuExternalRenderer':
                 report['capture_provider'] = ('MuMuExternalRenderer' if report['actual_backend'] == 'RawWithGzip'
                                               else 'ADB')
+            elif report['actual_backend'] == 'MuMuPlayerExtras':
+                report['capture_provider'] = 'MuMuPlayerExtras'
+                if self.display_binding.get('verify_mumu_display'):
+                    config = json.loads(self.options)['extras']['mumu']
+                    report['native_display_confirmed'] = observed_mumu_display(
+                        lines, config, self.display_binding['logical'])
             report['observation'] = 'observed'
         except Exception:
             report['observation'] = 'unknown'

@@ -4,7 +4,7 @@
 
 ## 正式发布验收
 
-准备正式版时，在 `CHANGELOG.md` 最前面新增本版说明。写明玩家能感知的改动、需要留意的升级步骤和已知限制。将 README 的第一个二级标题和更新记录的首条标题都写成 `## v0.x.y / R修订号`。发布工作流会核对标题和说明内容，并将这条说明用于 GitHub Release。正文的链接使用完整 URL，方便在发布页直接打开。
+在 `pyproject.toml` 的 `[project].version` 中设置版本，例如 `0.3.0`。将 README 的第一个二级标题和更新记录首条标题写成 `## v0.3.0`。在 `CHANGELOG.md` 中说明玩家能感知的变化、升级步骤和已知限制。发布工作流提取这一节生成 GitHub Release 说明，正文链接使用完整 URL。
 
 发布前，用上一正式版的独立安装分别测试增量包和完整包，核对数据保留和回滚结果。将验收过的 CI 候选包记录在 `delivery/acceptance.json`，再推送正式标签。GitHub Actions 接手后本机即可关机，云端检查通过后会自动发布。
 
@@ -18,16 +18,13 @@
 
 ## 版本与发布边界
 
-从 v0.2.0 起，客户端、发布标题和下载文件名统一使用公开版本号。后续修复依次发布为 v0.2.1、v0.2.2。Git 标签沿用 `v` 前缀。每次发布仍须递增清单中的整数 `revision`，供已安装的客户端检查更新和校验补丁。
+从 v0.3.0 起，只维护语义版本号。稳定标签使用 `v` 加三段十进制整数，每段范围为 0 到 999，不带多余的前导零。MFAAvalonia 的 2.16.x 仍是上游 GUI 组件版本。
 
-v0.2.8 使用内部修订号 96。正式 v0.2.7 使用增量包 `Maa-PCR-v0.2.7-to-v0.2.8.patch.zip`。其他受支持的旧版由更新器选择完整包。
+旧客户端读取的 `revision` 和 `base_revision` 仍写入更新清单和补丁。新版本的兼容值按 `(主版本 × 1000 + 次版本) × 1000 + 修订版本` 自动计算。旧版沿用原始清单，不能给旧版本套用这个公式。构建、检查更新和安装时都要核对新旧版本及清单。不要手填或单独递增兼容值。
 
-`scripts/release_baselines.py` 记录当前发布版本、上一版修订号和正式清单的 SHA-256。构建和封版使用 `--release-baseline` 读取同一份配置。Windows 工作流先核对源码版本和基线，再安装构建依赖、运行测试。
-
-- `pyproject.toml` 是 Python 项目的版本元数据。
-- `scripts/build_release.py` 的 `--version`、`--revision` 决定候选包身份；当前默认值对应上述源码版本，不代表修改后的源码已经正式验收。
-- `package-manifest.json` 的 `update.version` / `update.revision` 决定玩家实际安装版本；MFAAvalonia 的 2.16.x 是上游 GUI 组件版本。
-- `delivery/acceptance.json` 只证明其中修订号对应的精确提交和载荷。新改动不得借用旧验收晋级；后续正式发行需要新的修订号、候选及受影响验证。
+- `scripts/build_release.py --release-baseline` 从项目版本确定目标。构建和封版共用 `scripts/release_baselines.py` 中固定的补丁基线。
+- 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。下一次准备升级时，将已发布的清单原件放入 `delivery/baselines/v0.3.0-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
+- 候选未通过验收前不要改写 `delivery/acceptance.json`。新记录由版本推导兼容值，须绑定已验的 CI 提交和实际载荷。源码或载荷发生变化时，重新核对受影响的项目。
 - 已发布范围见 [发布说明](RELEASE_STATUS.md)，历史记录保留当时的版本，不批量替换。
 
 R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包绑定本版 CI 和升级验收；已有真实游戏验证边界保持，旧验收和跳过项不能代替本版结果。
@@ -47,6 +44,8 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 2026-12-01 黎明界商店与页面等待的卡住恢复（真机）：新增共享原语 `native.bounded`／`run_bounded`／`wait_timeout`／`stall_transcript`／`retry_after_stall`，商店 `_wait_state` 与 `scene.wait_for` 的每次观察改用产品统一单帧预算（20 秒，调用方更短预算和父截止仍优先）；原生派发超时后只有 stop 完成并证明 `idle`、tasker 未被隔离时才重读一帧（只读、不重发输入，最多 1 次，30 秒总预算与业务原因码不变），并输出“阶段=单帧取图超时／原生任务=…／停止后空闲=…”诊断。真实模拟器（MuMu 12、127.0.0.1:16384）实测：识别回调阻塞 3 秒时 1 秒单帧预算超时 3.18 秒、stop idle 后同一 Tasker 读商店页 1.32 秒成功；阻塞 22 秒时 `scene.wait_for` 与商店 `_wait_state` 分别在 22.92 秒／24.09 秒内停止并重读成功，不再以 `purchase_result_unknown` 停止整批。检查：`tests/test_labyrinth_shop_read_stall.py` 5 项、`tests/test_labyrinth_scene_budgets.py` 等商店/场景相关套件通过。
 
 2026-12-01 商店「购买完毕」场景锚点修复（真机）：录得该标题比 1920×1080 参考裁剪低约 3px，模板滑动匹配 NCC 0.796，但原精确同尺寸 ROI `[500,163,280,50]` 只在原点匹配、分数约 0.25，低于 0.7 阈值，场景分类把购买回执判成 `shop`。现将 `SHOP_PURCHASE_COMPLETE_TITLE` 的 ROI 改为可滑动搜索窗口 `[490,153,300,70]`（模板与阈值不变），并同步 `docs/LABYRINTH_SOURCES.json` 中该文件的 sha256；新增 `tests/test_labyrinth_scene_shop_dialog_titles.py` 覆盖搜索窗口、±3px 位移识别、原精确 ROI 复现和商店页不误判。真机购买炼狱战斧 1820、攻击型职能的随机印记 780 后，回执弹窗现由场景识别正确判为 `shop_complete`（默认观察与 `wait_for` 0.40 秒），商店页仍为 `shop`；扣款回商店余额核对（8,035→6,215→5,435）、角色加入弹窗识别与关闭均实测通过。检查：场景/商店相关 457 通过、43 跳过；`tests/data` 已提交的 2026-11-08 商店回执帧（同样存在约 3px 偏移）与用户原始失败帧离线回放也判为 `shop_complete`。
+
+v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-PCR/pull/113)。[截图方案与验证](CAPTURE_SCHEMES.md)列出各控制器的可用范围、实例核对和重启流程。旧分支的默认屏限制及单独测速数据只适用于当时的实现。
 
 2026-12-05 黎明界地图固定槽位直点（离线验收；实机记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.6）：协议自动跑图原先每个节点至少两次全图 16 模板扫描（目标读取与点击帧各一次），现按协议已知的 `(列内节点数, row)` 从 CN master 行槽表（`map_layout.py`，与 screen 模式共用单一真源）取下一列屏幕槽位，在 ±30px 窗口内用与全图分类器相同的 masked NCC/颜色/激活/类型证据复核；Boss 固定平台槽并以首领名牌 ±40px 局部复核；普通节点 2–7 与 Boss 都覆盖。任何不一致（未激活、类型不符、2 节点同类型成对、槽位越界、非 +1 列、非地图页）都回退原全图 `collect`/`final_boss` + `route_viewport`，读帧页面守卫收窄为 `probe_kinds=('map',)`（`_probe_scope` 仍强制 move_confirmation/battle/team/home），非地图或槽位未命中立即回退全量守卫，点击帧仍保持全量守卫并重新取帧，确认框类型校验和停止原因不变；识别 detail 新增 `scan: fixed_slot|full_scan` 与 `fixed_slot` 槽位证据随原生回执写入账本，用于验收统计。生产默认生效（内部性能改动，无新增玩家设置项），回退本身就是安全阀。检查：新增 `tests/test_labyrinth_fixed_positioning.py` 32 项（15 张真实帧逐格槽位与点击点、未激活拒绝、2 节点歧义回退、局部失败回退、`read_marks` 不触发全图扫描、点击帧换页不点击、Boss 不调用 `final_boss`、非地图页不点击）；全部 `test_labyrinth_*` 3633 passed / 187 skipped；`scripts/verify.py public --jobs 4` 通过（10033 passed / 463 skipped）。同帧离线 A/B：普通节点识别约 6.0–6.5s → 2.5–3.4s，Boss 3.3s → 2.5s；读帧页面确认实测 1113ms → 254–255ms（收窄后每节点 1672–2023ms，较最初 5677–6500ms 约 −70%）；2026-12-05 新采“移动目标确认盖地图”帧（`tests/data/labyrinth-map-move-confirm-20261205.png`）证明窄守卫识别为 `move_confirmation` 而非地图，点击帧继续保留全量守卫。实机：难度 5 两局完整通关（收窄前 `4fa0b475…`、收窄后 `009bdd28…`，各 31 次移动、30 次 `fixed_slot`、1 次回退、0 同类型错节点、31/31 确认框原生成功；2 节点列 `row2`=上/`row1`=下 同时结案）。收窄后按回调模式：`read` 2057→692ms、`read_marks` 2275→923ms、`preview` 2134→2351ms（代码未变，负载波动），每移动识别合计 4409→3274ms；完整记录见该文档 §10.6。1080p 与点击帧页面确认收窄缺口见该文档 §10.7。
 
@@ -227,7 +226,3 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 - `PcrPreviewConnection.cs`：独立连接的原生调用、取消和资源所有权；原生调用或清理未完成时持续隔离。
 
 重构保持公开入口、错误码、等待预算、阈值、账本格式和停止/未知结果不重发语义。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。
-
-
-
-

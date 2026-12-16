@@ -64,6 +64,7 @@ class MaaGamePort:
         self._restore_result=self._restore_snapshot=self._restore_batch=self._restore_facts=None
         self.server=get_server(server);self.stopped=stopped;self._hard_closed=None
         self.on_client_started = None
+        self.before_client_restart = None
 
     def prepare_protocol_login(self,server,account_id):
         """ADB force-stop avoids channel SDK logout before a game-server login."""
@@ -74,6 +75,8 @@ class MaaGamePort:
             player_log.text('渠道服关闭游戏失败：登录目标校验失败。')
             raise BatchStopped('channel_client_close_failed')
         if self.stopped():raise BatchStopped('stopped')
+        if self.before_client_restart is not None:
+            self.before_client_restart()
         node='LabyChannelBeforeLoginStopOnce'
         package=self.server.package
         reason='关闭动作未能执行'
@@ -220,6 +223,8 @@ class MaaGamePort:
             self.session.cold_start_required=True
         key=(snapshot.enter_id,self._active_creation_oid)
         if key in self.restarted:raise BatchStopped('client_restart_already_attempted')
+        if self.before_client_restart is not None:
+            self.before_client_restart()
         self.restarted.add(key)
         component=self._launch_component()
         command=launch_command(component)

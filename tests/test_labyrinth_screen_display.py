@@ -27,6 +27,11 @@ INPUT = f"""    Viewport INTERNAL: displayId=0, uniqueId=local:46198278204272652
     displayId=0, name='old window' result='OK'
 """
 
+VOID_ACTIVITIES = """Display #0 (activities from top to bottom):
+    topResumedActivity=ActivityRecord{home u0 app.launcher/.Launcher t2}
+ActivityTaskSupervisor state:
+"""
+
 
 def test_game_has_own_display_and_duplicated_consistent_viewport():
     assert parse_display(ACTIVITIES, INPUT, PACKAGE) == (2, PHYSICAL)
@@ -49,8 +54,37 @@ def test_focus_or_viewport_mismatch_does_not_select_launcher(old, new):
 def test_channel_identity_and_duplicate_activities_are_rejected():
     with pytest.raises(BatchStopped):
         parse_display(ACTIVITIES, INPUT, PACKAGE + '.mi')
-    with pytest.raises(BatchStopped):
+    with pytest.raises(BatchStopped, match='^screen_display_activity_unknown$'):
         parse_display(ACTIVITIES.replace('app.launcher/.Launcher', PACKAGE + '/.MainActivity'), INPUT, PACKAGE)
+
+
+def test_only_other_packages_resumed_confirms_game_is_not_foreground():
+    with pytest.raises(BatchStopped, match='^screen_display_game_not_foreground$'):
+        parse_display(VOID_ACTIVITIES, INPUT, PACKAGE)
+
+
+def test_background_game_activity_is_not_confirmed_as_not_started():
+    background = VOID_ACTIVITIES.replace('ActivityTaskSupervisor state:',
+        '    ActivityRecord{game1 u0 com.bilibili.priconne/.MainActivity t123}\n'
+        'ActivityTaskSupervisor state:')
+    with pytest.raises(BatchStopped, match='^screen_display_activity_unknown$'):
+        parse_display(background, INPUT, PACKAGE)
+
+
+@pytest.mark.parametrize('activity', ['', 'dumpsys: unavailable\n', VOID_ACTIVITIES.replace(
+    'topResumedActivity=ActivityRecord{home u0 app.launcher/.Launcher t2}', 'topResumedActivity=null')])
+def test_unparseable_or_empty_activity_dump_is_not_confirmed_absence(activity):
+    with pytest.raises(BatchStopped, match='^screen_display_activity_unknown$'):
+        parse_display(activity, INPUT, PACKAGE)
+
+
+def test_discovery_read_failure_is_not_confirmed_absence(monkeypatch):
+    from subprocess import TimeoutExpired
+    def timeout(*args, **options):
+        raise TimeoutExpired('dumpsys', 5)
+    monkeypatch.setattr('pcr_maa.labyrinth.screen_display.subprocess.run', timeout)
+    with pytest.raises(BatchStopped, match='^screen_display_read_failed$'):
+        discover_display({'adb_path': 'selected-adb', 'serial': 'device'}, 'cn-bilibili')
 
 
 def test_discovery_uses_selected_transport_for_both_readbacks(monkeypatch):

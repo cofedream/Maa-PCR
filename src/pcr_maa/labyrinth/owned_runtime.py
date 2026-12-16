@@ -65,6 +65,11 @@ class OwnedRequest:
     webgpu: bool = False
     skip_join_animation_setup: bool = False
     access_mode: str = 'protocol'
+    # Controller-level screenshot scheme owned by the GUI profile setting. Other
+    # profiles that offer the same option save their own value; the request is
+    # validated here before any controller is allocated.
+    capture_backend: str = 'raw-gzip'
+    capture_extras: dict | None = field(default=None, repr=False)
 
     def clear(self):
         self.username = self.password = ''
@@ -74,7 +79,7 @@ def parse_request(value):
     has_credentials = type(value) is dict and 'credentials' in value
     credentials = value.pop('credentials', None) if type(value) is dict else None
     try:
-        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode'}
+        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'capture_backend', 'capture_extras'}
                 or not {'version', 'settings', 'connection'} <= set(value)
                 or type(value['version']) is not int or value['version'] != 1):
             raise ConfigurationError('invalid_configuration')
@@ -96,12 +101,17 @@ def parse_request(value):
         server = get_server(value.get('server','cn-bilibili')).server_id
         from ..device import validate_connection
         connection = validate_connection(value['connection'])
+        from .. import capture_backend as capture_scheme
+        capture_backend = capture_scheme.validate(value.get('capture_backend', capture_scheme.DEFAULT))
+        capture_extras = capture_scheme.validate_extras(capture_backend, value.get('capture_extras'),
+                                                        package=get_server(server).package)
         if access_mode == 'screen':
             if (has_credentials or settings.reroll or not keep_old_run
                     or settings.policy.area3_bosses or settings.policy.area5_bosses):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen')
+                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen',
+                                capture_backend=capture_backend, capture_extras=capture_extras)
         if (type(credentials) is not dict or set(credentials) != {'username', 'password'}
                 or type(credentials['username']) is not str or not 0 < len(credentials['username']) <= 512
                 or type(credentials['password']) is not str or not 0 < len(credentials['password']) <= 4096
@@ -110,7 +120,8 @@ def parse_request(value):
             raise ConfigurationError('invalid_configuration')
         return OwnedRequest(settings, value['account_id'], connection,
                             credentials['username'], credentials['password'], keep_old_run, server, cpu_only, webgpu,
-                            skip_join_animation_setup=skip_join_animation_setup)
+                            skip_join_animation_setup=skip_join_animation_setup,
+                            capture_backend=capture_backend, capture_extras=capture_extras)
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError('invalid_configuration') from None
     finally:
@@ -332,7 +343,7 @@ class OwnedRuntime:
         self.exclusive_process = False
         self.ocr_success = False
         self._binding_lock = threading.RLock()
-        self._client_plan = None
+        self._client_plan = self._startup_controller = None
         # animation_setting.ensure_animation_off() result: when the local pref /
         # root path cannot confirm "不播放" the in-run UI fallback is armed later.
         self.animation_setting_status = None
@@ -367,37 +378,64 @@ class OwnedRuntime:
             if self.tasker is not None:
                 self.tasker.post_stop()
 
+    def _rebind(self, resource, controller, plan):
+        from .. import native
+        from .batch import BatchStopped
+        with self._binding_lock:
+            if self.stop() or native.tasker_blocked(self.tasker):
+                raise BatchStopped('stopped')
+            try:
+                self.native_timings.rebind_controller(resource, controller)
+            except RuntimeError as error:
+                raise BatchStopped('controller_connection_failed') from error
+            self.controller = controller
+            self._client_plan = plan
+
+    def _before_client_restart(self, resource):
+        # Never ask a display-bound controller to stop the very package it is
+        # checking. The original connection is used only for launch and login.
+        if self._startup_controller is None:
+            return
+        previous = self.controller
+        self._rebind(resource, self._startup_controller, None)
+        self._startup_controller = None
+        previous.close()
+
     def _bind_launched_client(self, resource):
-        from .. import mumu_capture, native, player_log
+        from .. import capture_backend, mumu_capture, player_log
         from .batch import BatchStopped
         from .client_capture import capture_plan, connect, launched_display
 
         connection, server = self.request.connection, self.request.server
-        if server != 'cn-bilibili' or not mumu_capture.local_adb(connection):
+        backend = getattr(self.request, 'capture_backend', capture_backend.DEFAULT)
+        direct = backend == 'emulator-extras'
+        if backend == capture_backend.DEFAULT and (server != 'cn-bilibili' or not mumu_capture.local_adb(connection)):
             return
         with self.timings.measure('client_display_binding'):
             display = launched_display(connection, server, self._checkpoint)
             self._checkpoint()
-            if display[0] == 0 and self._client_plan is None:
-                # The original ADB commands already address the default display.
+            if not direct and display[0] == 0 and self._client_plan is None:
                 return
-            plan = capture_plan(connection, server, display, self._checkpoint, protocol=True)
+            plan = capture_plan(connection, server, display, self._checkpoint, protocol=True, backend=backend,
+                                extras=getattr(self.request, 'capture_extras', None))
             self._checkpoint()
             if self._client_plan == plan:
                 return
+            if self._startup_controller is not None:
+                self._before_client_restart(resource)
             controller = connect(self.root, self.run_id, self.native_timings.trace_path, connection, plan)
-            self._checkpoint()
-            if launched_display(connection, server, self._checkpoint) != display:
-                raise BatchStopped('screen_display_viewport_unknown')
-            with self._binding_lock:
-                if self.stop() or native.tasker_blocked(self.tasker):
-                    raise BatchStopped('stopped')
-                try:
-                    self.native_timings.rebind_controller(resource, controller)
-                except RuntimeError as error:
-                    raise BatchStopped('controller_connection_failed') from error
-                self.controller = controller
-                self._client_plan = plan
+            try:
+                self._checkpoint()
+                if launched_display(connection, server, self._checkpoint) != display:
+                    raise BatchStopped('screen_display_viewport_unknown')
+                previous = self.controller
+                self._rebind(resource, controller, plan)
+                if direct:
+                    self._startup_controller = previous
+            except BaseException:
+                if direct:
+                    controller.close()
+                raise
             player_log.text(f'协议已交回游戏，输入屏 {display[0]}，截图屏 {display[1]}。')
 
     def _log(self, text):
@@ -749,19 +787,8 @@ class OwnedRuntime:
                 self._checkpoint()
                 connection=self.request.connection
                 self._progress(dict(stage='connecting'))
-                from .client_capture import capture_plan, connect
-                display = None
-                if self.request.access_mode == 'screen':
-                    from .screen_display import discover_display
-                    try:
-                        display = discover_display(connection, server)
-                    except BatchStopped:
-                        player_log.text('未能核对游戏所在的屏幕。请将所选国服游戏切到前台后重新开始。')
-                        raise
-                    player_log.text(f'黎明界游戏画面已绑定：输入屏 {display[0]}，截图屏 {display[1]}。')
-                    self._checkpoint()
-                plan = capture_plan(connection, server, display, self._checkpoint,
-                                    protocol=self.request.access_mode == 'protocol')
+                from .client_capture import initial_plan, connect
+                plan = initial_plan(self.request, self._checkpoint)
                 self.controller = connect(self.root, self.run_id, trace, connection, plan)
                 self._checkpoint()
                 self.tasker=Tasker()
@@ -815,6 +842,7 @@ class OwnedRuntime:
                 self.port.finish_timings=self._finish_timings
                 self.port.game=MaaGamePort(self.tasker,self.port.stamp,server=server,stopped=self.stop,
                     animation_setting=self.animation_setting_status)
+                self.port.game.before_client_restart = lambda: self._before_client_restart(resource)
                 self.port.game.on_client_started = lambda: self._bind_launched_client(resource)
                 self.client.before_game_login=self.port.game.prepare_protocol_login
                 self._authenticate(binding)
@@ -876,6 +904,11 @@ class OwnedRuntime:
                     self.timing_collection = 'incomplete'
                 try:self.native_timings.close()
                 except Exception:self.timing_collection = 'incomplete'
+            if (self._startup_controller is not None
+                    or (self.request.access_mode == 'screen'
+                        and getattr(self.request, 'capture_backend', None) == 'emulator-extras')):
+                if self.controller is not None:
+                    self.controller.close()
             try:
                 if self.port is not None:self.port.close()
                 elif self.client is not None:self.client.close()

@@ -204,3 +204,27 @@ def test_mumu_precheck_retries_only_protocol_focus_and_never_switches_screen(mon
     _, binding = client_capture.capture_plan(CONNECTION, SERVER, (6, '779'), lambda: None, protocol=True)
     assert binding['logical'] == 6 and waits == [.25]
 
+
+def test_direct_restart_returns_to_adb_then_binds_new_instance_screen(owner, monkeypatch):
+    owner.request.capture_backend = 'emulator-extras'
+    owner.request.capture_extras = {'mumu': {'index': 2, 'app_package': 'com.bilibili.priconne'}}
+    initial, closed = owner.controller, []
+    display = (7, '771')
+    def connect(*args):
+        assert args[-1][1]['logical'] == display[0] and args[-1][1]['verify_mumu_display']
+        item = Sink()
+        item.close = lambda: closed.append(item)
+        return item
+    monkeypatch.setattr(screen_display, 'discover_display', lambda *_: display)
+    monkeypatch.setattr(client_capture, 'connect', connect)
+    for logical in (7, 7, 8, 0):
+        display = (logical, str(770 + logical))
+        owner._bind_launched_client(DATA)
+        current = owner.controller
+        assert current is not initial and owner.native_timings.controller is current
+        assert owner._startup_controller is initial and not initial.live
+        owner._before_client_restart(DATA)
+        owner._before_client_restart(DATA)
+        assert owner.controller is owner.native_timings.controller is initial
+        assert not current.live and initial.live and closed[-1] is current
+    assert len(closed) == 4 and len(owner.tasker.targets) == 8

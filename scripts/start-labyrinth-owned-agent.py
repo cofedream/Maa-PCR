@@ -9,11 +9,12 @@ from pcr_maa.labyrinth.owned_runtime import (parse_request, unique_object,
     ConfigurationError, run_owned, public_result)
 
 
-def main(*, runner=run_owned):
+def main(*, runner=run_owned, output=None):
     request=None
     value=None
     line=None
-    output=sys.stdout
+    if output is None:
+        output=sys.stdout
     output_lock=threading.Lock()
     def emit(message):
         with output_lock:
@@ -54,4 +55,10 @@ def main(*, runner=run_owned):
 
 if __name__=='__main__':
     from functools import partial
-    raise SystemExit(main(runner=partial(run_owned, exclusive_process=True)))
+    # Some renderer builds write status text directly to file descriptor 1.
+    # The owner pipe accepts JSON lines only, including during native teardown.
+    import os
+    with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8', newline='\n') as channel:
+        with open(os.devnull, 'wb') as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        raise SystemExit(main(runner=partial(run_owned, exclusive_process=True), output=channel))

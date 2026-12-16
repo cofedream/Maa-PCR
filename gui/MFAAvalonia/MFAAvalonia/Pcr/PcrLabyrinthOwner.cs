@@ -114,6 +114,8 @@ internal static class PcrLabyrinthOwner
         "channel_window_dump_timeout"=>"读取渠道服窗口树超时，请检查游戏启动画面。",
         "channel_window_dump_failed"=>"模拟器未能返回渠道服窗口树，请检查游戏启动画面。",
         "controller_connection_timeout" or "controller_connection_failed"=>"连接所选设备失败或超时，本次已停止。请核对设备与 ADB 目标。",
+        "capture_backend_display_unsupported"=>"所选截图方案无法核对当前游戏屏。请将游戏切到前台，使用流式截图时请切回默认屏，或改用 raw-gzip。",
+        "capture_instance_unverified"=>"无法核对 MuMu 实例或游戏屏。请检查设备和游戏渠道，或改用 raw-gzip。",
         "content_update_required"=>"游戏资源版本已更新，当前程序需匹配新版数据；本次未开始游戏任务。",
         "protocol_version_invalid"=>"服务器资源版本信息未通过校验，本次未开始游戏任务。请稍后重试或导出诊断记录。",
         "game_version_unavailable"=>"无法核对所选设备上已安装的游戏版本，本次未开始登录。请确认已安装所选渠道的游戏，并核对设备。",
@@ -200,7 +202,8 @@ internal static class PcrLabyrinthOwner
                     throw new InvalidOperationException("请先在设备栏选择有效的 ADB 目标。");
                 bool webgpu=Instances.PerformanceUserControlModel.UseWebGpu;
                 request=settings.BuildStartRequest(path,serial,webgpu,
-                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU });
+                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU },
+                    deferCapture:true);
                 current=run=new Run(vm) { FastCapture = Instances.PerformanceUserControlModel.UseMuMuCapture };
                 settings.IsPaused=false;
                 settings.PausePending=false;
@@ -259,6 +262,11 @@ internal static class PcrLabyrinthOwner
                 await child.Send(request.ToString(Formatting.None)).WaitAsync(cancel.Token);
                 if (request.Value<bool>("cpu_only")) request.Remove("credentials");
                 return child;
+            }
+            if ((string?)request["capture_backend"] == PcrCaptureBackends.EmulatorExtras) {
+                Trace(vm,"正在核对所选设备和 MuMu 实例…");
+                await Task.Run(() => PcrCaptureScheme.BindLabExtras(request), cancel.Token);
+                cancel.Token.ThrowIfCancellationRequested();
             }
             var worker=await StartWorkerAsync();
             var lastLogged=string.Empty;
