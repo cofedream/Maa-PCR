@@ -5,8 +5,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: 软件版本与 R 修订号
-      placeholder: 例如 v0.1.17-r62-candidate / R62，以窗口显示为准。
+      label: 软件版本
+      placeholder: 例如 v0.3.0，以窗口显示为准。
     validations:
       required: true
   - type: dropdown

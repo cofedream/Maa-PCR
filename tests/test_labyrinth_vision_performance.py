@@ -252,3 +252,59 @@ def test_present_slot_missing_ambiguous_or_invalid_ocr_never_becomes_zero(monkey
     assert actual['values']=={} and all(value is None for value in actual['observed'].values())
     assert actual['slots']==[dict(slot=0,mark='会心',value=None)]
     assert r.map_relic_consensus(actual,dict(values={'会心':0}))=={}
+
+
+@pytest.mark.parametrize('template', [1, 2, 3])
+def test_a_bright_fragment_is_not_a_map_counter(template):
+    image = map_frame(['会心', None, None, None, None])
+    values = r.map_relic_values(image, {}, templates={0: dict(value=template)})
+    assert values['observed']['会心'] is None and values['values'] == {}
+
+
+@pytest.mark.parametrize('read,expected', [(11, 11), (1, None), (31, None), (None, None)])
+def test_map_counter_requires_both_glyphs_even_when_one_is_clipped_by_the_template(read, expected):
+    image = map_frame(['会心', None, None, None, None])
+    x, y, w, h = r.MAP_TEMPLATE_DIGIT_ROIS[0]
+    image[y:y+h, x-14:x+w] = 40
+    for offset in (-1, 10):
+        image[y+3:y+15, x+offset:x+offset+3] = 252
+    calls = []
+
+    def recognize(name, frame, *override):
+        calls.append((frame.shape, override))
+        if not override:
+            return NS(raw_detail=None)
+        node = override[0][name]
+        assert node['only_rec'] and node['roi'] == [0, 0, frame.shape[1], frame.shape[0]]
+        return NS(raw_detail=digit(read, box=node['roi']) if read is not None else None)
+
+    detail = r.read_map_marks_frame(NS(run_recognition=recognize), image)
+    assert len(calls) <= 2 and any(override for _, override in calls)
+    assert detail['observed']['会心'] == expected
+
+
+def test_map_ocr_full_number_is_not_replaced_by_a_fragment():
+    image = map_frame(['会心', None, None, None, None])
+    value = r.map_relic_values(image, {0: digit(11, box=r.MAP_DIGIT_ROIS[0])},
+                               templates={0: dict(value=1)})
+    assert value['values'] == {'会心': 11}
+
+
+@pytest.mark.parametrize('text,score,expected', [
+    (3, .99, 3), (3, .849, None), (2, .99, None), (None, .99, None), (13, .99, None)])
+def test_template_dispute_needs_identical_colour_and_mask_reads(monkeypatch, text, score, expected):
+    image = map_frame(['会心', None, None, None, None])
+    monkeypatch.setattr(r, 'map_small_counter', lambda *args: dict(value=2))
+    monkeypatch.setattr(r, '_map_digit_mask', lambda *args: (np.zeros((76, 52, 3), np.uint8), 1))
+    calls = []
+
+    def recognize(name, frame, *override):
+        calls.append(frame.shape)
+        if override:
+            return NS(raw_detail=digit(3, box=override[0][name]['roi']))
+        return NS(raw_detail=digit(text, score=score) if text is not None else None)
+
+    detail = r.read_map_marks_frame(NS(run_recognition=recognize), image)
+    assert calls == [(76, 52, 3), (128, 128, 3)]
+    assert detail['observed']['会心'] == expected
+    assert detail['digit_templates'][0].get('ocr_agreement') == expected

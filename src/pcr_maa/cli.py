@@ -4,6 +4,14 @@ import sys
 from .game_day import current_game_day
 
 
+def _check_game_day(value, *, current):
+    from datetime import date
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError('game-day must be YYYY-MM-DD')
+    if current and value != current_game_day():
+        raise ValueError('current_game_day_required')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="PCR 国服：查看扫荡预设（完整日常未交付）")
     sub = parser.add_subparsers(dest="command")
@@ -217,7 +225,6 @@ def main(argv=None):
             print('结构化报告：' + str(receipt))
             return 130 if result['outcome'] == 'interrupted' else (0 if result['supported_chain_complete'] else 2)
         elif args.command == 'schedule-house':
-            from datetime import date
             from uuid import uuid4
             from . import native
             from .schedule_house import schedule_house
@@ -225,8 +232,8 @@ def main(argv=None):
                 raise ValueError('--image is offline preview only; no execute/device arguments')
             if args.execute and not args.game_day:
                 raise ValueError('--execute requires an explicit --game-day')
-            if args.game_day and date.fromisoformat(args.game_day).isoformat() != args.game_day:
-                raise ValueError('game-day must be YYYY-MM-DD')
+            if args.game_day:
+                _check_game_day(args.game_day, current=False)
             if not args.image:
                 from .device import fixed_config
                 fixed_config(args.input_display, args.screenshot_display)
@@ -246,15 +253,11 @@ def main(argv=None):
             return 0 if result['outcome'] in ('ready_not_executed', 'already_claimed_not_executed',
                                               'already_recorded_not_executed', 'claimed') else 2
         elif args.command == 'event-hard':
-            from datetime import date
             from uuid import uuid4
             import time
             from . import native
             from .device import navigate
-            if date.fromisoformat(args.game_day).isoformat() != args.game_day:
-                raise ValueError('game-day must be YYYY-MM-DD')
-            if args.game_day != current_game_day():
-                raise ValueError('current_game_day_required')
+            _check_game_day(args.game_day, current=True)
             native.RUNTIME = native.ROOT / '.runtime/event-work' / ('cli-' + uuid4().hex)
             native.setup()
             token = native.RUN_DEADLINE.set(time.monotonic() + 300)
@@ -288,7 +291,6 @@ def main(argv=None):
             print(json.dumps(result | {'receipt': str(receipt)}, ensure_ascii=False, indent=2))
             return 0 if result['outcome'] == 'complete' and result['home_verified'] else 2
         elif args.command == 'execute-preset':
-            from datetime import date
             from .daily import load_config
             from .device import navigate
             from . import native
@@ -301,10 +303,7 @@ def main(argv=None):
             if config['version'] == 2 and not (args.execute or args.preview_confirm):
                 print('安全拒绝：新版单预设须显式 --preview-confirm 或 --execute；零设备操作。')
                 return 2
-            if date.fromisoformat(args.game_day).isoformat() != args.game_day:
-                raise ValueError('game-day must be YYYY-MM-DD')
-            if args.game_day != current_game_day():
-                raise ValueError('current_game_day_required')
+            _check_game_day(args.game_day, current=True)
             native.RUNTIME = native.ROOT / '.runtime/preset-count-fit-work' / ('cli-' + uuid4().hex)
             native.setup()
             import time

@@ -271,10 +271,24 @@ def startup_launcher():
             '"%~dp0MFAAvalonia.exe" %*\r\nexit /b %errorlevel%\r\n')
 
 
-def build(app, output, *, bind_checkout=False, vc_redist=None, revision=8, player_version='r8-pilot-candidate'):
-    if (type(revision) is not int or revision < 1 or type(player_version) is not str
+def candidate_version(player_version=None, revision=None):
+    # The offline builder and the portable builder share one version source.
+    if __name__ == '__main__':
+        import release_baselines as versions
+    else:
+        from scripts import release_baselines as versions
+    if player_version is None:
+        player_version = versions.RELEASE_VERSION
+    if revision is None:
+        revision = versions.compatibility_revision(player_version)
+    if (not versions.valid_version_pair(player_version, revision)
             or re.fullmatch('[A-Za-z0-9][A-Za-z0-9._+-]{0,95}', player_version) is None):
         raise ValueError('invalid_player_update_version')
+    return player_version, revision
+
+
+def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, player_version=None):
+    player_version, revision = candidate_version(player_version, revision)
     app, output = Path(app).resolve(), Path(output).absolute()
     if output.exists() or output.is_symlink():
         raise ValueError('output_exists')
@@ -437,8 +451,8 @@ def main():
     parser.add_argument('--archive',type=Path,help='new ZIP path outside the package; no publication')
     parser.add_argument('--vc-redist',type=Path,help='explicit official Microsoft.VC143.CRT x64 directory; no installation')
     parser.add_argument('--bind-checkout',action='store_true',help='local user entry retains original repository and journals')
-    parser.add_argument('--revision',type=int,default=8,help='monotonically increasing offline update revision')
-    parser.add_argument('--player-version',default='r8-pilot-candidate',help='human-readable package version')
+    parser.add_argument('--revision', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--player-version', help='stable version, defaults to the project version')
     args=parser.parse_args()
     if args.package:
         if args.app or args.output or args.bind_checkout or args.vc_redist is not None or not args.archive:

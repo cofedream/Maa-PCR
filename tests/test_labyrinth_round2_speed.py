@@ -11,6 +11,25 @@ from pcr_maa.labyrinth.batch import BatchStopped
 from pcr_maa.labyrinth.timing import Timings
 
 
+@pytest.mark.parametrize("node", [
+    "LabyAutoplayBattlePollSpacing", "LabyAutoplayMapPollSpacing",
+    "LabySceneObservationPollSpacing",
+])
+@pytest.mark.parametrize("interval,expected", [(300, .3), (500, .5), (250, .5), (True, .5)])
+def test_read_only_poll_spacing_respects_selected_interval(monkeypatch, node, interval, expected):
+    now = [0.]
+    monkeypatch.setattr(native, "active_now", lambda: now[0])
+    monkeypatch.setattr(autoplay.time, "sleep", lambda delta: now.__setitem__(0, now[0] + delta))
+    batch = NS(settings=NS(strategy=NS(response_interval_ms=interval)), timings=Timings(), checkpoint=lambda: None)
+    autoplay._poll_pause(NS(stopping=False), batch, node, "unknown")
+    assert now[0] == pytest.approx(expected)
+    for guarded in ("LabyShopPollSpacing", "LabySceneTransitionPollSpacing", "LabyJoinAnimationPollSpacing"):
+        start = now[0]
+        autoplay._poll_pause(NS(stopping=False), batch, guarded, "unknown")
+        assert now[0] - start == pytest.approx(.5)
+    assert batch.timings.payload(diagnostics=True)["poll_wait"]["count"] == 4
+
+
 def test_member_boxes_and_empty_team():
     frame = np.full((720, 1280, 3), 245, dtype=np.uint8)
     assert character_recognition.member_slots(frame) == ()

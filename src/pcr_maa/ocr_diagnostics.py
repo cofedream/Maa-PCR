@@ -88,7 +88,8 @@ class FailureDiagnostics:
                        purpose='diagnostic_only', image_status='missing', image_reason='no_recognition_id')
             frame = None
             try:
-                detail = tasker.get_recognition_detail(rid) if rid else None
+                from .frame_recognition import diagnostic_result
+                detail = diagnostic_result(tasker, rid) if rid else None
                 if detail is not None:
                     row.update(node=detail.name, algorithm=detail.algorithm, hit=detail.hit,
                                recognition=detail.raw_detail)

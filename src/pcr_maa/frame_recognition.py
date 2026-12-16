@@ -1,19 +1,75 @@
 """Read recognition metadata from a single custom-recognition callback frame."""
 import ctypes
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
+from threading import Lock
 
 import numpy as np
 from maa.buffer import ImageBuffer, ImageListBuffer, RectBuffer, StringBuffer
 from maa.context import Context
 from maa.define import MaaBool, MaaRecoId, Rect
 from maa.library import Library
+from maa.tasker import Tasker
 from .recognition_metadata import supports_metadata_binding
 
 
 _supported_binding = lru_cache(maxsize=1)(supports_metadata_binding)
+_debug_owner = None
+_child_lock = Lock()
+_owner_lock = Lock()
+
+
+@contextmanager
+def outer_frame_diagnostics(tasker):
+    """Only for the single-Tasker, single-dispatch Labyrinth worker process.
+
+    Maa 5.16.1 encodes the full frame as PNG and draws as JPEG at *each*
+    recognition in debug mode. Synchronous Context recognitions are separate
+    jobs whose images are never read by the outer task's failure collector.
+    Never enable this process-global optimization on the GUI/Agent RPC path.
+    """
+    global _debug_owner
+    if (type(tasker) is not Tasker or not tasker._own or not _supported_binding()
+            or Library.version() != 'v5.16.1' or not getattr(tasker, '_ocr_diagnostics', None)):
+        yield
+        return
+    with _owner_lock:
+        if _debug_owner is not None:
+            raise RuntimeError('Overlapping diagnostic owners')
+        _debug_owner = tasker
+    try:
+        yield
+    finally:
+        # Shutdown must not wait for a stalled native callback.
+        with _owner_lock:
+            _debug_owner = None
+
+
+def _run_child(tasker, call, *args):
+    owner = _debug_owner
+    if owner is None or tasker._handle != owner._handle or not _child_lock.acquire(blocking=False):
+        return call(*args)
+    try:
+        if getattr(owner, '_pcr_debug_restore_failed', False):
+            raise RuntimeError('Maa diagnostic image capture is unavailable')
+        if owner is not _debug_owner or not Tasker.set_debug_mode(False):
+            return call(*args)
+        try:
+            return call(*args)
+        finally:
+            try:
+                if not Tasker.set_debug_mode(True):
+                    raise RuntimeError('Cannot restore Maa diagnostic image capture')
+            except BaseException:
+                # The SDK can convert a callback exception to a missed match.
+                # Notify the dispatch owner across that boundary as well.
+                owner._pcr_debug_restore_failed = True
+                raise
+    finally:
+        _child_lock.release()
 
 
 def frame_pixel_sha256(image):
@@ -30,6 +86,35 @@ class _FrameResult:
     box: Rect | None
     raw_detail: object
     algorithm: str
+    name: str = ''
+    raw_image: np.ndarray | None = None
+
+
+def _read_result(tasker, rid, *, daily=False, diagnostic=False):
+    hit, box, raw = MaaBool(), RectBuffer(), StringBuffer()
+    # Preserve daily callbacks' existing output buffers. A failure collector
+    # needs the original frame only, never JPEG overlays or recursive And/Or
+    # child images. ImageBuffer.get detaches the pixels from SDK ownership.
+    source = ImageBuffer() if daily or diagnostic else None
+    draws = ImageListBuffer() if daily else None
+    name, algorithm = StringBuffer(), StringBuffer()
+    if not Library.framework().MaaTaskerGetRecognitionDetail(tasker._handle, MaaRecoId(rid),
+            name._handle, algorithm._handle, ctypes.pointer(hit), box._handle,
+            raw._handle, source._handle if source else None, draws._handle if draws else None):
+        return None
+    detail = json.loads(raw.get())
+    method = algorithm.get()
+    if daily:
+        detail = _daily_detail(method, detail)
+    return _FrameResult(rid, bool(hit), box.get() if hit else None, detail, method,
+                        name.get() if diagnostic else '', source.get() if diagnostic else None)
+
+
+def diagnostic_result(tasker, rid):
+    """Read the original recognition ID once. Never request a new screenshot."""
+    if type(tasker) is Tasker and tasker._own and _supported_binding() and Library.version() == 'v5.16.1':
+        return _read_result(tasker, rid, diagnostic=True)
+    return tasker.get_recognition_detail(rid)
 
 
 def same_frame_context(context, image, *, request_debug_images=False):
@@ -112,24 +197,9 @@ class _FrameContext:
             self._buffer = buffer
 
         api = Library.framework()
-        rid = api.MaaContextRunRecognition(self._context._handle,
+        rid = _run_child(self.tasker, api.MaaContextRunRecognition, self._context._handle,
             *Context._gen_post_param(entry, {} if pipeline_override is None else pipeline_override),
             self._buffer._handle)
         if not rid:
             return None
-        hit, box, raw = MaaBool(), RectBuffer(), StringBuffer()
-        # Daily callbacks used to request both outputs. Keep these native buffers
-        # alive through the call without converting the images to NumPy or asking
-        # the SDK for every child of an And/Or result.
-        source = ImageBuffer() if self._request_debug_images else None
-        draws = ImageListBuffer() if self._request_debug_images else None
-        name, algorithm = StringBuffer(), StringBuffer()
-        if not api.MaaTaskerGetRecognitionDetail(self.tasker._handle, MaaRecoId(rid),
-                name._handle, algorithm._handle, ctypes.pointer(hit), box._handle,
-                raw._handle, source._handle if source else None, draws._handle if draws else None):
-            return None
-        detail = json.loads(raw.get())
-        method = algorithm.get()
-        if self._request_debug_images:
-            detail = _daily_detail(method, detail)
-        return _FrameResult(rid, bool(hit), box.get() if hit else None, detail, method)
+        return _read_result(self.tasker, rid, daily=self._request_debug_images)

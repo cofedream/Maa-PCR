@@ -22,14 +22,16 @@ internal static class ClanGuidePerformanceChecks
     private sealed record Fixture(string Config, string Guide, JObject[] Jobs, Dictionary<string, string> Sources);
     private static readonly BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    public static void Run(string sourceRoot, string sourceConfigDirectory, string directory)
+    public static void Run(string sourceRoot, string? sourceConfigDirectory, string directory)
     {
         var root = Path.GetFullPath(Path.Combine(directory, "clan-performance"));
         var allowed = Path.GetFullPath(Path.Combine(sourceRoot, ".runtime")) + Path.DirectorySeparatorChar;
         if (!root.StartsWith(allowed, StringComparison.OrdinalIgnoreCase) || Directory.Exists(root))
             throw new IOException("Performance checks require a new isolated directory under this repository's .runtime.");
         Directory.CreateDirectory(root);
-        var report = new JObject { ["version"] = 1, ["purpose"] = "offline real-controls performance with copied current three-team materials", ["game_input"] = false,
+        var report = new JObject { ["version"] = 1, ["synthetic"] = sourceConfigDirectory == null,
+            ["purpose"] = sourceConfigDirectory == null ? "offline UI performance with synthetic teams and thumbnails"
+                : "offline real-controls performance with copied current three-team materials", ["game_input"] = false,
             ["real_config_written"] = false, ["rounds"] = 30, ["slot_loads"] = 90, ["forced_test_gc_excluded_from_latency"] = true };
         var latencies = new ConcurrentQueue<double>();
         var references = new List<WeakReference>();
@@ -39,7 +41,7 @@ internal static class ClanGuidePerformanceChecks
         try
         {
             SynchronizationContext.SetSynchronizationContext(new AvaloniaSynchronizationContext());
-            var fixture = Prepare(sourceRoot, sourceConfigDirectory, root);
+            var fixture = sourceConfigDirectory == null ? Synthetic(sourceRoot, root) : Prepare(sourceRoot, sourceConfigDirectory, root);
             var view = new PcrClanGuideView(sourceRoot, fixture.Guide, fixture.Config);
             host = new Window { Width = 1120, Height = 840, ShowActivated = false, ShowInTaskbar = false,
                 WindowStartupLocation = WindowStartupLocation.Manual, Position = new PixelPoint(-32000, -32000), Content = view };
@@ -161,6 +163,25 @@ internal static class ClanGuidePerformanceChecks
             if (!worker.Join(TimeSpan.FromSeconds(3))) throw new TimeoutException("Dispatcher heartbeat worker did not release.");
             Dispatcher.UIThread.RunJobs(); stop.Dispose();
         }
+    }
+
+    // Exercise the same controls and thresholds without a recent account snapshot.
+    // This does not cover the D5/D4/D1 material, full-size source images or game input.
+    private static Fixture Synthetic(string sourceRoot, string root)
+    {
+        ClanWorkflowChecks.SeedPackage(sourceRoot, root);
+        var config = Path.Combine(root, "pcr-alpha-v1", "config");
+        var guide = Path.Combine(config, "agent-guide-review.json");
+        var path = PcrClanDailyPlan.PathFor(config);
+        var daily = PcrClanDailyPlan.Read(path, out _);
+        if (daily.Slots.Count != 3 || File.Exists(PcrClanDailyExecution.PathFor(config)))
+            throw new InvalidDataException("Expected three synthetic teams and the default simulation setting.");
+        var docs = Enumerable.Range(1, 3).Select(slot =>
+            PcrClanDailyPlan.Load(daily, slot, guide, config, sourceRoot, DateTimeOffset.Now, out _)).ToArray();
+        var paths = docs.SelectMany(doc => new[] { doc.SnapshotPath, doc.BundlePath, (string)doc.Job["source"]!["image_path"]! })
+            .Concat(new[] { path, guide, Path.Combine(config, "guide-review.json") }).Distinct(StringComparer.OrdinalIgnoreCase);
+        return new(config, guide, docs.Select(doc => doc.Job).ToArray(),
+            paths.ToDictionary(name => name, name => PcrClanGuide.Stamp(name)!, StringComparer.OrdinalIgnoreCase));
     }
 
     private static Fixture Prepare(string sourceRoot, string sourceConfigDirectory, string root)

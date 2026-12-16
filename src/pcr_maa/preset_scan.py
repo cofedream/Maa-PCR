@@ -2,10 +2,11 @@
 import json
 import re
 import traceback
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from maa.custom_recognition import CustomRecognition
 from maa.custom_action import CustomAction
-from .native import run
+from .frame_recognition import same_frame_context
+from .native import callback_scope, run
 
 MAX_SWIPES = 8  # Must match ScanSwipe.max_hit in the native pipeline.
 
@@ -86,6 +87,7 @@ class Page(CustomRecognition):
         return checked_glyph(context, image, roi, evidence=evidence)
 
     def analyze(self, context, argv):
+        context = same_frame_context(context, argv.image, request_debug_images=True)
         kind = json.loads(argv.custom_recognition_param)
         evidence = {}
 
@@ -331,19 +333,10 @@ class Collector(CustomAction):
 
 
 @contextmanager
-def scan_readers(resource, page_name, page, action_name, collector):
-    """Own only successful registrations and unwind both even when restoration fails."""
-    def release(unregister, name):
-        if not unregister(name):
-            raise RuntimeError(f'Cannot release {name}')
-
-    with ExitStack() as stack:
-        if not resource.register_custom_recognition(page_name, page):
-            raise RuntimeError(f'Cannot register {page_name}')
-        stack.callback(release, resource.unregister_custom_recognition, page_name)
-        if not resource.register_custom_action(action_name, collector):
-            raise RuntimeError(f'Cannot register {action_name}')
-        stack.callback(release, resource.unregister_custom_action, action_name)
+def scan_readers(resource, page_name, page, action_name, collector, *, tasker=None):
+    with callback_scope(tasker, resource=resource) as callbacks:
+        callbacks.register_custom_recognition(page_name, page)
+        callbacks.register_custom_action(action_name, collector)
         yield
 
 
@@ -352,7 +345,7 @@ def scan(tasker, slot, source='offline replay'):
         raise ValueError('slot must be 1..7')
     collector, page = Collector(), Page()
     resource = tasker.resource
-    with scan_readers(resource, 'PresetPage', page, 'CollectPresetPage', collector):
+    with scan_readers(resource, 'PresetPage', page, 'CollectPresetPage', collector, tasker=tasker):
         try:
             if not resource.override_pipeline({'PresetsReached': {'next': ['ScanSlotGate']},
                                     'ScanSlotGuard': {'all_of': ['PresetsReached', f'SelectedSlot{slot}']},

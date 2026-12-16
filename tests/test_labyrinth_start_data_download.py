@@ -80,7 +80,7 @@ def test_prompt_nodes_use_all_four_sampled_words_and_click_only_confirm():
 
 def test_startup_wait_reports_the_prompt_after_the_existing_pages():
     any_of = game_session_pipeline(ACCOUNT)['LabyGameSessionAfterTitleObserved']['any_of']
-    assert any_of == NAMES
+    assert any_of == NAMES + ['LabyClientStampObserved']
 
 
 def test_confirm_is_a_bounded_client_navigation_with_its_own_operation():

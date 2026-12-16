@@ -15,6 +15,85 @@ def frame(name):
     return read_image(path)
 
 
+def test_schedule_guard_uses_current_fixed_regions_with_original_coordinates(resource):
+    from pcr_maa.schedule import _guard_image
+    node = resource.get_node_data('ScheduleGuard')
+    image = np.random.default_rng(7).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+    view = _guard_image(node, image)
+    assert view.shape == (663, 680, 3) and view.flags.c_contiguous
+    assert np.array_equal(view, image[:663, :680])
+    # A fresh pre-swipe read must observe changes in the second label, including the last pixel.
+    image[662, 679] ^= 255
+    assert not np.array_equal(view, _guard_image(node, image))
+    assert node == resource.get_node_data('ScheduleGuard')
+
+
+@pytest.mark.parametrize('change', [
+    {'roi': 'PreviousButton'}, {'roi': [-99, 10, 50, 30]}, {'roi': [20, 20, 0, 10]},
+    {'roi': [1200, 200, 150, 40]}, {'roi_offset': [2, 0, 0, 0]}, {'color_filter': 'Theme'}])
+def test_schedule_guard_keeps_full_frame_for_other_geometry(change):
+    from pcr_maa.schedule import _guard_image
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    param = {'roi': [10, 10, 50, 30], 'roi_offset': [0, 0, 0, 0], 'color_filter': ''}
+    children = [{'recognition': {'type': 'OCR', 'param': p}} for p in [param, param | change]]
+    node = {'recognition': {'type': 'And', 'param': {'all_of': children}}}
+    assert _guard_image(node, image) is image
+
+
+def test_schedule_guard_does_not_guess_reference_or_unknown_rules():
+    from pcr_maa.schedule import _guard_image
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for value in (None, {}, {'recognition': {'type': 'And', 'param': {'all_of': ['LabelA', 'LabelB']}}}):
+        assert _guard_image(value, image) is image
+
+
+@pytest.mark.parametrize('direction,target', [('up', 'ScheduleUp'), ('down', 'ScheduleDown'), ('done', 'ScheduleDone')])
+def test_schedule_decision_order_preserves_all_fallbacks(direction, target):
+    from pcr_maa.schedule import _prefer_decision
+    names = ['ScheduleUp', 'ScheduleDone', 'ScheduleDown', 'ScheduleUnknown']
+    nodes = [dict(name=n, anchor=False, jump_back=False) for n in names]
+    calls = []
+    ctx = SimpleNamespace(get_node_data=lambda _: {'next': nodes},
+                          override_next=lambda name, order: calls.append((name, order)))
+    _prefer_decision(ctx, direction)
+    expected = [target, *(n for n in names if n != target)]
+    assert calls == ([] if names[0] == target else [('ScheduleRead', expected)])
+    assert [n['name'] for n in nodes] == names
+
+
+def test_schedule_keeps_custom_order_and_unknown_decisions():
+    from pcr_maa.schedule import _prefer_decision
+    choices = [dict(name=n, anchor=False, jump_back=False) for n in
+               ('ScheduleDone', 'ScheduleUp', 'ScheduleDown', 'ScheduleUnknown')]
+    calls = []
+    ctx = SimpleNamespace(get_node_data=lambda _: {'next': choices},
+                          override_next=lambda *args: calls.append(args))
+    _prefer_decision(ctx, 'unknown')
+    choices[1]['jump_back'] = True
+    _prefer_decision(ctx, 'down')
+    choices[1]['jump_back'] = False
+    choices[0], choices[3] = choices[3], choices[0]
+    _prefer_decision(ctx, 'up')
+    choices.pop()
+    _prefer_decision(ctx, 'down')
+    assert not calls
+
+
+def test_schedule_collection_cannot_keep_a_direction_after_context_failure(monkeypatch):
+    import pcr_maa.schedule as schedule
+
+    class BrokenContext:
+        def get_node_data(self, name):
+            raise RuntimeError('context no longer available')
+
+    collector = schedule.Collector()
+    page = {'sections': {}, 'error': None, 'words': []}
+    detail = SimpleNamespace(raw_detail={'best': {'detail': page}})
+    monkeypatch.setattr(schedule, 'Context', BrokenContext)
+    assert collector.run(BrokenContext(), SimpleNamespace(node_name='ScheduleRead', reco_detail=detail))
+    assert collector.decision == 'unknown' and collector.reason.startswith('schedule_collection_failed')
+
+
 def test_schedule_counts_are_separate():
     from pcr_maa.schedule import inspect_schedule
     names = ['schedule-04-panel.png', 'schedule-07-notifications-middle.png',
@@ -52,6 +131,22 @@ def replay(resource, names, start='schedule'):
     return result, controller
 
 
+def assert_schedule_stopped(result, start, stop):
+    # A successful StopTask can precede the SDK writing the final node detail.
+    path = (['InspectScheduleHome', 'ScheduleEnter'] if start == 'home'
+            else ['InspectScheduleOpen'])
+    completed = [node['name'] for node in result['nodes'] if node['completed']]
+    assert completed[:len(path)] == path and 'ScheduleDone' not in completed
+    proof = result['native_evidence']
+    assert result['tasker_inited'] and result['native_ok']
+    assert proof['entry'] == path[0] and proof['task_id'] == result['task_id'] > 0
+    assert proof['source'] == 'native_task_events' and proof['complete']
+    assert proof['started'] and proof['finished'] and not proof['failed']
+    assert proof['stop_action'] == stop
+    assert stop in proof['non_input_actions']
+    assert proof['action_started'] is (start == 'home')
+
+
 @pytest.mark.parametrize('start,stages,clicks', [
     ('home', [['schedule-03-home-settled.png'], ['schedule-date-change-dialog.png']], [[1017, 575]]),
     ('schedule', [['schedule-date-change-dialog.png']], []),
@@ -62,10 +157,8 @@ def test_real_game_day_change_stops_schedule_with_specific_reason(resource, star
     result = inspect_schedule(bind(resource, controller), start=start)
     save_receipt(result | {'clicks': controller.clicks, 'swipes': controller.swipes},
                  'schedule-date-red-green')
-    completed = [node['name'] for node in result['nodes'] if node['completed']]
-    assert completed[:2] == (['InspectScheduleHome', 'ScheduleEnter'] if start == 'home'
-                             else ['InspectScheduleOpen', 'ScheduleUnknown'])
-    assert 'ScheduleUnknown' in completed and 'ScheduleDone' not in completed
+    assert_schedule_stopped(result, start, 'ScheduleDayChanged')
+    assert not result['pages'] and controller.frame <= 2
     assert result['native_ok'] and not result['inspection_complete']
     assert result['incomplete_reason'] == 'game_day_changed_requires_relogin'
     assert result['schedule_executed'] is False and result['daily_complete'] is False
@@ -82,7 +175,7 @@ def test_unverified_popup_without_both_day_change_labels_is_not_misattributed(re
     result, controller = replay(resource, [image])
     assert result['native_ok'] and not result['inspection_complete']
     assert result['incomplete_reason'] == 'page_unverified'
-    assert 'ScheduleUnknown' in [n['name'] for n in result['nodes'] if n['completed']]
+    assert_schedule_stopped(result, 'schedule', 'ScheduleUnknown')
     assert controller.clicks == controller.swipes == []
 
 
@@ -277,7 +370,7 @@ def test_schedule_action_whitelist_and_caps():
     assert set(actions) == {'ScheduleEnter', 'ScheduleUp', 'ScheduleDown', 'ScheduleCloseClick'}
     assert p['ScheduleCloseClick']['all_of'] == ['ScheduleCloseControl', 'ScheduleGuard']
     assert p['ScheduleCloseClick']['target'] is True and p['ScheduleCloseClick']['max_hit'] == 1
-    assert p['ScheduleHomeGate']['next'] == ['ObserveHome']
+    assert p['ScheduleHomeGate']['next'] == ['ObserveHome', 'HomeDisconnect6002Stop']
     assert p['ScheduleEnter']['all_of'] == ['HomeDefaultTextLayout', 'HomeNoKnownLargePanel']
     assert p['ScheduleEnter']['target'] == [1017, 575] and p['ScheduleEnter']['max_hit'] == 1
     for name in ('ScheduleUp', 'ScheduleDown'):
@@ -286,6 +379,57 @@ def test_schedule_action_whitelist_and_caps():
         assert p[name]['begin'][0] == p[name]['end'][0] == 667
     assert all(n.get('action', 'DoNothing') in {'Click', 'Swipe', 'Custom', 'DoNothing', 'StopTask'} for n in p.values())
     assert p['ScheduleRead']['max_hit'] == 17
+
+
+def test_cross_day_stop_is_an_alternative_to_reading_each_page():
+    schedule = json.loads((ROOT / 'assets/resource/pipeline/schedule.json').read_bytes())
+    for parent in ('InspectScheduleOpen', 'ScheduleEnter', 'ScheduleUp', 'ScheduleDown'):
+        assert schedule[parent]['next'] == ['ScheduleRead', 'ScheduleDayChanged', 'HomeDisconnect6002Stop']
+    stop = schedule['ScheduleDayChanged']
+    assert stop['action'] == 'StopTask' and stop['next'] == []
+    assert stop['custom_recognition'] == 'SchedulePage'
+
+
+@pytest.mark.parametrize('title,body', [(False, False), (False, True), (True, False), (True, True)])
+def test_cross_day_stop_needs_both_verified_labels_on_one_frame(monkeypatch, title, body):
+    from pcr_maa.schedule import SchedulePage
+    page = SchedulePage()
+    image = np.empty((720, 1280, 3), np.uint8)
+
+    def label(context, frame, name, roi, pattern):
+        assert frame is image
+        return {'ScheduleDayChangeTitle': title, 'ScheduleDayChangeBody': body}[name]
+
+    monkeypatch.setattr(page, 'day_change_text', label)
+    result = page.read(None, SimpleNamespace(image=image, node_name='ScheduleDayChanged'))
+    assert bool(result) == (title and body)
+    assert page.error == ('game_day_changed_requires_relogin' if title and body else None)
+
+
+def test_schedule_only_skips_delays_on_passive_nodes():
+    folder = ROOT / 'assets/resource/pipeline'
+    schedule = json.loads((folder / 'schedule.json').read_bytes())
+    onekey = json.loads((folder / 'schedule_onekey.json').read_bytes())
+    for name in ('InspectScheduleHome', 'InspectScheduleOpen', 'ScheduleRead', 'ScheduleDone',
+                 'CloseSchedule', 'ScheduleHomeGate'):
+        node = schedule[name]
+        assert node['pre_delay'] == node['post_delay'] == 0, name
+        if name == 'ScheduleRead':
+            assert node['custom_action'] == 'CollectSchedule'
+        else:
+            assert node.get('action', 'DoNothing') == 'DoNothing'
+    for name, node in onekey.items():
+        if name in ('OneKeyPreflight', 'OneKeyRead', 'OneKeyExecRead', 'OneKeyExecSnapshot') or name.startswith('OneKeyDo_'):
+            assert node['action'] == 'DoNothing'
+            assert node['pre_delay'] == node['post_delay'] == 0, name
+            if name.startswith('OneKeyDo_'):
+                target = 'OneKeyInput_' + name.removeprefix('OneKeyDo_')
+                ready = ['OneKeySkipResultReady'] if name.endswith('_skip_finish') else []
+                assert node['next'] == ready + [target]
+                assert onekey[target]['recognition'] == 'Custom'
+    for name, delay in {'ScheduleEnter': 600, 'ScheduleCloseClick': 600,
+                        'ScheduleUp': 500, 'ScheduleDown': 500}.items():
+        assert schedule[name]['post_delay'] == delay and 'pre_delay' not in schedule[name]
 
 
 @pytest.mark.parametrize('changed_page', ['settings', 'close_occluded', 'settings_occluded'])

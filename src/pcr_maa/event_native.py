@@ -5,6 +5,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from . import native
 from .preset_scan import Collector, checked_glyph
 from .preset_confirmation import ConfirmationPage
@@ -126,6 +127,7 @@ class EventPage(CustomRecognition):
             return self.read_preset_guard(context, argv)
         evidence = {}
 
+        context = same_frame_context(context, argv.image, request_debug_images=True)
         def reco(name, override=None):
             r = context.run_recognition(name, argv.image, override)
             evidence[name] = dict(hit=bool(r and r.hit), raw=r.raw_detail if r else None)
@@ -433,36 +435,31 @@ class NativeEvent(NativePreset):
             'ExecOpenSweep': {'all_of': ['EventSweepButton', 'ExecPresetGuard', 'ExecOpenCount',
                                         'ExecOpenStaminaBefore', 'ExecOpenStaminaAfter']},
         }
-        registered = False
+        owns_guard = False
         bind_guard = story or bool(self.map_name and not self._event_identity_lost)
         if bind_guard:
             overrides['ExecPresetGuard'] = dict(recognition='Custom',
                 custom_recognition='EventPage', custom_recognition_param='preset_guard')
-        try:
-            # Confirmation may nest another event scope. Borrow the outer
-            # binding, because the Context registry forbids duplicate names.
+        with native.callback_scope(self.tasker, resource=resource) as callbacks:
+            # A nested confirmation borrows its outer binding.
             if bind_guard and not self._preset_guard_active:
                 page = EventPage(self.event_identity, map_name=self.map_name)
-                if not resource.register_custom_recognition('EventPage', page):
-                    raise RuntimeError('Cannot register event numeric guard')
-                registered = self._preset_guard_active = True
-            if not resource.override_pipeline(overrides):
-                raise RuntimeError('Cannot bind event confirmation scope')
-            yield
-        finally:
-            # A stopped/blocked borrowed Context may refuse restoration. Keep
-            # its original input gate; raise explicitly and abandon that root.
+                callbacks.register_custom_recognition('EventPage', page)
+                owns_guard = self._preset_guard_active = True
             try:
+                if not resource.override_pipeline(overrides):
+                    raise RuntimeError('Cannot bind event confirmation scope')
+                yield
+            finally:
+                if owns_guard:
+                    self._preset_guard_active = False
+                # A blocked borrowed Context cannot safely continue after a failed restore.
                 try:
                     restored = resource.override_pipeline(saved)
                 except BaseException as exc:
                     raise RuntimeError('Cannot restore event confirmation scope; root must stop') from exc
                 if not restored:
                     raise RuntimeError('Cannot restore event confirmation scope; root must stop')
-            finally:
-                if registered:
-                    self._preset_guard_active = False
-                    resource.unregister_custom_recognition('EventPage')
 
     def confirmation_page(self, *, stable_short=False):
         return ConfirmationPage(stable_short=stable_short, event=True, event_identity=self.event_identity, map_name=self.map_name)
@@ -560,16 +557,10 @@ class NativeEvent(NativePreset):
             return dict(native_ok=False, event_verified=False, list_complete=False, rows=[], pages=[],
                         incomplete_reason='event_identity_changed', daily_complete=False)
         collector = EventCollector()
-        resource = self.tasker.resource
-        if not resource.register_custom_recognition('EventPage', EventPage(self.event_identity, map_name=self.map_name)):
-            raise RuntimeError('Cannot register event reader')
-        try:
-            if not resource.register_custom_action('CollectEvent', collector):
-                raise RuntimeError('Cannot register event collector')
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('EventPage', EventPage(self.event_identity, map_name=self.map_name))
+            callbacks.register_custom_action('CollectEvent', collector)
             receipt = native.run(self.tasker, 'EventScanStart')
-        finally:
-            resource.unregister_custom_recognition('EventPage')
-            resource.unregister_custom_action('CollectEvent')
         if self.original_view is None:
             self.original_view = ('all' if any(n['name'] == 'EventToggle' and n['completed']
                                              for n in receipt['nodes']) else 'checked')
@@ -679,10 +670,6 @@ class NativeEvent(NativePreset):
                 raise RuntimeError('Cannot restore locked event map recognition; root must stop')
 
     def _closed_adventure(self, entry):
-        resource = self.tasker.resource
-        if not resource.register_custom_recognition('ClosedAdventurePage', ClosedAdventurePage()):
-            raise RuntimeError('Cannot register closed adventure reader')
-        try:
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('ClosedAdventurePage', ClosedAdventurePage())
             return native.run(self.tasker, entry)
-        finally:
-            resource.unregister_custom_recognition('ClosedAdventurePage')

@@ -9,11 +9,13 @@ without knowing anything about scoring.
 failures originate in this layer.  ``labyrinth.batch`` re-exports the same class,
 so the batch code's ``except BatchStopped`` and its importers keep working.
 """
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import unicodedata
 
@@ -156,24 +158,34 @@ def load_character_pack():
     names = {c['id']: c for c in catalog['characters']}
 
     entries = []
-    images = []
+    selected = []
     for icon in icons['characterIcons']:
         key = canonical_id(icon['ownerId'])
-        p = PACK / icon['file']
         if icon['ownerId'] not in names:
             continue
-        raw = p.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != icon['sha256']:
-            raise BatchStopped('character_resource_changed')
-        image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if image is None or image.shape[:2] != (icon['height'], icon['width']) or image.shape[:2] != (128, 128):
-            raise BatchStopped('character_resource_unknown')
+        selected.append(icon)
         person = names[icon['ownerId']]
         entries.append(dict(character_id=key, name=person.get('officialName') or person['name'],
             variant=icon['variant'], icon_owner_id=icon['ownerId'], unit_icon_id=icon['ownerId'] + icon['variant'],
             attribute=person.get('attribute'),
             aliases=tuple(dict.fromkeys([person['name'], person.get('officialName', ''), *person.get('aliases', [])]))))
-        images.append(image[:, :, ::-1].copy())
     if not entries:
         raise BatchStopped('character_resource_unknown')
-    return tuple(entries), np.stack(images), names
+
+    # Decode into disjoint rows of one array. Publishing it only after every
+    # digest and dimension passed keeps catalog order independent of thread order.
+    images = np.empty((len(entries), 128, 128, 3), dtype=np.uint8)
+
+    def decode(index):
+        icon = selected[index]
+        raw = (PACK / icon['file']).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != icon['sha256']:
+            raise BatchStopped('character_resource_changed')
+        image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image.shape[:2] != (icon['height'], icon['width']) or image.shape[:2] != (128, 128):
+            raise BatchStopped('character_resource_unknown')
+        cv2.cvtColor(image, cv2.COLOR_BGR2RGB, dst=images[index])
+
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1), thread_name_prefix='portrait') as pool:
+        list(pool.map(decode, range(len(entries))))
+    return tuple(entries), images, names

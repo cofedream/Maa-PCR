@@ -6,6 +6,7 @@ import traceback
 from maa.custom_recognition import CustomRecognition
 
 from . import native
+from .frame_recognition import same_frame_context
 from .preset_scan import scan, key, scan_readers
 
 
@@ -106,10 +107,8 @@ class NativePreset:
         result['initial_receipt'] = str(native.save_receipt(result, 'count-fit-before'))
         if current is None:
             return result
-        resource = self.tasker.resource
-        if not resource.register_custom_recognition('CountFitNumber', PresetNumber(('FitExpected', 'FitUpdated'))):
-            raise RuntimeError('Cannot register count OCR guard')
-        try:
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('CountFitNumber', PresetNumber(('FitExpected', 'FitUpdated')))
             import time
             deadline = time.monotonic() + 120
             for _ in range(self.count_limit - 1):
@@ -136,9 +135,6 @@ class NativePreset:
                 current = observed
             result['verified'] = current == target
             return result
-
-        finally:
-            resource.unregister_custom_recognition('CountFitNumber')
 
     def verify_preset(self, slot):
         """Read only the current page and actual slot, without navigation or input."""
@@ -209,14 +205,14 @@ class NativePreset:
 
     def read_confirmation(self):
         import time
-        from .preset_confirmation import ConfirmationPage, ConfirmationCollector
+        from .preset_confirmation import ConfirmationCollector
         collector = ConfirmationCollector()
         resource = self.tasker.resource
         page = self.confirmation_page(stable_short=True)
         # One total short-list acceptance window, including initial OCR and both
         # fresh frames. It is never renewed by an animation or changed candidate.
         page.short_deadline = time.monotonic() + resource.get_node_data('ExecScanStart')['timeout'] / 1000
-        with scan_readers(resource, 'ConfirmationPage', page, 'CollectConfirmation', collector):
+        with scan_readers(resource, 'ConfirmationPage', page, 'CollectConfirmation', collector, tasker=self.tasker):
             try:
                 receipt = native.run(self.tasker, 'ExecScanStart')
             finally:
@@ -243,15 +239,11 @@ class NativePreset:
         if not self.tasker.resource.override_pipeline(overrides):
             raise RuntimeError('Cannot bind opening to fresh quote')
         resource = self.tasker.resource
-        registered = False
         try:
-            if not resource.register_custom_recognition('CountFitNumber', PresetNumber(fields)):
-                raise RuntimeError('Cannot register opening footer OCR guard')
-            registered = True
-            opened = native.run(self.tasker, 'ExecSubmit')
+            with native.callback_scope(self.tasker, resource=resource) as callbacks:
+                callbacks.register_custom_recognition('CountFitNumber', PresetNumber(fields))
+                opened = native.run(self.tasker, 'ExecSubmit')
         finally:
-            if registered:
-                resource.unregister_custom_recognition('CountFitNumber')
             if not resource.override_pipeline({name: {'expected': r'^\d{1,9}$'} for name in fields}):
                 raise RuntimeError('Cannot restore footer readers')
         if not completed(opened, 'ExecConfirmHeader'):
@@ -271,7 +263,7 @@ class NativePreset:
         import time
         import json
         from maa.custom_recognition import CustomRecognition
-        from .preset_confirmation import ConfirmationPage, check_confirmation
+        from .preset_confirmation import check_confirmation
         snapshot = getattr(self, '_confirmed', None)
         self._confirmed = None  # One dispatch only; preview never invokes this method.
         if snapshot is None or quote != snapshot[1] or time.monotonic() - snapshot[3] > 180:
@@ -309,10 +301,8 @@ class NativePreset:
                 fresh = dict(result, summary=detail['summary'])
                 return self.AnalyzeResult([0, 0, 1, 1], {}) if check_confirmation(fresh, reading, quote) else None
 
-        resource = self.tasker.resource
-        if not resource.register_custom_recognition('ConfirmationCommitGuard', Guard()):
-            raise RuntimeError('Cannot register challenge guard')
-        try:
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('ConfirmationCommitGuard', Guard())
             # execute_one has already fsynced this transaction's in_flight
             # under its Journal lock; the confirmation snapshot was consumed
             # above. Do not rearm consumers at generic native task entry.
@@ -321,8 +311,6 @@ class NativePreset:
             from .result_checkpoint import action_completed
             submission = dict(native_receipt=receipt, settlement_verified=False,
                               consumption_dispatched=action_completed(receipt, 'ExecConfirm'))
-        finally:
-            resource.unregister_custom_recognition('ConfirmationCommitGuard')
         if not submission['consumption_dispatched']:
             return submission
         return self._finish_result(reading, quote, submission)
@@ -330,9 +318,7 @@ class NativePreset:
     def _finish_result(self, reading, quote, submission, entry='ExecResultStart'):
         import time
         from .result_checkpoint import action_completed
-        resource = self.tasker.resource
-        # This is the only caller of the post-consumption chain. Registration
-        # lasts for this single dispatch, never for preview/inspection/restart.
+        # This scope lasts for one evidenced settlement, never for preview or restart.
         evidence_images = []
 
         class ClanPromptGuard(CustomRecognition):
@@ -368,6 +354,7 @@ class NativePreset:
                         return None
                     evidence = {}
                     # All checks use the click's current image; never a saved frame.
+                    context = same_frame_context(context, argv.image, request_debug_images=True)
                     for name in ('ExecClanDanger', 'ExecConfirmHeader'):
                         found = context.run_recognition(name, argv.image)
                         if found is None or found.hit:
@@ -405,8 +392,9 @@ class NativePreset:
                     anchors = {}
                     if kind == 'result':
                         # Validate each exact anchor on this image independently of And order.
+                        reader = same_frame_context(context, argv.image, request_debug_images=True)
                         for name in ('ExecResultTitle', 'ExecResultComplete', 'ExecResultButton'):
-                            found = context.run_recognition(name, argv.image)
+                            found = reader.run_recognition(name, argv.image)
                             if not found or not found.hit:
                                 return None
                             anchors[name] = found.raw_detail
@@ -430,11 +418,9 @@ class NativePreset:
                     traceback.print_exc()
                     return None
 
-        if not resource.register_custom_recognition('CurrentResultEvidence', ResultEvidence()):
-            raise RuntimeError('Cannot register current transaction result evidence')
-        try:
-            if not resource.register_custom_recognition('CurrentClanPrompt', ClanPromptGuard()):
-                raise RuntimeError('Cannot register current transaction clan notice guard')
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('CurrentResultEvidence', ResultEvidence())
+            callbacks.register_custom_recognition('CurrentClanPrompt', ClanPromptGuard())
             # Exactly one result dispatch for this evidenced consumption.
             receipt = native.run(self.tasker, entry, reset_hits=(
                 'ExecResultConfirm', 'ExecLimitedShopCancel', 'ExecClanDismiss', 'ExecLevelUpDismiss') + (
@@ -448,9 +434,6 @@ class NativePreset:
                                                  for n in receipt['nodes']))
             submission['result_receipt'] = str(native.save_receipt(submission, 'preset-result'))
             return submission
-        finally:
-            resource.unregister_custom_recognition('CurrentClanPrompt')
-            resource.unregister_custom_recognition('CurrentResultEvidence')
 
     def recover_result(self, record):
         quote = record['quote']

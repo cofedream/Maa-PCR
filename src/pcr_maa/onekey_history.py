@@ -4,6 +4,8 @@ No migration, reconciliation/apply, native input, or automatic closure here.
 """
 from pathlib import Path
 from contextvars import ContextVar
+import hashlib
+import json
 import re
 import stat
 
@@ -15,6 +17,20 @@ _EVIDENCE_RELOCATION = ContextVar('onekey_parent_assisted_evidence_relocation', 
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def decode(data):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate_json_key')
+            result[key] = value
+        return result
+    return json.loads(data, object_pairs_hook=unique)
 
 
 def schedule_device(config):

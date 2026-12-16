@@ -13,6 +13,11 @@ internal static class CapturePerformanceChecks
         var selected = type.GetMethod("SelectedMethod", hidden)!;
         var count = 0;
         void Check(bool value, string name) { if (!value) throw new InvalidOperationException(name); count++; }
+        var status = type.Assembly.GetType("MFAAvalonia.Pcr.PcrLabyrinthOwner")!.GetMethod("SettingsStatusFor", hidden)!;
+        foreach (var code in new[] { "screen_display_focus_unknown", "screen_display_activity_unknown",
+                                     "screen_display_viewport_unknown", "screen_display_read_failed" })
+            Check(((string)status.Invoke(null, [code])!).Contains("保留旧局"), "display stop preserves the opening");
+        Check(((string)status.Invoke(null, ["opening_changed"])!).Contains("不一致"), "opening changed guidance");
         const int pid = 1234;
         string Create(int process = pid, int requested = 6) => $"[2026-10-16 02:42:49.958][DBG][Px{process}][Tx1][MaaAdbController.cpp][L25][MaaAdbControllerCreate] [address=fixture] [screencap_methods={requested}] [input_methods=1] [config={{}}] | enter \n";
         string Selection(string method, int process = pid) => $"[2026-10-16 02:42:50.958][INF][Px{process}][Tx1][ScreencapAgent.cpp][L251][MaaNS::CtrlUnitNs::ScreencapAgent::speed_test] The fastest method is {method} [cost=445ms] \n";
@@ -47,6 +52,40 @@ internal static class CapturePerformanceChecks
         Check((string?)mapped["ScreencapEncode"]?.Last == "screencap -p -d 42", "encoded screenshot binds physical display");
         Check((string?)mapped["ScreencapRawWithGzip"]?.Last == "screencap -d 42 | gzip -1", "gzip screenshot binds same physical display");
         Check((string?)mapped["Click"]?.Last == "input -d 2 tap {X} {Y}", "input binds independent logical display");
+        var capture = typeof(PcrAlphaOwner).Assembly.GetType("MFAAvalonia.Pcr.PcrMuMuCapture")!;
+        var parse = capture.GetMethod("Parse", hidden)!;
+        var external = capture.GetMethod("Options", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var target = Mapping(2, "42");
+        object? Probe(object screen, string reply) => parse.Invoke(null, [directory, screen, reply]);
+        foreach (var bad in new[] { "", "unavailable", "0 9", "05 3", "1 0", "2 3 4", "3 9\n", "7 --bad", "4294967296 5",
+            "native 0 1", "native 01 2", "native fake.exe 1 2", "native  1 2", "native 1 2\n", "native 3 --bad" })
+            Check(Probe(target, bad) == null, "invalid worker reply refused");
+        Check(Probe(mapping, "4 5") == null && Probe(Mapping(1, "42", "unverified"), "4 5") == null,
+            "default and unverified display refuse the external renderer");
+        var worker = Probe(target, "789 100")!;
+        var fast = (JObject)JObject.Parse((string)external.Invoke(worker, [target])!)["command"]!;
+        Check(fast["ScreencapRawWithGzip"] is JArray cmd && JToken.DeepEquals(cmd, new JArray(
+            Path.Combine(directory, "runtime", "python", "python.exe"), "-I", "-S", "-B",
+            Path.Combine(directory, "src", "pcr_maa", "mumu_capture.py"), "2", "789", "100")), "fixed worker only");
+        fast.Remove("ScreencapRawWithGzip");
+        var compare = (JObject)mapped.DeepClone();
+        compare.Remove("ScreencapRawWithGzip");
+        Check(JToken.DeepEquals(fast, compare), "all ADB inputs and PNG fallback unchanged");
+        var compiled = Probe(target, "native 789 100")!;
+        var nativeOptions = (JObject)JObject.Parse((string)external.Invoke(compiled, [target])!)["command"]!;
+        Check(JToken.DeepEquals(nativeOptions["ScreencapRawWithGzip"], new JArray(
+            Path.Combine(directory, "runtime", "capture", "PcrMuMuFrame.exe"), "2", "789", "100")), "owned capture program");
+        nativeOptions.Remove("ScreencapRawWithGzip");
+        Check(JToken.DeepEquals(nativeOptions, compare), "compiled helper leaves input and PNG fallback unchanged");
+        try { external.Invoke(worker, [Mapping(3, "42")]); throw new Exception("changed screen accepted"); }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
+        var environment = capture.GetMethod("EnvironmentFor", hidden)!;
+        foreach (var enabled in new[] { true, false })
+        {
+            var vars = (System.Collections.Generic.IReadOnlyDictionary<string, string?>)environment.Invoke(null, [enabled])!;
+            Check(vars["PCR_MUMU_CAPTURE"] == (enabled ? "1" : null) && vars["NO_PROXY"] == "*",
+                "per-worker opt-in preserves the direct network environment");
+        }
         try { Commands(Mapping(2, "0")); throw new Exception("invalid screenshot mapping accepted"); }
         catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException) { count++; }
         // Preview has no input and must drop the Android 14+ device-side warning.
@@ -64,6 +103,7 @@ internal static class CapturePerformanceChecks
             File.WriteAllText(log, Create(Environment.ProcessId) + Selection("Encode", Environment.ProcessId));
             var invocation = Guid.NewGuid().ToString("N");
             var boundary = begin.Invoke(null, [root, invocation, "{}", mapping, "fixture"])!;
+            if (rotate) type.GetProperty("ExternalRenderer", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(boundary, true);
             File.AppendAllText(log, Create(Environment.ProcessId));
             if (rotate)
             {
@@ -75,6 +115,8 @@ internal static class CapturePerformanceChecks
             var report = JObject.Parse(File.ReadAllText(Path.Combine(root, ".runtime", "capture-performance", invocation + ".json")));
             Check((int?)report["evidence_version"] == 2 && (int?)report["actual_screencap_method"] == 4,
                 "startup boundary excludes old selection across rotation");
+            Check((string?)report["capture_provider"] == (rotate ? "MuMuExternalRenderer" : null),
+                "renderer only attributed to a matching session");
             Check((string?)report["display_binding_basis"] == "logical_default_verified"
                 && (string?)report["source_manifest_sha256"] == null
                 && (string?)report["observation_window"] == "connection_only", "connection scope and missing manifest stay explicit");

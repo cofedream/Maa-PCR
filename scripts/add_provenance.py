@@ -1,6 +1,5 @@
 """Add one exact verified release-component report before sealing the player."""
 import argparse
-import hashlib
 import importlib.util
 import json
 from pathlib import Path

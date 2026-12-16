@@ -4,12 +4,23 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_REVISION = 112
-RELEASE_VERSION = 'v0.2.24'
+sys.path.insert(0, str(ROOT / 'src'))
+from pcr_maa.player_maintenance import LAST_LEGACY_REVISION, compatibility_revision, valid_version_pair
+
+
+def _project_version(root):
+    return 'v' + tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+
+
+RELEASE_VERSION = _project_version(ROOT)
+RELEASE_REVISION = compatibility_revision(RELEASE_VERSION)
+
+# Historical patch edges remain pinned. Never add a new release number here.
 
 PATCH_BASES = {
     39: (38, '59fa329ba5ac76de8e51ee10765573a7be737b81228137aa2aaf0cac55726668'),
@@ -78,11 +89,18 @@ PATCH_BASES = {
     111: (110, '178af5e0bc6d63b0ed3dc3f5eb2293561881994048d0a556f022c6f107833f46'),
     112: (111, '40452edd6be47634305030299576bc0ee6ff3da79e379bfa224a022d9ecf8762'),
 }
+# After publication, pin the exact manifest by tag and sha256. An unshipped tag
+# (including v0.2.24) is not an upgrade baseline. Always target the latest pin.
+PUBLISHED_MANIFESTS: dict[str, str] = {}
+_BASELINE_TAGS = {compatibility_revision(tag): tag for tag in PUBLISHED_MANIFESTS}
 BASELINE_HASHES = {base: checksum for base, checksum in PATCH_BASES.values()}
+BASELINE_HASHES.update((key, PUBLISHED_MANIFESTS[tag]) for key, tag in _BASELINE_TAGS.items())
+PATCH_BASES[RELEASE_REVISION] = max(BASELINE_HASHES.items())
 
 
 def baseline_filename(revision):
-    return f'delivery/baselines/r{revision}-package-manifest.json'
+    label = _BASELINE_TAGS.get(revision, f'r{revision}')
+    return f'delivery/baselines/{label}-package-manifest.json'
 
 
 def require_patch_base(revision, manifest):
@@ -90,29 +108,34 @@ def require_patch_base(revision, manifest):
     if previous is None:
         return
     base, checksum = previous
+    error = ('release_requires_exact_public_patch_base' if revision == RELEASE_REVISION
+             else f'R{revision}_requires_exact_R{base}_patch_base')
     if manifest is None or not manifest.is_file():
-        raise ValueError(f'R{revision}_requires_exact_R{base}_patch_base')
+        raise ValueError(error)
     with manifest.open('rb') as source:
         if hashlib.file_digest(source, 'sha256').hexdigest() != checksum:
-            raise ValueError(f'R{revision}_requires_exact_R{base}_patch_base')
+            raise ValueError(error)
 
 
 def check_release_baseline(*, revision=RELEASE_REVISION, version=RELEASE_VERSION, root=ROOT):
     if (revision, version) != (RELEASE_REVISION, RELEASE_VERSION):
         raise ValueError('release_identity_mismatch')
-    project = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
-    if 'v' + project['project']['version'] != version:
+    if _project_version(root) != version:
         raise ValueError('release_project_version_mismatch')
     base, _ = PATCH_BASES[revision]
     manifest = root / baseline_filename(base)
     require_patch_base(revision, manifest)
-    if json.loads(manifest.read_bytes())['update']['revision'] != base:
+    update = json.loads(manifest.read_bytes())['update']
+    if (base >= revision or update['revision'] != base or not valid_version_pair(update['version'], base)
+            or (base in _BASELINE_TAGS and update['version'] != _BASELINE_TAGS[base])):
         raise ValueError('release_baseline_revision_mismatch')
     return manifest
 
 
 def read_release_notes(*, revision=RELEASE_REVISION, version=RELEASE_VERSION, root=ROOT):
-    title = f'{version} / R{revision}'
+    if not valid_version_pair(version, revision):
+        raise ValueError('release_identity_mismatch')
+    title = f'{version} / R{revision}' if revision <= LAST_LEGACY_REVISION else version
     readme = (root / 'README.md').read_text(encoding='utf-8')
     readme_heading = re.search(r'^## (.+)$', readme, flags=re.MULTILINE)
     if readme_heading is None or readme_heading.group(1) != title:

@@ -1,5 +1,5 @@
 """Single bounded, catalogue-backed event choice via Maa; CC BY-NC-SA 4.0."""
-import time
+import time as time  # Compatibility with event replay clocks.
 from .. import native
 from .batch import BatchStopped
 from .events import Choice,Planner

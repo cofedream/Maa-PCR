@@ -380,8 +380,8 @@ def test_native_marks_read_still_runs_on_the_fixed_slot_frame(tmp_path, monkeypa
         assert detail['status'] == 'target_observed' and detail['scan'] == 'fixed_slot'
         assert receipt['nodes'][0]['name'] == autoplay._TARGET_MARKS
         marks = detail['map_marks']
-        assert type(marks['values']) is dict and marks['values']
-        assert all(type(value) is int and 0 <= value <= 30 for value in marks['values'].values())
+        assert marks['values'] == {'加速': 2, '强化': 1, '守备': 1}
+        assert all(marks['digit_native'][str(slot)]['filtered'] for slot in range(3))
         assert not controller.clicks and not controller.swipes
     finally:
         assert native.wait_job(tasker.post_stop(), seconds=10).succeeded

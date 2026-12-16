@@ -21,6 +21,35 @@ import release_ci
 from test_player_patch_builder import case, save_manifest
 
 
+def test_capture_worker_is_optional_and_built_from_a_fresh_snapshot(tmp_path, monkeypatch):
+    workspace = tmp_path / 'source'
+    player = tmp_path / 'player'
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: None)
+    assert builder.build_capture_worker(workspace, player, tmp_path) == []
+    assert not player.exists()
+
+    def compile_fixture(command, *, cwd, log):
+        assert cwd == workspace and Path(command[1]) == workspace / builder.CAPTURE_INPUTS[1]
+        assert log == tmp_path / 'capture-build.log'
+        binary = tmp_path / 'capture/bin/PcrMuMuFrame.exe'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'test')
+
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: tmp_path)
+    monkeypatch.setattr(builder, 'run', compile_fixture)
+    rows = builder.build_capture_worker(workspace, player, tmp_path)
+    assert (player / builder.CAPTURE_WORKER).read_bytes() == b'test'
+    assert {row['path']: row['sha256'] for row in rows} == {
+        name: builder.digest(ROOT / name) for name in builder.CAPTURE_INPUTS}
+
+    def changed(command, *, cwd, log):
+        (cwd / builder.CAPTURE_INPUTS[0]).write_bytes(b'changed')
+
+    monkeypatch.setattr(builder, 'run', changed)
+    with pytest.raises(ValueError, match='capture_source_changed_during_build'):
+        builder.build_capture_worker(workspace, player, tmp_path)
+
+
 def test_packaged_player_guide_links_resolve_from_the_package_root():
     guide = (ROOT / 'docs/PLAYER_GUIDE.md').read_bytes()
     packaged = builder.player_guide_at_root(guide)
@@ -229,6 +258,8 @@ def test_release_checks_offline_bridge_before_sealing(case, monkeypatch, tag, in
     _, player, patch, _, _ = case
     manifest = builder.maintenance._read_json(player / builder.maintenance.MANIFEST)
     manifest['update']['version'] = tag
+    if tag == 'v0.3.0':
+        manifest['update']['revision'] = builder.maintenance.compatibility_revision(tag)
     save_manifest(player, manifest)
     check = player.parent / 'acceptance.json'
     builder.save(check, dict(accepted(), revision=manifest['update']['revision'],
@@ -236,6 +267,9 @@ def test_release_checks_offline_bridge_before_sealing(case, monkeypatch, tag, in
     output = player.parent / 'release-output'
     argv = ['release_ci.py', '--player', str(player), '--acceptance', str(check),
             '--tag', tag, '--output', str(output)]
+    if tag == 'v0.3.0':
+        # Use the exact supported base so this case reaches the historical bridge check.
+        argv.extend(['--base-manifest', str(ROOT / 'delivery/baselines/r111-package-manifest.json')])
     if include_patch:
         patch.write_bytes(b'wrong historical patch')
         argv.extend(['--v027-bridge-patch', str(patch)])
@@ -478,7 +512,9 @@ def test_build_defaults_to_current_release_identity_without_running_build(tmp_pa
     captured = []
     monkeypatch.setattr(builder, 'build', lambda args: captured.append(args) or {'status': 'not_executed'})
     assert builder.main(['--output', str(tmp_path / 'unused-output')]) == 0
-    assert captured[0].revision == 112 and captured[0].version == 'v0.2.24'
+    from scripts import release_baselines as baselines
+    assert captured[0].version == baselines.RELEASE_VERSION
+    assert captured[0].revision == builder.maintenance.compatibility_revision(captured[0].version)
     assert not (tmp_path / 'unused-output').exists()
 
 

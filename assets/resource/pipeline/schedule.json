@@ -1,22 +1,29 @@
 {
   "InspectScheduleHome": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "timeout": 30000,
     "rate_limit": 250,
     "on_error": [
       "ScheduleUnknown"
     ],
     "next": [
-      "ScheduleEnter"
+      "ScheduleEnter",
+      "HomeDisconnect6002Stop"
     ]
   },
   "InspectScheduleOpen": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "timeout": 30000,
     "rate_limit": 250,
     "on_error": [
       "ScheduleUnknown"
     ],
     "next": [
-      "ScheduleRead"
+      "ScheduleRead",
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ]
   },
   "ScheduleEnter": {
@@ -38,7 +45,9 @@
     "max_hit": 1,
     "post_delay": 600,
     "next": [
-      "ScheduleRead"
+      "ScheduleRead",
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ]
   },
   "ScheduleGuard": {
@@ -104,6 +113,8 @@
     "threshold": 0.8
   },
   "ScheduleRead": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "timeout": 30000,
     "rate_limit": 250,
     "on_error": [
@@ -122,6 +133,8 @@
     ]
   },
   "ScheduleDone": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "timeout": 30000,
     "rate_limit": 250,
     "on_error": [
@@ -144,7 +157,9 @@
     "custom_recognition_param": "up",
     "action": "Swipe",
     "next": [
-      "ScheduleRead"
+      "ScheduleRead",
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ],
     "begin": [
       667,
@@ -169,7 +184,9 @@
     "custom_recognition_param": "down",
     "action": "Swipe",
     "next": [
-      "ScheduleRead"
+      "ScheduleRead",
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ],
     "begin": [
       667,
@@ -184,6 +201,8 @@
     "max_hit": 8
   },
   "CloseSchedule": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "timeout": 30000,
     "rate_limit": 250,
     "on_error": [
@@ -224,14 +243,25 @@
     ]
   },
   "ScheduleHomeGate": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "timeout": 30000,
     "rate_limit": 250,
     "on_error": [
       "ScheduleUnknown"
     ],
     "next": [
-      "ObserveHome"
+      "ObserveHome",
+      "HomeDisconnect6002Stop"
     ]
+  },
+  "ScheduleDayChanged": {
+    "recognition": "Custom",
+    "custom_recognition": "SchedulePage",
+    "action": "StopTask",
+    "pre_delay": 0,
+    "post_delay": 0,
+    "next": []
   },
   "ScheduleUnknown": {
     "action": "StopTask",

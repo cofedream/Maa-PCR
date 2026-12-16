@@ -23,6 +23,8 @@ _PREVIEW_WORDS = {
     'LabyMapReturnLabel': ((1100, 620, 110, 65), '返回'),
 }
 _PREVIEW_PARTS = [*_PREVIEW_WORDS, 'LabyAreaCurrent', 'LabyAreaTotal', 'LabyMapFooterBright']
+_PECORINE_STANDING = ((3,54,20,61,.90), (24,85,13,57,.85))
+_PECORINE_EXTENDED = ((3,40,21,60,.93), (46,80,18,53,.93))
 
 
 def _art(name):
@@ -52,7 +54,7 @@ def _actor_matches(patch, pose, name, *, front_matched=False):
     if name == 'pecorine' and front_matched:
         # A different map backdrop can lower the full-pose score despite a
         # clear leader above a matched platform face.
-        return _paired_pose_matches(patch, pose, (3,54,20,61,.90), (24,85,13,57,.85))
+        return _paired_pose_matches(patch, pose, *_PECORINE_STANDING)
     if name == 'jun' and front_matched:
         # The cleared-node effect shows through the area beside Jun. The
         # helmet and upper armour still align above the same platform.
@@ -87,7 +89,7 @@ def _occupied(image, actors, front, *, pecorine_sword_pose=None):
         # With the sword extended, the old hand crop moves. Verify the head
         # and armour of this pose instead, inside the same occupied platform.
         if (pecorine_sword_pose is not None and 'pecorine' in actors and 'pecorine' not in matched
-                and _paired_pose_matches(patch, pecorine_sword_pose, (3,40,21,60,.93), (46,80,18,53,.93))):
+                and _paired_pose_matches(patch, pecorine_sword_pose, *_PECORINE_EXTENDED)):
             matched.append('pecorine')
         if len(matched) > 1:
             return None
@@ -99,7 +101,21 @@ def _occupied(image, actors, front, *, pecorine_sword_pose=None):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _relic_occupied(image, actors, templates):
+def _relic_fragment(sample, body, mask, box, threshold=.80):
+    left, top, right, bottom = box
+    region = np.s_[top:bottom, left:right]
+    opaque = mask[region]
+    observed = sample[region][opaque].astype(np.float32)
+    expected = body[region][opaque].astype(np.float32)
+    if not observed.size or np.mean(np.abs(observed - expected)) > 30:
+        return False
+    observed -= observed.mean(axis=0)
+    expected -= expected.mean(axis=0)
+    norm = np.linalg.norm(observed) * np.linalg.norm(expected)
+    return norm > 0 and np.sum(observed * expected) >= threshold * norm
+
+
+def _relic_occupied(image, actors, templates, *, pecorine_sword_pose=None):
     # The upper fragments are the relic's floating blue stones. The two low
     # fragments are opposite corners of its platform; the leader overlays the middle.
     body, mask = next(t[2:4] for t in templates if t[0] == 'node_relic_active.png')
@@ -115,29 +131,33 @@ def _relic_occupied(image, actors, templates):
         if x < 0 or y < 70 or x+150 > 1280 or y+174 > 650:
             continue
         sample = image[y:y+174, x:x+150]
-        for left, top, right, bottom in ((5,147,32,169), (115,146,143,172),
-                                         (8,10,34,42), (111,16,139,64)):
-            region = np.s_[top:bottom, left:right]
-            opaque = mask[region]
-            observed = sample[region][opaque].astype(np.float32)
-            expected = body[region][opaque].astype(np.float32)
-            if np.mean(np.abs(observed - expected)) > 30:
-                break
-            observed -= observed.mean(axis=0)
-            expected -= expected.mean(axis=0)
-            norm = np.linalg.norm(observed) * np.linalg.norm(expected)
-            if norm == 0 or np.sum(observed * expected) < .80 * norm:
-                break
-        else:
-            patch = image[y+9:y+118, x+34:x+117]
-            matches = [name for name, poses in actors.items()
-                       if any(_actor_matches(patch, pose, name) for pose in poses)]
-            if len(matches) > 1:
+        corners = ((5,147,32,169), (115,146,143,172), (8,10,34,42))
+        if not all(_relic_fragment(sample, body, mask, box) for box in corners):
+            continue
+        patch = image[y+9:y+118, x+34:x+117]
+        matches = [name for name, poses in actors.items()
+                   if any(_actor_matches(patch, pose, name) for pose in poses)]
+        stone_visible = _relic_fragment(sample, body, mask, (111,16,139,64))
+        # Pecorine can obscure the inner four pixels of the right stone.
+        # Require tighter agreement at all four edges and a paired pose.
+        if 'pecorine' in actors and (not stone_visible or 'pecorine' not in matches):
+            visible = (*corners, (115,16,139,64))
+            if all(_relic_fragment(sample, body, mask, box, .90) for box in visible):
+                paired = (any(_paired_pose_matches(patch, pose, *_PECORINE_STANDING)
+                              for pose in actors['pecorine'])
+                          or (pecorine_sword_pose is not None
+                              and _paired_pose_matches(patch, pecorine_sword_pose, *_PECORINE_EXTENDED)))
+                if paired and 'pecorine' not in matches:
+                    matches.append('pecorine')
+                stone_visible = stone_visible or paired
+        if not stone_visible:
+            continue
+        if len(matches) > 1:
+            return None
+        if matches:
+            candidates.append((matches[0], [x, y+5, 149, 166]))
+            if len(candidates) > 1:
                 return None
-            if matches:
-                candidates.append((matches[0], [x, y+5, 149, 166]))
-                if len(candidates) > 1:
-                    return None
     return candidates[0] if candidates else None
 
 
@@ -222,7 +242,8 @@ class ScreenMapAnchor:
         status = read_map_status(context, image)
         if 'gold' in status or not {'unit_count', 'relic_count'} <= status.keys():
             return None
-        occupied = _relic_occupied(image, self.actors, self.pixels.templates)
+        occupied = _relic_occupied(image, self.actors, self.pixels.templates,
+                                   pecorine_sword_pose=self.pecorine_sword_pose)
         if occupied is None:
             return None
         graph = self._graph(image, int(current), occupied, current_kind=6)

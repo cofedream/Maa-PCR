@@ -47,8 +47,17 @@ def _native_ok(receipt, *, action=False):
 def _poll_pause(tasker,batch,node,reason):
     """Wait between observations on the active business clock, without taking a frame."""
     batch.checkpoint()
-    with batch.timings.measure('page_wait'):
-        end = native.active_now() + .5
+    # Only passive reads use the faster cadence. Keep the full grace period
+    # after a shop action, an animation skip or a team transition.
+    interval = .5
+    if node in ('LabyAutoplayBattlePollSpacing', 'LabyAutoplayMapPollSpacing',
+                'LabySceneObservationPollSpacing'):
+        strategy = getattr(getattr(batch, 'settings', None), 'strategy', None)
+        configured = getattr(strategy, 'response_interval_ms', None)
+        if type(configured) is int and configured == 300:
+            interval = .3
+    with batch.timings.measure('page_wait'), batch.timings.measure('poll_wait'):
+        end = native.active_now() + interval
         deadline = native.RUN_DEADLINE.get()
         while True:
             batch.checkpoint()
@@ -359,6 +368,7 @@ class RouteTargetRecognition(CustomRecognition):
 
 class MaaNodeNavigator:
     def __init__(self,tasker,*,stopped=lambda:False,pixels=None,timings=None):
+        from .relics import map_digit_pipeline
         from .scene import runtime_resource
         self.tasker=tasker;resource=runtime_resource(tasker)
         previous=getattr(resource,'_labyrinth_autoplay_target',None)
@@ -369,7 +379,7 @@ class MaaNodeNavigator:
             if not resource.register_custom_recognition(_NAME,self.observer):
                 raise BatchStopped('node_runtime_unavailable')
             resource._labyrinth_autoplay_target=self.observer
-        nodes={_TARGET:dict(recognition='Custom',custom_recognition=_NAME,
+        nodes={**map_digit_pipeline(),_TARGET:dict(recognition='Custom',custom_recognition=_NAME,
                    custom_recognition_param=dict(mode='read'),action='DoNothing',next=[],timeout=3000),
                _CLICK:dict(recognition='Custom',custom_recognition=_NAME,
                    custom_recognition_param=dict(mode='preview'),action='Click',target=True,max_hit=1,
@@ -504,23 +514,30 @@ class MaaRunActions:
                 defense=defense, targets=targets, encounter=self.encounter, effective_ids=self.effective_ids)
         return Context(defense=defense,targets=targets)
 
+    def _after_item_close(self,route,node,closed_signature,allowed,*,reason,**options):
+        """A second item dialog counts only when the new item signature is known."""
+        accepted=None
+        def advanced(scene):
+            nonlocal accepted
+            if scene.kind!='item_reward':return True
+            actual=self.item_scene(scene,route,node)
+            signature=actual.payload.get('item_result_signature')
+            if not signature or tuple(signature)==closed_signature:return False
+            accepted=actual
+            return True
+        observed=self.runtime.wait_for(self.batch,allowed,source='item_reward',accept=advanced,
+            timeout=20,reason=reason,**options)
+        return observed, accepted if observed.kind=='item_reward' else observed
+
     def choose_reward(self,kind,route,node,reward_id):
         if kind=='link_reward':
             result=self.link.choose(self.batch,route.enter_id,reward_id)
             self.acquisition_active=True
             closed_signature=tuple(result['closed_reward_signature'])
-            accepted_item=[None]
-            def advanced(scene):
-                if scene.kind!='item_reward':return True
-                actual=self.item_scene(scene,route,node)
-                signature=actual.payload.get('item_result_signature')
-                if signature and tuple(signature)!=closed_signature:
-                    accepted_item[0]=actual;return True
-                return False
-            scene=self.runtime.wait_for(self.batch,{'joined','item_reward','map','area_transition','link_reward'},
-                source='item_reward',accept=advanced,timeout=20,reason='link_result_unknown',
+            _,following=self._after_item_close(route,node,closed_signature,
+                {'joined','item_reward','map','area_transition','link_reward'},reason='link_result_unknown',
                 acquisition_fields=dict(source='maa',enter_id=route.enter_id,reward_id=reward_id))
-            return dict(result,following_scene=accepted_item[0] if scene.kind=='item_reward' else scene)
+            return dict(result,following_scene=following)
         if kind=='relic_reward':
             # Actual printed currents take priority over history, as in the
             # upstream stack ledger. Selection uses its current native guard.
@@ -535,23 +552,15 @@ class MaaRunActions:
             self.stack_sources[result['mark']]='acquisition';self.stack_conflicts.discard(result['mark'])
             closed_signature=tuple(result['closed_reward_signature'])
             self.item_results_seen.add((route.enter_id,node.block_id,closed_signature))
-            accepted_item=[None]
-            def advanced(scene):
-                if scene.kind!='item_reward':return True
-                actual=self.item_scene(scene,route,node)
-                signature=actual.payload.get('item_result_signature')
-                if signature and tuple(signature)!=closed_signature:
-                    accepted_item[0]=actual;return True
-                return False
-            following=self.runtime.wait_for(self.batch,{'item_reward','map','area_transition','relic_reward',
-                'role_reward','free_role_reward','link_reward','joined','event','event_animation','chest',
-                'score_result','final_clear','clear_congratulations','clear_character_summary',
-                'clear_reward_animation','clear_chest_animation','home'},source='item_reward',accept=advanced,
-                timeout=20,reason='relic_close_readback_unknown')
+            following,accepted=self._after_item_close(route,node,closed_signature,
+                {'item_reward','map','area_transition','relic_reward','role_reward','free_role_reward',
+                 'link_reward','joined','event','event_animation','chest','score_result','final_clear',
+                 'clear_congratulations','clear_character_summary','clear_reward_animation',
+                 'clear_chest_animation','home'},reason='relic_close_readback_unknown')
             close_fields=dict(enter_id=route.enter_id,reward_id=reward_id,phase='reward_close')
             self.batch.observation(self.stamp(**close_fields,native=following.native,client_page_verified=False),**close_fields)
             result['native'].update(following_observation=following.native,following_page=following.kind)
-            return dict(result,following_scene=accepted_item[0] if following.kind=='item_reward' else following)
+            return dict(result,following_scene=accepted)
         from .rewards import MaaRoleReward
         reward=MaaRoleReward(self.tasker,self.stamp,timings=self.batch.timings,characters=self.characters)
         result=(reward.choose_free(self.batch,route.enter_id,reward_id,tuple(self.owned+self.role_pending),defer_joined=True)

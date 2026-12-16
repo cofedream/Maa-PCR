@@ -27,7 +27,7 @@ public sealed partial class PcrClanGuideView
         public void Dispose() { Image?.Dispose(); Preview?.Dispose(); }
     }
     private int loadVersion, imageVersion;
-    private bool loading;
+    private bool loading, replacingJob;
     private Task pendingLoad = Task.CompletedTask, pendingImages = Task.CompletedTask;
     private JObject? displaySnapshot;
     private PcrClanCalibration displayCalibration = new(0, new System.Collections.Generic.HashSet<string>(), "请先选用有效账号资料");
@@ -130,9 +130,12 @@ public sealed partial class PcrClanGuideView
         finally { displaying = before; }
         accountNote.Text = data.AccountNote; UpdateCalibrationSummary();
     }
-    private void SetLoading(bool value)
+    private void SetLoading(bool value, bool changeJob = false)
     {
         loading = value;
+        replacingJob = value && changeJob;
+        // Detach the previous bitmap and invalidate pending callbacks even if the new job fails.
+        if (replacingJob) ReleaseImages();
         foreach (var field in fields.Values) field.IsEnabled = !value;
         foreach (var member in members) { member.Role.IsEnabled = member.Star.IsEnabled = member.Set.IsEnabled = !value; }
         auto.IsEnabled = support.IsEnabled = supportRole.IsEnabled = switches.IsEnabled = !value;
@@ -140,10 +143,10 @@ public sealed partial class PcrClanGuideView
         battleSpeed.IsEnabled = !value && executionLoaded && execution.Mode == PcrClanDailyExecution.Simulation;
     }
     private void CancelPendingLoad() { loadVersion++; dailyPlan.CancelPendingLoad(); SetLoading(false); }
-    private Task QueueDisplay(Func<DisplayData> read, Action<DisplayData> apply, string message)
+    private Task QueueDisplay(Func<DisplayData> read, Action<DisplayData> apply, string message, bool changeJob = false)
     {
         dailyPlan.CancelPendingLoad();
-        var version = ++loadVersion; SetLoading(true); status.Text = message;
+        var version = ++loadVersion; SetLoading(true, changeJob); status.Text = message;
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -183,7 +186,7 @@ public sealed partial class PcrClanGuideView
             if (!string.IsNullOrEmpty(cacheNotice.Text)) { document.ConfirmedFor = null; data.Confirmed = false; }
             status.Text = data.Confirmed ? "已恢复本队保存的核对，账号和原件保持一致。" : "已载入作业。未知字段请对照原图明确填写，完成后一次确认保存。";
             videoStatus.Text = status.Text;
-        }, "正在载入所选队伍…");
+        }, "正在载入所选队伍…", changeJob: true);
     }
     public Task LoadBundleAsync(string path) => LoadBundleAsync(path, null);
     private Task LoadBundleAsync(string path, int? preferredPage)
@@ -215,7 +218,7 @@ public sealed partial class PcrClanGuideView
             }
             workSelection.IsExpanded = true;
             ShowBundleStatus();
-        }, "正在读取作业包…");
+        }, "正在读取作业包…", changeJob: true);
     }
     public Task ReloadAsync()
     {
@@ -230,7 +233,7 @@ public sealed partial class PcrClanGuideView
             status.Text = data.Confirmed ? "已载入本队保存的核对。" : "已载入草稿；请选作业、核对五人和操作后一次保存。";
             execution = data.Execution!; executionHash = data.ExecutionStamp; executionLoaded = true; SetExecutionDisplay();
             _ = dailyPlan.ReloadAsync(); ExecutionModeChanged?.Invoke(this, EventArgs.Empty);
-        }, "正在载入公会战资料…");
+        }, "正在载入公会战资料…", changeJob: true);
     }
     private Task RestoreImagesAsync()
     {
@@ -365,7 +368,7 @@ public sealed partial class PcrClanGuideView
     private Task LoadReviewedAsync(PcrClanGuideDocument value, string? expectedHash, Func<bool> isCurrent)
     {
         if (!loaded || loadedHash != expectedHash) throw new IOException("原作业已被其他窗口修改，请重开后载入；当前队伍未改变。");
-        var version = ++loadVersion; var showImages = sourceDetails.IsExpanded; SetLoading(true); status.Text = "正在载入并核对本刀…";
+        var version = ++loadVersion; var showImages = sourceDetails.IsExpanded; SetLoading(true, changeJob: true); status.Text = "正在载入并核对本刀…";
         return pendingLoad = Complete();
         async Task Complete()
         {

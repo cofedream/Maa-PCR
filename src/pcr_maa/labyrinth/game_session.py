@@ -8,12 +8,13 @@ prove a handoff, or settle any previous unknown consumption.
 """
 from copy import deepcopy
 from dataclasses import dataclass
-import math,re,time
+import math, time
 from .. import native, anchors, player_log
 from .batch import BatchStopped
+from .readback import single_task_node
 from .interruptions import date_changed_pipeline
 from .session import (title_pipeline,title_player_id,notice_pipeline,home_announcement_pipeline,
-    resume_home_pipeline)
+    resume_home_pipeline,login_stamp_pipeline)
 from .profile import PROFILE_NODE,profile_pipeline,profile_player_id,observe_profile
 from .snapshots import OpeningSnapshot
 from .timing import Timings
@@ -23,7 +24,7 @@ from pathlib import Path
 import json
 
 _OPERATIONS=('client_channel_prompt','client_download_retry','client_data_download_confirm',
-             'client_return_title','client_title_start','client_notice_close',
+             'client_return_title','client_title_start','client_stamp_skip','client_notice_close',
              'client_announcement_close','client_open_adventure','client_open_labyrinth',
              'client_open_main_menu','client_open_profile','client_profile_back',
              'client_menu_to_adventure','client_profile_return_title')
@@ -140,6 +141,18 @@ def logged_navigation_pipeline():
     return nodes
 
 
+def _after_title_pages(server):
+    # Native Or returns the prefix through the first hit. The reader must use
+    # exactly the same ordering as the pipeline, including channel-specific pages.
+    names=['LabyDateChangedObserved','LabyDisconnect6002Observed',
+           'LabyClientNoticeObserved','LabyClientAnnouncementObserved',
+           'LabyClientAfterTitleHomeObserved','LabyClientDownloadErrorObserved',
+           'LabyClientDataDownloadObserved']
+    if server.channel:names.append('LabyClientTitleObserved')
+    if server.server_id=='cn-bilibili':names.append('LabyClientStampObserved')
+    return names
+
+
 def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
     """Only specific sampled pages; input nodes have no implicit next actions."""
     selected=get_server(server)
@@ -198,18 +211,11 @@ def game_session_pipeline(expected_player_id,*,server='cn-bilibili'):
         all_of=['LabyClientDataDownloadConfirmLabel','LabyClientDataDownloadTitle',
                 'LabyClientDataDownloadPrompt','LabyClientDataDownloadCancelLabel'],
         action='Click',target=True,max_hit=1,next=[],timeout=3000,pre_delay=0,post_delay=0)
-    # Upstream permits HOME without announcement and allows cold-start loading.
-    # This endpoint wait is read-only; only the full announcement guard can close
-    # it. Both sampled startup popups are reported so the caller closes each one
-    # in its own durable intent before HOME is accepted.
+    # The wait is read-only. Each input checks its own full guard on a new frame.
+    if selected.server_id=='cn-bilibili':nodes.update(login_stamp_pipeline())
     nodes['LabyGameSessionAfterTitleObserved']=dict(recognition='Or',
-        any_of=['LabyDateChangedObserved','LabyDisconnect6002Observed',
-                'LabyClientNoticeObserved','LabyClientAnnouncementObserved',
-                'LabyClientAfterTitleHomeObserved','LabyClientDownloadErrorObserved',
-                'LabyClientDataDownloadObserved'],
-        action='DoNothing',next=[],timeout=75000,rate_limit=250,pre_delay=0,post_delay=0)
-    if selected.channel:
-        nodes['LabyGameSessionAfterTitleObserved']['any_of'].append('LabyClientTitleObserved')
+        any_of=_after_title_pages(selected),action='DoNothing',next=[],
+        timeout=75000,rate_limit=250,pre_delay=0,post_delay=0)
     nodes['LabyGameSessionTitleStabilityWait']=dict(recognition='DirectHit',
         action='DoNothing',next=[],timeout=1000,pre_delay=500,post_delay=0)
     nodes['LabyGameSessionEntryObserved']=dict(recognition='Or',
@@ -245,14 +251,9 @@ def _root(receipt,name):
     adb prints an error and still exits 0, so callers that launch through it
     must also read the action output; this gate cannot stand in for that.
     """
-    if (type(receipt) is not dict or receipt.get('tasker_inited') is not True
-        or type(receipt.get('task_id')) is not int or receipt['task_id']<=0):
-        raise BatchStopped('game_session_readback_unknown')
-    nodes=receipt.get('nodes')
-    if (type(nodes) is not list or len(nodes)!=1 or type(nodes[0]) is not dict
-        or nodes[0].get('name')!=name or nodes[0].get('completed') is not True
-        or receipt.get('native_ok') is not True):raise BatchStopped('game_session_readback_unknown')
-    return nodes[0]
+    node=single_task_node(receipt,name)
+    if node is None:raise BatchStopped('game_session_readback_unknown')
+    return node
 
 
 class _WaitWindowElapsed(Exception):
@@ -384,11 +385,7 @@ class MaaGameSession:
         """
         self._checkpoint(batch);entry='LabyGameSessionAfterTitleObserved'
         wait='LabyGameSessionTitleStabilityWait'
-        names=['LabyDateChangedObserved','LabyDisconnect6002Observed',
-               'LabyClientNoticeObserved','LabyClientAnnouncementObserved',
-               'LabyClientAfterTitleHomeObserved','LabyClientDownloadErrorObserved',
-               'LabyClientDataDownloadObserved']
-        if self.server.channel:names.append('LabyClientTitleObserved')
+        names=_after_title_pages(self.server)
         started=native.active_now();owner_deadline=native.RUN_DEADLINE.get()
         startup_seconds=120 if self.server.transient_rotation else 75
         expires=min(owner_deadline,started+startup_seconds)
@@ -486,8 +483,11 @@ class MaaGameSession:
                     previous_page=previous_native=wait_native=None
                     continue
                 if native.active_now()>=expires:raise BatchStopped('game_session_readback_unknown')
-                page=('notice' if hit=='LabyClientNoticeObserved' else
-                      'announcement' if hit=='LabyClientAnnouncementObserved' else 'client_home')
+                page={'LabyClientNoticeObserved':'notice',
+                      'LabyClientAnnouncementObserved':'announcement',
+                      'LabyClientStampObserved':'stamp',
+                      'LabyClientAfterTitleHomeObserved':'client_home'}.get(hit)
+                if page is None:raise BatchStopped('game_session_readback_unknown')
                 if page==previous_page:
                     receipt['title_stability']=dict(consecutive_frames=2,minimum_interval_ms=500,
                         page=page,previous_native=previous_native,wait_native=wait_native)
@@ -672,11 +672,10 @@ class MaaGameSession:
     def _from_title(self,batch,snapshot,initial,*,actual=None,account_native=None):
         """Click ACK and its fresh page follow-up have different postconditions.
 
-        A startup wait cannot turn a confirmed Click into an unknown input. Only
-        the two sampled startup popups (通知, 活动结束预告) are closed, each in its
-        own durable intent, and HOME is re-verified before the next click. If a
-        popup covers HOME inside a click window, positive not-sent native evidence
-        allows one bounded re-observation and retry of the same navigation intent.
+        A startup wait cannot turn a confirmed Click into an unknown input. Each
+        sampled startup page has its own durable intent. HOME is re-verified
+        before the next click. If a popup covers HOME inside a click window, only
+        positive not-sent evidence allows one bounded re-observation and retry.
         """
         plan=(
             ('client_return_title','LabyDisconnectReturnTitleOnce','title'),
@@ -695,7 +694,7 @@ class MaaGameSession:
         for operation,node,page in plan:
             self._checkpoint(batch)
             if page=='startup_home':
-                result,actual,account_native=self._startup_home(batch,snapshot,actual,account_native)
+                result=self._startup_home(batch,snapshot,actual,account_native,start=True)
                 continue
             fields=self._fields(snapshot,navigation_target=page,input_node=node)
             def send(oid,node=node,fields=fields):
@@ -710,7 +709,7 @@ class MaaGameSession:
                 # Native proof says this click was never dispatched, so a fresh
                 # observation may close only a sampled popup and retry once.
                 if operation!='client_open_adventure' or error.args!=('native_input_not_sent',):raise
-                self._drain_startup_popups(batch,snapshot,actual,account_native)
+                self._startup_home(batch,snapshot,actual,account_native,start=False)
                 self._checkpoint(batch)
                 clicked=batch.transaction(operation,fields,send)
             self._checkpoint(batch)
@@ -733,9 +732,9 @@ class MaaGameSession:
             input_action_verified=True,client_page_verified=True,native=observed,
             input_native=clicked['input_native'])
 
-    def _close_startup_popup(self,batch,snapshot,operation,node,*,actual,account_native):
-        """One sampled popup close: durable intent, then two fresh next frames."""
-        fields=self._fields(snapshot,navigation_target='client_home',input_node=node)
+    def _startup_step(self,batch,snapshot,operation,node,actual,account_native,*,target='client_home'):
+        """Settle the click first. Only two new, stable frames can prove its destination."""
+        fields=self._fields(snapshot,navigation_target=target,input_node=node)
         def send(oid):
             sent=self._input(batch,node)
             return self.stamp(operation_id=oid,**fields,title_player_id=actual,
@@ -747,63 +746,38 @@ class MaaGameSession:
         self._checkpoint(batch)
         result=batch.observation(self._startup_page_stamp(clicked,fields,actual,account_native,page,observed),
             **fields,client_page_verified=True)
-        return page,observed,result
+        return page,result
 
-    def _startup_home(self,batch,snapshot,actual,account_native):
-        """Start click, then close sampled popups until HOME is twice stable.
+    def _startup_home(self,batch,snapshot,actual,account_native,*,start):
+        """Start once or re-observe after a proven unsent HOME click.
 
-        The 通知 panel and the 活动结束预告 popup can arrive after each other and
-        after HOME's first frames; each close is a separate durable intent and the
-        loop is capped so an unknown overlay stops instead of looping.
+        The sampled Bilibili stamp board precedes the first loading screen.
+        Never skip it on re-entry, after a popup, or twice. The two existing
+        HOME popups retain their combined limit of two closes.
         """
         if actual is None:raise BatchStopped('game_account_unknown')
-        owner=native.RUN_DEADLINE.get();started=native.active_now()
-        token=native.RUN_DEADLINE.set(min(owner,started+120))
+        owner=native.RUN_DEADLINE.get()
+        token=native.RUN_DEADLINE.set(min(owner,native.active_now()+(120 if start else 60)))
         try:
-            fields=self._fields(snapshot,navigation_target='notice_or_client_home',
-                input_node='LabyClientTitleStartOnce')
-            def send(oid):
-                sent=self._input(batch,'LabyClientTitleStartOnce')
-                return self.stamp(operation_id=oid,**fields,title_player_id=actual,
-                    account_source='client_title_ocr',account_native=account_native,
-                    input_action_verified=True,client_page_verified=False,native=sent,input_native=sent)
-            clicked=batch.transaction('client_title_start',fields,send)
-            self._checkpoint(batch)
-            page,observed=self._after_title(batch)
-            self._checkpoint(batch)
-            result=batch.observation(self._startup_page_stamp(clicked,fields,actual,account_native,page,observed),
-                **fields,client_page_verified=True)
-            closings=0
-            while page!='client_home':
+            def step(operation,node,**options):
+                return self._startup_step(batch,snapshot,operation,node,actual,account_native,**options)
+            if start:
+                page,result=step('client_title_start','LabyClientTitleStartOnce',
+                    target='notice_or_client_home')
+                if page=='stamp' and self.server.server_id=='cn-bilibili':
+                    page,result=step('client_stamp_skip','LabyClientStampSkipOnce')
+            else:
+                self._checkpoint(batch)
+                page,_=self._after_title(batch)
+                self._checkpoint(batch)
+                result=None
+            for _ in range(2):
+                if page=='client_home':return result
                 close=_STARTUP_POPUP_CLOSE.get(page)
-                if close is None or closings>=2:raise BatchStopped('game_session_readback_unknown')
-                closings+=1
-                page,observed,result=self._close_startup_popup(batch,snapshot,close[0],close[1],
-                    actual=actual,account_native=account_native)
-            return result,actual,account_native
-        finally:native.RUN_DEADLINE.reset(token)
-
-    def _drain_startup_popups(self,batch,snapshot,actual,account_native):
-        """Read-only recovery after positive not-sent evidence.
-
-        The previous intent is already settled as unsent, so closing a sampled
-        popup cannot replay it. Nothing is closed unless its full sampled anchors
-        are read; an unknown page stops the batch.
-        """
-        if actual is None:raise BatchStopped('game_account_unknown')
-        owner=native.RUN_DEADLINE.get();started=native.active_now()
-        token=native.RUN_DEADLINE.set(min(owner,started+60))
-        try:
-            self._checkpoint(batch)
-            page,observed=self._after_title(batch)
-            self._checkpoint(batch)
-            closings=0
-            while page!='client_home':
-                close=_STARTUP_POPUP_CLOSE.get(page)
-                if close is None or closings>=2:raise BatchStopped('game_session_readback_unknown')
-                closings+=1
-                page,observed,_=self._close_startup_popup(batch,snapshot,close[0],close[1],
-                    actual=actual,account_native=account_native)
+                if close is None:raise BatchStopped('game_session_readback_unknown')
+                page,result=step(*close)
+            if page!='client_home':raise BatchStopped('game_session_readback_unknown')
+            return result
         finally:native.RUN_DEADLINE.reset(token)
 
     def _navigate(self,batch,snapshot,operation,node,page,*,actual=None,account_native=None):

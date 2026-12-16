@@ -50,6 +50,50 @@ def _idle_with_tickets(observed):
             and type(tickets) is int and tickets >= 0)
 
 
+def pending_chest_animation(state, pending):
+    """An old owner could try to skip the auto-advancing chest title after CLEAR."""
+    from .screen_map_registration import _bright_neighbours, _nodes
+    from .screen_move_resume import _digest
+
+    guild = state.get('actual_guild_id')
+    if (not valid_guild_id(guild) or state.get('target_guild_id') != guild or state.get('external_run')
+            or state.get('shop_balance_due') is not None or state.get('challenge_kind') != 'boss_challenge'
+            or any(state.get(k) is not True for k in ('battle_started', 'last_boss_victory',
+                                                     'final_boss_victory', 'clear_seen'))
+            or any(state.get(k) != 5 for k in ('region', 'challenge_region', 'total_areas', 'challenge_total_areas'))
+            or state.get('last_action') != dict(type='advance_clear_screen', page='final_clear',
+                                                control='RUN_RESULT_CLOSE_BUTTON', guild_id=guild)
+            or pending.get('action') != dict(type='advance_clear_screen', page='clear_chest_animation',
+                                             control='CHEST_ANIMATION', guild_id=guild)):
+        return False
+    move, clear = state.get('move_target'), state.get('last_before')
+    animation, before = state.get('last_after'), pending.get('before')
+    if not all(isinstance(row, dict) for row in (move, clear, animation, before)):
+        return False
+    graph, target, encounter = move.get('map'), move.get('target'), move.get('encounter')
+    nodes = _nodes(graph)
+    if (move.get('kind') != 'boss' or type(target) is not int or target not in nodes
+            or nodes[target][2] != 'boss' or graph.get('region') != 5 or not _digest(graph.get('frame_sha256'))
+            or _bright_neighbours(graph, {n['id']: n for n in graph['nodes']}) != {target}
+            or not isinstance(encounter, dict) or encounter.get('kind') != 'boss'
+            or encounter.get('scene') != 'boss_challenge' or not _digest(encounter.get('frame'))):
+        return False
+    return (clear.get('clear_verified') is True and clear.get('scene') == clear.get('raw_scene') == 'final_clear'
+            and clear.get('settlement_control') == 'RUN_RESULT_CLOSE_BUTTON'
+            and all(v.get('handler') == 'settlement' and _digest(v.get('frame')) for v in (clear, animation, before))
+            and all(v.get('scene') == v.get('raw_scene') == 'clear_chest_animation'
+                    and v.get('settlement_control') == 'CHEST_ANIMATION'
+                    and v['frame'] != clear['frame'] for v in (animation, before)))
+
+
+def verified_chest_result(before, after):
+    from .screen_move_resume import _digest
+
+    return (after.get('handler') == 'settlement' and after.get('scene') == after.get('raw_scene') == 'chest'
+            and after.get('settlement_control') == 'RUN_CLEAR_CHEST_CONFIRM_BUTTON'
+            and _digest(after.get('frame')) and after['frame'] != before['frame'])
+
+
 def choose(port, before, progress, decision):
     guild = progress.get('actual_guild_id')
     external = progress.get('external_run') is True and guild is None
@@ -62,6 +106,10 @@ def choose(port, before, progress, decision):
         return dict(type='settle_clear', guild_id=guild, ticket_count=before['ticket_count'])
     page = before['scene']
     if page not in SCENES or not before.get('settlement_control'):
+        return None
+    if page == 'clear_chest_animation' and before['settlement_control'] == 'CHEST_ANIMATION':
+        # “获得宝箱” is an automatic transition, not a button. The actual
+        # confirmation only appears after the chests have finished opening.
         return None
     if not final_win and not (page in _RESULT_SCREENS and progress.get('last_boss_victory') is True):
         return None

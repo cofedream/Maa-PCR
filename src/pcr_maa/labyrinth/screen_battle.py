@@ -1,7 +1,7 @@
 """Guard battle inputs using the visible page. Only the settlement owner awards a clear."""
-from hashlib import sha256
 import re
 
+from ..frame_recognition import frame_pixel_sha256
 from .batch import BatchStopped
 
 
@@ -36,6 +36,45 @@ def owns_battle_start(progress, pending_action=None):
             or pending.get('type') == 'start_battle')
 
 
+def pending_boss_summary(state, pending):
+    """An interrupted intermediate Boss result, with its original route and confirmed start."""
+    from .screen_area_transfer import visible_terminal_target
+    from .screen_move_resume import _digest
+
+    before = pending['before']
+    start, team, battle = (state.get(key) for key in ('last_action', 'last_before', 'last_after'))
+    move = state.get('move_target')
+    if (not all(isinstance(row, dict) for row in (start, team, battle, move))
+            or pending['action'] != {'type': 'battle_next', 'stage': 'boss_summary'}
+            or state.get('shop_balance_due') is not None or state.get('external_run')
+            or state.get('final_boss_victory') or state.get('last_boss_victory') is not True
+            or state.get('challenge_kind') != 'boss_challenge' or state.get('battle_started') is not True
+            or state.get('region') != 3 or state.get('challenge_region') != 3
+            or state.get('total_areas') != 5 or state.get('challenge_total_areas') != 5
+            or not visible_terminal_target(move, 3, 'boss')):
+        return False
+    encounter = move.get('encounter')
+    return (isinstance(encounter, dict) and encounter.get('kind') == 'boss'
+            and encounter.get('scene') == 'boss_challenge' and start.get('type') == 'start_battle'
+            and start.get('page') == team.get('page') == team.get('team_mode') == 'boss'
+            and team.get('handler') == battle.get('handler') == before.get('handler') == 'battle'
+            and team.get('scene') == 'team' and battle.get('scene') == 'battle'
+            and before.get('scene') == before.get('battle_result_stage') == 'boss_summary'
+            and before.get('can_advance') is True and before.get('boss_victory_verified') is True
+            and not before.get('final_boss_victory')
+            and all(_digest(row.get('frame')) for row in (encounter, team, battle, before)))
+
+
+def verified_boss_items(before, seen):
+    """Require both the WIN anchor and the distinct rewards banner on a fresh frame."""
+    from .screen_move_resume import _digest
+
+    return (seen.get('handler') == 'battle' and seen.get('scene') == 'battle_victory'
+            and seen.get('battle_result_stage') == 'items' and seen.get('can_advance') is True
+            and seen.get('boss_victory_verified') is True and not seen.get('final_boss_victory')
+            and _digest(seen.get('frame')) and seen['frame'] != before.get('frame'))
+
+
 def _result_scene(scene, progress):
     if scene.kind != 'unknown':
         return scene
@@ -54,7 +93,7 @@ def _battle_hud(port, scene):
     if not (owns_battle_start(port.progress) and scene.payload.get('same_frame') is True):
         return None
     image = port.tasker.controller.cached_image
-    if image is None or sha256(image.tobytes()).hexdigest() != scene.payload.get('frame_pixel_sha256'):
+    if image is None or frame_pixel_sha256(image) != scene.payload.get('frame_pixel_sha256'):
         return None
     def read(roi, pattern):
         job = native.wait_job(port.tasker.post_recognition(

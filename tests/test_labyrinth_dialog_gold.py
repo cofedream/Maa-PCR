@@ -23,3 +23,50 @@ def test_dialog_balance_requires_icon_and_its_own_same_frame_counter(icon, text,
         return SimpleNamespace(hit=True, raw_detail={'filtered': [word]}, reco_id=1)
     assert hud.read_dialog_gold(SimpleNamespace(run_recognition=recognize), image) == expected
     assert len(calls) == 1 + icon
+
+
+@pytest.mark.parametrize('case', [
+    'blurred', 'flat', 'wrong_color', 'bright', 'off_position', 'ambiguous',
+    'no_anchor', 'outside_hud', 'invalid_balance', 'invalid_score', 'wrong_size', 'bare_map',
+])
+def test_modal_coin_requires_a_single_dimmed_icon_and_a_separate_number(case):
+    import cv2
+    import numpy as np
+    from pcr_maa.labyrinth.screen_map_anchor import _art
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    original = _art('alpha_coin.png')
+    icon = cv2.GaussianBlur(original, (0, 0), 1.6)
+    if case != 'bright':
+        icon = icon // 2
+    if case == 'flat':
+        icon[:] = (105, 74, 64)
+    if case == 'wrong_color':
+        icon = icon[:, :, ::-1]
+    left = 820 if case == 'outside_hud' else 976
+    frame[19:47, left:left + 32] = icon
+    if case == 'off_position':
+        left += 5
+    raw = dict(box=[left, 19, 32, 28], score=.847881)
+    if case == 'invalid_score':
+        raw['score'] = float('nan')
+    if case == 'wrong_size':
+        raw['box'][2] -= 1
+    candidates = [] if case == 'no_anchor' else [raw] * (2 if case == 'ambiguous' else 1)
+    calls = []
+
+    def recognize(node, image):
+        assert image is frame
+        calls.append(node)
+        if node == 'LabyScreenMapStatusAlphaCoin':
+            return SimpleNamespace(hit=False, raw_detail=dict(all=candidates, filtered=[], best=None))
+        assert node == 'LabyScreenMapStatusCoins'
+        word = dict(box=hud._FIELDS['gold'][2], text='3.02' if case == 'invalid_balance' else '3.020', score=.9667)
+        return SimpleNamespace(hit=True, raw_detail={'filtered': [word]}, reco_id=2)
+
+    context = SimpleNamespace(run_recognition=recognize)
+    if case == 'bare_map':
+        assert hud._read_counter(context, frame, 'gold') is None
+    else:
+        assert hud.read_dialog_gold(context, frame) == (3020 if case == 'blurred' else None)
+    assert len(calls) == (2 if case in ('blurred', 'invalid_balance') else 1)

@@ -12,6 +12,7 @@ from maa.custom_recognition import CustomRecognition
 from .. import native, player_log
 from ..frame_recognition import frame_pixel_sha256, same_frame_context
 from .batch import BatchStopped
+from .readback import single_task_node
 from .timing import Timings
 from .session import reconnect_pipeline
 from .area import area_pipeline
@@ -88,6 +89,8 @@ _OCR={
  'SHOP_CLOSE':(r'^关闭$',[947,600,287,77]),
 }
 _BATTLE_WORDS=('WIN','LOSE','DEFEAT')
+_BOSS_STRIP=[81,502,74,30]
+_BOSS_STRIP_SCORE=.90
 # Each term is a required same-frame anchor. Alternative tuples are disjunctions.
 _RULES={
  'shop_confirmation':(('SHOP_TITLE','SHOP_PURCHASE_CONFIRMATION_TITLE'),),
@@ -181,6 +184,8 @@ def scene_pipeline():
         nodes['LabySceneWord_'+key]=dict(recognition='OCR',expected=pattern,roi=roi,threshold=.8,action='DoNothing',next=[],pre_delay=0,post_delay=0)
     nodes['LabySceneBattleWords']=dict(nodes['LabySceneWord_WIN'],
         expected=[_OCR[key][0] for key in _BATTLE_WORDS])
+    nodes['LabySceneBossMemberStrip']=dict(nodes['LabySceneWord_BOSS_MEMBER'],
+        expected='^队伍[1-3]$',roi=_BOSS_STRIP.copy(),only_rec=True,threshold=_BOSS_STRIP_SCORE)
     nodes['LabySceneWord_AREA']['only_rec']=area_pipeline()['LabyAreaCurrent']['only_rec']
     nodes[NODE]=dict(recognition='Custom',custom_recognition=NAME,roi=[0,0,1280,720],action='DoNothing',next=[],timeout=OBSERVATION_TIMEOUT_SECONDS*1000,rate_limit=250,pre_delay=0,post_delay=0)
     return nodes
@@ -252,10 +257,43 @@ def _move_description(detail):
     return dict(anchor='MOVE_DESCRIPTION',text=text,box=[x,y,right-x,bottom-y],
                 score=min(w['score'] for w in words),native=raw,reco_id=detail.reco_id)
 
-def _move_label(anchors,key,label):
+def _exact_label(anchors,key,label):
     word=anchors.get(key,{})
     return (word.get('text')==label and _inside(word.get('box'),_OCR[key][1])
             and _score(word.get('score')) and word['score']>=.8)
+
+def _complete_ocr_miss(probe):
+    raw=getattr(probe,'raw_detail',None)
+    return (getattr(probe,'hit',None) is False and
+        type(getattr(probe,'reco_id',None)) is int and probe.reco_id>0 and
+        type(raw) is dict and type(raw.get('all')) is list and raw.get('filtered')==[]
+        and 'best' in raw and raw['best'] is None
+        and all(type(word) is dict and type(word.get('text')) is str
+            and _box(word.get('box')) and _score(word.get('score')) for word in raw['all']))
+
+def _boss_member_strip(context,image,primary,anchors,read):
+    # The detector sometimes clips the first glyph. A single-line read needs
+    # independent evidence for all four labels and the selected tab on THIS frame.
+    if ('MEMBERS_WORD' in anchors or not _exact_label(anchors,'TEAM_TITLE','队伍编组')
+            or not _complete_ocr_miss(primary)):
+        return None
+    from .character_recognition import boss_team_index
+    tab=boss_team_index(image)
+    if tab is None:return None
+    for candidate in primary.raw_detail['all']:
+        text=unicodedata.normalize('NFKC',candidate['text'])
+        if ('成员' in text or not _inside(candidate['box'],_OCR['BOSS_MEMBER'][1])
+                or any(n!=str(tab) for n in re.findall(r'\d+',text))):
+            return None
+    for i in range(1,4):
+        key=f'BOSS_TAB{i}'
+        if not read(key) or not _exact_label(anchors,key,f'队伍{i}'):return None
+    word=_primitive(context.run_recognition('LabySceneBossMemberStrip',image),'BOSS_MEMBER')
+    if (word and type(word['reco_id']) is int and word['reco_id']>0
+            and word['box']==_BOSS_STRIP and word['score']>=_BOSS_STRIP_SCORE
+            and word['text']==f'队伍{tab}'):
+        return word
+    return None
 
 def _move_buttons_lit(image):
     # Sample the faces beside the two text labels. A dimmed or disabled
@@ -282,7 +320,7 @@ def classify_scene(anchors):
     if scores.get('DATA_CONNECTION',0)>=.8:return 'connecting',scores['DATA_CONNECTION']
     # A partially read modal still covers the map. Keeping its identity stops
     # map inputs while the unread target or button is observed again.
-    if _move_label(anchors,'MOVE_TITLE','移动目标确认'):
+    if _exact_label(anchors,'MOVE_TITLE','移动目标确认'):
         return 'move_confirmation',scores['MOVE_TITLE']
     ranked=[]
     for kind,alternatives in _RULES.items():
@@ -397,13 +435,21 @@ def _victory_reward_transition(kind, anchors):
     return kind == 'unknown' and 'WIN' in anchors and 'BATTLE_RESULT_REWARD_BANNER' in anchors
 
 
+# Only passive title searches can reuse an exact miss. Never reuse a match,
+# input guard, transaction readback, day/session check or navigation control.
+_PASSIVE_LABELS = frozenset(('CHEST_TITLE', 'CHEST_ANIMATION', 'FREE_ROLE_TITLE',
+                            'ITEM_TITLE', 'NO_REWARD_TITLE', 'JOINED', 'REST'))
+
+
 class SceneRecognition(CustomRecognition):
     def __init__(self,stopped=None):
         super().__init__();self.stopped=stopped;self.specs=_anchors()
         from .event_observation import EventRecognition
         self.event=EventRecognition(stopped)
+        self._label_misses = {}
 
     def analyze(self,context,argv):
+        previous_misses, self._label_misses = self._label_misses, {}
         if self.stopped is not None and self.stopped():return self.AnalyzeResult(None,dict(kind='unknown',reason='stopped'))
         if tuple(argv.image.shape[:2])!=(720,1280):return self.AnalyzeResult(None,dict(kind='unknown',reason='frame_size_unknown'))
         context = same_frame_context(context, argv.image)
@@ -411,8 +457,12 @@ class SceneRecognition(CustomRecognition):
         if type(guard) is not dict:guard={}
         scope=_probe_scope(guard.get('probe_kinds'))
         full_probe=scope is not None and set(scope)==set(_RULES)
+        passive_observation = guard.keys() <= {
+            'probe_kinds', 'expect_joined', 'expect_idle_home', 'expect_shop_modal', 'expect_item_reward'}
+        reuse_labels = (full_probe and passive_observation and argv.image.shape == (720, 1280, 3)
+                        and getattr(argv.image, 'dtype', None) == 'uint8')
         anchors={};scanned=set();battle_words_absent=False
-        def read(key):
+        def read_anchor(key, on_miss=None):
             if key in scanned:return anchors.get(key)
             scanned.add(key)
             if key in self.specs:
@@ -421,10 +471,29 @@ class SceneRecognition(CustomRecognition):
                 matches=[v for v in matches if v is not None]
                 if matches:anchors[key]=max(matches,key=lambda v:v['score'])
             if key in _OCR and not (battle_words_absent and key in _BATTLE_WORDS):
+                pixels = None
+                if reuse_labels and key in _PASSIVE_LABELS:
+                    x,y,w,h = _OCR[key][1]
+                    pixels = argv.image[y:y+h, x:x+w].tobytes()
+                    if pixels == previous_misses.get(key):
+                        # A skipped read cannot seed a later skip, even on a frozen screen.
+                        return anchors.get(key)
                 evidence=context.run_recognition('LabySceneWord_'+key,argv.image)
+                if pixels is not None and _complete_ocr_miss(evidence):
+                    self._label_misses[key] = pixels
                 word=_move_description(evidence) if key=='MOVE_DESCRIPTION' else _primitive(evidence,key)
+                if word is None and on_miss is not None:
+                    word=on_miss(evidence)
                 if word is not None:anchors[key]=word
             return anchors.get(key)
+        # The tab lookup must not close over its own callback. A reference
+        # cycle would keep the frame and native buffer alive until cyclic GC.
+        def boss_member(evidence):
+            return _boss_member_strip(context,argv.image,evidence,anchors,read_anchor)
+        def read(key):
+            if key=='BOSS_MEMBER' and not guard.get('kind'):
+                return read_anchor(key, boss_member)
+            return read_anchor(key)
         def scan_pages(pages):
             for page in pages:
                 for terms in _RULES[page]:
@@ -436,7 +505,7 @@ class SceneRecognition(CustomRecognition):
         move_modal=False
         if connection is None or connection['score']<.8:
             read('MOVE_TITLE')
-            move_modal=_move_label(anchors,'MOVE_TITLE','移动目标确认')
+            move_modal=_exact_label(anchors,'MOVE_TITLE','移动目标确认')
         idle_home=None
         if (guard.get('expect_idle_home') is True and full_probe
                 and not move_modal and (connection is None or connection['score']<.8)):
@@ -447,14 +516,8 @@ class SceneRecognition(CustomRecognition):
         if idle_home is None and not move_modal and (connection is None or connection['score']<.8) and (scope is None or
                 'battle_defeat' in scope and ('battle_victory' in scope or 'boss_summary' in scope)):
             probe=context.run_recognition('LabySceneBattleWords',argv.image)
-            raw=getattr(probe,'raw_detail',None)
             # Only a complete native miss excludes all three words on this frame.
-            battle_words_absent=(getattr(probe,'hit',None) is False and
-                type(getattr(probe,'reco_id',None)) is int and probe.reco_id>0 and
-                type(raw) is dict and type(raw.get('all')) is list and raw.get('filtered')==[]
-                and 'best' in raw and raw['best'] is None
-                and all(type(word) is dict and type(word.get('text')) is str
-                    and _box(word.get('box')) and _score(word.get('score')) for word in raw['all']))
+            battle_words_absent=_complete_ocr_miss(probe)
         joined_proven=False
         observed_modal=None
         if connection is not None and connection['score']>=.8:
@@ -490,7 +553,8 @@ class SceneRecognition(CustomRecognition):
         if scope is not None and kind=='map':read('AREA')
         event=None
         if kind in ('unknown','event') and (scope is None or 'event' in scope):
-            result=self.event.analyze(context,argv)
+            passive = (kind == 'unknown' and scope is not None and passive_observation)
+            result = self.event.analyze(context, argv, passive_probe=passive)
             if result.box is not None:
                 event=result.detail;kind='event';score=event['score']
         # An owned Boss result can lack WIN text; retain its original next-button evidence.
@@ -520,7 +584,7 @@ class SceneRecognition(CustomRecognition):
             payload['battle_failure_layout']='two_button' if _revive_layout(argv.image,anchors) else None
             payload['ordinary_retry_verified']=(
                 any(anchors.get(key,{}).get('score',0)>=.8 for key in ('DEFEAT','BATTLE_DEFEAT_TITLE'))
-                and _move_label(anchors,'RETRY','重新挑战') and _move_label(anchors,'END','结束')
+                and _exact_label(anchors,'RETRY','重新挑战') and _exact_label(anchors,'END','结束')
                 and 'REVIVE_NEXT' not in anchors)
         if guard.get('battle_failure_layout') is not None and payload.get('battle_failure_layout')!=guard['battle_failure_layout']:
             return self.AnalyzeResult(None,dict(kind=kind,payload=payload))
@@ -533,7 +597,7 @@ class SceneRecognition(CustomRecognition):
             text=anchors.get('MOVE_DESCRIPTION',{}).get('text')
             node_type=_move_type(text)
             verified=(move_modal and node_type is not None
-                      and _move_label(anchors,'MOVE_CANCEL','取消') and _move_label(anchors,'MOVE_CONFIRM','确认')
+                      and _exact_label(anchors,'MOVE_CANCEL','取消') and _exact_label(anchors,'MOVE_CONFIRM','确认')
                       and _move_buttons_lit(argv.image))
             payload.update(node_type_text=text,move_target_verified=verified,node_type=node_type if verified else None)
         detail=dict(kind=kind,payload=payload)
@@ -565,10 +629,9 @@ def _checkpoint(tasker,stopped):
     if (stopped is not None and stopped()) or getattr(tasker,'stopping',False):raise BatchStopped('stopped')
 
 def scene_readback(receipt):
-    if type(receipt) is not dict or receipt.get('native_ok') is not True or receipt.get('tasker_inited') is not True or type(receipt.get('task_id')) is not int or receipt['task_id']<=0:raise BatchStopped('scene_unknown')
-    nodes=receipt.get('nodes')
-    if type(nodes) is not list or len(nodes)!=1 or nodes[0].get('name')!=NODE or nodes[0].get('completed') is not True:raise BatchStopped('scene_unknown')
-    raw=nodes[0].get('recognition')
+    node=single_task_node(receipt,NODE)
+    if node is None:raise BatchStopped('scene_unknown')
+    raw=node.get('recognition')
     from .autoplay import _detail
     raw=_detail(raw)
     if type(raw) is not dict or type(raw.get('kind')) is not str or type(raw.get('payload')) is not dict:raise BatchStopped('scene_unknown')
@@ -629,7 +692,7 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
         raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='move_target_unknown'))
     control=scene.payload.get('controls',{}).get(_ACTIONS[action][1])
     if type(control) is not dict or not _box(control.get('box')) or not _score(control.get('score')):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_control_unknown'))
-    box=control['box'];key=control['anchor'];nodes={};guard_kind=scene.kind;click_offset=None
+    key=control['anchor'];nodes={};guard_kind=scene.kind;click_offset=None
     # A Boss result can remain globally UNKNOWN while its dedicated/legacy
     # next-button template is reliable. Autoplay creates this transient typed
     # scene only after an owned Boss start; keep the fresh action guard on the
@@ -911,7 +974,10 @@ class MaaSceneRuntime:
                         player_log.clear_wait_failure()
                         return after
                 if after.kind not in allowed and after.kind not in sources|{'unknown'}:raise BatchStopped(reason)
-                _poll_pause(self.tasker,batch,'LabySceneTransitionPollSpacing',reason)
+                passive = (after.kind == 'unknown' and not confirm_team_entry
+                           and acquisition_fields is None and final_fields is None)
+                _poll_pause(self.tasker,batch,
+                            'LabySceneObservationPollSpacing' if passive else 'LabySceneTransitionPollSpacing',reason)
         except BatchStopped as error:
             if error.args == (reason,):
                 stage = '页面等待到期' if checked_at >= read_deadline else '页面未通过核对'

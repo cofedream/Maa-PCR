@@ -31,11 +31,8 @@ _INACTIVE_NODE_SCORE = .75
 # duplicating the resource; a shipped `_bottom` file is still honoured.
 _BOTTOM_ALIAS_TYPES = (2, 5)
 _BOTTOM_ALIAS_HEIGHT = .78
-# One full-frame scan is dominated by the independent masked-NCC passes for every
-# template; they are pure reads of the same frame features, so run them
-# concurrently and keep template order when merging. Measured ~2x wall-clock at
-# four workers on a 6-core/12-thread host with bit-identical scores; more workers
-# only saturated memory bandwidth.
+# Share read-only frame spectra across the bounded template workers. Merge
+# their proposals in template order, independently of completion order.
 _SCAN_WORKERS = min(4, os.cpu_count() or 1)
 # Upstream ignores the artificial alpha-boundary edges: the template interior is
 # the alpha mask after a 3x3 cross erosion, and the same kernel is used for every
@@ -62,6 +59,61 @@ def masked_ncc(lights,gradients,light,gradient,interior):
     scores=np.maximum(cv2.matchTemplate(lights,light,cv2.TM_CCOEFF_NORMED,mask=interior),
         cv2.matchTemplate(gradients,gradient,cv2.TM_CCOEFF_NORMED,mask=interior))
     scores[~np.isfinite(scores)]=-1
+    return scores
+
+
+def _frame_spectra(lights, gradients):
+    """Four real DFTs per frame. Centering reduces cancellation in the variance."""
+    planes = []
+    for plane in (lights, gradients):
+        centered = plane - cv2.mean(plane)[0]
+        planes.append((cv2.dft(centered), cv2.dft(centered * centered)))
+    return planes
+
+
+def _spectral_ncc(planes, light, gradient, interior):
+    """Binary-mask CCOEFF_NORMED on every valid window of a full frame.
+
+    For a binary mask M, the local sum and sum of squares both use M. The
+    numerator needs just one correlation with the masked, centered template.
+    The valid region of a circular correlation never wraps around the frame.
+    No spectrum survives this scan or is used for a different screenshot.
+    """
+    shape = planes[0][0].shape
+    h, w = interior.shape
+    rows, cols = shape[0] - h + 1, shape[1] - w + 1
+    count = cv2.countNonZero(interior)
+    if not count:
+        return np.full((rows, cols), -1, np.float32)
+
+    def kernel(values):
+        padded = np.zeros(shape, np.float32)
+        padded[:h, :w] = values
+        return cv2.dft(padded, nonzeroRows=h)
+
+    def correlate(spectrum, reference):
+        product = cv2.mulSpectrums(spectrum, reference, 0, conjB=True)
+        return cv2.idft(product, flags=cv2.DFT_REAL_OUTPUT | cv2.DFT_SCALE,
+                        nonzeroRows=rows)[:rows, :cols]
+
+    mask = kernel(interior)
+    def channel(plane, template):
+        frame, squared = plane
+        centered = (template - cv2.mean(template, interior)[0]) * interior
+        norm = cv2.norm(centered)
+        if not norm:
+            return np.full((rows, cols), -1, np.float32)
+        numerator = correlate(frame, kernel(centered))
+        total = correlate(frame, mask)
+        variance = correlate(squared, mask)
+        cv2.multiply(total, total, total, scale=1 / count)
+        cv2.subtract(variance, total, variance)
+        cv2.sqrt(variance, variance)
+        cv2.divide(numerator, variance, numerator, scale=1 / norm)
+        return numerator
+
+    scores = np.maximum(channel(planes[0], light), channel(planes[1], gradient))
+    scores[~np.isfinite(scores)] = -1
     return scores
 
 
@@ -259,12 +311,6 @@ class NodePixels:
         return features(image)
 
     @staticmethod
-    def _frame_scores(lights,gradients,template):
-        """One template's full-frame masked NCC map; pure per-frame computation."""
-        _,_,_,_,interior,light,gradient=template
-        return masked_ncc(lights,gradients,light,gradient,interior)
-
-    @staticmethod
     def _semantic(crop):
         return semantic_of(crop)
 
@@ -415,9 +461,11 @@ class NodePixels:
         lights,gradients=self._features(crop)
         best=None
         for template in templates:
-            name,template_kind,_,_,_,light,_=template
+            name,template_kind,_,_,interior,light,gradient=template
             h,w=light.shape
-            _,score,_,(x,y)=cv2.minMaxLoc(self._frame_scores(lights,gradients,template))
+            # A single small target window has no frame-wide spectra to amortize.
+            scores = masked_ncc(lights, gradients, light, gradient, interior)
+            _,score,_,(x,y)=cv2.minMaxLoc(scores)
             if score<match_floor(template_kind,name):continue
             candidate=self._classify(crop,lights,gradients,template,float(score),x,y,slot=True)
             if candidate is None:continue
@@ -460,27 +508,37 @@ class NodePixels:
         # Pinned anchors permit full on-screen crops, including transparent
         # top margins, edge destination columns and lower EX platforms.
         visible=[t for t in self.templates if t[6].shape[0]<=550 and t[6].shape[1]<=1100]
+        planes = _frame_spectra(lights, gradients)
+
+        def scan(template):
+            _, _, _, _, interior, light, gradient = template
+            scores = _spectral_ncc(planes, light, gradient, interior)
+            return self._peaks(image, lights, gradients, template, scores)
+
         with ThreadPoolExecutor(max_workers=_SCAN_WORKERS,thread_name_prefix='labyrinth-node-scan') as pool:
-            score_maps=list(pool.map(lambda template:self._frame_scores(lights,gradients,template),visible))
+            proposals = [item for group in pool.map(scan, visible) for item in group]
+        return self._columns(proposals)
+
+    def _peaks(self, image, lights, gradients, template, scores):
         proposals=[]
-        for template,scores in zip(visible,score_maps):
-            name,kind,_,mask,_,light,_=template
-            h,w=light.shape
-            # The opaque-body test is template-only, so it can stop the whole
-            # peak scan before the first match.
-            if np.count_nonzero(mask[round(.30*h):round(.78*h)])<40:continue
-            for _ in range(24):
-                _,score,_,location=cv2.minMaxLoc(scores)
-                # Upstream EX has one shared template and its purple fallback.
-                if score<match_floor(kind,name):break
-                x,y=location
-                candidate=self._classify(image,lights,gradients,template,float(score),x,y,slot=False)
-                # Only an accepted crop owns its neighborhood. A rejected NCC
-                # maximum must leave nearby independently valid crops searchable.
-                if candidate is not None:
-                    proposals.append(candidate)
-                    scores[max(0,y-70):y+71,max(0,x-70):x+71]=-1
-                else:scores[y,x]=-1
+        name,kind,_,mask,_,light,_=template
+        h,w=light.shape
+        if np.count_nonzero(mask[round(.30*h):round(.78*h)])<40:return proposals
+        for _ in range(24):
+            _,score,_,location=cv2.minMaxLoc(scores)
+            if score<match_floor(kind,name):break
+            x,y=location
+            candidate=self._classify(image,lights,gradients,template,float(score),x,y,slot=False)
+            # Only accepted crops own a neighborhood. Rejected maxima cannot
+            # suppress independently valid crops nearby.
+            if candidate is not None:
+                proposals.append(candidate)
+                scores[max(0,y-70):y+71,max(0,x-70):x+71]=-1
+            else:scores[y,x]=-1
+        return proposals
+
+    @staticmethod
+    def _columns(proposals):
         # Pinned classifier priority: a glowing active crop survives a higher
         # scoring inactive/shifted crop; distinct neighboring rows stay apart.
         nodes=[]

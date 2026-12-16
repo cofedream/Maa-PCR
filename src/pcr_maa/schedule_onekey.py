@@ -3,24 +3,24 @@ import hashlib
 import math
 import re
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from contextvars import ContextVar
 from datetime import date, datetime
 from uuid import uuid4
 
-import cv2
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from maa.define import AlgorithmEnum
 
 from . import native
 from .game_day import BEIJING, current_game_day
-from .schedule import section_counts
+from .schedule import release_readers, section_counts
 from .onekey_flow import scan_rows, execute_pending
 # Public compatibility alias; implementation lives in the history reader.
 from .onekey_history import settled_history
 # Keep legacy imports bound to the same recognizer and constants.
 from .onekey_page import (OneKeyPage, ITEMS, ONEKEY_SCOPE_BLOCKER,
-                         ROW_LABELS, HEADERS, SETTINGS, SETTINGS_PASSIVE)
+                         ROW_LABELS, HEADERS, SETTINGS, SETTINGS_PASSIVE, SETTINGS_NAVIGATION)
 
 BLOCKERS = ('single_saved_frame_is_not_current_full_scope_or_execution_permission',)
 _HISTORY_DAY = ContextVar('onekey_historical_proof_day', default=None)
@@ -143,6 +143,7 @@ class Snapshot(CustomRecognition):
         self.observation.update(screenshot=str(path),
             image_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
+        context = same_frame_context(context, image, request_debug_images=True)
         def recognize(name):
             result = context.run_recognition(name, image)
             if result is None:
@@ -202,20 +203,16 @@ def inspect_frame(tasker=None, *, execute=False, game_day=None, authorizations=(
         report['blockers'].append('saved_frame_required_live_entry_unavailable')
         return report
     reader = Snapshot(game_day)
-    resource = tasker.resource
-    if not resource.register_custom_recognition('OneKeySnapshot', reader):
-        raise RuntimeError('Cannot register one-key snapshot reader')
-    try:
-        receipt = native.run(tasker, 'OneKeyPreflight')
-        report['receipts'].append(receipt)
-        report['native_ok'] = receipt['native_ok']
-        report['observation_complete'] = receipt['native_ok'] and reader.observation['page'] == 'schedule'
-        report['observation'] = reader.observation
-    except Exception as exc:
-        report['observation'] = reader.observation | dict(page='unknown', reason=str(exc), sections={})
-    finally:
-        if not resource.unregister_custom_recognition('OneKeySnapshot'):
-            raise RuntimeError('Cannot release one-key snapshot reader')
+    with native.callback_scope(tasker) as callbacks:
+        callbacks.register_custom_recognition('OneKeySnapshot', reader)
+        try:
+            receipt = native.run(tasker, 'OneKeyPreflight')
+            report['receipts'].append(receipt)
+            report['native_ok'] = receipt['native_ok']
+            report['observation_complete'] = receipt['native_ok'] and reader.observation['page'] == 'schedule'
+            report['observation'] = reader.observation
+        except Exception as exc:
+            report['observation'] = reader.observation | dict(page='unknown', reason=str(exc), sections={})
     return report
 
 
@@ -236,7 +233,6 @@ def check_day(game_day):
 
 
 def validate_execution(game_day, device, authorizations, *, portable=False):
-    from .device import fixed_config, validate_serial, SERIAL
     check_day(game_day)
     if portable is True and isinstance(device, dict) and ('mumu' in device or 'manager' in device):
         from .onekey_history import validate_stable_device
@@ -404,6 +400,38 @@ def collect_settings(page, reader, send, game_day, device, report):
     return page, audit
 
 
+def _run_onekey_node(tasker, entry, deadline, limit, reset_hits=()):
+    """Apply this read's tighter deadline without extending the owner's budget."""
+    read_deadline = min(deadline, limit) if limit is not None else deadline
+    if time.monotonic() >= read_deadline:
+        raise ValueError('audit_transition_read_budget_exhausted')
+    token = native.RUN_DEADLINE.set(min(native.RUN_DEADLINE.get(), read_deadline))
+    try:
+        return native.run(tasker, entry, reset_hits=reset_hits) if reset_hits else native.run(tasker, entry)
+    finally:
+        native.RUN_DEADLINE.reset(token)
+
+
+def _snapshot_reads(reader, run):
+    """Transition polling may see an unknown page. A standalone read may not."""
+    from .schedule_house import completed
+
+    def read_once(*, limit=None):
+        reader.last = None
+        result = run('OneKeyExecRead', limit=limit)
+        if not completed(result, 'OneKeyExecSnapshot') or not reader.last:
+            raise ValueError((reader.last or {}).get('reason', 'capture_or_native_read_failed'))
+        return reader.last
+
+    def read():
+        page = read_once()
+        if page['state'] == 'unknown':
+            raise ValueError(page.get('reason') or 'unverified_read')
+        return page
+
+    return read_once, read
+
+
 def schedule_settings_audit(tasker=None, *, audit=False, game_day=None, device=None,
                             start='home', source='offline SavedImages'):
     """Standalone, read-only settings audit; its proof cannot authorize one-key."""
@@ -429,9 +457,9 @@ def schedule_settings_audit(tasker=None, *, audit=False, game_day=None, device=N
     except (ValueError, TypeError) as exc:
         report.update(outcome='not_authorized', reason=str(exc))
         return report
-    reader = OneKeyPage(game_day, allow_home_banner=True)
+    reader = OneKeyPage(game_day, settings_only=True)
     deadline = time.monotonic() + 180
-    registered = False
+    readers = ExitStack()
 
     def check():
         check_day(game_day)
@@ -442,34 +470,16 @@ def schedule_settings_audit(tasker=None, *, audit=False, game_day=None, device=N
 
     def run(entry, *, limit=None):
         check()
-        read_deadline = min(deadline, limit) if limit is not None else deadline
-        if time.monotonic() >= read_deadline:
-            raise ValueError('audit_transition_read_budget_exhausted')
-        token = native.RUN_DEADLINE.set(min(native.RUN_DEADLINE.get(), read_deadline))
-        try:
-            result = native.run(tasker, entry)
-        finally:
-            native.RUN_DEADLINE.reset(token)
+        result = _run_onekey_node(tasker, entry, deadline, limit)
         report['receipts'].append(dict(entry=entry, native=result, reading=reader.last))
         return result
 
-    def read_once(*, limit=None):
-        reader.last = None
-        result = run('OneKeyExecRead', limit=limit)
-        if not completed(result, 'OneKeyExecSnapshot') or not reader.last:
-            raise ValueError((reader.last or {}).get('reason', 'capture_or_native_read_failed'))
-        return reader.last
-
-    def read():
-        page = read_once()
-        if page['state'] == 'unknown':
-            raise ValueError(page.get('reason') or 'unverified_read')
-        return page
+    read_once, read = _snapshot_reads(reader, run)
 
     def send(action, before):
         check()
         base = action.split(':')[0]
-        if base not in {'enter', 'settings_open', 'settings_down', 'settings_close', 'close'}:
+        if base not in SETTINGS_NAVIGATION:
             raise ValueError('audit_action_not_allowed')
         if action in report['sent']:
             raise ValueError('duplicate_action_blocked')
@@ -483,9 +493,8 @@ def schedule_settings_audit(tasker=None, *, audit=False, game_day=None, device=N
     try:
         if tasker is None:
             raise ValueError('bound_tasker_required')
-        if not tasker.resource.register_custom_recognition('OneKeyPage', reader):
-            raise ValueError('cannot_register_onekey_reader')
-        registered = True
+        callbacks = readers.enter_context(native.callback_scope(tasker))
+        callbacks.register_custom_recognition('OneKeyPage', reader)
         page = read()
         if start == 'home':
             if page['state'] != 'home':
@@ -509,8 +518,7 @@ def schedule_settings_audit(tasker=None, *, audit=False, game_day=None, device=N
     finally:
         report['settings_audit'].setdefault('complete', False)
         report['settings_audit'].setdefault('grants_execution_permission', False)
-        if registered and not tasker.resource.unregister_custom_recognition('OneKeyPage'):
-            report.update(outcome='unknown', reason='reader_release_failed')
+        release_readers(readers, report)
     return report
 
 
@@ -550,7 +558,7 @@ def schedule_onekey(tasker=None, *, execute=False, game_day=None, authorizations
     journal = journal or Journal(native.ROOT / '.runtime/schedule-onekey-work/ledger')
     reader = OneKeyPage(game_day, attest_current_plan=attest_current_plan, gui_start_intent=gui_start_intent)
     deadline = time.monotonic() + 600
-    registered = False
+    readers = ExitStack()
     root_started = False
     buffered_actions = []
     unresolved_evidence = None
@@ -608,14 +616,7 @@ def schedule_onekey(tasker=None, *, execute=False, game_day=None, authorizations
     def run(entry, *, limit=None, reset_hits=()):
         nonlocal last_capture
         check()
-        read_deadline = min(deadline, limit) if limit is not None else deadline
-        if time.monotonic() >= read_deadline:
-            raise ValueError('audit_transition_read_budget_exhausted')
-        token = native.RUN_DEADLINE.set(min(native.RUN_DEADLINE.get(), read_deadline))
-        try:
-            result = native.run(tasker, entry, reset_hits=reset_hits) if reset_hits else native.run(tasker, entry)
-        finally:
-            native.RUN_DEADLINE.reset(token)
+        result = _run_onekey_node(tasker, entry, deadline, limit, reset_hits)
         report['receipts'].append(dict(entry=entry, native=result, reading=reader.last))
         if unresolved_evidence is not None:
             check()
@@ -629,18 +630,7 @@ def schedule_onekey(tasker=None, *, execute=False, game_day=None, authorizations
             last_capture = detail['capture_index']
         return result
 
-    def read_once(*, limit=None):
-        reader.last = None
-        r = run('OneKeyExecRead', limit=limit)
-        if not completed(r, 'OneKeyExecSnapshot') or not reader.last:
-            raise ValueError((reader.last or {}).get('reason', 'capture_or_native_read_failed'))
-        return reader.last
-
-    def read():
-        page = read_once()
-        if page['state'] == 'unknown':
-            raise ValueError(page.get('reason') or 'unverified_read')
-        return page
+    read_once, read = _snapshot_reads(reader, run)
 
     def send(action, before, *, targets=None):
         check()
@@ -765,9 +755,8 @@ def schedule_onekey(tasker=None, *, execute=False, game_day=None, authorizations
                     session_id=reader.session_id, invocation_id=invocation_id,
                     retry_of=retry_of, settings_assurance=report['settings_assurance']))
                 root_started = True
-            if not tasker.resource.register_custom_recognition('OneKeyPage', reader):
-                raise ValueError('cannot_register_onekey_reader')
-            registered = True
+            callbacks = readers.enter_context(native.callback_scope(tasker))
+            callbacks.register_custom_recognition('OneKeyPage', reader)
             # Nested Agent runs share hit counters across this one Owner Context.
             # Direct Tasker jobs have fresh counters. Allow bounded observations
             # and the existing <=24 guarded scrolls in the borrowed Context only;
@@ -871,6 +860,5 @@ def schedule_onekey(tasker=None, *, execute=False, game_day=None, authorizations
             from .onekey_reconcile import interrupted_recovery
             report['recovery'] = interrupted_recovery(report, invocation_id)
     finally:
-        if registered and not tasker.resource.unregister_custom_recognition('OneKeyPage'):
-            report.update(outcome='unknown', reason='reader_release_failed')
+        release_readers(readers, report)
     return report

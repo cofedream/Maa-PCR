@@ -9,6 +9,7 @@ import json,math,re
 from maa.custom_recognition import CustomRecognition
 from maa.define import AlgorithmEnum
 from .batch import BatchStopped
+from .readback import single_task_node
 
 THRESHOLD=.85
 PANEL_ROI=(325,175,630,365)
@@ -101,13 +102,9 @@ def _rows_readback(raw):
 
 def date_changed_readback(receipt):
     """An interruption only: caller must end the batch, with no resumed input."""
-    if (type(receipt) is not dict or receipt.get('native_ok') is not True
-        or receipt.get('tasker_inited') is not True or type(receipt.get('task_id')) is not int
-        or receipt['task_id']<=0):_unknown()
-    nodes=receipt.get('nodes')
-    if (type(nodes) is not list or len(nodes)!=1 or type(nodes[0]) is not dict
-        or nodes[0].get('name')!='LabyDateChangedObserved' or nodes[0].get('completed') is not True):_unknown()
-    return _rows_readback(nodes[0].get('recognition'))
+    node=single_task_node(receipt,'LabyDateChangedObserved')
+    if node is None:_unknown()
+    return _rows_readback(node.get('recognition'))
 
 
 def _validated(value):

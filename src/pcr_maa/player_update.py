@@ -87,7 +87,7 @@ def validate_index(index, old_manifest_bytes):
         and type(index.get('tag')) is str and len(index['tag']) <= 96
         and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', index['tag'])
         and index.get('version') == index['tag']
-        and type(index.get('revision')) is int and index['revision'] > 0
+        and maintenance.valid_version_pair(index['version'], index['revision'])
         and _digest(index.get('target_manifest_sha256'))
         and type(index.get('patches')) is list and len(index['patches']) <= 1000,
         'invalid_update_index')

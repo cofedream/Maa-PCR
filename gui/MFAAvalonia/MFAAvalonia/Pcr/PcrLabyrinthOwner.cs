@@ -23,6 +23,7 @@ internal static class PcrLabyrinthOwner
 {
     private sealed class Run(TaskQueueViewModel vm) {
         internal readonly TaskQueueViewModel ViewModel = vm;
+        internal bool FastCapture { get; init; }
         internal readonly CancellationTokenSource Cancel = new();
         internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal PcrWindowsChild? Child;
@@ -87,6 +88,11 @@ internal static class PcrLabyrinthOwner
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
         "mid_run_not_supported" or "kept_existing_run"=>"已保留旧局，当前状态无法续跑。可手动完成旧局，或关闭“保留旧局”后再次开始。",
         "kept_run_unknown"=>"已保留旧局，上次操作结果尚未确认。可手动处理旧局，或关闭“保留旧局”后再次开始。",
+        "screen_display_focus_unknown" or "screen_display_activity_unknown"=>
+            "未能确认游戏在前台，已停止。请等 PCR 窗口稳定。如果协议已经开局，先勾选“保留旧局”，保持原设置再开始，程序会核对能否继续。",
+        "screen_display_viewport_unknown" or "screen_display_read_failed"=>
+            "无法确认游戏窗口与输入屏幕对应，已停止。请检查模拟器和设备连接。协议已开局时，请先勾选“保留旧局”并核对进度。",
+        "opening_changed"=>"两次核对的开局信息不一致，已停止。请保留原记录，确认账号、设备和游戏进度。",
         "restart_retire_unknown"=>"上次撤退结果尚未确认，本次没有重复撤退或开新局。请稍后再次开始核对；若仍有旧局，请在游戏里手动撤退后再次开始。",
         "restart_state_unknown"=>"旧局状态未确认，本次没有开新局。请检查网络和游戏状态后再次开始。",
         "restart_state_changed"=>"准备期间出现了新的活动局，本次没有再次撤退。请确认没有其他人或程序在操作，再次开始。",
@@ -108,6 +114,8 @@ internal static class PcrLabyrinthOwner
         "channel_window_dump_timeout"=>"读取渠道服窗口树超时，请检查游戏启动画面。",
         "channel_window_dump_failed"=>"模拟器未能返回渠道服窗口树，请检查游戏启动画面。",
         "controller_connection_timeout" or "controller_connection_failed"=>"连接所选设备失败或超时，本次已停止。请核对设备与 ADB 目标。",
+        "capture_backend_display_unsupported"=>"所选截图方案无法核对当前游戏屏。请将游戏切到前台，使用流式截图时请切回默认屏，或改用 raw-gzip。",
+        "capture_instance_unverified"=>"无法核对 MuMu 实例或游戏屏。请检查设备和游戏渠道，或改用 raw-gzip。",
         "content_update_required"=>"游戏资源版本已更新，当前程序需匹配新版数据；本次未开始游戏任务。",
         "protocol_version_invalid"=>"服务器资源版本信息未通过校验，本次未开始游戏任务。请稍后重试或导出诊断记录。",
         "game_version_unavailable"=>"无法核对所选设备上已安装的游戏版本，本次未开始登录。请确认已安装所选渠道的游戏，并核对设备。",
@@ -194,8 +202,9 @@ internal static class PcrLabyrinthOwner
                     throw new InvalidOperationException("请先在设备栏选择有效的 ADB 目标。");
                 bool webgpu=Instances.PerformanceUserControlModel.UseWebGpu;
                 request=settings.BuildStartRequest(path,serial,webgpu,
-                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU });
-                current=run=new Run(vm);
+                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU },
+                    deferCapture:true);
+                current=run=new Run(vm) { FastCapture = Instances.PerformanceUserControlModel.UseMuMuCapture };
                 settings.IsPaused=false;
                 settings.PausePending=false;
                 vm.IsRunning=true;
@@ -249,10 +258,15 @@ internal static class PcrLabyrinthOwner
                 cancel.Token.ThrowIfCancellationRequested();
                 var child=run.Child=new PcrWindowsChild();
                 child.StartWithEnvironment(PcrRuntimePaths.ResolvePython(root),root,
-                    PcrNetworkProxy.DirectEnvironment(),arguments);
+                    PcrMuMuCapture.EnvironmentFor(run.FastCapture),arguments);
                 await child.Send(request.ToString(Formatting.None)).WaitAsync(cancel.Token);
                 if (request.Value<bool>("cpu_only")) request.Remove("credentials");
                 return child;
+            }
+            if ((string?)request["capture_backend"] == PcrCaptureBackends.EmulatorExtras) {
+                Trace(vm,"正在核对所选设备和 MuMu 实例…");
+                await Task.Run(() => PcrCaptureScheme.BindLabExtras(request), cancel.Token);
+                cancel.Token.ThrowIfCancellationRequested();
             }
             var worker=await StartWorkerAsync();
             var lastLogged=string.Empty;

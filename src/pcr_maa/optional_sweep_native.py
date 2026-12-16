@@ -7,6 +7,7 @@ from uuid import uuid4
 from maa.custom_recognition import CustomRecognition
 
 from . import native
+from .frame_recognition import same_frame_context
 from .game_day import current_game_day
 
 
@@ -20,7 +21,8 @@ class _FrameGuard(CustomRecognition):
         try:
             if argv.image.shape != (720, 1280, 3) or argv.image.dtype.name != 'uint8':
                 return None
-            result = self.guard(context, argv)
+            reader = same_frame_context(context, argv.image, request_debug_images=True)
+            result = self.guard(reader, argv)
             if result is None:
                 return None
             box, observation = result

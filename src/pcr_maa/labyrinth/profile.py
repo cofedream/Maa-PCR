@@ -4,9 +4,10 @@ All six labels are recognized in one native And frame. The general numeric OCR
 never receives an expected account; comparison belongs to the caller after
 profile_player_id parses the actual readback. No input or handoff is provided.
 """
-import math,re,time
+import math, re
 from .. import native
 from .batch import BatchStopped
+from .readback import single_task_node
 from .interruptions import date_changed_pipeline
 from .session import reconnect_pipeline
 
@@ -47,16 +48,12 @@ def _inside(box,roi):
 
 
 def _root(receipt,name):
-    if (type(receipt) is not dict or receipt.get("native_ok") is not True
-        or receipt.get("tasker_inited") is not True or type(receipt.get("task_id")) is not int
-        or receipt["task_id"]<=0):_unknown()
-    nodes=receipt.get("nodes")
-    if (type(nodes) is not list or len(nodes)!=1 or type(nodes[0]) is not dict
-        or nodes[0].get("name")!=name or nodes[0].get("completed") is not True):_unknown()
-    action=nodes[0].get("action")
+    node=single_task_node(receipt,name)
+    if node is None:_unknown()
+    action=node.get("action")
     if (type(action) is not dict or action.get("name")!=name or action.get("success") is not True
         or action.get("raw")!={}):_unknown()
-    return nodes[0]
+    return node
 
 
 def _word(row,name,roi,pattern):

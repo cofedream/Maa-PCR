@@ -1,7 +1,7 @@
 import json
 import time
 from time import perf_counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import Event, RLock
 from contextvars import ContextVar
 from pathlib import Path
@@ -80,12 +80,20 @@ def setup():
     Tasker.set_stdout_level(LoggingLevelEnum.Off)
 
 
-def wait_job(job, *, seconds=30):
+def wait_job(job, *, seconds=30, short_frame=False):
     deadline = min(active_now() + seconds, RUN_DEADLINE.get())
+    # Controller-only jobs have no paired Tasker.Task notification. Probe short
+    # operations promptly, then back off to a bounded, low-frequency poll.
+    # The outer controller waits on this frame as well. Avoid two rounds of
+    # exponential backoff for the 10–20 ms inner capture.
+    ceiling = .003 if short_frame else .02
+    interval = min(.005, ceiling)
     while not job.done:
-        if active_now() >= deadline:
+        remaining = deadline - active_now()
+        if remaining <= 0:
             raise TimeoutError(f'Native job exceeded {seconds} seconds or inspection deadline')
-        time.sleep(0.05)
+        time.sleep(min(interval, remaining))
+        interval = min(ceiling, interval * 2)
     return job
 
 
@@ -127,14 +135,15 @@ def write_png(path, image):
     ok, encoded = cv2.imencode('.png', image)
     if not ok:
         return False
-    Path(path).write_bytes(encoded.tobytes())
-    return True
+    return Path(path).write_bytes(encoded) == encoded.nbytes
 
 
 def read_image(path):
     image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None or image.shape[:2] not in ((1080, 1920), (720, 1280)):
         raise ValueError("Expected a readable 1920x1080 or 1280x720 PCR image")
+    if image.shape[:2] == (720, 1280):
+        return image
     return cv2.resize(image, (1280, 720), interpolation=cv2.INTER_AREA)
 
 
@@ -174,6 +183,62 @@ def tasker_blocked(tasker):
     handle = getattr(tasker, '_handle', None)
     return any(owner is tasker or (handle is not None and
                handle == getattr(owner, '_handle', None)) for owner in _BLOCKED_TASKERS)
+
+
+class _Callbacks:
+    """Keep targets alive until the SDK has actually removed their native hooks."""
+
+    def __init__(self, tasker, resource, cleanup):
+        self.tasker, self.resource, self.cleanup = tasker, resource, cleanup
+
+    def register_custom_recognition(self, name, callback):
+        self._bind('recognition', name, callback)
+
+    def register_custom_action(self, name, callback):
+        self._bind('action', name, callback)
+
+    def _bind(self, kind, name, callback):
+        if not getattr(self.resource, 'register_custom_' + kind)(name, callback):
+            raise RuntimeError(f'Cannot register {name} (callback_registration_failed:{name})')
+        self.cleanup.callback(self._release, kind, name, callback)
+
+    def _release(self, kind, name, callback):
+        if tasker_blocked(self.tasker):
+            # An asynchronous callback may still be running on a quarantined owner.
+            return
+        try:
+            if not getattr(self.resource, 'unregister_custom_' + kind)(name):
+                raise RuntimeError(f'Cannot release {name}')
+        except BaseException:
+            # The Python binding pops the target *before* the native call.
+            # Keep it even on failure and prevent reuse of this resource.
+            held = getattr(self.resource, '_pcr_unreleased_callbacks', [])
+            held.append(callback)
+            self.resource._pcr_unreleased_callbacks = held
+            raise
+
+
+@contextmanager
+def callback_scope(tasker=None, *, resource=None, permanent=False):
+    """Undo successful registrations in reverse order, including a partial install."""
+    owner = getattr(tasker, '_resource_holder', None)
+    if owner is None:
+        owner = resource if resource is not None else tasker.resource
+    if tasker_blocked(tasker) or getattr(owner, '_pcr_unreleased_callbacks', None):
+        raise RuntimeError('Native callback owner blocked')
+    with ExitStack() as cleanup:
+        yield _Callbacks(tasker, owner, cleanup)
+        if permanent:
+            cleanup.pop_all()
+
+
+def idle_history_clearer(tasker):
+    """The owner must already have detached every receipt and failure frame."""
+    if (tasker_blocked(tasker) or getattr(tasker, '_pcr_receipt_interrupted', False)
+            or getattr(tasker, '_pcr_debug_restore_failed', False)
+            or getattr(tasker, 'running', None) is not False or getattr(tasker, 'stopping', False)):
+        return None
+    return getattr(tasker, 'clear_cache', None)
 
 
 def stop_tasker(tasker, *, seconds=5):
@@ -221,6 +286,7 @@ class _InputEvidence:
         self.tasker, self.entry = tasker, entry
         self.tasks, self.lock, self.error = {}, RLock(), None
         self.sinks = []
+        self.ended = Event() if type(tasker) is Tasker else None
 
     def event(self, msg, detail):
         try:
@@ -241,6 +307,8 @@ class _InputEvidence:
                     if detail['entry'] != self.entry or proof['finished']:
                         raise ValueError('mismatched native task end')
                     proof.update(finished=True, failed=msg.endswith('.Failed'))
+                    if self.ended is not None:
+                        self.ended.set()
                 elif msg.startswith('Node.Recognition.'):
                     rid = detail['reco_id']
                     if msg.endswith('.Starting'):
@@ -290,6 +358,9 @@ class _InputEvidence:
                 self.sinks.append((remove, sid))
         except Exception as exc:
             self.error = f'{type(exc).__name__}: {exc}'
+            if self.ended is not None:
+                self.close()
+                raise RuntimeError('Native input proof unavailable before dispatch') from exc
         return self
 
     def close(self):
@@ -343,6 +414,34 @@ def require_native_input(receipt, action_nodes, *, proof_entry=None):
     raise error
 
 
+class _ReceiptStopping(RuntimeError):
+    """The SDK has accepted a stop but has not finished releasing the task."""
+
+
+def _interrupted_receipt(tasker, entry, job, error, *, input_intent):
+    # A task-end notification can precede completion of someone else's stop.
+    # Never re-post it, query lazy node data, or dispatch again on this owner.
+    tasker._pcr_receipt_interrupted = True
+    deadline = time.monotonic() + .25
+    try:
+        while tasker.stopping or tasker.running:
+            left = min(deadline - time.monotonic(), RUN_DEADLINE.get() - active_now())
+            if left <= 0:
+                raise error
+            _STOP_SLEEP(min(.005, left))
+    except BaseException:
+        if not tasker_blocked(tasker):
+            _BLOCKED_TASKERS.append(tasker)
+        raise
+    receipt = dict(native_ok=False, tasker_inited=False, task_id=job.job_id, nodes=[],
+                   navigation_complete=False, daily_complete=False, input_execution='unknown',
+                   native_evidence=dict(entry=entry, complete=False, error='owner_stopping'))
+    if input_intent:
+        error.receipt = receipt
+        raise error
+    return receipt
+
+
 def run(tasker, entry, *, reset_hits=(), require_input=False):
     control = RUN_CONTROL.get()
     if control is not None:
@@ -366,7 +465,9 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
         from . import player_log
         player_log.observe(receipt, entry, (), round((perf_counter() - started) * 1000))
         return require_native_input(receipt, (entry,), proof_entry=entry) if require_input else receipt
-    if tasker_blocked(tasker):
+    if (tasker_blocked(tasker) or getattr(tasker, '_pcr_debug_restore_failed', False)
+            or getattr(getattr(tasker, '_resource_holder', None), '_pcr_unreleased_callbacks', None)
+            or getattr(tasker, '_pcr_receipt_interrupted', False) or getattr(tasker, 'stopping', False)):
         raise RuntimeError('Native tasker stopped or blocked; outcome unknown, no retry')
     if active_now() >= RUN_DEADLINE.get():
         if not require_input and reset_hits and hasattr(tasker, '_labyrinth_input_evidence'):
@@ -384,11 +485,23 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
         job = tasker.post_task(entry)
         deadline = min(active_now() + 90, RUN_DEADLINE.get())
         while not job.done:
-            if active_now() >= deadline:
+            remaining = deadline - active_now()
+            if remaining <= 0:
                 error = RuntimeError('Native task exceeded 90 seconds or inspection deadline')
                 error.native_task = (entry, job.job_id)
                 raise error
-            time.sleep(0.05)
+            # A terminal event can precede the SDK's job state change. It is
+            # only a wake-up hint. Never infer completion or input from it.
+            if proof.ended is None:
+                time.sleep(min(.05, remaining))
+            elif proof.ended.wait(min(.05, remaining)):
+                proof.ended.clear()
+                if not job.done:
+                    time.sleep(min(.002, max(0., deadline - active_now())))
+        if getattr(tasker, '_pcr_debug_restore_failed', False):
+            raise RuntimeError('Cannot restore Maa diagnostic image capture; outcome unknown, no retry')
+        if type(tasker) is Tasker:
+            _check_receipt(tasker)
         detail = job.get()
         receipt = _receipt(detail, native_ok=job.succeeded, tasker_inited=tasker.inited,
                            task_id=job.job_id, tasker=tasker,
@@ -399,6 +512,8 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
                 diagnostics.capture(tasker, job.job_id, entry)
             except Exception:
                 pass
+    except _ReceiptStopping as exc:
+        return _interrupted_receipt(tasker, entry, job, exc, input_intent=bool(require_input or reset_hits))
     except BaseException as exc:
         exc.native_stop = stop_tasker(tasker)
         if getattr(exc, 'native_task', None):
@@ -438,8 +553,10 @@ def _check_receipt(tasker):
         raise RuntimeError('Receipt deadline exceeded; outcome unknown, no retry')
     if isinstance(tasker, ContextTasker):
         tasker._check_ready()
-    elif tasker_blocked(tasker) or tasker.stopping:
+    elif tasker_blocked(tasker):
         raise RuntimeError('Receipt owner stopped or blocked; outcome unknown, no retry')
+    elif tasker.stopping:
+        raise _ReceiptStopping('Receipt owner stopped or blocked; outcome unknown, no retry')
 
 
 def _checked_sdk_nodes(tasker, detail, check):

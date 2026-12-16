@@ -9,7 +9,7 @@ from ..preset_execution import Journal
 
 _CLIENT_NAVIGATION = frozenset({
     'client_download_retry', 'client_data_download_confirm', 'client_return_title',
-    'client_title_start', 'client_notice_close',
+    'client_title_start', 'client_stamp_skip', 'client_notice_close',
     'client_announcement_close',
     'client_open_adventure', 'client_open_labyrinth', 'client_open_main_menu', 'client_open_profile',
     'client_profile_back', 'client_menu_to_adventure', 'client_profile_return_title',
@@ -123,6 +123,9 @@ def prepare_restart(request, port, journal, stop, progress):
             if request.keep_old_run:
                 if pending is not None:
                     raise BatchStopped('kept_run_unknown')
+                remember = getattr(port, 'remember_interrupted_launch', None)
+                if getattr(request, 'server', None) == 'cn-bilibili' and callable(remember):
+                    remember(journal, top, request.settings.payload())
                 return
             progress(dict(stage='retiring'))
             batch = Batch(request.settings, port, recovery, binding, stopped=stop)

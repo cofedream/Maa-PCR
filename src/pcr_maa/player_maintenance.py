@@ -134,14 +134,42 @@ def _rows(manifest):
     return rows
 
 
+# Published 0.1.x / 0.2.x updates and recovery receipts are immutable.
+# Keep the schema-1 integer on the wire, never assign one to a new release.
+LAST_LEGACY_REVISION = 112
+_STABLE_VERSION = re.compile(r'v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})')
+
+
+def compatibility_revision(version):
+    """Order stable tags from v0.3.0 onward, with three decimal places per part."""
+    match = _STABLE_VERSION.fullmatch(version) if type(version) is str else None
+    _require(match is not None, 'invalid_stable_version')
+    major, minor, patch = map(int, match.groups())
+    _require((major, minor, patch) >= (0, 3, 0), 'legacy_version_requires_pinned_manifest')
+    return (major * 1000 + minor) * 1000 + patch
+
+
+def valid_version_pair(version, revision):
+    """Never let a forged integer override a new-format semantic version."""
+    if type(revision) is not int or revision <= 0 or type(version) is not str:
+        return False
+    if revision <= LAST_LEGACY_REVISION:
+        # Historical snapshots also use names such as r38-... and v0.1.7-r54-candidate.
+        return not version.startswith('v') or bool(re.fullmatch(
+            r'v0\.[0-2]\.(?:0|[1-9][0-9]{0,2})(?:[-+][A-Za-z0-9._+-]+)?', version))
+    try:
+        return revision == compatibility_revision(version)
+    except ValueError:
+        return False
+
+
 def _version(manifest, *, legacy=False):
     update = manifest.get('update')
     if update is None and legacy:
         return {'revision': 0, 'version': 'legacy-unversioned'}
     _require(type(update) is dict and set(update) == {'schema_version', 'product', 'revision', 'version'}
         and update['schema_version'] == 1 and type(update['schema_version']) is int
-        and update['product'] == PRODUCT and type(update['revision']) is int
-        and update['revision'] > 0 and type(update['version']) is str
+        and update['product'] == PRODUCT and valid_version_pair(update['version'], update['revision'])
         and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._+-]{0,95}', update['version']) is not None,
         'unsupported_update_version')
     return update

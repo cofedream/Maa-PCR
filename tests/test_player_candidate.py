@@ -361,9 +361,10 @@ def test_complete_crt_is_identical_in_both_process_directories(crt_build_inputs)
             assert (output/relative).read_bytes() == expected
             assert inventory[relative]['sha256'] == digest
             assert inventory[relative]['size'] == len(expected)
+    from scripts import release_baselines
     assert report['distribution_ready'] is False
     assert report['update'] == {'schema_version': 1, 'product': 'maa-pcr-cn-windows-x64',
-        'revision': 8, 'version': 'r8-pilot-candidate'}
+        'revision': release_baselines.RELEASE_REVISION, 'version': release_baselines.RELEASE_VERSION}
     for name in ('scripts/player-maintenance.py', 'src/pcr_maa/player_maintenance.py',
                  '离线更新 Maa PCR.bat', '导入补丁包.bat', '导出诊断 Maa PCR.bat',
                  'docs/OFFLINE_UPDATES.md'):
