@@ -50,6 +50,41 @@ def test_capture_worker_is_optional_and_built_from_a_fresh_snapshot(tmp_path, mo
         builder.build_capture_worker(workspace, player, tmp_path)
 
 
+@pytest.mark.parametrize(('installed', 'expected'), [
+    (('17',), 'v143'),
+    (('18',), 'v145'),
+    (('17', '18'), 'v143'),
+])
+def test_capture_worker_selects_toolset_matching_the_installed_vs(tmp_path, monkeypatch, installed, expected):
+    def locate(flag, versions):
+        assert flag == '-version'
+        major = {'[17.0,18.0)': '17', '[18.0,19.0)': '18'}[versions]
+        return tmp_path / major if major in installed else None
+
+    def compile_worker(command, *, cwd, log):
+        major = '17' if expected == 'v143' else '18'
+        assert Path(command[0]).is_relative_to(tmp_path / major)
+        assert [arg for arg in command if arg.startswith('-p:PlatformToolset=')] == [
+            '-p:PlatformToolset=' + expected]
+        binary = tmp_path / 'capture/bin' / Path(builder.CAPTURE_WORKER).name
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(expected.encode())
+
+    monkeypatch.setattr(builder, 'vc_installation', locate)
+    monkeypatch.setattr(builder, 'run', compile_worker)
+    player = tmp_path / 'player'
+    rows = builder.build_capture_worker(tmp_path / 'source', player, tmp_path, required=True)
+    assert [r['path'] for r in rows] == list(builder.CAPTURE_INPUTS)
+    assert (player / builder.CAPTURE_WORKER).read_bytes() == expected.encode()
+
+
+def test_required_capture_worker_fails_closed_without_msbuild(tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: None)
+    with pytest.raises(ValueError, match='capture_worker_toolchain_required'):
+        builder.build_capture_worker(tmp_path / 'source', tmp_path / 'player', tmp_path, required=True)
+    assert not (tmp_path / 'player').exists()
+
+
 def test_packaged_player_guide_links_resolve_from_the_package_root():
     guide = (ROOT / 'docs/PLAYER_GUIDE.md').read_bytes()
     packaged = builder.player_guide_at_root(guide)

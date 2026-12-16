@@ -204,10 +204,15 @@ def find_crt(explicit=None):
     raise ValueError('vc_redist_required: pass --vc-redist with the official x64 CRT directory')
 
 
-def build_capture_worker(workspace, player, output):
-    """Bind the optional v143 build to the exact source snapshot. Never reuse a prebuilt worker."""
-    home = vc_installation('-version', '[17.0,18.0)')
-    if not home:
+def build_capture_worker(workspace, player, output, *, required=False):
+    """Build from a fresh snapshot using the selected Visual Studio installation."""
+    for versions, toolset in (('[17.0,18.0)', 'v143'), ('[18.0,19.0)', 'v145')):
+        home = vc_installation('-version', versions)
+        if home:
+            break
+    else:
+        if required:
+            raise ValueError('capture_worker_toolchain_required: install Visual Studio 2022 or 2026 with C++ x64 tools')
         return []
     msbuild = home / 'MSBuild/Current/Bin/amd64/MSBuild.exe'
     work = output / 'capture'
@@ -218,7 +223,8 @@ def build_capture_worker(workspace, player, output):
         shutil.copyfile(ROOT / name, copy)
         inputs.append({'path': name, 'size': copy.stat().st_size, 'sha256': digest(copy)})
     run([str(msbuild), str(workspace / 'scripts/PcrMuMuFrame.vcxproj'), '-nologo', '-nr:false',
-         '-p:Configuration=Release', '-p:Platform=x64', f'-p:IntDir={work / "obj"}/',
+         '-p:Configuration=Release', '-p:Platform=x64', f'-p:PlatformToolset={toolset}',
+         f'-p:IntDir={work / "obj"}/',
          f'-p:OutDir={work / "bin"}/'], cwd=workspace, log=output / 'capture-build.log')
     for row in inputs:
         if any(digest(root / row['path']) != row['sha256'] for root in (workspace, ROOT)):
@@ -485,7 +491,7 @@ def build(args):
     extra_env = {'NUGET_PACKAGES': str(args.nuget_cache.resolve())} if args.nuget_cache else {}
     run(command, cwd=ROOT, log=output / 'gui-build.log', extra_env=extra_env)
     copy_tree(app, player, ignore={'config', 'logs', 'resource', 'debug', 'temp', '__pycache__'})
-    capture_inputs = build_capture_worker(workspace, player, output)
+    capture_inputs = build_capture_worker(workspace, player, output, required=args.require_capture_worker)
     cache = ROOT / '.runtime/downloads'
     extract(download(metadata['python'], cache), player / 'runtime/python')
     extract(download(metadata['dotnet'], cache), player / 'runtime/dotnet')
@@ -587,6 +593,8 @@ def main(argv=None):
     parser.add_argument('--version', default=RELEASE_VERSION)
     parser.add_argument('--dotnet', type=Path)
     parser.add_argument('--vc-redist', type=Path)
+    parser.add_argument('--require-capture-worker', action='store_true',
+                        help='fail instead of omitting the native MuMu frame helper without MSVC')
     parser.add_argument('--nuget-source', type=Path, help='optional official package cache/feed for offline builds')
     parser.add_argument('--nuget-cache', type=Path, help='optional isolated NuGet global package directory')
     parser.add_argument('--wheelhouse', type=Path, help='optional directory of hash-locked official wheels')
