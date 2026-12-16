@@ -462,7 +462,7 @@ class SceneRecognition(CustomRecognition):
         reuse_labels = (full_probe and passive_observation and argv.image.shape == (720, 1280, 3)
                         and getattr(argv.image, 'dtype', None) == 'uint8')
         anchors={};scanned=set();battle_words_absent=False
-        def read(key):
+        def read_anchor(key, on_miss=None):
             if key in scanned:return anchors.get(key)
             scanned.add(key)
             if key in self.specs:
@@ -482,10 +482,18 @@ class SceneRecognition(CustomRecognition):
                 if pixels is not None and _complete_ocr_miss(evidence):
                     self._label_misses[key] = pixels
                 word=_move_description(evidence) if key=='MOVE_DESCRIPTION' else _primitive(evidence,key)
-                if key=='BOSS_MEMBER' and word is None and not guard.get('kind'):
-                    word=_boss_member_strip(context,argv.image,evidence,anchors,read)
+                if word is None and on_miss is not None:
+                    word=on_miss(evidence)
                 if word is not None:anchors[key]=word
             return anchors.get(key)
+        # The tab lookup must not close over its own callback. A reference
+        # cycle would keep the frame and native buffer alive until cyclic GC.
+        def boss_member(evidence):
+            return _boss_member_strip(context,argv.image,evidence,anchors,read_anchor)
+        def read(key):
+            if key=='BOSS_MEMBER' and not guard.get('kind'):
+                return read_anchor(key, boss_member)
+            return read_anchor(key)
         def scan_pages(pages):
             for page in pages:
                 for terms in _RULES[page]:

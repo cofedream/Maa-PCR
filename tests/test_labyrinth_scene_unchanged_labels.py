@@ -1,5 +1,7 @@
 """Consecutive passive scene scans share only exact, confirmed label misses."""
+import gc
 from types import SimpleNamespace as NS
+import weakref
 
 import numpy as np
 import pytest
@@ -75,6 +77,23 @@ def test_no_reuse_of_matches_or_incomplete_recognition(result):
     for _ in range(2):
         read(np.zeros((720, 1280, 3), np.uint8))
     assert len(calls) == 2
+
+
+def test_callback_releases_frame_without_waiting_for_cyclic_collection():
+    read, calls = classified()
+    enabled = gc.isenabled()
+    try:
+        gc.disable()
+        for _ in range(2):
+            image = np.zeros((720, 1280, 3), np.uint8)
+            ref = weakref.ref(image)
+            assert read(image)['kind'] == 'battle'
+            del image
+            assert ref() is None
+        assert len(calls) == 1  # Reuse the crop, never the full frame or SDK context.
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def test_static_screen_is_checked_again_and_unexpected_pixel_formats_bypass_reuse():
