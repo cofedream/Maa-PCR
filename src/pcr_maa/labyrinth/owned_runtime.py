@@ -709,6 +709,7 @@ class OwnedRuntime:
                     'ScreencapEncode': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap -p 2>/dev/null'],
                     'ScreencapRawWithGzip': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap 2>/dev/null | gzip -1']}}
                 display_binding = dict(basis='default_screen_only', logical=0, physical=None)
+                logical = None
                 if self.request.access_mode == 'screen':
                     from ..device import fixed_config
                     from .screen_display import discover_display
@@ -717,24 +718,17 @@ class OwnedRuntime:
                     except BatchStopped:
                         player_log.text('未能核对游戏所在的屏幕。请将所选国服游戏切到前台后重新开始。')
                         raise
-                    # Only the logical display decides "default screen": modern
-                    # MuMu/Android reports a large physical viewport uniqueId
-                    # (local:<id>) even for display 0, so physical != '0' is normal.
-                    if capture_scheme.requires_default_display(capture_backend) and logical != 0:
-                        player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip／encode。')
-                        raise BatchStopped('capture_backend_display_unsupported')
                     if physical != '0':
                         capture_config = fixed_config(logical, physical, preset_list=True)
                     display_binding = dict(basis='foreground_game_display', logical=logical, physical=physical)
                     player_log.text(f'黎明界游戏画面已绑定：输入屏 {logical}，截图屏 {physical}。')
                     self._checkpoint()
-                elif capture_backend == 'emulator-extras':
-                    # Emulator-native capture resolves the display by package and
-                    # also works before the game is launched (Maa falls back to
-                    # the instance's default display). The Labyrinth flow starts
-                    # the game itself, so Start must not require the game to be
-                    # foreground; only an already-visible game is checked to sit
-                    # on the default logical display.
+                elif capture_scheme.requires_default_display(capture_backend):
+                    # These schemes cannot bind an explicit display. The protocol
+                    # flow starts the game itself, so a game not yet foreground
+                    # is allowed to continue (emulator extras resolves by package
+                    # and also works before launch); a visible game still must
+                    # sit on the default logical display.
                     from .screen_display import discover_display
                     try:
                         logical, physical = discover_display(connection, server)
@@ -745,10 +739,15 @@ class OwnedRuntime:
                         else:
                             player_log.text(f'所选截图方案无法核对游戏所在显示屏（{code}）；请把游戏放在所选实例的默认显示屏（0）后重试，或改用 raw-gzip。')
                             raise BatchStopped('capture_backend_display_unsupported') from None
-                    else:
-                        if logical != 0:
-                            player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip。')
-                            raise BatchStopped('capture_backend_display_unsupported')
+                # Only the logical display decides "default screen": modern
+                # MuMu/Android reports a large physical viewport uniqueId
+                # (local:<id>) even for display 0, so physical != '0' is normal.
+                # Screen and protocol modes share this policy for every scheme
+                # that requires the default display.
+                if (capture_scheme.requires_default_display(capture_backend)
+                        and logical is not None and logical != 0):
+                    player_log.text(f'所选截图方案只支持默认显示屏（0）；当前输入屏 {logical}（截图屏 {physical}）。请把游戏切回默认显示屏后重试，或改用 raw-gzip／encode。')
+                    raise BatchStopped('capture_backend_display_unsupported')
                 if capture_backend != capture_scheme.DEFAULT:
                     player_log.text(f'截图方案：{capture_backend}（Maa 控制器截图后端）。')
                 capture_config=capture_scheme.with_extras(capture_config,capture_backend,self.request.capture_extras)

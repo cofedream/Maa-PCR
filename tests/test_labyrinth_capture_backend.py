@@ -142,13 +142,24 @@ def runtime_case(tmp_path, monkeypatch, **kwargs):
 
 @pytest.mark.parametrize('backend,mask', [('encode', 2), ('raw-netcat', 8), ('minicap-stream', 32)])
 def test_runtime_requests_only_the_selected_adb_method(tmp_path, monkeypatch, backend, mask):
-    owned, events, calls = runtime_case(tmp_path, monkeypatch, capture_backend=backend, expected_mask=mask)
+    owned, events, calls = runtime_case(tmp_path, monkeypatch, capture_backend=backend, expected_mask=mask,
+                                        display=(0, '0'))
     assert owned.run() == dict(outcome='stopped', batch_complete=False)
     assert calls.count('controller') == 1
     assert [value['stage'] for value in events].index('connecting') < len(events)
 
 
-def test_runtime_rejects_a_non_default_display_for_single_display_schemes(tmp_path, monkeypatch):
+@pytest.mark.parametrize('backend,mask', [('minicap-stream', 32), ('raw-netcat', 8)])
+def test_runtime_rejects_a_non_default_display_for_single_display_schemes(tmp_path, monkeypatch, backend, mask):
+    owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend=backend, expected_mask=mask)
+    assert owned.request.access_mode == 'protocol'
+    from pcr_maa.labyrinth import screen_display
+    monkeypatch.setattr(screen_display, 'discover_display', lambda *args: (1, '42'))
+    assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)
+    assert 'controller' not in calls
+
+
+def test_runtime_screen_mode_rejects_a_non_default_display_for_single_display_schemes(tmp_path, monkeypatch):
     owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='minicap-stream', expected_mask=32)
     owned.request.access_mode = 'screen'
     from pcr_maa.labyrinth import screen_display

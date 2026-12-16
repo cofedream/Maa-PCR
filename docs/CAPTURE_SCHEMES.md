@@ -1,7 +1,7 @@
 # 截图方案（MAA 控制器级公共设置）
 
 > 范围：PCR 各配置共用的“截图方案”设置项与 MaaFramework 控制器截图后端。首个使用方是黎明界；其它配置将来需要时直接复用同一套设置与校验。
-> 代码：`src/pcr_maa/capture_backend.py`（Python 校验/掩码）、`gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptureBackends.cs`（名单与掩码）、`PcrCaptureScheme.cs`（设置项与 extras 入口）、`PcrCaptureExtras.cs`（模拟器厂商解析）、`PcrCaptureSchemeSelector.axaml`（共享下拉框控件；当前由黎明界设置页使用，其它配置可直接复用）。
+> 代码：`src/pcr_maa/capture_backend.py`（Python 校验/掩码/日志名）、`gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptureBackends.cs`（名单、默认值与界面说明）、`PcrCaptureScheme.cs`（设置项与 extras 入口）、`PcrCaptureExtras.cs`（模拟器厂商解析）、`PcrCaptureSchemeSelector.axaml`（共享下拉框控件；当前由黎明界设置页使用，其它配置可直接复用）。
 
 ## 1. 可选方案
 
@@ -34,8 +34,8 @@
   - 连接后由 `capture_performance` 侧车从原生日志记录实际选中的方法与 mask。
 - 失败语义（都在创建控制器前停止，不回退、不发游戏输入）：
   - `emulator-extras` 目前只开放已验证的本机 MuMu 12 路径：非 `127.0.0.1:端口` 的地址（包括局域网地址复用本机端口，如 `192.168.1.20:5555`）在读取实例前拒绝；LDPlayer 9／Androws 设备在解析实例前拒绝；MuMu 串号未唯一匹配或实例未就绪同样停止。Python 子进程侧的 `validate_extras` 也只接受 `mumu`。
-  - 非默认显示屏使用只支持默认屏的方案 → `capture_backend_display_unsupported`；判定只看**逻辑显示**是否为 0。物理 viewport 的 `uniqueId` 不是 ADB 显示号，新版 MuMu/Android 对显示 0 也会报 `local:<较大数字>`，不再据此误判（错误日志会带当前输入屏/截图屏）。
-  - `emulator-extras` **不要求游戏已启动**：游戏未在前台时按所选实例的默认显示取帧，黎明界流程会自行启动游戏后再截图；若游戏已经在前台，只核对它是否在默认显示屏（0）。前台/焦点/显示无法核对时仍以 `capture_backend_display_unsupported` 停止。按画面运行本身要求游戏已在前台。
+  - 非默认显示屏使用只支持默认屏的方案（`emulator-extras`／`minicap-stream`／`raw-netcat`）→ `capture_backend_display_unsupported`；按画面模式和协议模式统一由 `requires_default_display` 判定，只看**逻辑显示**是否为 0，均在创建控制器前停止。物理 viewport 的 `uniqueId` 不是 ADB 显示号，新版 MuMu/Android 对显示 0 也会报 `local:<较大数字>`，不再据此误判（错误日志会带当前输入屏/截图屏）。
+  - 协议流程会自行启动游戏，因此游戏尚未启动（`screen_display_game_not_foreground`）时，需要默认屏的方案允许继续、稍后再截图；`emulator-extras` 此时按所选实例的默认显示取帧。若游戏已经在前台，必须位于默认逻辑显示屏（0）；前台/焦点/显示读取失败或无法核对时仍以 `capture_backend_display_unsupported` 停止。按画面运行本身要求游戏已在前台。
 
 ## 4. 局限与验证
 

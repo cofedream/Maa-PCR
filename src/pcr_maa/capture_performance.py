@@ -5,16 +5,23 @@ import os
 from pathlib import Path
 import re
 
+from . import capture_backend
+
 
 _FAMILY = re.compile(r'maafw(?:\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{1,3})?\.log\Z')
-_SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The fastest method is '
-                       r'(MuMuPlayerExtras|LDPlayerExtras|AndrowsExtras|Encode|RawWithGzip|RawByNetcat|MinicapStream)'
-                       r' \[cost=\d+ms\]')
-_METHODS = {'Encode': 2, 'RawWithGzip': 4, 'RawByNetcat': 8, 'MinicapStream': 32,
-            'MuMuPlayerExtras': 64, 'LDPlayerExtras': 64, 'AndrowsExtras': 64}
+# Derive the log names and masks from the shared backend contract so adding a
+# scheme cannot leave the connection report behind.
+_METHODS = {name: capture_backend.SCREENCAP_METHODS[backend]
+            for backend in capture_backend.ALL
+            for name in capture_backend.expected_log_names(backend)}
+_SELECTED = re.compile(r'\[MaaNS::CtrlUnitNs::ScreencapAgent::speed_test\] The fastest method is ('
+                       + '|'.join(re.escape(name) for name in _METHODS)
+                       + r') \[cost=\d+ms\]')
 # (requested mask, input methods) pairs this connection may legitimately create.
 # Labyrinth and other owners run input; the read-only A/B probe runs input=None.
-_SCOPES = {(6, 1), (2, 1), (4, 1), (8, 1), (32, 1), (64, 1), (2, 0), (4, 0)}
+_SCOPES = {(capture_backend.requested_mask(backend), 1) for backend in capture_backend.ALL} | {
+    (capture_backend.SCREENCAP_METHODS[method], inputs)
+    for method in ('encode', 'raw-gzip') for inputs in (0, 1)}
 
 
 def _files(directory):

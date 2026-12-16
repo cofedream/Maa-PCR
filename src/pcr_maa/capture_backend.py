@@ -8,7 +8,8 @@ Labyrinth child) uses this module to validate what reaches that controller and t
 record the requested mask for capture evidence.
 
 The C# side (PcrCaptureBackends.cs / PcrCaptureScheme.cs) keeps the matching
-names and masks; both lists must be updated together.
+backend names and settings UI; both lists must be updated together. The Maa
+method masks and speed-test log names are owned by this module.
 """
 import json
 import re

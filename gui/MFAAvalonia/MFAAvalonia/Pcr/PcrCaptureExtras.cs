@@ -34,6 +34,11 @@ internal static class PcrCaptureExtras
         if (!Path.IsPathFullyQualified(adb) || !File.Exists(adb))
             throw new InvalidOperationException("模拟器原生截图：所选 ADB 不是本机已有的模拟器安装内 adb.exe。");
         var full = Path.GetFullPath(adb);
+        // Match the child-side capture_backend validator: no UNC target and no
+        // path longer than it accepts. This runs before any vendor manager.
+        if (full.StartsWith(@"\\", StringComparison.Ordinal) || full.StartsWith("//", StringComparison.Ordinal)
+            || full.Length > 4096)
+            throw new InvalidOperationException("模拟器原生截图：所选 ADB 不是本机路径。");
         var directory = Path.GetDirectoryName(full)!;
         // Fail closed before parsing an instance or running a vendor manager.
         // LDPlayer's port-derived index (for example 5555 -> instance 0) and the
@@ -89,7 +94,7 @@ internal static class PcrCaptureExtras
         var row = MuMuInstance(inventory, port);
         if (row["index"]?.Type != JTokenType.String
             || !int.TryParse((string?)row["index"], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
-            || index < 0)
+            || index < 0 || index > 255)
             throw new InvalidOperationException("emulator-extras 截图方案：MuMu 实例编号无效。");
         // MuMu 12 v4 can report is_android_started=false while the instance is
         // actually usable (observed live: is_process_started=true,

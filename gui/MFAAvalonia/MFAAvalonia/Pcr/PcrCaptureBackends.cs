@@ -1,14 +1,13 @@
 using System;
-using MaaFramework.Binding;
 
 namespace MFAAvalonia.Pcr;
 
-// Single source for screenshot backend names, the settings dropdown order, the
-// MaaFramework screencap-mask mapping and the read-only performance note.
+// Single source for screenshot backend names, the settings dropdown order,
+// labels and the read-only performance note.
 //
-// Every PCR profile that offers a MAA-level screenshot scheme reads its names and
-// masks from here; each profile still saves its own selected value. Adding a
-// backend means updating this list and src/pcr_maa/capture_backend.py together.
+// The Labyrinth child builds its controller in Python, so the MaaFramework
+// method mask and speed-test log names live in src/pcr_maa/capture_backend.py.
+// Adding a backend means updating this list and that Python contract together.
 internal static class PcrCaptureBackends
 {
     internal const string RawGzip = "raw-gzip";
@@ -28,16 +27,6 @@ internal static class PcrCaptureBackends
     // The subset offered in the settings dropdown, in display order.
     internal static readonly string[] Ui = { RawGzip, EmulatorExtras, MinicapStream, Encode };
 
-    // Emulator vendors the extras resolver currently opens. LDPlayer/Androws
-    // paths are only detected to fail closed before any vendor manager runs.
-    internal static readonly string[] EmulatorExtrasKinds = { "mumu" };
-    internal const string TestedEmulatorExtrasKind = "mumu";
-
-    // Log names MaaFramework may print for the emulator-native mask; the actual
-    // vendor name is only known after the controller connects.
-    internal static readonly string[] EmulatorExtrasLogNames =
-        { "MuMuPlayerExtras", "LDPlayerExtras", "AndrowsExtras" };
-
     internal static bool IsKnown(string? backend) => backend is not null && Array.IndexOf(All, backend) >= 0;
 
     // Settings dropdown label for one backend.
@@ -49,36 +38,7 @@ internal static class PcrCaptureBackends
         _ => "raw-gzip（默认，ADB 无损）"
     };
 
-    internal static AdbScreencapMethods Methods(string backend) => backend switch
-    {
-        Encode => AdbScreencapMethods.Encode,
-        RawGzip => AdbScreencapMethods.RawWithGzip,
-        RawNetcat => AdbScreencapMethods.RawByNetcat,
-        MinicapStream => AdbScreencapMethods.MinicapStream,
-        EmulatorExtras => AdbScreencapMethods.EmulatorExtras,
-        _ => throw new InvalidOperationException("未知的截图方案后端。")
-    };
-
-    // Names MaaFramework's speed test may print for the requested method. Only the
-    // emulator-native mask has more than one possible vendor name.
-    internal static string[] ExpectedMethodNames(string backend) => backend switch
-    {
-        EmulatorExtras => EmulatorExtrasLogNames,
-        _ => new[] { MethodName(Methods(backend)) }
-    };
-
-    // Name of a single, unambiguous method (used for the non-extras backends).
-    internal static string MethodName(AdbScreencapMethods methods) => methods switch
-    {
-        AdbScreencapMethods.Encode => "Encode",
-        AdbScreencapMethods.RawWithGzip => "RawWithGzip",
-        AdbScreencapMethods.RawByNetcat => "RawByNetcat",
-        AdbScreencapMethods.MinicapStream => "MinicapStream",
-        AdbScreencapMethods.EmulatorExtras => "MuMuPlayerExtras",
-        _ => throw new InvalidOperationException("未知的截图方法。")
-    };
-
-    // Measured on this project's MuMu 12 baseline (see docs/CAPTURE_BACKENDS.md).
+    // Measured on this project's MuMu 12 baseline (see docs/CAPTURE_SCHEMES.md).
     // Only the verified MuMu 12 route is open; state the closed routes plainly.
     internal static string PerformanceNote(string backend) => backend switch
     {
