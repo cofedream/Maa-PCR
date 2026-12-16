@@ -59,4 +59,3 @@ def test_failed_recovery_remains_blocked_and_preserves_measurement_wrapper():
     assert calls == [('recover_result', 'pinned')]
     assert report['retry_permitted'] is False
     assert report['outcome'] == 'result_verified_followup_incomplete'
-

@@ -16,13 +16,25 @@ def owned_payload_sha256(manifest):
     return hashlib.sha256(canonical).hexdigest()
 
 
+def acceptance_revision(receipt):
+    """New acceptance records name only the reviewed tag. Keep old receipts readable."""
+    if 'revision' in receipt:
+        return receipt['revision']
+    try:
+        return maintenance.compatibility_revision(receipt.get('expected_version'))
+    except ValueError:
+        return None
+
+
 def require_acceptance(receipt, revision, owned_payload=None, *, version):
     required = ('offline_tests_passed', 'isolated_update_passed', 'gui_verified',
                 'clean_build_verified')
     accepted_payload = receipt.get('accepted_owned_payload_sha256')
     expected_version = receipt.get('expected_version')
+    recorded = acceptance_revision(receipt)
     if (receipt.get('schema_version') != 1 or type(receipt.get('schema_version')) is not int
-            or receipt.get('revision') != revision or type(receipt.get('revision')) is not int
+            or not maintenance.valid_version_pair(version, revision)
+            or recorded != revision or type(recorded) is not int
             or receipt.get('status') != 'passed'
             or type(expected_version) is not str
             or re.fullmatch(r'v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', expected_version) is None

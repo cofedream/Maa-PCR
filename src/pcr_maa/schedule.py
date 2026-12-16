@@ -194,6 +194,8 @@ def inspect_schedule(tasker, *, start, source='offline replay'):
         callbacks.register_custom_action('CollectSchedule', collector)
         result = run(tasker, 'InspectScheduleHome' if start == 'home' else 'InspectScheduleOpen')
     names = [n['name'] for n in result['nodes'] if n['completed']]
+    if (result.get('native_evidence') or {}).get('stop_action') == 'HomeDisconnect6002Stop':
+        page.error = 'game_disconnected_6002'
     complete = result['native_ok'] and 'ScheduleDone' in names and collector.decision == 'done' and not page.error
     def section(key):
         value = collector.sections.get(key)

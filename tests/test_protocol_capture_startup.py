@@ -94,4 +94,3 @@ def test_one_connection_only_when_ready_stopped_or_uncertain(controller, result,
     finally:
         native.RUN_CONTROL.reset(token)
     assert [mask for mask, _ in masks] == [4]
-

@@ -122,8 +122,7 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
  fields=('max_hit','repeat','threshold','action','target','next','on_error')
  for filename,expected in baseline.items():
   pipeline=json.loads((native.RESOURCE/'pipeline'/filename).read_text(encoding='utf-8'))
-  # A cross-day prompt is a terminal observation. Strip only that new final
-  # branch after checking it in full, then compare every original guard.
+  # Only terminal observations may follow the original guards.
   if filename in ('schedule.json','return_home.json'):
    if filename=='schedule.json':
     stop='ScheduleDayChanged'
@@ -133,6 +132,9 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
     stop='ReturnHomeDayChanged'
     gates=('ReturnHomeGate',)
     detector=dict(recognition='And',all_of=['ScheduleDayChangeTitle','ScheduleDayChangeBody'])
+   extra=('InspectScheduleHome','ScheduleHomeGate') if filename=='schedule.json' else ()
+   for name in (*gates,*extra):
+    assert pipeline[name]['next'].pop()=='HomeDisconnect6002Stop'
    assert pipeline.pop(stop)==dict(detector,action='StopTask',pre_delay=0,post_delay=0,next=[])
    for name in gates:
     assert pipeline[name]['next'][-1]==stop

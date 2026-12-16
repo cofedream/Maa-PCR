@@ -64,7 +64,7 @@ def test_fresh_window_preserves_protocol_shell_and_requires_same_input_display(o
         assert fast is not None and [logical, physical] == display and server == SERVER
         return ['validated-reader', str(logical)] if fast else None
     monkeypatch.setattr(mumu_capture, 'prepare', prepare)
-    monkeypatch.setattr(client_capture, 'connect', lambda *a: plans.append(a[-1]) or Sink())
+    monkeypatch.setattr(client_capture, 'connect', lambda *a, launch_checkpoint: plans.append(a[-1]) or Sink())
     initial = owner.controller
     for logical, physical in [(3, '778'), (3, '778'), (4, '789')]:
         display[:] = [logical, physical]
@@ -100,7 +100,7 @@ def test_rejects_bad_handoff_before_any_page_task(owner, monkeypatch, failure):
         setattr(owner.tasker, failure, True)
     if failure == 'bind':
         owner.tasker.inited = False
-    def connect(*_):
+    def connect(*_, launch_checkpoint):
         if failure == 'stop':
             owner.stop = lambda: True
         return current
@@ -153,7 +153,7 @@ def test_launch_focus_can_settle_after_connection_without_relaunch(owner, monkey
     def prepare(*args):
         prepared.append(1)
         return ['validated-reader', '6']
-    def connect(*args):
+    def connect(*args, launch_checkpoint):
         connected.append(1)
         return Sink()
     def discover(*args):
@@ -205,12 +205,81 @@ def test_mumu_precheck_retries_only_protocol_focus_and_never_switches_screen(mon
     assert binding['logical'] == 6 and waits == [.25]
 
 
+@pytest.mark.parametrize('outcome', ['returns', 'changed', 'viewport', 'stop', 'lost', 'watch_lost'])
+def test_direct_connection_waits_for_launch_focus_before_binding(owner, monkeypatch, outcome):
+    """The splash screen can drop focus while Maa is benchmarking MuMu."""
+    from pcr_maa import native
+    from pcr_maa.labyrinth import guarded_capture
+
+    owner.request.capture_backend = 'emulator-extras'
+    owner.request.capture_extras = {'mumu': {'index': 2, 'app_package': 'com.bilibili.priconne'}}
+    initial = owner.controller
+    display = (12, '781')
+    waits, opened, closed = [], [], []
+
+    def discover(*_):
+        if not opened:
+            return display
+        if outcome == 'viewport':
+            raise BatchStopped('screen_display_viewport_unknown')
+        if outcome == 'lost' or len(waits) < 3:
+            raise BatchStopped('screen_display_focus_unknown')
+        return (13, '782') if outcome == 'changed' else display
+
+    def pause(seconds):
+        waits.append(seconds)
+        if outcome == 'stop':
+            owner.stop = lambda: True
+
+    def open_transport(*args, **kwargs):
+        opened.append(1)
+        return Sink(), True
+
+    class Controller(Sink):
+        def __init__(self, transport, watch, **kwargs):
+            super().__init__()
+            self.close = watch.close
+
+        def set_screenshot_target_short_side(self, size):
+            return size == 720
+
+        def post_connection(self):
+            return NS(succeeded=True)
+
+    watch = NS(close=lambda: closed.append(1),
+               matches=lambda: outcome != 'watch_lost' or len(waits) < 3)
+    monkeypatch.setattr(guarded_capture, 'DisplayWatch', lambda _: watch)
+    monkeypatch.setattr(guarded_capture, 'CheckedCapture', Controller)
+    monkeypatch.setattr(native, 'wait_job', lambda job, **_: job)
+    monkeypatch.setattr(client_capture, '_identity', lambda *_: object())
+    monkeypatch.setattr(client_capture, '_connect', open_transport)
+    monkeypatch.setattr(client_capture, 'sleep', pause)
+    monkeypatch.setattr(screen_display, 'discover_display', discover)
+    if outcome == 'returns':
+        owner._bind_launched_client(DATA)
+        assert len(waits) == 3 and len(owner.tasker.targets) == 1
+        assert owner.controller is not initial and not closed
+        owner._before_client_restart(DATA)
+    else:
+        reason = {'changed': 'viewport_unknown', 'viewport': 'viewport_unknown',
+                  'stop': 'stopped', 'lost': 'focus_unknown', 'watch_lost': 'instance_unverified'}
+        with pytest.raises(BatchStopped, match=reason[outcome]):
+            owner._bind_launched_client(DATA)
+        assert not owner.tasker.targets and owner.controller is initial
+        if outcome == 'viewport':
+            assert not waits
+        if outcome == 'stop':
+            assert waits == [.25]
+    assert opened == closed == [1] and sum(waits) <= 5
+
+
 def test_direct_restart_returns_to_adb_then_binds_new_instance_screen(owner, monkeypatch):
     owner.request.capture_backend = 'emulator-extras'
     owner.request.capture_extras = {'mumu': {'index': 2, 'app_package': 'com.bilibili.priconne'}}
     initial, closed = owner.controller, []
     display = (7, '771')
-    def connect(*args):
+    def connect(*args, launch_checkpoint):
+        assert launch_checkpoint == owner._checkpoint
         assert args[-1][1]['logical'] == display[0] and args[-1][1]['verify_mumu_display']
         item = Sink()
         item.close = lambda: closed.append(item)

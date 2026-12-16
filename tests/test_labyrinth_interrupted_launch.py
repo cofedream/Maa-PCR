@@ -227,4 +227,3 @@ def test_launch_cannot_be_reused_or_forged_into_a_created_opening(tmp_path):
             port.require_created_opening(snapshot)
     finally:
         port.close()
-

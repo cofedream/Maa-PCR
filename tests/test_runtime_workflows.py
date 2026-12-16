@@ -144,7 +144,9 @@ def test_release_promotes_only_the_exact_reviewed_ci_artifact_without_rebuilding
     assert positions == sorted(positions)
     gate = steps['Require Reviewed Acceptance']
     assert 'id: promotion' in gate
-    assert 'require_acceptance(d,d[\'revision\'],version=sys.argv[1])' in gate
+    assert 'from release_baselines import RELEASE_REVISION' in gate
+    assert 'require_acceptance(d,RELEASE_REVISION,version=sys.argv[1])' in gate
+    assert "d['revision']" not in gate
     assert gate.index('require_acceptance(') < gate.index('scripts/promote_release_candidate.py request ')
     assert 'request --acceptance delivery/acceptance.json --tag $env:PCR_RELEASE_TAG --repository $env:GITHUB_REPOSITORY' in gate
     assert '--output .runtime/release/PROMOTION_REQUEST.json --github-output $env:GITHUB_OUTPUT' in gate

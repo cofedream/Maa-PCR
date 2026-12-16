@@ -291,7 +291,7 @@ def test_schedule_action_whitelist_and_caps():
     assert set(actions) == {'ScheduleEnter', 'ScheduleUp', 'ScheduleDown', 'ScheduleCloseClick'}
     assert p['ScheduleCloseClick']['all_of'] == ['ScheduleCloseControl', 'ScheduleGuard']
     assert p['ScheduleCloseClick']['target'] is True and p['ScheduleCloseClick']['max_hit'] == 1
-    assert p['ScheduleHomeGate']['next'] == ['ObserveHome']
+    assert p['ScheduleHomeGate']['next'] == ['ObserveHome', 'HomeDisconnect6002Stop']
     assert p['ScheduleEnter']['all_of'] == ['HomeDefaultTextLayout', 'HomeNoKnownLargePanel']
     assert p['ScheduleEnter']['target'] == [1017, 575] and p['ScheduleEnter']['max_hit'] == 1
     for name in ('ScheduleUp', 'ScheduleDown'):
@@ -305,7 +305,7 @@ def test_schedule_action_whitelist_and_caps():
 def test_cross_day_stop_is_an_alternative_to_reading_each_page():
     schedule = json.loads((ROOT / 'assets/resource/pipeline/schedule.json').read_bytes())
     for parent in ('InspectScheduleOpen', 'ScheduleEnter', 'ScheduleUp', 'ScheduleDown'):
-        assert schedule[parent]['next'] == ['ScheduleRead', 'ScheduleDayChanged']
+        assert schedule[parent]['next'] == ['ScheduleRead', 'ScheduleDayChanged', 'HomeDisconnect6002Stop']
     stop = schedule['ScheduleDayChanged']
     assert stop['action'] == 'StopTask' and stop['next'] == []
     assert stop['custom_recognition'] == 'SchedulePage'

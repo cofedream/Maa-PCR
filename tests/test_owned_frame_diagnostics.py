@@ -151,4 +151,3 @@ def test_composite_diagnostics_match_sdk_without_fetching_children(tmp_path, mon
         collector.finish(False)
         assert native.stop_tasker(tasker)['idle']
         assert frame.Tasker.set_debug_mode(False)
-

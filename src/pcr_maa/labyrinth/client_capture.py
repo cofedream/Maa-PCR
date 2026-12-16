@@ -100,12 +100,13 @@ def capture_plan(connection, server, display, checkpoint, *, protocol,
     return options, binding
 
 
-def connect(root, run_id, trace, connection, plan):
+def connect(root, run_id, trace, connection, plan, *, launch_checkpoint=None):
     from maa.define import MaaAdbScreencapMethodEnum as Cap
 
     options, binding = plan
     if binding.get('verify_mumu_display'):
-        return _connect_direct(root, run_id, trace, connection, options, binding)
+        return _connect_direct(root, run_id, trace, connection, options, binding,
+                               launch_checkpoint=launch_checkpoint)
     if 'backend' in binding:
         mask = capture_backend.screencap_mask(binding['backend'])
         controller, connected = _connect(root, run_id, trace, connection, options, binding, mask)
@@ -137,7 +138,8 @@ def connect(root, run_id, trace, connection, plan):
     return controller
 
 
-def _connect_direct(root, run_id, trace, connection, options, binding, *, readonly=False):
+def _connect_direct(root, run_id, trace, connection, options, binding, *, readonly=False,
+                    launch_checkpoint=None):
     from .guarded_capture import CheckedCapture, DisplayWatch
 
     identity = _identity(connection, options['extras'], binding['server'], binding['logical'])
@@ -154,8 +156,6 @@ def _connect_direct(root, run_id, trace, connection, options, binding, *, readon
             return screen_display.discover_display(connection, binding['server']) == (
                 binding['logical'], binding['physical'])
 
-        if not focused():
-            raise BatchStopped('screen_display_viewport_unknown')
         # Display 0 is shared with the launcher. A matching display id alone
         # cannot prove the game is still in the foreground on this screen.
         controller = CheckedCapture(transport, watch, readonly=readonly,
@@ -164,6 +164,17 @@ def _connect_direct(root, run_id, trace, connection, options, binding, *, readon
             raise BatchStopped('controller_configuration_failed')
         if not native.wait_job(controller.post_connection(), seconds=10).succeeded:
             raise BatchStopped('controller_connection_failed')
+        # A protocol launch may change activities during Maa's speed test.
+        # Wait for focus only here, before binding. Runtime checks stay strict.
+        if launch_checkpoint is None:
+            ready = focused()
+        else:
+            ready = launched_display(connection, binding['server'], launch_checkpoint) == (
+                binding['logical'], binding['physical'])
+        if not ready:
+            raise BatchStopped('screen_display_viewport_unknown')
+        if not watch.matches():
+            raise BatchStopped('capture_instance_unverified')
         return controller
     except BaseException:
         watch.close()

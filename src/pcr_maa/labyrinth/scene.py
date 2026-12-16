@@ -435,13 +435,21 @@ def _victory_reward_transition(kind, anchors):
     return kind == 'unknown' and 'WIN' in anchors and 'BATTLE_RESULT_REWARD_BANNER' in anchors
 
 
+# Only passive title searches can reuse an exact miss. Never reuse a match,
+# input guard, transaction readback, day/session check or navigation control.
+_PASSIVE_LABELS = frozenset(('CHEST_TITLE', 'CHEST_ANIMATION', 'FREE_ROLE_TITLE',
+                            'ITEM_TITLE', 'NO_REWARD_TITLE', 'JOINED', 'REST'))
+
+
 class SceneRecognition(CustomRecognition):
     def __init__(self,stopped=None):
         super().__init__();self.stopped=stopped;self.specs=_anchors()
         from .event_observation import EventRecognition
         self.event=EventRecognition(stopped)
+        self._label_misses = {}
 
     def analyze(self,context,argv):
+        previous_misses, self._label_misses = self._label_misses, {}
         if self.stopped is not None and self.stopped():return self.AnalyzeResult(None,dict(kind='unknown',reason='stopped'))
         if tuple(argv.image.shape[:2])!=(720,1280):return self.AnalyzeResult(None,dict(kind='unknown',reason='frame_size_unknown'))
         context = same_frame_context(context, argv.image)
@@ -449,6 +457,10 @@ class SceneRecognition(CustomRecognition):
         if type(guard) is not dict:guard={}
         scope=_probe_scope(guard.get('probe_kinds'))
         full_probe=scope is not None and set(scope)==set(_RULES)
+        passive_observation = guard.keys() <= {
+            'probe_kinds', 'expect_joined', 'expect_idle_home', 'expect_shop_modal', 'expect_item_reward'}
+        reuse_labels = (full_probe and passive_observation and argv.image.shape == (720, 1280, 3)
+                        and getattr(argv.image, 'dtype', None) == 'uint8')
         anchors={};scanned=set();battle_words_absent=False
         def read(key):
             if key in scanned:return anchors.get(key)
@@ -459,7 +471,16 @@ class SceneRecognition(CustomRecognition):
                 matches=[v for v in matches if v is not None]
                 if matches:anchors[key]=max(matches,key=lambda v:v['score'])
             if key in _OCR and not (battle_words_absent and key in _BATTLE_WORDS):
+                pixels = None
+                if reuse_labels and key in _PASSIVE_LABELS:
+                    x,y,w,h = _OCR[key][1]
+                    pixels = argv.image[y:y+h, x:x+w].tobytes()
+                    if pixels == previous_misses.get(key):
+                        # A skipped read cannot seed a later skip, even on a frozen screen.
+                        return anchors.get(key)
                 evidence=context.run_recognition('LabySceneWord_'+key,argv.image)
+                if pixels is not None and _complete_ocr_miss(evidence):
+                    self._label_misses[key] = pixels
                 word=_move_description(evidence) if key=='MOVE_DESCRIPTION' else _primitive(evidence,key)
                 if key=='BOSS_MEMBER' and word is None and not guard.get('kind'):
                     word=_boss_member_strip(context,argv.image,evidence,anchors,read)
@@ -524,9 +545,7 @@ class SceneRecognition(CustomRecognition):
         if scope is not None and kind=='map':read('AREA')
         event=None
         if kind in ('unknown','event') and (scope is None or 'event' in scope):
-            passive = (kind == 'unknown' and scope is not None and
-                       guard.keys() <= {'probe_kinds', 'expect_joined', 'expect_idle_home',
-                                        'expect_shop_modal', 'expect_item_reward'})
+            passive = (kind == 'unknown' and scope is not None and passive_observation)
             result = self.event.analyze(context, argv, passive_probe=passive)
             if result.box is not None:
                 event=result.detail;kind='event';score=event['score']

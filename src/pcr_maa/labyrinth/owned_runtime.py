@@ -423,10 +423,11 @@ class OwnedRuntime:
                 return
             if self._startup_controller is not None:
                 self._before_client_restart(resource)
-            controller = connect(self.root, self.run_id, self.native_timings.trace_path, connection, plan)
+            controller = connect(self.root, self.run_id, self.native_timings.trace_path, connection, plan,
+                                 launch_checkpoint=self._checkpoint)
             try:
                 self._checkpoint()
-                if launched_display(connection, server, self._checkpoint) != display:
+                if not direct and launched_display(connection, server, self._checkpoint) != display:
                     raise BatchStopped('screen_display_viewport_unknown')
                 previous = self.controller
                 self._rebind(resource, controller, plan)

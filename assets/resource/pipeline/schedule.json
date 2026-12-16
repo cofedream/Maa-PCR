@@ -8,7 +8,8 @@
       "ScheduleUnknown"
     ],
     "next": [
-      "ScheduleEnter"
+      "ScheduleEnter",
+      "HomeDisconnect6002Stop"
     ]
   },
   "InspectScheduleOpen": {
@@ -21,7 +22,8 @@
     ],
     "next": [
       "ScheduleRead",
-      "ScheduleDayChanged"
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ]
   },
   "ScheduleEnter": {
@@ -44,7 +46,8 @@
     "post_delay": 600,
     "next": [
       "ScheduleRead",
-      "ScheduleDayChanged"
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ]
   },
   "ScheduleGuard": {
@@ -155,7 +158,8 @@
     "action": "Swipe",
     "next": [
       "ScheduleRead",
-      "ScheduleDayChanged"
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ],
     "begin": [
       667,
@@ -181,7 +185,8 @@
     "action": "Swipe",
     "next": [
       "ScheduleRead",
-      "ScheduleDayChanged"
+      "ScheduleDayChanged",
+      "HomeDisconnect6002Stop"
     ],
     "begin": [
       667,
@@ -246,7 +251,8 @@
       "ScheduleUnknown"
     ],
     "next": [
-      "ObserveHome"
+      "ObserveHome",
+      "HomeDisconnect6002Stop"
     ]
   },
   "ScheduleDayChanged": {

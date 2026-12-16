@@ -92,4 +92,3 @@ def test_permanent_group_retains_callbacks_and_rolls_back_on_conflict():
             bound.register_custom_recognition('other', 2)
             bound.register_custom_recognition('first', 3)
     assert owner.removed == ['other'] and owner.routes == {'first': 1}
-

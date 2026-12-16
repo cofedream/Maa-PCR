@@ -370,6 +370,8 @@ def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
                 _record_task(_state, task_id, node, elapsed_ms, 'ok' if success else 'miss')
                 _remember_read(_state, entry, task_id, success, recognition_frames, elapsed_ms)
             stopped = (receipt.get('native_evidence') or {}).get('stop_action')
+            if stopped == 'HomeDisconnect6002Stop':
+                _emit('text', text='检测到游戏断线（6002），日常任务已停止。请确认游戏账号并重新登录。')
             stop_note = f' stop={stopped}' if isinstance(stopped, str) and re.fullmatch(
                 r'[A-Za-z][A-Za-z0-9_]{0,127}', stopped) else ''
             if elapsed_ms is not None:

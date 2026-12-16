@@ -98,4 +98,3 @@ def interrupted_launch(journal, binding, top, settings):
     except (KeyError, IndexError, OSError, TypeError, ValueError, BatchStopped):
         # Missing, malformed, stale, or unrelated history grants no authority.
         return None
-

@@ -65,6 +65,8 @@ def gate(prepared, inventory_sha256, player):
     revision = manifest['update']['revision']
     if 'revision' in inventory:
         delivery.require(inventory['revision'] == revision, 'source_revision_mismatch')
+    if 'version' in inventory:
+        delivery.require(inventory['version'] == manifest['update']['version'], 'source_version_mismatch')
     snapshot = source / 'delivery/runtime-package-manifest.json'
     snapshot_present = snapshot.is_file()
     if snapshot_present:

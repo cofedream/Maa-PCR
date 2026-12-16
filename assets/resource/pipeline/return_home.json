@@ -104,7 +104,8 @@
     ],
     "next": [
       "ObserveHome",
-      "ReturnHomeDayChanged"
+      "ReturnHomeDayChanged",
+      "HomeDisconnect6002Stop"
     ],
     "pre_delay": 0
   },

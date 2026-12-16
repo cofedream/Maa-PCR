@@ -99,4 +99,3 @@ def test_narrow_read_cannot_guess_or_extrapolate(kwargs):
 def test_standard_diamond_label_keeps_its_own_receipt():
     result, count = observe(bad='primary')
     assert count == 0 and result.detail['payload']['member_label_raw'] == '◆队伍1'
-

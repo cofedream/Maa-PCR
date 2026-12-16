@@ -188,4 +188,3 @@ def test_changed_or_failed_capture_has_no_frame_and_no_default_display(tmp_path,
     with pytest.raises(ValueError):
         capture._pixels(api, tmp_path, 3)
     assert api.disconnected == [91] and api.captures == count
-

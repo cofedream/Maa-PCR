@@ -4,6 +4,8 @@ Only the independently recognized 6002 dialog is actionable. Returning to the
 login title is navigation, never proof that the game session/account is restored.
 The owner must observe the subsequent pages before supplying any more input.
 """
+from functools import cache
+import json
 import re,math
 from dataclasses import dataclass
 import time
@@ -18,16 +20,20 @@ def _label(text, roi):
                 action='DoNothing', next=[], timeout=1000, pre_delay=0, post_delay=0)
 
 
+@cache
+def _disconnect_labels():
+    # Daily navigation can only stop. The protocol owner separately builds
+    # the single permitted return-to-title action from these same five labels.
+    rules = json.loads((native.RESOURCE / 'pipeline/disconnect.json').read_bytes())
+    return tuple((name, rules[name]['expected'], tuple(rules[name]['roi']))
+                 for name in rules['HomeDisconnect6002Stop']['all_of'])
+
+
 def reconnect_pipeline():
+    labels = {name: _label(text, list(roi)) for name, text, roi in _disconnect_labels()}
     return {
-        'LabyDisconnectTitle':_label('^错误提示$',[560,172,180,48]),
-        'LabyDisconnectCode6002':_label(r'^错误代码[:：]\s*6002$',[450,302,400,42]),
-        'LabyDisconnectMessage':_label('^连接中断[。.]?$',[480,337,320,42]),
-        'LabyDisconnectReturnMessage':_label('^回到标题界面[。.]?$',[440,365,410,42]),
-        'LabyDisconnectReturnLabel':_label('^返回标题$',[505,467,280,62]),
-        'LabyDisconnect6002Observed':dict(recognition='And',all_of=[
-            'LabyDisconnectTitle','LabyDisconnectCode6002','LabyDisconnectMessage',
-            'LabyDisconnectReturnMessage','LabyDisconnectReturnLabel'],
+        **labels,
+        'LabyDisconnect6002Observed':dict(recognition='And',all_of=list(labels),
             action='DoNothing',next=[],timeout=3000,pre_delay=0,post_delay=0),
         'LabyDisconnectReturnTitleOnce':dict(recognition='And',all_of=[
             'LabyDisconnectReturnLabel','LabyDisconnectTitle','LabyDisconnectCode6002',

@@ -65,4 +65,3 @@ def test_unknown_layout_falls_back_to_ocr(monkeypatch):
     ctx = SceneContext([])
     read(ctx, np.zeros((720, 1280, 3), np.uint8), probe_kinds=['event'])
     assert 'LabyEventWords' in ctx.calls
-

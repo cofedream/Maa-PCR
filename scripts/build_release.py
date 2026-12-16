@@ -26,13 +26,13 @@ from pcr_maa import player_maintenance as maintenance
 
 if __package__:
     from .prepare_dev_native import copy_maa_native
-    from .release_baselines import BASELINE_HASHES, RELEASE_REVISION, RELEASE_VERSION, check_release_baseline
+    from .release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from .source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
     from .sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from prepare_dev_native import copy_maa_native
-    from release_baselines import BASELINE_HASHES, RELEASE_REVISION, RELEASE_VERSION, check_release_baseline
+    from release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
     from sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
 
@@ -451,7 +451,7 @@ def build_bootstrap_patch(base_manifest, player, patch, output):
 def build(args):
     if os.name != 'nt':
         raise ValueError('build_requires_windows_x64')
-    if type(args.revision) is not int or args.revision < 1:
+    if not maintenance.valid_version_pair(args.version, args.revision):
         raise ValueError('invalid_revision')
     if re.fullmatch(r'v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', args.version) is None:
         raise ValueError('release_version_requires_semver_tag')
@@ -583,7 +583,7 @@ def build(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--revision', type=int, default=RELEASE_REVISION)
+    parser.add_argument('--revision', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--version', default=RELEASE_VERSION)
     parser.add_argument('--dotnet', type=Path)
     parser.add_argument('--vc-redist', type=Path)
@@ -596,6 +596,10 @@ def main(argv=None):
     baseline.add_argument('--release-baseline', action='store_true', help='use the verified current release baseline')
     args = parser.parse_args(argv)
     try:
+        if args.revision is None:
+            args.revision = maintenance.compatibility_revision(args.version)
+        elif not maintenance.valid_version_pair(args.version, args.revision):
+            raise ValueError('release_identity_mismatch')
         if args.release_baseline:
             args.base_manifest = check_release_baseline(revision=args.revision, version=args.version)
         print(json.dumps(build(args), ensure_ascii=False))

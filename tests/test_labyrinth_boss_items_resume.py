@@ -109,4 +109,3 @@ def test_summary_resume_rejects_ambiguous_pages_and_sources(tmp_path, monkeypatc
     else:
         assert proof is None
     assert not port.inputs and not port.progress and json.loads(path.read_bytes()) == row
-

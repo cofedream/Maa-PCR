@@ -41,4 +41,3 @@ def test_switch_target_is_specific_to_the_page_and_current_state(opening, slot):
     assert pick({}) == ([634, 473, 6, 6] if opening else [1190, 528, 55, 55])
     assert pick(dict(previous=False, desired=True)) is None
     assert pick(dict(mode=prefix + '_read')) == [0, 0, 1, 1]
-
