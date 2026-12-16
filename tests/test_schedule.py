@@ -15,6 +15,85 @@ def frame(name):
     return read_image(path)
 
 
+def test_schedule_guard_uses_current_fixed_regions_with_original_coordinates(resource):
+    from pcr_maa.schedule import _guard_image
+    node = resource.get_node_data('ScheduleGuard')
+    image = np.random.default_rng(7).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+    view = _guard_image(node, image)
+    assert view.shape == (663, 680, 3) and view.flags.c_contiguous
+    assert np.array_equal(view, image[:663, :680])
+    # A fresh pre-swipe read must observe changes in the second label, including the last pixel.
+    image[662, 679] ^= 255
+    assert not np.array_equal(view, _guard_image(node, image))
+    assert node == resource.get_node_data('ScheduleGuard')
+
+
+@pytest.mark.parametrize('change', [
+    {'roi': 'PreviousButton'}, {'roi': [-99, 10, 50, 30]}, {'roi': [20, 20, 0, 10]},
+    {'roi': [1200, 200, 150, 40]}, {'roi_offset': [2, 0, 0, 0]}, {'color_filter': 'Theme'}])
+def test_schedule_guard_keeps_full_frame_for_other_geometry(change):
+    from pcr_maa.schedule import _guard_image
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    param = {'roi': [10, 10, 50, 30], 'roi_offset': [0, 0, 0, 0], 'color_filter': ''}
+    children = [{'recognition': {'type': 'OCR', 'param': p}} for p in [param, param | change]]
+    node = {'recognition': {'type': 'And', 'param': {'all_of': children}}}
+    assert _guard_image(node, image) is image
+
+
+def test_schedule_guard_does_not_guess_reference_or_unknown_rules():
+    from pcr_maa.schedule import _guard_image
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for value in (None, {}, {'recognition': {'type': 'And', 'param': {'all_of': ['LabelA', 'LabelB']}}}):
+        assert _guard_image(value, image) is image
+
+
+@pytest.mark.parametrize('direction,target', [('up', 'ScheduleUp'), ('down', 'ScheduleDown'), ('done', 'ScheduleDone')])
+def test_schedule_decision_order_preserves_all_fallbacks(direction, target):
+    from pcr_maa.schedule import _prefer_decision
+    names = ['ScheduleUp', 'ScheduleDone', 'ScheduleDown', 'ScheduleUnknown']
+    nodes = [dict(name=n, anchor=False, jump_back=False) for n in names]
+    calls = []
+    ctx = SimpleNamespace(get_node_data=lambda _: {'next': nodes},
+                          override_next=lambda name, order: calls.append((name, order)))
+    _prefer_decision(ctx, direction)
+    expected = [target, *(n for n in names if n != target)]
+    assert calls == ([] if names[0] == target else [('ScheduleRead', expected)])
+    assert [n['name'] for n in nodes] == names
+
+
+def test_schedule_keeps_custom_order_and_unknown_decisions():
+    from pcr_maa.schedule import _prefer_decision
+    choices = [dict(name=n, anchor=False, jump_back=False) for n in
+               ('ScheduleDone', 'ScheduleUp', 'ScheduleDown', 'ScheduleUnknown')]
+    calls = []
+    ctx = SimpleNamespace(get_node_data=lambda _: {'next': choices},
+                          override_next=lambda *args: calls.append(args))
+    _prefer_decision(ctx, 'unknown')
+    choices[1]['jump_back'] = True
+    _prefer_decision(ctx, 'down')
+    choices[1]['jump_back'] = False
+    choices[0], choices[3] = choices[3], choices[0]
+    _prefer_decision(ctx, 'up')
+    choices.pop()
+    _prefer_decision(ctx, 'down')
+    assert not calls
+
+
+def test_schedule_collection_cannot_keep_a_direction_after_context_failure(monkeypatch):
+    import pcr_maa.schedule as schedule
+
+    class BrokenContext:
+        def get_node_data(self, name):
+            raise RuntimeError('context no longer available')
+
+    collector = schedule.Collector()
+    page = {'sections': {}, 'error': None, 'words': []}
+    detail = SimpleNamespace(raw_detail={'best': {'detail': page}})
+    monkeypatch.setattr(schedule, 'Context', BrokenContext)
+    assert collector.run(BrokenContext(), SimpleNamespace(node_name='ScheduleRead', reco_detail=detail))
+    assert collector.decision == 'unknown' and collector.reason.startswith('schedule_collection_failed')
+
+
 def test_schedule_counts_are_separate():
     from pcr_maa.schedule import inspect_schedule
     names = ['schedule-04-panel.png', 'schedule-07-notifications-middle.png',

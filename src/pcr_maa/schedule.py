@@ -5,6 +5,7 @@ import math
 import re
 from uuid import uuid4
 
+from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 from .frame_recognition import same_frame_context
@@ -47,6 +48,36 @@ def section_counts(words):
     return found
 
 
+def _guard_image(node, image):
+    """Trim only unused right/bottom pixels. Keep every OCR box in screen coordinates."""
+    match node:
+        case {'recognition': {'type': 'And', 'param': {'all_of': [first, second]}}}:
+            pass
+        case _:
+            return image
+    right = bottom = 0
+    for item in (first, second):
+        match item:
+            case {'recognition': {'type': 'OCR', 'param': {
+                    'roi': [int(x), int(y), int(w), int(h)],
+                    'roi_offset': [0, 0, 0, 0], 'color_filter': ''}}} if x >= 0 and y >= 0 and w > 0 and h > 0:
+                right, bottom = max(right, x + w), max(bottom, y + h)
+            case _:
+                return image
+    if bottom >= image.shape[0] or right >= image.shape[1]:
+        return image
+    return image[:bottom, :right].copy()
+
+
+def _schedule_guard(context, image):
+    # Maa encodes every nested debug image. Inspect and confirm each fresh
+    # frame separately. Saved evidence and the main list OCR need all pixels.
+    if type(context) is Context:
+        image = _guard_image(context.get_node_data('ScheduleGuard'), image)
+    reader = same_frame_context(context, image, request_debug_images=True)
+    return reader.run_recognition('ScheduleGuard', image)
+
+
 class SchedulePage(CustomRecognition):
     error = None
 
@@ -81,17 +112,18 @@ class SchedulePage(CustomRecognition):
             return None
 
     def read(self, context, argv):
-        context = same_frame_context(context, argv.image, request_debug_images=True)
         # The SDK only tries this terminal alternative after ScheduleRead
         # misses. Keep both labels on this frame, with no navigation action.
         if argv.node_name == 'ScheduleDayChanged':
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             if not self.day_change_detected(context, argv.image):
                 return None
             self.error = 'game_day_changed_requires_relogin'
             return self.AnalyzeResult([540, 170, 180, 65], {'reason': self.error})
-        guard = context.run_recognition('ScheduleGuard', argv.image)
+        guard = _schedule_guard(context, argv.image)
         if not guard or not guard.hit:
             return None
+        context = same_frame_context(context, argv.image, request_debug_images=True)
         ocr = context.run_recognition('ScheduleOCR', argv.image)
         words = ocr.raw_detail.get('all', []) if ocr else []
         from .native import RUNTIME
@@ -109,6 +141,26 @@ class SchedulePage(CustomRecognition):
         return self.AnalyzeResult([250, 118, 790, 478], detail)
 
 
+def _prefer_decision(context, decision):
+    """Move only the expected branch first. It must still recheck the new frame."""
+    targets = {'up': 'ScheduleUp', 'down': 'ScheduleDown', 'done': 'ScheduleDone'}
+    target = targets.get(decision)
+    if not target:
+        return
+    node = context.get_node_data('ScheduleRead')
+    rows = node.get('next') if isinstance(node, dict) else None
+    if not isinstance(rows, list) or len(rows) != 4:
+        return
+    names = [row['name'] for row in rows if isinstance(row, dict) and isinstance(row.get('name'), str)]
+    if (len(names) != 4 or names[0] == target or names[-1] != 'ScheduleUnknown'
+            or set(names[:-1]) != set(targets.values())
+            or rows != [{'name': name, 'anchor': False, 'jump_back': False} for name in names]):
+        return
+    # A refused reorder leaves the ordinary decision list in place.
+    names.remove(target)
+    context.override_next('ScheduleRead', [target, *names])
+
+
 class Collector(CustomAction):
     def __init__(self):
         super().__init__()
@@ -122,8 +174,12 @@ class Collector(CustomAction):
     def run(self, context, argv):
         self.decision = 'unknown'
         try:
-            return self.collect(argv)
+            ok = self.collect(argv)
+            if ok and type(context) is Context and argv.node_name == 'ScheduleRead':
+                _prefer_decision(context, self.decision)
+            return ok
         except Exception as exc:
+            self.decision = 'unknown'
             self.reason = f'schedule_collection_failed: {exc}'
             return True
 
@@ -164,8 +220,7 @@ class Decision(CustomRecognition):
         try:
             if self.collector.decision != json.loads(argv.custom_recognition_param):
                 return None
-            context = same_frame_context(context, argv.image, request_debug_images=True)
-            guard = context.run_recognition('ScheduleGuard', argv.image)
+            guard = _schedule_guard(context, argv.image)
             if not guard or not guard.hit:
                 return None
             return self.AnalyzeResult([250, 118, 790, 478], {'decision': self.collector.decision})
