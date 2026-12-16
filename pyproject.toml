@@ -38,3 +38,6 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
 markers = ["private_replay: optional private evidence, excluded from mandatory public CI"]
+
+[tool.setuptools.package-data]
+"pcr_maa.device_token" = ["channels.json"]

@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from pcr_maa.labyrinth import device_token as dt
+from pcr_maa.device_token import bilibili as dt
 
 PKG = 'com.bilibili.priconne'
 NOW = 1_800_000_000_000

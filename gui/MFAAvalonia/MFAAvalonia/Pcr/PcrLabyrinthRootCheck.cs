@@ -35,7 +35,7 @@ internal static class PcrLabyrinthRootCheck {
             if (first.ExitCode != 0 || !Regex.IsMatch(first.Output ?? string.Empty, @"\buid=[0-9]+\b",
                     RegexOptions.CultureInvariant))
                 return new(PcrRootCheckResult.Failed,
-                    "无法通过 ADB 检查模拟器 root 权限；请确认模拟器已启动并已正确选择 ADB 目标，或改用账号密码登录。");
+                    "无法通过 ADB 检查模拟器 root 权限；请确认模拟器已启动并已正确选择 ADB 目标。");
             var root = await RunAdbAsync(adbPath, serial, new[] { "root" }, RootTimeout, token);
             if (root.ExitCode != 0)
                 return new(PcrRootCheckResult.RootUnavailable, RootUnavailableMessage);
@@ -48,10 +48,10 @@ internal static class PcrLabyrinthRootCheck {
             throw;
         } catch (Win32Exception) {
             return new(PcrRootCheckResult.AdbMissing,
-                "未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定，或改用账号密码登录。");
+                "未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定。");
         } catch (FileNotFoundException) {
             return new(PcrRootCheckResult.AdbMissing,
-                "未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定，或改用账号密码登录。");
+                "未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定。");
         } catch (TimeoutException) {
             return new(PcrRootCheckResult.Timeout,
                 "检查模拟器 root 权限超时；请检查模拟器状态后重试。开始任务时仍会再次检查。");
@@ -62,7 +62,7 @@ internal static class PcrLabyrinthRootCheck {
     }
 
     private const string RootUnavailableMessage =
-        "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试，或改用账号密码登录。";
+        "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试。";
 
     private static bool IsRoot(string? output) => !string.IsNullOrEmpty(output)
         && Regex.IsMatch(output, @"\buid=0\b", RegexOptions.CultureInvariant);

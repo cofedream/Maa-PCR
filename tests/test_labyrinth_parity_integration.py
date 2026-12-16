@@ -22,11 +22,14 @@ def request(server='cn-bilibili'):
 @pytest.mark.parametrize('server',list(SERVERS))
 def test_owner_server_and_strategy_snapshot_are_bound_without_retaining_input_credentials(server,tmp_path,cpu_option):
     value=request(server)
+    if server!='cn-bilibili':
+        value.pop('credentials')
+        value['token_source']='device'
     value.update(cpu_option)
     adb=tmp_path/'adb.exe'
     adb.write_bytes(b'offline fixture, never executed')
     value['connection']['adb_path']=str(adb.resolve())
-    credentials=value['credentials']
+    credentials=value.get('credentials')
     parsed=parse_request(value)
     try:
         assert parsed.server==server
@@ -34,8 +37,13 @@ def test_owner_server_and_strategy_snapshot_are_bound_without_retaining_input_cr
         assert parsed.webgpu is cpu_option.get('webgpu', False)
         assert parsed.settings.strategy.response_interval_ms==500
         assert parsed.settings.strategy.auto_database_update is False
-        assert credentials=={} and 'credentials' not in value
-        assert parsed.username=='fixture-uid'
+        if server=='cn-bilibili':
+            assert credentials=={} and 'credentials' not in value
+            assert parsed.username=='fixture-uid'
+        else:
+            assert parsed.token_source=='device'
+            assert parsed.username==parsed.password==''
+            assert 'credentials' not in value
     finally:parsed.clear()
     assert parsed.username==parsed.password==''
 
@@ -51,6 +59,8 @@ def test_owner_reads_optional_join_animation_setup_policy(tmp_path, options, ski
     adb = tmp_path / 'adb.exe'
     adb.write_bytes(b'offline fixture, never executed')
     value = request('cn-aligames') | options
+    value.pop('credentials')
+    value['token_source'] = 'device'
     value['connection']['adb_path'] = str(adb.resolve())
     parsed = parse_request(value)
     try:

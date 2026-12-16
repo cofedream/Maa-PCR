@@ -8,7 +8,7 @@ from xml.sax.saxutils import escape
 
 import pytest
 
-from pcr_maa.labyrinth import tencent_token as tt
+from pcr_maa.device_token import tencent as tt
 
 PKG = 'com.tencent.tmgp.bilibili.priconne'
 NOW = 1_800_000_000_000

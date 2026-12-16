@@ -103,6 +103,7 @@ def parse_request(value):
         from .servers import get_server
         server = get_server(value.get('server','cn-bilibili')).server_id
         from ..device import validate_connection
+        from ..device_token import allowed_modes
         connection = validate_connection(value['connection'])
         if access_mode == 'screen':
             if (has_credentials or token_source != 'password' or settings.reroll or not keep_old_run
@@ -111,13 +112,15 @@ def parse_request(value):
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 skip_join_animation_setup=skip_join_animation_setup, access_mode='screen')
         if token_source == 'device':
-            # Device sources exist only for the Bilibili client database and
-            # the 应用宝 client's YSDK/UO exchange.  A device request must not
-            # carry a password; other channels keep their own credentials.
-            if has_credentials or server not in ('cn-bilibili', 'cn-tencent'):
+            # Every non-Bilibili channel uses the device-token path, and a
+            # device request must never carry a password.
+            if has_credentials or 'device_token' not in allowed_modes(server):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 skip_join_animation_setup=skip_join_animation_setup, token_source='device')
+        if 'account_password' not in allowed_modes(server):
+            # Only channels configured for account/password login accept it.
+            raise ConfigurationError('invalid_configuration')
         if (type(credentials) is not dict or set(credentials) != {'username', 'password'}
                 or type(credentials['username']) is not str or not 0 < len(credentials['username']) <= 512
                 or type(credentials['password']) is not str or not 0 < len(credentials['password']) <= 4096
@@ -620,31 +623,23 @@ class OwnedRuntime:
         password fallback; the token stays in memory only.
         """
         from .batch import BatchStopped
-        from .device_token import REASONS, STOPPED, UNREADABLE, DeviceToken, read_sdk_token
-        from . import tencent_token
-        reasons = REASONS
+        from ..device_token import ALL_REASONS, STOPPED, UNREADABLE, DeviceToken, read_device_token
         try:
-            if server.server_id == 'cn-tencent':
-                reasons = tencent_token.REASONS
-                result = tencent_token.read_tencent_token(
-                    self.request.connection['adb_path'], self.request.connection['serial'],
-                    server.package, stopped=self.stop)
-            else:
-                result = read_sdk_token(
-                    self.request.connection['adb_path'], self.request.connection['serial'],
-                    server.package, stopped=self.stop)
+            result = read_device_token(
+                server.server_id, self.request.connection['adb_path'],
+                self.request.connection['serial'], server.package, stopped=self.stop)
         except Exception:
             result = UNREADABLE
         self._checkpoint()
         if result == STOPPED:
             raise BatchStopped('stopped')
         if not isinstance(result, DeviceToken):
-            raise BatchStopped(result if result in reasons else UNREADABLE)
+            raise BatchStopped(result if result in ALL_REASONS else UNREADABLE)
         self.device_token = result
         if server.server_id == 'cn-tencent':
-            self._log('已从模拟器读取微信或 QQ 登录态并换取渠道登录令牌；本次任务使用该令牌登录，不会保存密码或令牌到本机。')
+            self._log('已从模拟器读取微信或 QQ 登录态并换取渠道登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
         else:
-            self._log('已从模拟器读取登录令牌；本次任务使用该令牌登录，不会保存密码或令牌到本机。')
+            self._log('已从模拟器读取登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
 
     def run(self):
         if self.stop():return dict(outcome='stopped',batch_complete=False)

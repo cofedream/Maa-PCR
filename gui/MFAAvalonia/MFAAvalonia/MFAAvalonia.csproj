@@ -159,6 +159,7 @@
             <LastGenOutput>Strings.Designer.cs</LastGenOutput>
         </EmbeddedResource>
         <EmbeddedResource Include="Pcr/channels.json" LogicalName="MFAAvalonia.Pcr.Channels.json" />
+        <EmbeddedResource Include="..\..\..\src\pcr_maa\device_token\channels.json" Link="Pcr\account-channels.json" LogicalName="MFAAvalonia.Pcr.AccountChannels.json" />
         <EmbeddedResource Include="Pcr/labyrinth-guilds.json" LogicalName="MFAAvalonia.Pcr.LabyrinthGuilds.json" />
         <EmbeddedResource Remove="%(_MaaFrameworkRuntime.DestinationFolder)AnyCPU\**" />
     </ItemGroup>

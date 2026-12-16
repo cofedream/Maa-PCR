@@ -5,6 +5,8 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
@@ -100,16 +102,22 @@ try {
     Require(settings.Difficulty=="1" && settings.Goals[0].Clears=="1" && settings.GetPersonalScores().Count==0
         && !settings.Goals.Any(goal=>goal.HasCustomRoster) && settings.ResponseIntervalMs==300 && settings.AutoDatabaseUpdate,
         "new_account_does_not_inherit_settings_or_personal_ratings");
-    settings.AccountName="渠道测试账号"; settings.Server="cn-vivo";
-    settings.ExpectedPlayerId="98765432222222222"; settings.Username="fixture-channel-uid"; settings.Password="fixture-channel-access-key";
+    const string channelPlayer="98765432222222222";
+    settings.AccountName="渠道测试账号"; settings.Server="cn-tencent";
+    settings.ExpectedPlayerId=channelPlayer;
     settings.Difficulty="2"; settings.Goals[0].Clears="8";
     var secondary=settings.SelectedAccount!;
-    Require(Reload().Server=="cn-vivo" && Reload().SelectedAccount!.Id==secondary.Id && Reload().Password==settings.Password,
+    var reloadedChannel=Reload();
+    Require(reloadedChannel.Server=="cn-tencent" && reloadedChannel.SelectedAccount!.Id==secondary.Id
+        && reloadedChannel.UseDeviceToken && reloadedChannel.Username=="" && reloadedChannel.Password==""
+        && reloadedChannel.ExpectedPlayerId==channelPlayer,
         "selected_channel_account_roundtrip");
-    Require(settings.LoginLabel.Contains("UID") && settings.PasswordLabel.Contains("access_key") && settings.LoginHint.Contains("个人简介"),
-        "channel_credentials_have_correct_visible_labels");
+    Require(settings.UseDeviceToken && !settings.UsePasswordLogin
+        && settings.SelectedLoginMode?.Id==PcrAccountChannelCatalog.DeviceToken
+        && settings.LoginHint.Contains("微信或 QQ"),
+        "channel_account_uses_device_token_not_channel_password");
     var raw=File.ReadAllText(file);
-    Require(new[]{playerA,loginA,passwordA,"fixture-channel-uid","fixture-channel-access-key"}.All(secret=>!raw.Contains(secret)),
+    Require(new[]{playerA,loginA,passwordA,channelPlayer}.All(secret=>!raw.Contains(secret)),
         "no_plaintext_player_uid_login_or_password_on_disk");
     Require(new InstanceConfiguration(profile).GetValue("unrelated-fixture-marker","")=="retain-me","unrelated_instance_values_retained");
     settings.SelectedAccount=primary;
@@ -139,11 +147,10 @@ try {
         "switch_blocked_if_task_draft_invalid");
     settings.Difficulty="4";
     settings.SelectedAccount=secondary;
-    settings.Server="cn-huawei";
+    settings.Server="cn-bilibili";
     Require(settings.Username=="" && settings.Password=="" && settings.ExpectedPlayerId==""
-        && Reload().Password=="" && Reload().Server=="cn-huawei","changing_server_clears_old_server_credentials");
-    settings.Server="cn-vivo"; settings.ExpectedPlayerId="98765432222222222";
-    settings.Username="fixture-channel-uid"; settings.Password="fixture-channel-access-key";
+        && Reload().Password=="" && Reload().Server=="cn-bilibili","changing_server_clears_old_server_credentials");
+    settings.Server="cn-tencent"; settings.ExpectedPlayerId=channelPlayer;
     var beforeDelete=File.ReadAllBytes(file);
     settings.DeleteAccountCommand.Execute(null);
     Require(settings.DeleteAccountPending && settings.Accounts.Count==2 && File.ReadAllBytes(file).SequenceEqual(beforeDelete),
@@ -185,6 +192,32 @@ try {
     var future=new PcrLabyrinthSettings(Owner(unsupportedConfig)); future.Save();
     Require(future.Status.StartsWith("保存失败") && File.ReadAllBytes(unsupportedConfig.GetConfigFilePath()).SequenceEqual(futureBefore),
         "unsupported_account_library_cannot_be_overwritten_with_defaults");
+    // Old channel accounts stored account/password credentials. Loading under the
+    // device-only policy must migrate the mode without destroying that history.
+    const string legacyLogin="legacy-channel-login", legacyPass="legacy-channel-secret";
+    const string legacyChannelProfile="pcr-labyrinth-legacy-channel-account";
+    var legacyChannelId=Guid.NewGuid().ToString("N");
+    var legacyChannelConfig=new InstanceConfiguration(legacyChannelProfile);
+    var legacyChannelSettings=(JObject)legacy.DeepClone();
+    var legacyEncrypted=Encrypt(channelPlayer,legacyLogin,legacyPass);
+    legacyChannelConfig.SetValueAndPersist(bookKey,new JObject { ["version"]=1,["selected_id"]=legacyChannelId,
+        ["accounts"]=new JArray(new JObject { ["id"]=legacyChannelId,["name"]="历史渠道账号",["server"]="cn-vivo",
+            ["settings"]=legacyChannelSettings,["credentials"]=legacyEncrypted }) }.ToString(Formatting.None));
+    legacyChannelConfig.SetValueAndPersist(PcrLabyrinthSettings.Key,legacyChannelSettings.ToString(Formatting.None));
+    legacyChannelConfig.SetValueAndPersist(PcrLabyrinthSettings.CredentialsKey,legacyEncrypted);
+    var legacyBefore=File.ReadAllBytes(legacyChannelConfig.GetConfigFilePath());
+    var legacyLoaded=new PcrLabyrinthSettings(Owner(legacyChannelConfig));
+    Require(File.ReadAllBytes(legacyChannelConfig.GetConfigFilePath()).SequenceEqual(legacyBefore)
+        && legacyLoaded.Server=="cn-vivo" && legacyLoaded.UseDeviceToken && !legacyLoaded.UsePasswordLogin
+        && !legacyLoaded.DeviceTokenReaderAvailable && legacyLoaded.Username==legacyLogin && legacyLoaded.Password==legacyPass,
+        "legacy_channel_account_migrates_to_device_mode_without_losing_credentials");
+    legacyLoaded.Save();
+    Require(legacyChannelConfig.GetValue(PcrLabyrinthSettings.CredentialsKey,"")==legacyEncrypted,
+        "legacy_channel_credentials_ciphertext_retained_after_save");
+    var legacyReload=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(legacyChannelProfile)));
+    Require(legacyReload.UseDeviceToken && legacyReload.ExpectedPlayerId==channelPlayer
+        && legacyReload.Username==legacyLogin && legacyReload.Password==legacyPass,
+        "legacy_channel_credentials_survive_restart_in_device_mode");
     var guiOwner=Owner(new InstanceConfiguration(profile)); var view=new PcrLabyrinthView { DataContext=guiOwner,Background=Brushes.White };
     var window=new Window { Content=view,Width=1080,Height=1100,ShowActivated=false,ShowInTaskbar=false,Position=new PixelPoint(-12000,-12000) };
     try {
@@ -228,9 +261,39 @@ try {
             "account_switch_back_restores_custom_plan_label");
         openingPanel.IsExpanded=false;
         var serverSelector=view.GetLogicalDescendants().OfType<ComboBox>().Single(control=>control.Name=="ServerSelector");
-        serverSelector.SetCurrentValue(ComboBox.SelectedItemProperty,PcrLabyrinthServer.All.Single(item=>item.Id=="cn-mumu"));
+        Require(serverSelector.Items.OfType<PcrLabyrinthServer>().Take(2).Select(item=>item.Id).SequenceEqual(new[]{"cn-bilibili","cn-tencent"}),
+            "enabled_channels_are_listed_before_disabled_channels");
+        serverSelector.IsDropDownOpen=true; Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
+        var disabledItem=serverSelector.GetLogicalDescendants().OfType<ComboBoxItem>()
+            .FirstOrDefault(item=>item.DataContext is PcrLabyrinthServer { Id: "cn-xiaomi" });
+        var enabledItem=serverSelector.GetLogicalDescendants().OfType<ComboBoxItem>()
+            .FirstOrDefault(item=>item.DataContext is PcrLabyrinthServer { Id: "cn-bilibili" });
+        Require(disabledItem is { IsEnabled: false } && disabledItem.Opacity < 0.6
+            && enabledItem is { IsEnabled: true } && enabledItem.Opacity == 1.0
+            && ToolTip.GetTip(disabledItem) is string disabledTip && disabledTip.Contains("暂不可选择"),
+            "disabled_channel_dropdown_item_is_dimmed_unselectable_with_tip");
+        serverSelector.IsDropDownOpen=false; Dispatcher.UIThread.RunJobs();
+        var serverConfirmField=typeof(PcrLabyrinthSettings).GetField("serverSwitchConfirm",fields);
+        Require(serverConfirmField is not null,"server_switch_confirmation_test_seam_available");
+        var switchConfirmResult=false; var switchConfirmCount=0;
+        serverConfirmField!.SetValue(guiSettings,new Func<PcrLabyrinthServer,Task<bool>>(target=>{
+            switchConfirmCount++; return Task.FromResult(switchConfirmResult);
+        }));
+        var credentialsBeforeSwitch=(guiSettings.Username,guiSettings.Password,guiSettings.ExpectedPlayerId);
+        serverSelector.SetCurrentValue(ComboBox.SelectedItemProperty,PcrLabyrinthServer.All.Single(item=>item.Id=="cn-tencent"));
+        for (var pump=0;pump<4;pump++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
         Dispatcher.UIThread.RunJobs();
-        Require(guiOwner.LabyrinthSettings.Server=="cn-mumu" && Reload().Server=="cn-mumu","real_server_selector_change_persists");
+        Require(guiSettings.Server=="cn-bilibili" && switchConfirmCount==1
+            && (guiSettings.Username,guiSettings.Password,guiSettings.ExpectedPlayerId)==credentialsBeforeSwitch
+            && guiSettings.CredentialsStatus.Contains("已取消切换渠道"),
+            "cancelled_server_switch_preserves_credentials_and_player_id");
+        switchConfirmResult=true;
+        guiSettings.SelectedServer=PcrLabyrinthServer.All.Single(item=>item.Id=="cn-tencent");
+        for (var pump=0;pump<4;pump++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+        Dispatcher.UIThread.RunJobs();
+        Require(guiSettings.Server=="cn-tencent" && switchConfirmCount==2
+            && Reload().Server=="cn-tencent","confirmed_server_selector_change_persists: server="+guiSettings.Server
+            +", confirms="+switchConfirmCount+", persisted="+Reload().Server);
         Require(view.GetLogicalDescendants().OfType<TextBox>().Single(control=>control.Name=="UsernameInput").PasswordChar=='*',
             "real_channel_uid_control_starts_masked");
         using (var frame=new RenderTargetBitmap(new PixelSize(1080,1100))) { frame.Render(view); frame.Save(Path.Combine(root,"accounts-view.png")); }

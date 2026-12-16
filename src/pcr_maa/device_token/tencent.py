@@ -11,7 +11,7 @@ login credentials.  The request is the same for both login types except for
 
 This module reads only the files strictly needed for that exchange from a
 rooted emulator, performs one HTTPS request to the fixed UO endpoint and
-returns a ``DeviceToken``.  Every failure is a fixed reason code; cookie,
+returns a ``DeviceToken``.  Every failure uses a fixed reason code; cookie,
 token, open_id and session values are never logged or formatted.
 """
 import hashlib
@@ -19,7 +19,6 @@ import json
 import math
 import re
 import sqlite3
-import subprocess
 import tempfile
 import time
 import uuid
@@ -28,10 +27,11 @@ from pathlib import Path
 from time import monotonic
 
 from ..device import adb_path_supported
-from .device_token import (
-    ADB_MISSING, AMBIGUOUS, DATABASE_MISSING, EXPIRED, PROBE_SECONDS,
-    ROOT_UNAVAILABLE, SCHEMA_UNKNOWN, STOPPED, TIMEOUT, UNREADABLE,
-    DeviceToken, _ProbeTimeout, _call, _ensure_root, _run, _stdout,
+from .common import (
+    ADB_MISSING, AMBIGUOUS, DATABASE_MISSING, DeviceToken, EXCHANGE_FAILED,
+    EXPIRED, PROBE_SECONDS, ROOT_UNAVAILABLE, SCHEMA_UNKNOWN, STOPPED,
+    TENCENT_REASONS, TIMEOUT, UNREADABLE, _ProbeTimeout, _budgeted_probe,
+    _call, _ensure_root, _run, _stdout, _valid_package,
 )
 
 COOKIE_DB = '/data/data/{package}/app_webview/Default/Cookies'
@@ -40,11 +40,7 @@ QQUSER_DB = '/data/data/{package}/databases/QQUser'
 DEVICE_DATA = '/data/data/{package}/shared_prefs/device_data.xml'
 
 EXCHANGE_URL = 'https://l1-uosdk-api.biligame.net/api/client/bind.session'
-EXCHANGE_FAILED = 'device_token_exchange_failed'
-REASONS = frozenset((
-    ADB_MISSING, ROOT_UNAVAILABLE, STOPPED, TIMEOUT, DATABASE_MISSING,
-    SCHEMA_UNKNOWN, UNREADABLE, EXPIRED, AMBIGUOUS, EXCHANGE_FAILED,
-))
+REASONS = TENCENT_REASONS
 
 EXPIRY_MARGIN_MS = 60_000
 
@@ -60,7 +56,6 @@ CHANNEL_SDK_VERSION = '1.9.0'
 APP_KEY = '9d3d0ccf7f1c4ec99e27b81cbf75a863'
 USER_AGENT = 'Mozilla/5.0 UO-SDK-Client'
 
-_PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_.]{0,127}\Z')
 _DIGITS = re.compile(r'[0-9]{1,32}\Z')
 _EXCHANGE_EXCLUDED = frozenset(('item_name', 'item_desc', 'feign_sign', 'token', 'sign', 'appkey'))
 
@@ -272,7 +267,7 @@ def read_tencent_token(adb_path, serial, package, *, stopped=lambda: False, runn
     """
     if stopped():
         return STOPPED
-    if type(package) is not str or _PACKAGE.fullmatch(package) is None:
+    if not _valid_package(package):
         return SCHEMA_UNKNOWN
     if runner is None and not adb_path_supported(adb_path):
         return ADB_MISSING
@@ -281,20 +276,7 @@ def read_tencent_token(adb_path, serial, package, *, stopped=lambda: False, runn
     deadline = clock() + budget
     if now_ms is None:
         now_ms = int(time.time() * 1000)
-
-    def probe(args, *, timeout):
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise _ProbeTimeout
-        try:
-            result = run(args, timeout=min(timeout, remaining))
-        except subprocess.TimeoutExpired:
-            if remaining <= timeout:
-                raise _ProbeTimeout from None
-            raise
-        if clock() >= deadline:
-            raise _ProbeTimeout
-        return result
+    probe = _budgeted_probe(run, deadline, clock)
 
     try:
         if not _ensure_root(probe, stopped):
