@@ -80,7 +80,7 @@ if ($LASTEXITCODE) { throw '新版基准失败或样本不可比' }
 
 ### 可选的本机取图程序
 
-Windows x64 构建机具备 Visual Studio 2022 C++ 工具链、v143 和 Windows SDK 时，构建脚本会在独立目录编译 `scripts/PcrMuMuFrame.vcxproj`。源码交付检查会核对工程文件和 C++ 源码。未安装该工具链时保留 Python 取图方式。运行包中若存在 `runtime/capture/PcrMuMuFrame.exe`，程序会在测速前依据安装清单校验长度和 SHA-256，且仅接受固定路径。取图程序每次只读取一帧，退出后不保留服务。它使用本机已验证的 MuMu 组件，无需玩家安装编译工具。
+Windows x64 构建机需要安装 Windows SDK 和 C++ x64 工具。构建脚本优先选择 Visual Studio 2022 的 v143，也支持 Visual Studio 2026 的 v145，在独立目录编译 `scripts/PcrMuMuFrame.vcxproj`。源码交付检查会核对工程文件和 C++ 源码。CI 使用 `--require-capture-worker`，找不到工具链时构建失败。本机开发构建默认允许缺少工具链，此时保留 Python 取图方式。运行包中若存在 `runtime/capture/PcrMuMuFrame.exe`，程序会在测速前依据安装清单校验长度和 SHA-256，且仅接受固定路径。取图程序每次只读取一帧，退出后不保留服务。它使用本机已验证的 MuMu 组件，无需玩家安装编译工具。
 
 ## 审计与实测边界
 

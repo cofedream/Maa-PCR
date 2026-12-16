@@ -113,6 +113,8 @@ def test_workflow_runs_all_prepared_probes_and_retains_failure_evidence(name, fo
     assert f'.runtime/{folder}/bundled-runtime-temp/' in upload
     assert not re.search(r'^\s+\.runtime/(?:ci|release)/\*', upload, re.MULTILINE)
     if name == 'ci.yml':
+        build = next(line for line in steps[candidate_step].splitlines() if 'scripts/build_release.py' in line)
+        assert '--require-capture-worker' in build.split()
         assert 'retention-days: 30' in upload
         archives = [line.strip() for line in upload.splitlines() if line.strip().endswith('.zip')]
         assert len(archives) == 3 and set(archives) == {
