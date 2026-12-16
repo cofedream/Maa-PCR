@@ -2,7 +2,7 @@
 
 代码复审范围 `28c0d5b..6262547`：Spec 轴未发现问题；Standards 轴无硬违规，保留两项非阻塞判断（GUI root 预检与 worker 跨语言重复、遗留 Label 别名 `TokenSource`/`TokenSources`）并修正两处当前文档措辞及 `tencent.py` 的一条旧回退注释。复审后本次运行受影响 Python 11 个文件共 **503 passed、17 subtests passed**。
 
-**实机（MuMu 12 实例 0，同时安装 `com.bilibili.priconne` 与 `com.tencent.tmgp.bilibili.priconne`）**：B 服 root 设备令牌读取约 0.17 秒，协议登录约 3.5 秒成功，`viewer_id` 与保存的玩家 ID 一致并返回 `LoadIndexResponse`；应用宝读取约 0.6 秒，强制关闭应用宝后设备令牌协议登录约 0.8 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest`，当前 QQ 账号教程未完成而停在 `tutorial_incomplete`。未改账号配置、未运行整局；结束后已 `adb unroot` 恢复 shell，临时目录无残留，未记录真实 uid/key。详见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)。
+**实机（MuMu 12 实例 0，同时安装 `com.bilibili.priconne` 与 `com.tencent.tmgp.bilibili.priconne`）**：B 服 root 设备令牌读取约 0.17 秒，协议登录约 3.5 秒成功，`viewer_id` 与保存的玩家 ID 一致并返回 `LoadIndexResponse`；应用宝读取约 0.6 秒，强制关闭应用宝后设备令牌协议登录约 0.8 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest`，当时 QQ 账号教程未完成而停在 `tutorial_incomplete`。需求方推进教程后复测（提交 `f21ebf9`）：应用宝读取约 0.7 秒，协议登录约 1.44 秒成功，`viewer_id` 与目标一致并返回 `LoadIndexResponse`；B 服同批协议登录约 3.3 秒成功。未改账号配置、未运行整局；结束后已重新拉起应用宝到 `MainActivity`、`adb unroot` 恢复 shell，临时目录无残留，未记录真实 uid/key。详见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)。
 
 ## 2026-12-16 晚补充 渠道排序、禁用样式与历史账密保留
 

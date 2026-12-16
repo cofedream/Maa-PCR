@@ -1,6 +1,6 @@
 # 设备令牌与账号登录方式（独立模块）
 
-> 状态（2026-12-16 深夜复核）：设备令牌读取已抽离为顶层独立包 `pcr_maa.device_token`，不再属于 `pcr_maa.labyrinth`。国服 Bilibili 已通过实机 root 设备令牌协议登录到索引（核对玩家 ID，未跑整局）；应用宝渠道服已通过实机换票与 SDK 登录验证（此前微信登录到索引；当前 QQ 测试账号通过 SDK 与开始校验后停在教程未完成，均未跑整局）。小米、华为、vivo、OPPO、九游、4399、MuMu 的读取器尚未适配，在 GUI 渠道下拉中置灰禁用并显示提示。
+> 状态（2026-12-16 深夜复核）：设备令牌读取已抽离为顶层独立包 `pcr_maa.device_token`，不再属于 `pcr_maa.labyrinth`。国服 Bilibili 已通过实机 root 设备令牌协议登录到索引（核对玩家 ID，未跑整局）；应用宝渠道服已通过实机换票与设备令牌登录验证（微信账号及完成教程前置后的 QQ 测试账号均登录到索引，均未跑整局）。小米、华为、vivo、OPPO、九游、4399、MuMu 的读取器尚未适配，在 GUI 渠道下拉中置灰禁用并显示提示。
 >
 > 本文原名为 `LABYRINTH_DEVICE_TOKEN.md`，现按“独立账户/设备令牌模块 → 黎明界等消费方重新接入”的结构重写。历史实施流水与旧测试回执保留在 [LABYRINTH_INTEGRATION.md](LABYRINTH_INTEGRATION.md) 对应日期的记录中；本文描述当前有效设计与边界。
 >
@@ -108,7 +108,7 @@ B 服读取器已完成离线测试与 GUI 契约测试，并于 2026-12-16 深�
 
 实机结果（MuMu 12 / Android 12，2026-12-16）：微信登录时 `read_tencent_token` 约 0.8 秒返回 `DeviceToken`（uid 22 位、key 32 位），强制关闭应用宝后 `LabyrinthClient(..., server='cn-tencent', sdk_token=...)` 约 1.5 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest` 并登录到索引；切换到 QQ 后 provider 自动选中 `QQUser` active 行并成功换票（uid 22 位、key 32 位、有效期约 60 天），网关接受 SDK 登录与开始校验，但该测试账号教程未完成停在 `tutorial_incomplete`，未继续到索引。两者都未跑整局。验证后已重新拉起游戏到 `MainActivity`、`adb unroot`、删除全部临时副本。
 
-2026-12-16 深夜复核（提交 `6262547`，同一 MuMu 12 实例，B 服与应用宝服包同时在装）：B 服 `read_device_token` 约 0.17 秒返回有效令牌，`LabyrinthClient(..., server='cn-bilibili', sdk_token=...)` 约 3.5 秒登录成功并返回 `LoadIndexResponse`，`viewer_id` 与账号保存的玩家 ID 一致，登录后令牌对象已清空；应用宝 `read_device_token` 约 0.6 秒完成换票，强制关闭应用宝后的设备令牌登录约 0.8 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest`，但当前激活的 QQ 账号教程未完成，按既有规则停在 `tutorial_incomplete`。本次未改账号配置、未运行整局；验证后已 `adb unroot`（shell 身份恢复），两个读取器的临时目录均无残留。日志与命令不含真实 uid/key。
+2026-12-16 深夜复核（提交 `6262547`，同一 MuMu 12 实例，B 服与应用宝服包同时在装）：B 服 `read_device_token` 约 0.17 秒返回有效令牌，`LabyrinthClient(..., server='cn-bilibili', sdk_token=...)` 约 3.5 秒登录成功并返回 `LoadIndexResponse`，`viewer_id` 与账号保存的玩家 ID 一致，登录后令牌对象已清空；应用宝 `read_device_token` 约 0.6 秒完成换票，强制关闭应用宝后的设备令牌登录约 0.8 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest`，当时 QQ 账号教程未完成，按既有规则停在 `tutorial_incomplete`。需求方推进教程后，于提交 `f21ebf9` 复测：应用宝读取与换票约 0.7 秒，强制关闭应用宝后设备令牌协议登录约 1.44 秒成功，`viewer_id` 与目标一致并返回 `LoadIndexResponse`；B 服同批协议登录约 3.3 秒成功。两账号均未改配置、未跑整局；验证后已 `adb unroot`（shell 身份恢复），并重新拉起应用宝到 `MainActivity`，两个读取器的临时目录均无残留。日志与命令不含真实 uid/key。
 
 ### 4.3 未适配渠道
 
@@ -187,6 +187,6 @@ B 服读取器已完成离线测试与 GUI 契约测试，并于 2026-12-16 深�
 
 - Python 专项（当前）：`test_device_login.py`、`test_device_token.py`、`test_device_token_tencent.py` 加关联协议/启动/清单套件共 **540 passed、17 subtests passed**；覆盖账密/设备请求组合、全渠道设备令牌路径、未适配渠道零 ADB 即停、读取器只读命令/临时副本清理/超时/停止/不泄露值、UO 字段与签名、QQ active 选择、GUI 源码/伴随清单。
 - GUI（当前）：`MFAAvalonia.Desktop` Release 构建 **0 错误**；`PcrLabyrinthCredentials.Tests` **259 项通过**；`PcrLabyrinthAccounts.Tests` **75 项通过**；覆盖日志脱敏、root 预检、模式切换保留账密、历史渠道账密迁移保留、确认切换渠道取消保留数据、JSON 排序与禁用项透明度/tip。
-- 实机范围（2026-12-16 深夜复核，提交 `6262547`）：B 服设备令牌已通过实机协议登录到索引并核对玩家 ID；应用宝已验证换票并通过 SDK 与开始校验，微信账号此前登录到索引，当前 QQ 账号仍停在教程未完成；两者均未跑整局。手机号登录、其它腾讯登录方式、非 MuMu 模拟器、令牌过期/服务端立即吊销/多模拟器场景均未实机验收。
+- 实机范围（2026-12-16 深夜复核，提交 `f21ebf9`）：B 服设备令牌已通过实机协议登录到索引并核对玩家 ID；应用宝已验证换票，微信账号及完成教程前置后的 QQ 测试账号均通过设备令牌协议登录到索引并核对账号；两者均未跑整局。手机号登录、其它腾讯登录方式、非 MuMu 模拟器、令牌过期/服务端立即吊销/多模拟器场景均未实机验收。
 - 未适配渠道：小米、华为、vivo、OPPO、九游、4399、MuMu 没有读取器实现与实机证据，当前明确不可选择/不可登录；本地读取器不会尝试从这些渠道猜 token。
 - 历史限制：若某个开发版本在修复前已把某账号的 DPAPI 密文覆盖为空，该密文无法从代码恢复；只能从其它未覆盖的备份/旧副本找回，或重新填写。当前代码保证未被覆盖的历史账密在加载、保存、重启与登录方式切换中不再被清空。
