@@ -28,11 +28,14 @@ _RESULT_NEXT = ('BATTLE_RESULT_BOSS_SUMMARY_NEXT_BUTTON', 'BATTLE_RESULT_NEXT_BU
 ] + [
     ('advance_final_unknown', 'unknown', following, [640, 520, 1, 1])
     for following in _RESULT_NEXT
+] + [
+    ('advance_character_animation', 'unknown', 'fading_victory', None)
 ])
 def test_animation_input_checks_the_fresh_scene(tmp_path, monkeypatch, action, initial, following, target):
     previous = SceneContext(scene._RULES[initial][0] if initial != 'unknown' else ())
     # A result's Next alone is still classified unknown; the final guard must reject it.
-    current = SceneContext((following,) if following in _RESULT_NEXT else
+    current = SceneContext(('WIN','ITEM_TITLE','BATTLE_RESULT_REWARD_BANNER') if following == 'fading_victory' else
+        (following,) if following in _RESULT_NEXT else
         (*scene._RULES[following][0], 'AREA') if following != 'unknown' else ())
     original = scene.SceneRecognition.analyze
 
@@ -55,7 +58,7 @@ def test_animation_input_checks_the_fresh_scene(tmp_path, monkeypatch, action, i
         controller.stage = 1
         observed = original(current.observer, current,
             NS(image=controller.stages[1][0], custom_recognition_param={}))
-        assert observed.detail['kind'] == ('unknown' if following in _RESULT_NEXT else following)
+        assert observed.detail['kind'] == ('unknown' if following in (*_RESULT_NEXT, 'fading_victory') else following)
         sent = True
         try:
             result = runtime.perform(stale, action, target=target)
@@ -191,3 +194,30 @@ def test_shop_animation_recovery_keeps_joined_and_input_evidence(status):
     if status != 'uncertain':
         assert events[-1]['result']['input_execution'] == 'not_sent'
         assert events[-1]['result']['input_action_verified'] is False
+
+
+def test_fading_victory_waits_for_relic_without_animation_input(monkeypatch):
+    batch, stamp = harness()
+    clock = [0.0]
+    reads = []
+    anchors = dict.fromkeys(('WIN', 'ITEM_TITLE', 'BATTLE_RESULT_REWARD_BANNER'), {})
+    pages = iter([scene.Scene('unknown', receipt(), dict(anchors=anchors)),
+                  scene.Scene('relic_reward', receipt(), {})])
+
+    def observe(*, timeout):
+        reads.append(timeout)
+        clock[0] += 6.18 if len(reads) == 1 else 15.25
+        return next(pages)
+
+    def perform(*args):
+        pytest.fail('Victory reward transition is not a character animation')
+
+    runtime = NS(tasker=NS(), stamp=stamp, observe=observe, perform=perform)
+    monkeypatch.setattr(native, 'active_now', lambda: clock[0])
+    monkeypatch.setattr(autoplay, '_poll_pause', lambda *args: None)
+    result = scene.MaaSceneRuntime.wait_for(runtime, batch, {'battle_victory', 'relic_reward'},
+        source='battle_victory', timeout=30, acquisition_fields=dict(source='maa', enter_id=1))
+    assert result.kind == 'relic_reward'
+    assert len(reads) == 2 and reads[1] <= 30 - 6.18
+    assert result.payload['acquisition_driver_advanced'] is False
+    assert not batch.journal.events()

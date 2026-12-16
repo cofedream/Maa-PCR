@@ -392,6 +392,11 @@ def _revive_layout(image,anchors):
         and coverage(1066,36,147,31)>=.48 and coverage(673,643,174,37)<.60)
 
 
+def _victory_reward_transition(kind, anchors):
+    # The Next button can disappear before the victory loot panel fades.
+    return kind == 'unknown' and 'WIN' in anchors and 'BATTLE_RESULT_REWARD_BANNER' in anchors
+
+
 class SceneRecognition(CustomRecognition):
     def __init__(self,stopped=None):
         super().__init__();self.stopped=stopped;self.specs=_anchors()
@@ -535,6 +540,8 @@ class SceneRecognition(CustomRecognition):
         if guard.get('control_logical') is not None:
             actual=payload['controls'].get(guard['control_logical'])
             if type(actual) is not dict:return self.AnalyzeResult(None,detail)
+        if guard.get('character_advance') and _victory_reward_transition(kind, anchors):
+            return self.AnalyzeResult(None,detail)
         if guard.get('final_settlement') and any(k in anchors for k in
                 ('BATTLE_IN_PROGRESS_MENU_BUTTON','BATTLE_RESULT_BOSS_SUMMARY_NEXT_BUTTON','BATTLE_RESULT_NEXT_BUTTON')):
             return self.AnalyzeResult(None,detail)
@@ -603,7 +610,7 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
         # The animation may finish before input; recheck the current frame.
         nodes={'LabySceneActionOnce':dict(recognition='Custom',custom_recognition=NAME,
             custom_recognition_param=dict(kind=scene.kind,probe_kinds=sorted(_RULES),
-                **({'final_settlement':True} if final else {})),roi=[0,0,1280,720],action='Click',
+                **({'final_settlement':True} if final else {'character_advance':True})),roi=[0,0,1280,720],action='Click',
             # Once the animation is gone, return to the caller's page reader immediately.
             target=target if final else [640,520,1,1],max_hit=1,next=[],timeout=0,pre_delay=0,post_delay=0)}
         if not tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_install_failed'))
@@ -876,7 +883,8 @@ class MaaSceneRuntime:
                             if advance_owned('advance_final_unknown',final_fields,advance_final):
                                 self._final_settlement_progress=(key,count+1,native.active_now())
                         _poll_pause(self.tasker,batch,'LabySceneTransitionPollSpacing',reason);continue
-                if acquisition_fields is not None and final_fields is None and after.kind in animation_kinds:
+                if (acquisition_fields is not None and final_fields is None and after.kind in animation_kinds
+                        and not _victory_reward_transition(after.kind, after.payload.get('anchors', {}))):
                     if acquisition_clicks>=40:raise BatchStopped('character_acquisition_click_limit')
                     if native.active_now()-last_acquisition>=.65:
                         def advance(oid):
