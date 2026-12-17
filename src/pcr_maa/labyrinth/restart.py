@@ -1,4 +1,4 @@
-"""Close an old run before a fresh start without ever replaying old-session requests."""
+"""Close an old run before a fresh start; fresh sessions may retry within budget."""
 from datetime import datetime, timezone
 import re
 
@@ -19,16 +19,15 @@ _CLIENT_AFTER_PROTOCOL = frozenset({'client_stop_after_protocol', 'client_start_
 
 
 class RestartTarget:
-    """The server run selected by the first authenticated TOP of one Start.
+    """The server run pinned by the first authenticated TOP of one Start.
 
-    Automatic retries reuse the same object so a fresh login may reconcile that
-    run, but a different non-zero run is left untouched for the player.
+    Automatic retries reuse the same object so a fresh login may retry the
+    pinned run, but a different non-zero run is left untouched for the player.
     """
-    __slots__ = ('enter_id', 'retire_attempted')
+    __slots__ = ('enter_id',)
 
     def __init__(self):
         self.enter_id = None
-        self.retire_attempted = False
 
     def observe(self, top):
         enter_id = top['enter_id']
@@ -36,10 +35,6 @@ class RestartTarget:
             self.enter_id = enter_id
         elif enter_id and enter_id != self.enter_id:
             raise BatchStopped('restart_state_changed')
-        elif enter_id and self.retire_attempted:
-            # A new login can verify idle TOP, but cannot prove the first
-            # RETIRE was never sent. Keep both journals untouched.
-            raise BatchStopped('restart_retire_unknown')
 
 
 def _intent_enter_id(intent):
@@ -97,7 +92,7 @@ def pending_intent(journal, binding, *, preflight=False, allow_account_rebind=Fa
 
 
 def retry_ledger_reconcilable(journal, binding, *, reconcile_pending=False):
-    """True when both ledgers are valid for a protocol-stage retry.
+    """True when both ledgers are valid before another automatic attempt.
 
     With reconcile_pending a fresh start may retry while a same-account record
     is still in flight, because the next authenticated attempt resolves it
@@ -218,8 +213,10 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, r
     """keep_old_run is off: the authenticated server state alone decides.
 
     A new player request may retire the current run. Automatic retries of
-    that request can recheck the server, but cannot retire a run twice or
-    discard a different run. Unverifiable state stops before any input.
+    that request may retire the same pinned run again under a fresh session,
+    within the caller's attempt budget, but must not discard a different run.
+    Earlier intents are never rewritten as success; unverifiable state stops
+    before any input.
     """
     with journal.locked(), recovery.locked():
         retiring = _usable_tail_or_stop(recovery, binding, 'restart_retire')
@@ -241,8 +238,6 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, r
             progress(dict(stage='retiring'))
             batch = Batch(request.settings, port, recovery, binding, stopped=stop)
             enter = top['enter_id']
-            if retry_target is not None:
-                retry_target.retire_attempted = True
             try:
                 batch.transaction('restart_retire', dict(enter_id=enter),
                                   lambda oid: port.retire(enter, oid))

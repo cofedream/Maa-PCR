@@ -1275,6 +1275,36 @@ def test_protocol_stage_retry_reconciles_same_account_pending_record(
     assert [value['stage'] for value in events].count('retrying') == 4
 
 
+@pytest.mark.parametrize('stage', ['authenticating', 'recovering'])
+def test_pre_action_retry_stops_when_keep_old_run_has_pending_record(
+        tmp_path, monkeypatch, stage):
+    from pcr_maa.labyrinth.protocol import ProtocolFailure
+    from pcr_maa.preset_execution import Journal
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    owned.request.keep_old_run = True
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    intent = dict(state='in_flight', operation='retire', operation_id='a' * 32,
+        binding=dict(account_id=123, device_id='127.0.0.1:65530'), enter_id=169)
+    with journal.locked():
+        journal.append(intent)
+    if stage == 'authenticating':
+        def authenticate(binding):
+            calls.append('authenticate')
+            raise ProtocolFailure('network_failed')
+        owned._authenticate = authenticate
+    else:
+        def fail_restart(journal):
+            raise ProtocolFailure('network_failed')
+        owned._prepare_restart = fail_restart
+
+    assert owned.run() == dict(outcome='network_failed', batch_complete=False)
+    assert calls.count('authenticate') == 1
+    assert [value['stage'] for value in events].count('retrying') == 0
+    assert journal.events() == [intent]
+
+
 def test_protocol_stage_retry_blocks_pending_from_other_account(tmp_path, monkeypatch):
     from pcr_maa.preset_execution import Journal
     owned, events, calls = runtime(tmp_path, monkeypatch)

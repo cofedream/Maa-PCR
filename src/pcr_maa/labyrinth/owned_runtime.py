@@ -513,9 +513,9 @@ class OwnedRuntime:
     ))
     _RETRY_LIMIT = 5
     _RETRY_WAIT_SECONDS = 1.0
-    # Only failures already known to be transient network/protocol errors may
-    # trigger another login. Everything else, including an unknown outcome,
-    # stops this Start after one attempt.
+    # Only failures already classified as transient network/protocol errors
+    # may trigger another login. Every other outcome stops this Start after
+    # the current attempt.
     _RETRY_TRANSIENT = frozenset(('network_failed', 'network_or_protocol_failed'))
 
     def _retryable(self, result, reached):
@@ -630,8 +630,7 @@ class OwnedRuntime:
                 if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
                         or time.monotonic() - started >= settings.max_seconds):
                     return result
-                if (self.last_stage in self._PROTOCOL_ACTION_PROGRESS
-                        and not self._retry_ledger_reconcilable(journal)):
+                if not self._retry_ledger_reconcilable(journal):
                     return result
                 player_log.text('开局前准备未完成（' + str(outcome)
                     + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
