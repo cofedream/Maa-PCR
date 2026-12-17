@@ -7,7 +7,8 @@ import pytest
 from pcr_maa.labyrinth.batch import Batch, BatchStopped, Binding
 from pcr_maa.labyrinth.config import Goal, Settings
 from pcr_maa.labyrinth.owned_runtime import OwnedRequest, StopSignal, parse_request, ConfigurationError
-from pcr_maa.labyrinth.restart import prepare_restart
+from pcr_maa.labyrinth.protocol import ProtocolFailure
+from pcr_maa.labyrinth.restart import RestartTarget, prepare_restart
 from pcr_maa.preset_execution import Journal
 
 
@@ -29,10 +30,12 @@ class Port:
     def retire(self, enter, oid):
         self.calls.append(('retire', enter, oid))
         assert enter == self.enter
-        if self.failure != 'still_active':
+        if self.failure not in ('still_active', 'transient_still_active'):
             self.enter = 0
         if self.stop:
             self.stop.request()
+        if self.failure in ('transient_still_active', 'transient_lost_after'):
+            raise ProtocolFailure('network_failed')
         if self.failure:
             raise TimeoutError('synthetic lost response')
         return self.stamp(enter_id=enter, operation_id=oid, retired=True)
@@ -126,39 +129,110 @@ def test_default_new_start_discards_active_run_even_without_unknown_records(tmp_
     assert not journal.events()
 
 
-@pytest.mark.parametrize('failure', ['lost_after', 'still_active'])
-def test_unknown_retire_is_read_back_on_next_start_and_never_resent(tmp_path, failure):
+def test_lost_retire_answer_is_never_resent_without_active_run_proof(tmp_path):
     journal = Journal(tmp_path)
     pending(journal)
     before = journal.path.read_bytes()
-    port = Port(failure=failure)
+    port = Port(failure='lost_after')
     with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
         prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert journal.path.read_bytes() == before
     recovery = Journal(tmp_path / 'restart')
     assert recovery.events()[-1]['state'] == 'in_flight'
     port.failure = None
-    if failure == 'still_active':
-        with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
-            prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-        assert journal.path.read_bytes() == before
-        port.enter = 0  # Independent manual retirement; no protocol resend.
+    # The fresh TOP reports no active run: the lost answer is archived, not resent.
     prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
     assert sum(call[0] == 'retire' for call in port.calls) == 1
     assert recovery.events()[-1]['state'] == 'historical_unknown'
+    assert recovery.events()[-1]['resolution'] == 'protocol_run_closed'
     assert journal.events()[-1]['state'] == 'historical_unknown'
 
 
-def test_previous_normal_retire_unknown_is_never_repeated(tmp_path):
+def test_unknown_startup_retire_still_active_is_reconciled_by_new_session(tmp_path):
     journal = Journal(tmp_path)
-    pending(journal, 'retire')
-    port = Port()
+    original = pending(journal)
+    port = Port(failure='still_active')
     with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
         prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert port.calls == [('top', 169)]
-    port.enter = 0
+    assert [call[0] for call in port.calls] == ['top', 'retire']
+    recovery = Journal(tmp_path / 'restart')
+    assert [row['state'] for row in recovery.events()] == ['in_flight']
+    port.failure = None
+    # A fresh login replaced the old session; TOP proves the run is still
+    # active, so the old intent is archived and one new RETIRE is sent.
     prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top', 'retire', 'top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 2
+    rows = recovery.events()
+    assert [row['state'] for row in rows] == [
+        'in_flight', 'historical_unknown', 'in_flight', 'settled']
+    superseded = rows[1]
+    assert superseded['resolution'] == 'session_reestablished'
+    assert superseded['original_result_unknown'] and superseded['replay_forbidden']
+    assert superseded['evidence']['enter_id'] == 169
+    assert superseded['evidence']['session_reestablished'] is True
+    assert journal.events()[0] == original
+    history = journal.events()[-1]
+    assert history['state'] == 'historical_unknown'
+    assert history['resolution'] == 'protocol_run_closed'
+    assert history['evidence']['enter_id'] == 0
+    assert history['evidence']['session_reestablished'] is True
+    assert 'result' not in history
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert sum(call[0] == 'retire' for call in port.calls) == 2
+
+
+def test_previous_normal_retire_unknown_with_same_active_run_is_reconciled(tmp_path):
+    journal = Journal(tmp_path)
+    original = pending(journal, 'retire')
+    port = Port()
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 1
+    assert journal.events()[0] == original
+    history = journal.events()[-1]
+    assert history['state'] == 'historical_unknown'
+    assert history['resolution'] == 'protocol_run_closed'
+    assert history['original_result_unknown'] is True
+    assert history['replay_forbidden'] is True
+    assert history['evidence']['enter_id'] == 0
+    assert history['evidence']['session_reestablished'] is True
+    before = journal.path.read_bytes()
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert sum(call[0] == 'retire' for call in port.calls) == 1
+    assert journal.path.read_bytes() == before
+
+
+def test_unknown_startup_retire_retires_current_run_under_new_session(tmp_path):
+    journal = Journal(tmp_path)
+    original = pending(journal)
+    recovery = Journal(tmp_path / 'restart')
+    stale = pending(recovery, 'restart_retire')
+    port = Port(enter=170)
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 1
+    rows = recovery.events()
+    assert rows[0] == stale
+    assert rows[1]['state'] == 'historical_unknown'
+    assert rows[1]['resolution'] == 'session_reestablished'
+    assert rows[1]['evidence']['enter_id'] == 170
+    assert [row['state'] for row in rows[2:]] == ['in_flight', 'settled']
+    assert journal.events()[0] == original
     assert journal.events()[-1]['state'] == 'historical_unknown'
+
+
+@pytest.mark.parametrize('unknown', ['pending_retire', 'recovery_retire'])
+def test_keep_old_run_never_forces_a_second_retire(tmp_path, unknown):
+    journal = Journal(tmp_path)
+    pending(journal, 'retire' if unknown == 'pending_retire' else 'opening_invite')
+    if unknown == 'recovery_retire':
+        pending(Journal(tmp_path / 'restart'), 'restart_retire')
+    before = journal.path.read_bytes()
+    port = Port()
+    with pytest.raises(BatchStopped, match='^kept_run_unknown$'):
+        prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert port.calls == [('top', 169)] and journal.path.read_bytes() == before
 
 
 def test_stop_during_retire_settles_its_ack_then_next_start_only_queries(tmp_path):
@@ -230,16 +304,72 @@ def test_unqualified_top_never_archives_or_retires(tmp_path, wrong):
     assert journal.path.read_bytes() == before and len(port.calls) == 1
 
 
-@pytest.mark.parametrize('wrong', ['account', 'device'])
-def test_other_target_is_blocked_before_any_server_request(tmp_path, wrong):
+@pytest.mark.parametrize('keep', [False, True])
+def test_other_account_blocks_start_and_preserves_original_ledger(tmp_path, keep):
+    binding = dict(account_id=124, device_id='synthetic-device')
     journal = Journal(tmp_path)
-    binding = dict(account_id=124 if wrong == 'account' else 123,
-                   device_id='other-device' if wrong == 'device' else 'synthetic-device')
     pending(journal, binding=binding)
+    before = journal.path.read_bytes()
     port = Port()
     with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
-        prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert not port.calls
+        prepare_restart(request(keep), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert not port.calls and journal.path.read_bytes() == before
+    assert not list((journal.directory / 'history').glob('*-transactions.jsonl'))
+
+
+@pytest.mark.parametrize('keep', [False, True])
+def test_device_change_blocks_keep_old_but_fresh_start_reconciles_same_account(tmp_path, keep):
+    old_binding = Binding(123, 'old-device')
+    journal = Journal(tmp_path)
+    pending(journal, binding=old_binding.payload())
+    before = journal.path.read_bytes()
+    port = Port()
+    if keep:
+        with pytest.raises(BatchStopped, match='^restart_target_mismatch$'):
+            prepare_restart(request(True), port, journal, StopSignal(io.StringIO()), lambda _: None)
+        assert not port.calls and journal.path.read_bytes() == before
+        return
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
+    rows = journal.events()
+    assert rows[0]['binding'] == old_binding.payload()
+    assert rows[-1]['state'] == 'historical_unknown'
+    assert rows[-1]['binding'] == old_binding.payload()
+    assert rows[-1]['evidence']['binding'] == port.binding.payload()
+    assert rows[-1]['evidence']['session_reestablished'] is True
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+def test_device_change_reconciles_same_active_run_under_new_session(tmp_path, unknown):
+    old_binding = Binding(123, 'old-device')
+    new_binding = Binding(123, 'new-device')
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    if unknown == 'normal_retire':
+        original = pending(journal, 'retire', binding=old_binding.payload())
+    else:
+        original = pending(journal, 'opening_invite', binding=old_binding.payload())
+        pending(recovery, 'restart_retire', binding=old_binding.payload())
+    port = Port()
+    port.binding = new_binding
+    prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in port.calls] == ['top', 'retire', 'top']
+    assert sum(call[0] == 'retire' for call in port.calls) == 1
+    assert journal.events()[0] == original
+    history = journal.events()[-1]
+    assert history['state'] == 'historical_unknown'
+    assert history['binding'] == old_binding.payload()
+    assert history['evidence']['binding'] == new_binding.payload()
+    assert history['evidence']['session_reestablished'] is True
+    if unknown == 'startup_retire':
+        rows = recovery.events()
+        assert [row['state'] for row in rows] == [
+            'in_flight', 'historical_unknown', 'in_flight', 'settled']
+        assert rows[1]['resolution'] == 'session_reestablished'
+        assert rows[1]['binding'] == old_binding.payload()
+        assert rows[1]['evidence']['binding'] == new_binding.payload()
+    else:
+        assert [row['state'] for row in recovery.events()] == ['in_flight', 'settled']
 
 
 @pytest.mark.parametrize('mutation', ['active', 'source', 'frame', 'binding', 'intent', 'result_known', 'replay'])
@@ -260,6 +390,33 @@ def test_closed_run_history_requires_idle_proof_and_unchanged_original(tmp_path,
     journal.path.write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
     with pytest.raises(ValueError, match='Journal sequence invalid'):
         journal.events()
+
+
+@pytest.mark.parametrize('mutation', ['account', 'source', 'frame', 'target', 'session',
+                                      'result_known', 'replay', 'binding'])
+def test_superseded_history_requires_same_account_active_top_and_session_flag(
+        tmp_path, mutation):
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    pending(recovery, 'restart_retire')
+    prepare_restart(request(), Port(enter=169), journal, StopSignal(io.StringIO()),
+        lambda _: None)
+    rows = recovery.events()
+    assert rows[1]['resolution'] == 'session_reestablished'
+    event = rows[1]
+    if mutation == 'account': event['evidence']['binding']['account_id'] = 124
+    if mutation == 'source': event['evidence']['source'] = 'settings'
+    if mutation == 'frame': event['evidence']['frame'] = 0
+    if mutation == 'target': event['evidence']['enter_id'] = 0
+    if mutation == 'session': event['evidence']['session_reestablished'] = False
+    if mutation == 'result_known': event['original_result_unknown'] = False
+    if mutation == 'replay': event['replay_forbidden'] = False
+    if mutation == 'binding': event['evidence']['binding']['device_id'] = ''
+    import json
+    recovery.path.write_text('\n'.join(json.dumps(row) for row in rows) + '\n',
+        encoding='utf-8')
+    with pytest.raises(ValueError, match='Journal sequence invalid'):
+        recovery.events()
 
 
 @pytest.mark.parametrize('keep', [None, False, True, 0, 1, 'true'])
@@ -287,14 +444,29 @@ def test_stop_before_recovery_does_not_query_or_send(tmp_path):
     assert not port.calls
 
 
-def test_malformed_history_is_preserved_with_actionable_error(tmp_path):
+@pytest.mark.parametrize('keep', [False, True])
+@pytest.mark.parametrize('damaged', ['journal', 'recovery'])
+def test_malformed_history_stops_and_preserves_original_records(tmp_path, keep, damaged):
     journal = Journal(tmp_path)
-    tmp_path.mkdir(exist_ok=True)
-    journal.path.write_bytes(b'{partial-original-record')
+    target = journal if damaged == 'journal' else Journal(tmp_path / 'restart')
+    target.directory.mkdir(parents=True, exist_ok=True)
+    target.path.write_bytes(b'{partial-original-record')
+    port = Port()
+    with pytest.raises(BatchStopped, match='^restart_records_invalid$'):
+        prepare_restart(request(keep), port, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert target.path.read_bytes() == b'{partial-original-record' and not port.calls
+    assert not list((target.directory / 'history').glob('*-transactions.jsonl'))
+
+
+def test_unexpected_recovery_operation_stops_and_preserves_original_records(tmp_path):
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    pending(recovery, 'purchase')
+    before = recovery.path.read_bytes()
     port = Port()
     with pytest.raises(BatchStopped, match='^restart_records_invalid$'):
         prepare_restart(request(), port, journal, StopSignal(io.StringIO()), lambda _: None)
-    assert journal.path.read_bytes() == b'{partial-original-record' and not port.calls
+    assert recovery.path.read_bytes() == before and not port.calls
 
 
 @pytest.mark.parametrize('keep', [False, True])
@@ -327,3 +499,179 @@ def test_real_owned_start_reaches_restart_check_instead_of_early_unknown_block(t
         assert calls.index('batch') > calls.index('authenticate')
         assert [call[0] for call in ports[0].calls] == ['top', 'retire', 'top']
     assert owned.request.username == owned.request.password == ''
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+@pytest.mark.parametrize('second,expected', [
+    (169, 'restart_retire_unknown'), (170, 'restart_state_changed'), (0, 'stopped'),
+])
+def test_lost_retire_rechecks_top_without_repeating_input(
+        tmp_path, monkeypatch, unknown, second, expected):
+    from test_labyrinth_owned_startup import runtime
+    from pcr_maa.labyrinth import acquisition
+    from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
+    from pcr_maa.labyrinth.protocol import ProtocolFailure
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    binding = Binding(123, '127.0.0.1:65530')
+    original = pending(journal, 'retire' if unknown == 'normal_retire' else 'opening_invite',
+        binding=binding.payload())
+    targets = iter((169, second))
+    ports = []
+
+    class RuntimePort(Port):
+        def __init__(self, client, game, binding, **kwargs):
+            super().__init__(enter=next(targets))
+            self.client, self.binding = client, binding
+            ports.append(self)
+        def retire(self, enter, oid):
+            self.calls.append(('retire', enter, oid))
+            raise ProtocolFailure('network_failed')
+        def close(self): self.client.close()
+
+    monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
+    owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
+    assert owned.run() == dict(outcome=expected, batch_complete=False)
+    assert len(ports) == 2 and calls.count('authenticate') == 2
+    assert [value['stage'] for value in events].count('retrying') == 1
+    assert [call[:2] for port in ports for call in port.calls] == [
+        ('top', 169), ('retire', 169), ('top', second)]
+    rows = Journal(journal.directory / 'restart').events()
+    assert rows[0]['operation_id'] == ports[0].calls[1][2]
+    assert journal.events()[0] == original
+    if second:
+        assert 'batch' not in calls
+        assert journal.events() == [original]
+        assert [row['state'] for row in rows] == ['in_flight']
+    else:
+        assert calls.count('batch') == 1
+        assert journal.events()[-1]['state'] == 'historical_unknown'
+        assert [row['state'] for row in rows] == ['in_flight', 'historical_unknown']
+        assert rows[1]['original_result_unknown'] and rows[1]['replay_forbidden']
+
+
+def test_lost_top_after_retire_ack_does_not_authorize_a_second_retire(tmp_path):
+    class LostTop(Port):
+        def top(self):
+            if self.enter == 0:
+                raise ProtocolFailure('network_failed')
+            return super().top()
+
+    target = RestartTarget()
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    first = LostTop()
+    with pytest.raises(ProtocolFailure, match='^network_failed$'):
+        prepare_restart(request(), first, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert [call[:2] for call in first.calls] == [('top', 169), ('retire', 169)]
+    assert recovery.events()[-1]['state'] == 'settled'
+    before = recovery.path.read_bytes()
+    retry = Port(enter=169)
+    with pytest.raises(BatchStopped, match='^restart_retire_unknown$'):
+        prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert retry.calls == [('top', 169)]
+    assert recovery.path.read_bytes() == before
+
+
+def test_player_new_start_may_retire_a_run_preserved_by_retry_stop(tmp_path):
+    journal = Journal(tmp_path)
+    recovery = Journal(tmp_path / 'restart')
+    original = pending(journal, 'opening_invite', enter_id=169)
+    target = RestartTarget()
+    first = Port(failure='transient_lost_after')
+    with pytest.raises(ProtocolFailure, match='^network_failed$'):
+        prepare_restart(request(), first, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert target.enter_id == 169
+    assert [call[0] for call in first.calls] == ['top', 'retire']
+    assert recovery.events()[-1]['state'] == 'in_flight'
+    # A new login inside the same Start sees another active run and must stop
+    # without changing either ledger or retiring it.
+    retry = Port(enter=170)
+    before = (journal.path.read_bytes(), recovery.path.read_bytes())
+    with pytest.raises(BatchStopped, match='^restart_state_changed$'):
+        prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert retry.calls == [('top', 170)]
+    assert (journal.path.read_bytes(), recovery.path.read_bytes()) == before
+    # The player clicks Start again: this is a new Start with no pinned run,
+    # so it may retire the server's current run 170 after checking TOP.
+    manual = Port(enter=170)
+    prepare_restart(request(), manual, journal, StopSignal(io.StringIO()), lambda _: None)
+    assert [call[0] for call in manual.calls] == ['top', 'retire', 'top']
+    assert [call[1] for call in manual.calls if call[0] == 'retire'] == [170]
+    assert journal.events()[0] == original
+    assert journal.events()[-1]['state'] == 'historical_unknown'
+    assert [row['state'] for row in recovery.events()] == [
+        'in_flight', 'historical_unknown', 'in_flight', 'settled']
+
+
+def test_retry_target_does_not_adopt_a_new_run_after_an_idle_first_top(tmp_path):
+    journal = Journal(tmp_path)
+    target = RestartTarget()
+    prepare_restart(request(), Port(enter=0), journal, StopSignal(io.StringIO()),
+        lambda _: None, retry_target=target)
+    assert target.enter_id == 0
+    retry = Port(enter=170)
+    with pytest.raises(BatchStopped, match='^restart_state_changed$'):
+        prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert retry.calls == [('top', 170)]
+    assert not journal.events()
+    assert not Journal(tmp_path / 'restart').events()
+
+
+@pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
+def test_owned_start_device_change_reconciles_same_account_ledger(
+        tmp_path, monkeypatch, unknown):
+    from test_labyrinth_owned_startup import runtime
+    from pcr_maa.labyrinth import acquisition
+    from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    journal.directory.mkdir(parents=True, exist_ok=True)
+    old_binding = Binding(123, '127.0.0.1:65530')
+    new_binding = Binding(123, '127.0.0.1:65531')
+    owned.request.connection['serial'] = '127.0.0.1:65531'
+    recovery = Journal(journal.directory / 'restart')
+    if unknown == 'normal_retire':
+        original = pending(journal, 'retire', binding=old_binding.payload())
+    else:
+        original = pending(journal, 'opening_invite', binding=old_binding.payload())
+        pending(recovery, 'restart_retire', binding=old_binding.payload())
+    ports = []
+
+    class RuntimePort(Port):
+        def __init__(self, client, game, binding, **kwargs):
+            super().__init__()
+            self.client, self.binding = client, binding
+            ports.append(self)
+        def close(self): self.client.close()
+
+    monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
+    owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert len(ports) == 1 and calls.count('authenticate') == 1
+    assert calls.count('batch') == 1
+    assert [value['stage'] for value in events].count('retrying') == 0
+    assert [call[0] for call in ports[0].calls] == ['top', 'retire', 'top']
+    assert journal.events()[0] == original
+    history = journal.events()[-1]
+    assert history['state'] == 'historical_unknown'
+    assert history['binding'] == old_binding.payload()
+    assert history['evidence']['binding'] == new_binding.payload()
+    assert history['evidence']['session_reestablished'] is True
+    if unknown == 'startup_retire':
+        rows = recovery.events()
+        assert [row['state'] for row in rows] == [
+            'in_flight', 'historical_unknown', 'in_flight', 'settled']
+        assert rows[1]['resolution'] == 'session_reestablished'
+        assert rows[1]['binding'] == old_binding.payload()
+        assert rows[1]['evidence']['binding'] == new_binding.payload()
+    else:
+        assert [row['state'] for row in recovery.events()] == ['in_flight', 'settled']
