@@ -190,8 +190,8 @@ class Journal:
             from .clan_battle import is_simulation_user_exit_history
             return is_simulation_user_exit_history(event, intent)
         if scope == 'labyrinth_restart':
-            from .labyrinth.restart import is_closed_run_history
-            return is_closed_run_history(event, intent)
+            from .labyrinth.restart import is_closed_run_history, is_superseded_history
+            return is_closed_run_history(event, intent) or is_superseded_history(event, intent)
         return False
 
     def _checked_stamp(self):

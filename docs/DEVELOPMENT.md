@@ -24,7 +24,7 @@
 
 - `scripts/build_release.py --release-baseline` 从项目版本确定目标。构建和封版共用 `scripts/release_baselines.py` 中固定的补丁基线。
 - 离线构建使用 `--wheelhouse` 时，目录中需包含全部哈希锁定 wheel（包括 pcr-data release wheel）；缺失会明确失败，不会悄悄联网。
-- 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。下一次准备升级时，将已发布的清单原件放入 `delivery/baselines/v0.3.0-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
+- 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。v0.3.1 的基线为 v0.3.0。下次升级时，将上一正式版的清单原件放入 `delivery/baselines/<标签>-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
 - 候选未通过验收前不要改写 `delivery/acceptance.json`。新记录由版本推导兼容值，须绑定已验的 CI 提交和实际载荷。源码或载荷发生变化时，重新核对受影响的项目。
 - 已发布范围见 [发布说明](RELEASE_STATUS.md)，历史记录保留当时的版本，不批量替换。
 
@@ -231,4 +231,4 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 - `character/dataset.py`：`assets/character-pack` 的定位、官方库/图标初始化、摘要校验与原子替换；`overrides.json` 保存官方库缺失的别名与元素属性。`character/catalog.py` 只读取初始化后的包。
 - `PcrCharacterDataOwner.cs`：启动时自动检查角色数据，缺失或版本过旧时弹出进度窗口并运行 `scripts/init-character-data.py --update --json`，失败保留旧包或给出原因。
 
-重构保持公开入口、错误码、等待预算、阈值、账本格式和停止/未知结果不重发语义。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。
+重构保持公开入口、错误码、等待预算、阈值、账本格式，以及未知结果不改写为成功、不重放旧会话操作的语义。同局开局撤退的暂时性失败在同一次“开始”的预算内按新会话重试；交接后、不同局和无法核对的记录仍不重发。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。
