@@ -313,6 +313,27 @@ def test_initialize_pack_expires_cached_icons_on_version_change(tmp_path, monkey
     assert not stale.exists()
 
 
+def test_first_initialization_reuses_cached_icons(tmp_path, monkeypatch):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    root = tmp_path / 'player'
+    cache = tmp_path / 'pcr-cache' / 'image'
+    cache.mkdir(parents=True)
+    cached = cache / 'unit_icon_unit_100111.png'
+    cached.write_bytes(b'cached portrait')
+
+    class Cached(_FakeService):
+        async def get_unit_icon(self, unit_id, star=3):
+            return Image.new('RGBA', (128, 128), (unit_id % 256, star, 7, 255))
+
+    service = Cached(db, images={'100111'})
+    service.images = type('Images', (), {'path': cache})()
+    result = _run(dataset.initialize_pack(root, service=service))
+    assert result['status'] == 'updated'
+    assert cached.read_bytes() == b'cached portrait'
+
+
 def test_recover_pack_restores_backup_and_removes_stale_candidates(tmp_path):
     assets = tmp_path / 'assets'
     assets.mkdir()

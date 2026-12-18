@@ -448,7 +448,7 @@ async def _initialize_locked(target, service, *, update, force, overrides, progr
             progress('start', 0, 1)
     catalog = build_catalog(db_path, overrides)
     catalog['source']['databaseVersion'] = version
-    if previous_version != version:
+    if previous_version is not None and previous_version != version:
         _expire_cached_unit_icons(service, catalog['characters'])
     target.parent.mkdir(parents=True, exist_ok=True)
     candidate = Path(tempfile.mkdtemp(prefix='.character-pack-', dir=target.parent))
