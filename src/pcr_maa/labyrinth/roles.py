@@ -459,7 +459,8 @@ def load_optimizer():
     profiles={r['characterId']:Profile(r) for r in raw['characters']}
     # Upstream withKnownRoleIdentities: a catalog identity can participate with
     # only existing facts. It never acquires a synthetic attribute/position/T.
-    catalog=DATA/'character-pack/characters.landosolroster.json'
+    from ..character.catalog import PACK as CHARACTER_PACK, CATALOG_FILE
+    catalog=CHARACTER_PACK/CATALOG_FILE
     if catalog.is_file():
         people=json.loads(catalog.read_text(encoding='utf-8'))['characters']
         for person in people:

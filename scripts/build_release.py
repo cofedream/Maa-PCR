@@ -44,8 +44,9 @@ PAYLOAD_SCRIPTS = ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py',
                    'player-maintenance.py', 'player-update.py', 'recover-player-update.ps1',
                    'ocr_benchmark.py', 'ocr_inventory.py',
                    'read-guide-snapshot.py', 'prepare-clan-guide.py', 'read-clan-trial-proofs.py',
-                   'check-labyrinth-network.py', 'install_labyrinth_decision.py')
-IGNORED = {'__pycache__', '.git', '.runtime', '.venv', 'bin', 'obj', 'tests'}
+                   'check-labyrinth-network.py', 'install_labyrinth_decision.py',
+                   'init-character-data.py')
+IGNORED = {'__pycache__', '.git', '.runtime', '.venv', 'bin', 'obj', 'tests', 'character-pack'}
 CRT_FILES = ('concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
              'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vccorlib140.dll',
              'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll')
@@ -235,6 +236,22 @@ def build_capture_worker(workspace, player, output, *, required=False):
     return inputs
 
 
+PCR_DATA_REQUIREMENT = 'pcr-data @ git+https://github.com/cofedream/pcr-data.git@v0.2.0'
+
+
+def install_pcr_data(site, output):
+    """Install the pinned pcr-data distribution beside the locked wheels.
+
+    pcr-data is a VCS dependency, not a PyPI wheel, so it cannot live in the
+    hash-locked wheel set; its transitive runtime dependencies are locked there.
+    """
+    command = [sys.executable, '-m', 'pip', 'install', '--no-deps', '--no-compile',
+               '--upgrade', '--target', str(site), PCR_DATA_REQUIREMENT]
+    run(command, cwd=ROOT, log=output / 'pcr-data-install.log')
+    if not (Path(site) / 'pcr_data' / '__init__.py').is_file():
+        raise ValueError('release_dependency_missing: pcr-data')
+
+
 def copy_locked_wheels(wheelhouse, lock, output):
     hashes = set()
     for line in lock.read_text(encoding='utf-8').splitlines():
@@ -285,9 +302,9 @@ def require_payload(player, metadata):
         'assets/labyrinth/protocol-version.json', 'assets/labyrinth/event-recognition.json',
         'assets/labyrinth/labyrinth-event-ocr.json', 'assets/labyrinth/labyrinth-role-decision.json',
         'assets/labyrinth/scoring-defaults.json', 'assets/labyrinth/labyrinth-bosses.json',
-        'assets/labyrinth/boss-pack/PROVENANCE.json', 'assets/labyrinth/character-pack/icons.json',
+        'assets/labyrinth/boss-pack/PROVENANCE.json',
         'assets/labyrinth/labyrinth-relics.json', 'assets/labyrinth/relic-pack/PROVENANCE.json',
-        'assets/labyrinth/character-pack/characters.landosolroster.json',
+        'src/pcr_maa/character/dataset.py', 'src/pcr_maa/character/overrides.json',
         'docs/RELEASE_STATUS.md', 'docs/SOURCE_AND_LICENSES.md', 'docs/LABYRINTH_INTEGRATION.md',
         'docs/LABYRINTH_SOURCES.json',
         'assets/resource/pipeline/alpha_entry.json', 'assets/resource/model/ocr/det.onnx',
@@ -299,12 +316,6 @@ def require_payload(player, metadata):
     missing = sorted(name for name in required if not (player / name).is_file())
     if missing:
         raise ValueError('release_payload_missing: ' + ', '.join(missing))
-    source_icons = ROOT / 'assets/labyrinth/character-pack/icons'
-    for path in source_icons.rglob('*'):
-        if path.is_file():
-            copied = player / path.relative_to(ROOT)
-            if not copied.is_file() or digest(copied) != digest(path):
-                raise ValueError('labyrinth_character_icon_missing_or_changed')
 
 
 def require_boss_payload(player):
@@ -508,6 +519,7 @@ def build(args):
     site = player / 'runtime/python/Lib/site-packages'
     for wheel in sorted(wheels.glob('*.whl')):
         extract(wheel, site, wheel=True)
+    install_pcr_data(site, output)
     version_digits = ''.join(metadata['python']['version'].split('.')[:2])
     (player / ('runtime/python/python' + version_digits + '._pth')).write_text(
         'python' + version_digits + '.zip\n.\nLib/site-packages\n', encoding='utf-8')

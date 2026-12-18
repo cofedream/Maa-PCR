@@ -366,6 +366,7 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
     tree(ROOT/'src/pcr_maa', 'src/pcr_maa', exclude=('__pycache__',))
     for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py',
                  'player-maintenance.py', 'start-labyrinth-owned-agent.py', 'read-guide-snapshot.py',
+                 'init-character-data.py',
                  'prepare-clan-guide.py', 'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'):
         add(ROOT/'scripts'/name, 'scripts/'+name)
     # Private resources stay in a local-only candidate. Publication is a separate gate.

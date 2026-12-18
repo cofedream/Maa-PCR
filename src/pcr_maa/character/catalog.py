@@ -1,9 +1,10 @@
-"""Character identity and the packed portrait catalog.
+"""Character identity and the client-initialized portrait catalog.
 
 Identity here means only what the game itself calls a character: the canonical
 role id, the game unit id, the display name and the aliases.  Portrait bytes and
-their per-file digest live in the shared pack, so a caller can unwrap the pack
-without knowing anything about scoring.
+their per-file digest live in the pack initialized under ``assets/character-pack``
+by :mod:`pcr_maa.character.dataset`, so a caller can unwrap the pack without
+knowing anything about scoring or how the official data was fetched.
 
 ``BatchStopped`` is the one exception type and it is defined here: identity
 failures originate in this layer.  ``labyrinth.batch`` re-exports the same class,
@@ -23,7 +24,9 @@ import cv2
 import numpy as np
 
 
-PACK = Path(__file__).resolve().parents[3] / 'assets/labyrinth/character-pack'
+from .dataset import CATALOG_FILE, ICON_INDEX_FILE, PACK_DIRECTORY
+
+PACK = Path(__file__).resolve().parents[3] / PACK_DIRECTORY
 
 
 class BatchStopped(RuntimeError):
@@ -132,8 +135,11 @@ def resolve_character_name(value, *, profiles=None):
     if type(value) is not str or not value.strip():
         raise BatchStopped('character_identity_unknown')
     name = normalized_name(value)
-    path = PACK / 'characters.landosolroster.json'
-    stat = path.stat()
+    path = PACK / CATALOG_FILE
+    try:
+        stat = path.stat()
+    except OSError:
+        raise BatchStopped('character_data_missing') from None
     revision = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
     keys = set(_catalog_name_index(path, revision).get(name, ()))
     if profiles:
@@ -153,8 +159,11 @@ def load_character_pack():
     elemental attribute the catalog records for that character, ``images`` is one
     stacked RGB array and ``names`` maps a catalog person id to its raw record.
     """
-    catalog = json.loads((PACK / 'characters.landosolroster.json').read_text(encoding='utf-8'))
-    icons = json.loads((PACK / 'icons.json').read_text(encoding='utf-8'))
+    try:
+        catalog = json.loads((PACK / CATALOG_FILE).read_text(encoding='utf-8'))
+        icons = json.loads((PACK / ICON_INDEX_FILE).read_text(encoding='utf-8'))
+    except OSError:
+        raise BatchStopped('character_data_missing') from None
     names = {c['id']: c for c in catalog['characters']}
 
     entries = []

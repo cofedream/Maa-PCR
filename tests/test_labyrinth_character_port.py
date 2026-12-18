@@ -81,14 +81,16 @@ def test_matcher_star_variants_not_cross_character_rivals():
 def test_djeeta_six_star_and_kanna_keep_separate_identities():
     matcher=IconMatcher()
     entries,images,_=load_character_pack()
-    for icon_id in ('105761','170111','170131'):
+    # The current official client ships 170161 (Kanna 6-star) with the same
+    # artwork digest as 105761 (Djeeta 6-star), so a full-pack read is an
+    # honest tie; each character stays identifiable inside its own roster.
+    for icon_id,roster in (('105761',['1057']),('170111',['1701']),('170131',['1701'])):
         index=next(i for i,row in enumerate(entries) if row['unit_icon_id']==icon_id)
         frame=np.zeros((720,1280,3),np.uint8)
         frame[206:322,206:322]=cv2.resize(images[index][...,::-1],(116,116))
-        for roster in (None,['1057','1701']):
-            result=matcher.match(frame,(206,206,116,116),roster=roster)
-            assert result.trusted and result.character_id==icon_id[:4]
-            assert result.variant==icon_id[4:]
+        result=matcher.match(frame,(206,206,116,116),roster=roster)
+        assert result.trusted and result.character_id==icon_id[:4]
+        assert result.variant==icon_id[4:]
 
 
 def test_matcher_prefilters_coarse_rows_without_changing_scores(monkeypatch):

@@ -67,6 +67,8 @@ v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-P
 
 开发期间先运行专项测试和必要构建。合并前按仓库规则运行回归，正式发布按本页的发布流程验收。[测试执行约束](TESTING_POLICY.md)
 
+角色图鉴与头像由客户端初始化，不随仓库或运行包分发。首次准备环境、切换分支或官方数据库版本变化后，先执行 `python -X utf8 -B scripts/init-character-data.py`（可用 `--data-dir` 复用已有的 pcr-data 缓存；本地已缓存官方数据库与图标时可离线完成），再运行涉及角色识别、编组或评分窗口的测试。初始化失败会保留上一次完整包，不写半成品。
+
 使用完整的 **CPython 3.13**（CI 为 3.13.16）和 `global.json` 固定的 .NET SDK。Python 开发依赖按 `requirements-dev.txt` 校验哈希安装；GUI 依赖预先准备到本地 NuGet 缓存。不要使用玩家的嵌入式 Python 做完整开发测试，它可能缺少 `venv` 或忽略子进程的 `PYTHONPATH`。首次准备环境（Python 与 .NET SDK 安装、NuGet 缓存、GUI 本地启动）见[本地开发环境初始化](DEVELOPMENT_SETUP.md)。
 
 统一入口为 `scripts/verify.py`，默认执行公开 Python 回归：
@@ -205,12 +207,13 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 
 ## 命令行入口
 
-源码环境统一用 `python -X utf8 -B scripts/pcr.py <子命令>`（安装后等价于 `pcr-maa`）。子命令按用途分四类：
+源码环境统一用 `python -X utf8 -B scripts/pcr.py <子命令>`（安装后等价于 `pcr-maa`）。子命令按用途分类：
 
 - **只读检查**：`doctor`（Maa 库/资源/Tasker 离线自检）和 `inspect-image` 只在本地读取，不连接设备；`inspect-daily`、`inspect-preset`、`inspect-schedule`、`navigate-presets` 连接设备做页面读取、菜单导航或有限滚动，均不消费、不领取（`inspect-daily` 的 version 2 配置默认只校验本地，须加 `--observe` 才连接）。
 - **只读巡检与本地控制**：`schedule-settings-audit --audit` 显式许可后在设备上打开日程和设置做只读巡检，不会触发一键；`supported-control <summary|stop> --run-id <ID>` 只读本地运行摘要或写协作式停止请求，零设备操作。两者都不消费，也都没有 `--execute`。
 - **执行类**：`execute-preset`、`execute-supported`、`event-hard`、`claim-rewards`、`schedule-onekey`、`schedule-house`。默认只做预检：`schedule-onekey` 必须显式 `--execute` 并逐项 `--authorize`，`execute-supported` 没有 `--execute` 时直接安全拒绝，`execute-preset` 与 `event-hard` 还可用 `--preview-confirm` 只走确认页；没有显式授权时会拒绝并提示改用只读命令。
 - **日志分析**：`analyze-native-timeline --pid <PID> --start <本地时间> --end <本地时间> <日志...>`，从本地 MaaFramework 日志统计指定进程在时间窗内的阶段耗时，用于定位“哪一步慢”。只读本地文件，不连接设备、不执行游戏操作；`--include-intervals` 额外输出不重叠的毫秒区间。
+- **角色数据**：`character-data <init|status>` 初始化或只读查看 `assets/character-pack`（默认仓库根；`--data-dir` 指向 pcr-data 缓存）。与 `scripts/init-character-data.py` 等价，首次测试前需要联网执行一次。
 
 新增或修改子命令时，同时更新本节、`src/pcr_maa/cli.py` 的 `--help` 和对应测试；只写进 CHANGELOG 会让使用者找不到入口。
 
@@ -224,5 +227,6 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 - `PcrAlphaOwner.Session.cs`：同一 owner 内的会话与子进程协议；保留原锁和释放顺序。
 - `PcrStartConsent.cs`：本次启动许可的数据与校验；不创建控制器或派发输入。当前界面继续使用原有配置控件，移除的两个旧私有弹窗没有调用入口。
 - `PcrPreviewConnection.cs`：独立连接的原生调用、取消和资源所有权；原生调用或清理未完成时持续隔离。
+- `character/dataset.py`：`assets/character-pack` 的定位、官方库/图标初始化、摘要校验与原子替换；`overrides.json` 保存官方库缺失的别名与元素属性。`character/catalog.py` 只读取初始化后的包。
 
 重构保持公开入口、错误码、等待预算、阈值、账本格式和停止/未知结果不重发语义。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。
