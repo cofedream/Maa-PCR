@@ -28,7 +28,7 @@ class Timings:
         'protocol_request':frozenset(('authentication','sdk_login','labyrinth/top','labyrinth/enter','labyrinth/resume','labyrinth/retire')),
         'business_phase':frozenset(('dependencies','ledger','adapters','animation_probe','animation_apply','local_cache',
             'resources','connecting','ocr_warmup','ocr_ready','authenticating','ready','opening','handoff','playing',
-            'cleared','moving','battle','shop','reward','team','recovering','retiring')),
+            'cleared','moving','battle','shop','reward','team','recovering','retiring','retrying')),
     }
     def __init__(self):
         self.samples=defaultdict(lambda:deque(maxlen=256));self.stats={};self.lock=RLock()
