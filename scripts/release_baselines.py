@@ -91,7 +91,9 @@ PATCH_BASES = {
 }
 # After publication, pin the exact manifest by tag and sha256. An unshipped tag
 # (including v0.2.24) is not an upgrade baseline. Always target the latest pin.
-PUBLISHED_MANIFESTS: dict[str, str] = {}
+PUBLISHED_MANIFESTS: dict[str, str] = {
+    'v0.3.0': '2e1af119e6adc5129d9f2aeae8f87671d30b08ac586361469f4bb7a40c099075',
+}
 _BASELINE_TAGS = {compatibility_revision(tag): tag for tag in PUBLISHED_MANIFESTS}
 BASELINE_HASHES = {base: checksum for base, checksum in PATCH_BASES.values()}
 BASELINE_HASHES.update((key, PUBLISHED_MANIFESTS[tag]) for key, tag in _BASELINE_TAGS.items())
