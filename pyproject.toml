@@ -28,6 +28,7 @@ dependencies = [
     "strenum==0.4.15",
     "typing-extensions==4.16.0",
     "urllib3==2.2.3",
+    "pcr-data @ git+https://github.com/cofedream/pcr-data.git@v0.2.0",
 ]
 
 [project.scripts]
