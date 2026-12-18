@@ -296,17 +296,33 @@ async def initialize_pack(root=None, *, data_dir=None, update=False, force=False
         except Exception as error:
             raise CharacterDataError('character_data_download_failed', str(error)) from error
     try:
-        if progress is not None:
-            progress('database', 0, 1)
-        try:
-            db_path = await service.ensure_database(force_update=update, load_manifest=False)
-        except Exception as error:
-            raise CharacterDataError('character_data_download_failed', str(error)) from error
-        version = str(getattr(service, 'db_version', None) or Path(db_path).stem)
-        if not force and _current(target, version, overrides['sha256']):
+        if update:
+            try:
+                version = str(int(await service.latest_manifest_version()))
+            except Exception as error:
+                raise CharacterDataError('character_data_download_failed', str(error)) from error
+            if not force and _current(target, version, overrides['sha256']):
+                if progress is not None:
+                    progress('done', 1, 1)
+                return dict(status='up_to_date', path=str(target), databaseVersion=version)
             if progress is not None:
-                progress('done', 1, 1)
-            return dict(status='up_to_date', path=str(target), databaseVersion=version)
+                progress('start', 0, 1)
+            try:
+                db_path = await service.ensure_database(version=int(version), load_manifest=False)
+            except Exception as error:
+                raise CharacterDataError('character_data_download_failed', str(error)) from error
+        else:
+            try:
+                db_path = await service.ensure_database(force_update=False, load_manifest=False)
+            except Exception as error:
+                raise CharacterDataError('character_data_download_failed', str(error)) from error
+            version = str(getattr(service, 'db_version', None) or Path(db_path).stem)
+            if not force and _current(target, version, overrides['sha256']):
+                if progress is not None:
+                    progress('done', 1, 1)
+                return dict(status='up_to_date', path=str(target), databaseVersion=version)
+            if progress is not None:
+                progress('start', 0, 1)
         catalog = build_catalog(db_path, overrides)
         catalog['source']['databaseVersion'] = version
         target.parent.mkdir(parents=True, exist_ok=True)

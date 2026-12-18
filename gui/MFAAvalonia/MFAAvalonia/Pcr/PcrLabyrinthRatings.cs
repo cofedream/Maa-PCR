@@ -131,7 +131,7 @@ public sealed class PcrLabyrinthRatingsDraft : ObservableObject, IDisposable {
         var root=Path.GetFullPath(repositoryRoot);
         var pack=Path.Combine(root,"assets","character-pack");
         if (!File.Exists(Path.Combine(pack,"characters.json")) || !File.Exists(Path.Combine(pack,"icons.json")))
-            throw new InvalidOperationException("角色图鉴与头像尚未初始化。请联网后运行 scripts/init-character-data.py（或 pcr-maa character-data init），完成后重新打开。");
+            throw new InvalidOperationException("角色图鉴与头像尚未初始化。请联网后重新打开程序完成自动初始化，或运行 scripts/init-character-data.py，完成后重新打开。");
         JObject Read(string path) => JObject.Parse(File.ReadAllText(path,Encoding.UTF8));
         var characters=Read(Path.Combine(pack,"characters.json"))["characters"] as JArray
             ?? throw new InvalidOperationException("角色图鉴缺少 characters。");

@@ -227,6 +227,9 @@ public partial class App : Application
 
                 desktop.MainWindow = window;
                 if (window != null) Pcr.PcrFormalPreflight.Attach(window);
+                if (window != null && OperatingSystem.IsWindows())
+                    Dispatcher.UIThread.Post(async () => await Pcr.PcrCharacterDataOwner.EnsureAtStartupAsync(window),
+                        DispatcherPriority.ApplicationIdle);
 
                 TrayIconManager.InitializeTrayIcon(this, Instances.RootView, Instances.RootViewModel);
 

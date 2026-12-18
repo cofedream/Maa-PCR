@@ -23,12 +23,17 @@ def main(argv=None):
     parser.add_argument('--update', action='store_true', help='check the latest online database version first')
     parser.add_argument('--force', action='store_true', help='rebuild a pack that already exists')
     parser.add_argument('--status', action='store_true', help='show local status only; never touches the network')
+    parser.add_argument('--json', action='store_true', help='emit one JSON object per line for the GUI pipe')
     args = parser.parse_args(argv)
     if args.status:
-        print(json.dumps(pack_status(args.root), ensure_ascii=False, indent=2))
+        print(json.dumps(pack_status(args.root), ensure_ascii=False, indent=(None if args.json else 2)))
         return 0
 
     def progress(stage, done, total):
+        if args.json:
+            print(json.dumps({'kind': 'progress', 'stage': stage, 'done': done, 'total': total},
+                             ensure_ascii=False), flush=True)
+            return
         label = '完成' if stage == 'done' else '[' + stage + ']'
         print(f'{label} {done}/{total}', flush=True)
 
@@ -36,8 +41,15 @@ def main(argv=None):
         result = initialize_pack_sync(args.root, data_dir=args.data_dir, update=args.update,
                                       force=args.force, progress=progress)
     except CharacterDataError as error:
+        if args.json:
+            print(json.dumps({'kind': 'error', 'reason': error.reason, 'detail': error.detail},
+                             ensure_ascii=False), flush=True)
+            return 1
         print('角色数据初始化失败：' + str(error), file=sys.stderr)
         return 1
+    if args.json:
+        print(json.dumps({'kind': 'result', **result}, ensure_ascii=False), flush=True)
+        return 0
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

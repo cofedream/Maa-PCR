@@ -10,13 +10,13 @@ Maa-PCR 面向 Windows 64 位上的 PCR 国服，提供日常、黎明界和公�
 
 完整解压到自己能写入的文件夹，保留所有子目录；双击 `MFAAvalonia.exe` 或 `启动 Maa PCR.bat`。包内已有 Python、.NET 与 x64 Visual C++ 运行库，无需另装这些运行环境；不要单独复制 EXE 或删除同目录 DLL。
 
-角色图鉴与角色头像不再随版本分发。首次使用黎明界或公会战前，在安装目录执行一次初始化（需要联网，之后可离线使用）：
+角色图鉴与角色头像不再随版本分发。程序启动时会自动检查：首次使用时弹出进度窗口并联网初始化；检测到官方数据库版本更新时也会自动弹窗更新。初始化完成后可离线使用。如果自动初始化失败（例如网络不可用），请检查网络后重新打开程序，或在安装目录手动执行：
 
 ```powershell
-runtime\python\python.exe -X utf8 -B scripts\init-character-data.py
+runtime\python\python.exe -X utf8 -B scripts\init-character-data.py --update
 ```
 
-初始化从官方国服数据库和客户端资源生成 `assets\character-pack`；游戏数据库版本变化后重新执行同一命令即可更新。脚本带 `--status` 只查看本地状态、`--update` 检查线上新版本。如果任务提示“角色图鉴与头像尚未初始化”，请先完成这一步。
+初始化从官方国服数据库和客户端资源生成 `assets\character-pack`。脚本带 `--status` 只查看本地状态、`--update` 检查线上新版本。
 
 先在模拟器中手动登录 PCR 国服，使用 16:9 横屏并切回游戏主页。首批每个模拟器实例固定一个 PCR 账号，一次运行一个所选设备；换账号、多开并发和移机接续不在本轮支持范围。
 

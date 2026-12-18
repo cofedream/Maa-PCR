@@ -112,9 +112,17 @@ class _FakeService:
         self.load_manifest = []
         self.closed = False
 
-    async def ensure_database(self, *, force_update=False, load_manifest=True):
+    async def latest_manifest_version(self):
+        return int(self.db_version)
+
+    async def ensure_database(self, version=None, *, force_update=False, load_manifest=True):
         self.force_updates.append(force_update)
         self.load_manifest.append(load_manifest)
+        if version is not None:
+            self.db_version = int(version)
+            expected = Path(self.db_path).with_name(str(version) + '.db')
+            if expected.is_file():
+                self.db_path = expected
         return self.db_path
 
     async def get_unit_icon(self, unit_id, star=3):
@@ -158,7 +166,7 @@ def test_initialize_pack_writes_verified_pack_and_is_idempotent(tmp_path, monkey
     assert row['ownerId'] == '1001' and row['variant'] == '11'
     assert row['file'] == 'icons/characters/icon_unit_100111.png'
     assert hashlib.sha256((pack / row['file']).read_bytes()).hexdigest() == row['sha256']
-    assert events[0] == ('database', 0, 1) and events[-1] == ('done', 1, 1)
+    assert events[0] == ('start', 0, 1) and events[-1] == ('done', 1, 1)
     assert ('icons', 18, 18) in events
 
     # Reloading through the shared catalog layer reads the generated pack.
@@ -194,7 +202,7 @@ def test_initialize_pack_rebuilds_when_database_or_overrides_change(tmp_path, mo
     service2 = _FakeService(newer, images={'100111'}, version=202612120000)
     result = _run(dataset.initialize_pack(root, service=service2, update=True))
     assert result['status'] == 'updated' and result['databaseVersion'] == '202612120000'
-    assert service2.force_updates == [True]
+    assert service2.force_updates == [False] and service2.db_version == 202612120000
 
 
 def test_initialize_pack_keeps_previous_pack_on_failures(tmp_path, monkeypatch):

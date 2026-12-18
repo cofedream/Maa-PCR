@@ -2,7 +2,7 @@
 
 Windows x64 的 PCR 国服自动化。提供“日常&扫荡”“黎明界bot”和“公会战”三个独立配置，使用 MaaFramework 识别页面和执行输入。
 
-角色图鉴与角色头像不再随版本分发：客户端在首次使用前通过 `scripts/init-character-data.py`（或 `pcr-maa character-data init`）复用固定版本的 `pcr-data` 从官方国服数据库与客户端资源初始化到 `assets/character-pack`；缓存不进入源码包或运行包。
+角色图鉴与角色头像不再随版本分发：客户端启动时自动检查并在弹窗中完成初始化/版本更新（底层由 `scripts/init-character-data.py` 或 `pcr-maa character-data init` 复用固定版本的 `pcr-data` 从官方国服数据库与客户端资源生成 `assets/character-pack`）；缓存不进入源码包或运行包。
 
 ## v0.3.0
 

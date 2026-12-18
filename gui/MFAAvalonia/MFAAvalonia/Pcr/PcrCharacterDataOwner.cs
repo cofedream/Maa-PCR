@@ -1,0 +1,260 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Newtonsoft.Json.Linq;
+
+namespace MFAAvalonia.Pcr;
+
+// Keeps assets/character-pack initialized from official CN data. Missing packs
+// open a modal progress dialog before the first interactive use; existing packs
+// are checked against the online manifest version in the background and updated
+// with the same dialog when a newer version is found.
+internal static class PcrCharacterDataOwner
+{
+    private const string PackRelative = "assets/character-pack";
+    private const string Script = "scripts/init-character-data.py";
+    private static int running;
+
+    internal static bool PackReady(string root) =>
+        File.Exists(Path.Combine(root, PackRelative, "characters.json"))
+        && File.Exists(Path.Combine(root, PackRelative, "icons.json"))
+        && File.Exists(Path.Combine(root, PackRelative, "manifest.json"));
+
+    internal static async Task EnsureAtStartupAsync(Window owner)
+    {
+        if (!OperatingSystem.IsWindows() || PcrFormalPreflight.SettingsOnly) return;
+        if (Interlocked.Exchange(ref running, 1) != 0) return;
+        try
+        {
+            string root;
+            try
+            {
+                root = PcrAlphaOwner.Repository;
+                PcrRuntimePaths.RequireUpdateComplete(AppContext.BaseDirectory, root);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            var ready = PackReady(root);
+            var script = Path.Combine(root, Script);
+            if (!File.Exists(script))
+            {
+                if (!ready) await ShowErrorAsync(owner, "角色数据初始化组件缺失，请重新解压完整程序包。");
+                return;
+            }
+            await RunAsync(root, script, owner, ready);
+        }
+        catch (Exception error)
+        {
+            MFAAvalonia.Helper.LoggerHelper.Error("角色数据自动检查失败：" + error.Message, error);
+        }
+        finally
+        {
+            Volatile.Write(ref running, 0);
+        }
+    }
+
+    private static async Task RunAsync(string root, string script, Window owner, bool ready)
+    {
+        ProgressDialog? dialog = null;
+        Task? dialogTask = null;
+        void OpenDialog(string title, string heading, string status)
+        {
+            if (dialog != null) return;
+            dialog = new ProgressDialog(title, heading);
+            dialog.Update(status, 0, 0);
+            dialogTask = dialog.ShowDialog(owner);
+        }
+
+        if (!ready)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => OpenDialog(
+                "初始化角色数据", "正在初始化角色数据", "首次使用需要联网下载官方角色图鉴与头像…"));
+        }
+        var child = new PcrWindowsChild();
+        try
+        {
+            try
+            {
+                child.StartWithEnvironment(PcrRuntimePaths.ResolvePython(root), root, null,
+                    "-X", "utf8", "-B", "-u", script, "--update", "--json");
+            }
+            catch (Exception error)
+            {
+                var message = "无法启动角色数据初始化：" + error.Message;
+                if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
+                else if (!ready) await ShowErrorAsync(owner, message);
+                return;
+            }
+            var result = false;
+            string? failure = null;
+            await foreach (var line in child.Lines.Reader.ReadAllAsync())
+            {
+                if (line.Error || line.Text.Length > 16384) continue;
+                JObject row;
+                try { row = JObject.Parse(line.Text); }
+                catch (Exception) { continue; }
+                var kind = (string?)row["kind"];
+                if (kind == "progress")
+                {
+                    var stage = (string?)row["stage"] ?? "";
+                    if (stage == "done") continue;
+                    var done = row["done"]?.Type == JTokenType.Integer ? (int)row["done"]! : 0;
+                    var total = row["total"]?.Type == JTokenType.Integer ? (int)row["total"]! : 0;
+                    if (stage == "start" && ready && dialog == null)
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() => OpenDialog(
+                            "更新角色数据", "发现新的官方角色数据", "正在更新角色图鉴与头像…"));
+                    }
+                    if (dialog != null)
+                    {
+                        var text = Describe(stage, done, total);
+                        await Dispatcher.UIThread.InvokeAsync(() => dialog.Update(text, done, total));
+                    }
+                }
+                else if (kind == "result")
+                {
+                    result = true;
+                    if ((string?)row["status"] == "updated" && dialog != null)
+                    {
+                        var version = (string?)row["databaseVersion"] ?? "";
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                            dialog.Update("角色数据已更新（数据库版本 " + version + "）。", 1, 1));
+                    }
+                }
+                else if (kind == "error")
+                {
+                    failure = DescribeError((string?)row["reason"], (string?)row["detail"]);
+                }
+            }
+            await Task.WhenAll(child.StdoutCompletion, child.StderrCompletion);
+            while (!child.Exited) await Task.Delay(20);
+            if (failure != null)
+            {
+                if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(failure));
+                else if (!ready) await ShowErrorAsync(owner, failure);
+                // An offline version check keeps the previously verified pack silently.
+                return;
+            }
+            if (child.ExitCode is 0 && result)
+            {
+                if (dialog != null)
+                {
+                    await Task.Delay(700);
+                    await Dispatcher.UIThread.InvokeAsync(() => dialog.Complete());
+                    if (dialogTask != null) await dialogTask;
+                }
+                return;
+            }
+            var unexpected = "角色数据初始化进程异常退出（退出码 " + (child.ExitCode?.ToString() ?? "未知") + "）。";
+            if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(unexpected));
+            else if (!ready) await ShowErrorAsync(owner, unexpected);
+        }
+        finally
+        {
+            try { child.Dispose(); } catch (Exception) { }
+        }
+    }
+
+    private static string Describe(string stage, int done, int total) => stage switch
+    {
+        "start" => "正在准备角色数据…",
+        "icons" => total > 0 ? $"正在下载并整理角色头像 {done}/{total}…" : "正在下载并整理角色头像…",
+        "database" => "正在更新官方角色数据库…",
+        _ => "正在初始化角色数据…"
+    };
+
+    private static string DescribeError(string? reason, string? detail) => reason switch
+    {
+        "character_data_dependency_missing" => "缺少 pcr-data 依赖，请使用完整程序包，或先安装 pcr-data 后重试。",
+        "character_data_download_failed" => "无法从官方服务器获取角色数据，请检查网络后重试。",
+        "character_data_database_invalid" or "character_data_database_missing" => "官方角色数据库校验失败，请稍后重试。",
+        "character_data_icons_unavailable" => "官方角色头像资源不可用，请稍后重试。",
+        "character_data_overrides_invalid" => "本地角色覆盖表损坏，请重新解压完整程序包。",
+        "character_data_cancelled" => "角色数据初始化已取消。",
+        _ => "角色数据初始化失败（" + (reason ?? "未知原因") + "）。"
+    };
+
+    private static async Task ShowErrorAsync(Window owner, string message)
+    {
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var dialog = new ProgressDialog("角色数据不可用", "角色数据初始化失败");
+            dialog.Fail(message);
+            _ = dialog.ShowDialog(owner);
+        });
+    }
+
+    private sealed class ProgressDialog : Window
+    {
+        private readonly TextBlock status;
+        private readonly ProgressBar bar;
+        private readonly Button close;
+        private bool closable;
+
+        public ProgressDialog(string title, string heading)
+        {
+            Title = title;
+            Width = 460;
+            MinHeight = 170;
+            SizeToContent = SizeToContent.Height;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            CanResize = false;
+            ShowInTaskbar = false;
+            var panel = new StackPanel { Margin = new Thickness(22), Spacing = 12 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = heading, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
+            });
+            status = new TextBlock { Text = "正在检查官方角色数据…", TextWrapping = TextWrapping.Wrap };
+            panel.Children.Add(status);
+            bar = new ProgressBar { IsIndeterminate = true, Height = 6 };
+            panel.Children.Add(bar);
+            close = new Button
+            {
+                Content = "关闭", HorizontalAlignment = HorizontalAlignment.Right, IsVisible = false
+            };
+            close.Click += (_, _) => { closable = true; Close(); };
+            panel.Children.Add(close);
+            Content = panel;
+            Closing += (_, e) => { if (!closable) e.Cancel = true; };
+        }
+
+        public void Update(string text, int done, int total)
+        {
+            status.Text = text;
+            if (total > 1)
+            {
+                bar.IsIndeterminate = false;
+                bar.Minimum = 0;
+                bar.Maximum = total;
+                bar.Value = Math.Clamp(done, 0, total);
+            }
+            else
+            {
+                bar.IsIndeterminate = true;
+            }
+        }
+
+        public void Complete()
+        {
+            closable = true;
+            Close();
+        }
+
+        public void Fail(string message)
+        {
+            status.Text = message;
+            bar.IsVisible = false;
+            close.IsVisible = true;
+            closable = true;
+        }
+    }
+}

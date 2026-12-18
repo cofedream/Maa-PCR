@@ -328,6 +328,7 @@
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptureSchemeSelector.axaml",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCaptureSchemeSelector.axaml.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrChannelCatalog.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrCharacterDataOwner.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrClanCalibration.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrClanCalibrationPin.g.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrClanConsumptionConsent.cs",

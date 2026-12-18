@@ -47,7 +47,7 @@ python -X utf8 -B scripts/init-character-data.py --update   # 或 pcr-maa charac
 python -X utf8 -B scripts/init-character-data.py --status   # 只读查看本地状态
 ```
 
-身份来自官方库 `unit_data` 与 `unlock_unit_condition` 的交集（ID、中文名、职业、站位等）；别名与元素属性由 `src/pcr_maa/character/overrides.json` 覆盖；官方解锁表暂缺或旧图鉴保留的身份放在 `extraCharacters`。头像按 1/3/6 星从官方资源包提取为 128×128 PNG，记录尺寸与 SHA-256；官方不提供的头像按缺失计数，不借用其他来源，也不臆造身份。数据库版本或覆盖表变化时重建，失败保留上一次完整包。`assets/character-pack` 是运行期缓存，不进入源码或运行包分发；CI 与本地测试先执行初始化脚本。
+身份来自官方库 `unit_data` 与 `unlock_unit_condition` 的交集（ID、中文名、职业、站位等）；别名与元素属性由 `src/pcr_maa/character/overrides.json` 覆盖；官方解锁表暂缺或旧图鉴保留的身份放在 `extraCharacters`。头像按 1/3/6 星从官方资源包提取为 128×128 PNG，记录尺寸与 SHA-256；官方不提供的头像按缺失计数，不借用其他来源，也不臆造身份。数据库版本或覆盖表变化时重建，失败保留上一次完整包。桌面程序启动时会自动检查：缺失时弹窗初始化，发现新版本时弹窗自动更新（脚本 `--update --json` 协议供 GUI 读取进度）；离线且已有可用包时保持原包。`assets/character-pack` 是运行期缓存，不进入源码或运行包分发；CI 与本地测试先执行初始化脚本。
 
 ## 渠道服与账号库
 
