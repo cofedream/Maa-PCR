@@ -1,4 +1,5 @@
 # CPython 3.13 / Windows x64 wheels, verified against PyPI JSON on 2026-10-10.
+# pcr-data is the hash-verified wheel attached to its v0.2.0 GitHub release.
 # Other platforms or Python ABIs require a separately verified wheel lock.
 --index-url https://pypi.org/simple
 --only-binary=:all:
@@ -25,6 +26,7 @@ maafw==5.16.1 --hash=sha256:9efea4b3f50cab0bcea713bf4a8dc0a1e5e01136e3c84a0d2203
 msgpack==1.1.0 --hash=sha256:bce7d9e614a04d0883af0b3d4d501171fbfca038f12c77fa838d9f198147a23f
 numpy==2.4.6 --hash=sha256:c4fc99836233ea196540b17ab0983aff60ed07941751930f5f4d05bc3b3b7359
 opencv-python-headless==5.0.0.93 --hash=sha256:829717b6a95554f273e49e357cee3b3a2a26b6f4842fbc1bed2b45bdd8f87e0e
+pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.2.0/pcr_data-0.2.0-py3-none-any.whl --hash=sha256:fa940c563a72d044262ad7127f0dd9a91ee35cb23141a4644c186ca36f622945
 pillow==12.3.0 --hash=sha256:1cca606cd25738df4ed873d5ad46bbdb3d83b5cbca291f6b4ff13a4df6b0bbe8
 pycryptodome==3.20.0 --hash=sha256:9b3ae153c89a480a0ec402e23db8d8d84a3833b65fa4b15b81b83be9d637aab9
 pydantic==1.10.21 --hash=sha256:e622314542fb48542c09c7bd1ac51d71c5632dd3c92dc82ede6da233f55f4848

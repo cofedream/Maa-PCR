@@ -42,11 +42,22 @@ def main(argv=None):
                                       force=args.force, progress=progress)
     except CharacterDataError as error:
         if args.json:
-            print(json.dumps({'kind': 'error', 'reason': error.reason, 'detail': error.detail},
+            state = pack_status(args.root)
+            print(json.dumps({'kind': 'error', 'reason': error.reason, 'detail': error.detail,
+                              'localReady': bool(state.get('initialized'))},
                              ensure_ascii=False), flush=True)
             return 1
         print('角色数据初始化失败：' + str(error), file=sys.stderr)
         return 1
+    except Exception as error:
+        if args.json:
+            state = pack_status(args.root)
+            print(json.dumps({'kind': 'error', 'reason': 'character_data_unexpected',
+                              'detail': type(error).__name__ + ': ' + str(error),
+                              'localReady': bool(state.get('initialized'))},
+                             ensure_ascii=False), flush=True)
+            return 1
+        raise
     if args.json:
         print(json.dumps({'kind': 'result', **result}, ensure_ascii=False), flush=True)
         return 0

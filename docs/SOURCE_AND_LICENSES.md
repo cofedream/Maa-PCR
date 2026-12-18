@@ -47,4 +47,4 @@ CPython 的原始许可证汇编保留在 `runtime/python/LICENSE.txt`，第三�
 
 上游 `wbero/limingjie-assistant` 固定版本与逐文件关联见 `docs/LABYRINTH_SOURCES.json`。其移植代码保留 CC BY-NC-SA 4.0；协议客户端、Maa、角色数据与各资源保留各自条款，不统一改授 MIT。当前集成供本机候选验证，许可文本与来源记录不推定整体公共分发授权。
 
-角色图鉴与角色头像不再随源码包或运行包分发：客户端通过 `pyproject.toml` 固定的 `pcr-data` 依赖（上游 `cofedream/pcr-data` tag `v0.2.0`，AGPL-3.0-only；构建运行包时安装到运行时 site-packages，许可与 NOTICE 随该包分发，传递依赖以哈希锁定 wheel 提供）在运行时从官方国服数据库与客户端资源包初始化 `assets/character-pack`，该缓存不进入交付包。`src/pcr_maa/character/overrides.json` 仅保留官方库没有的别名与元素属性，字段取自此前已核对的 LandosolRoster 派生图鉴。
+角色图鉴与角色头像不再随源码包或运行包分发：客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的 `pcr-data` 依赖（上游 `cofedream/pcr-data` `v0.2.0` release 附件 `pcr_data-0.2.0-py3-none-any.whl`，AGPL-3.0-only；构建运行包时安装到运行时 site-packages，许可与 NOTICE 随该包分发，传递依赖同样以哈希锁定 wheel 提供）在运行时从官方国服数据库与客户端资源包初始化 `assets/character-pack`，该缓存不进入交付包。`src/pcr_maa/character/overrides.json` 仅保留官方库没有的别名与元素属性，字段取自此前已核对的 LandosolRoster 派生图鉴；该派生数据沿用 GPL-3.0，许可文本见 `licenses/labyrinth/GPL-3.0.txt`。

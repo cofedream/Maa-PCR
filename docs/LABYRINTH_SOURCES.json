@@ -900,14 +900,21 @@
   ],
   "autopcr": "vendor/autopcr_sync/SOURCE_MANIFEST.json",
   "game_icons_copied": true,
-  "landosol_roster_catalog_copied": true,
+  "landosol_roster_catalog_copied": false,
+  "character_overrides": {
+    "local": "src/pcr_maa/character/overrides.json",
+    "sha256": "d7961a932f2bf79266e317c042c8185ac5ca5c6299b1249a4313c2116b4b09f8",
+    "license": "GPL-3.0",
+    "license_file": "licenses/labyrinth/GPL-3.0.txt",
+    "source": "aliases and element attributes retained from the previously reviewed LandosolRoster-derived catalog; identities absent from the CN unlock table kept as extraCharacters"
+  },
   "character_pack_current": {
     "distributed_with_release": false,
-    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the vendored pcr-data package",
+    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.2.0 release wheel (sha256:fa940c563a72d044262ad7127f0dd9a91ee35cb23141a4644c186ca36f622945)",
     "curated_overrides": "src/pcr_maa/character/overrides.json (aliases and element attribute retained from the previous reviewed LandosolRoster-derived catalog; identities absent from the CN unlock table kept as extraCharacters)"
   },
   "release_status": "r38_user_approved_reused_clear_delivery",
-  "updated_at": "2026-11-07T15:27:12.796719+00:00",
+  "updated_at": "2026-12-18T08:26:52.914917+00:00",
   "asset_packages": [
     {
       "local_root": "assets/resource/image/labyrinth",
@@ -2127,6 +2134,13 @@
         "sha256": "7d7561e58c5ea9dead53eea7f4f0ec79775146eaf7fe8545cf72973675e4a1ac"
       },
       "scope": "Separately licensed code, catalog, community data and game imagery"
+    },
+    {
+      "local": "licenses/labyrinth/GPL-3.0.txt",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "license": "GPL-3.0",
+      "source_url": "https://github.com/Ice9Coffee/LandosolRoster/blob/master/LICENSE",
+      "scope": "LandosolRoster-derived aliases and attributes in src/pcr_maa/character/overrides.json"
     },
     {
       "local": "gui/MFAAvalonia/LICENSE",

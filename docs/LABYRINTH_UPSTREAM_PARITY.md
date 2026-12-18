@@ -40,14 +40,14 @@
 
 ## 角色图鉴初始化
 
-角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 固定的共享 `pcr-data` 依赖（上游 tag `v0.2.0`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
+角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的共享 `pcr-data` 依赖（上游 `v0.2.0` release 附件 `pcr_data-0.2.0-py3-none-any.whl`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
 
 ```powershell
 python -X utf8 -B scripts/init-character-data.py --update   # 或 pcr-maa character-data init
 python -X utf8 -B scripts/init-character-data.py --status   # 只读查看本地状态
 ```
 
-身份来自官方库 `unit_data` 与 `unlock_unit_condition` 的交集（ID、中文名、职业、站位等）；别名与元素属性由 `src/pcr_maa/character/overrides.json` 覆盖；官方解锁表暂缺或旧图鉴保留的身份放在 `extraCharacters`。头像按 1/3/6 星从官方资源包提取为 128×128 PNG，记录尺寸与 SHA-256；官方不提供的头像按缺失计数，不借用其他来源，也不臆造身份。数据库版本或覆盖表变化时重建，失败保留上一次完整包。桌面程序启动时会自动检查：缺失时弹窗初始化，发现新版本时弹窗自动更新（脚本 `--update --json` 协议供 GUI 读取进度）；离线且已有可用包时保持原包。`assets/character-pack` 是运行期缓存，不进入源码或运行包分发；CI 与本地测试先执行初始化脚本。
+身份来自官方库 `unit_data` 与 `unlock_unit_condition` 的交集（ID、中文名、职业、站位等）；别名与元素属性由 `src/pcr_maa/character/overrides.json` 覆盖；官方解锁表暂缺或旧图鉴保留的身份放在 `extraCharacters`。头像按 1/3/6 星从官方资源包提取为 128×128 PNG，记录尺寸与 SHA-256；官方不提供的头像按缺失计数，不借用其他来源，也不臆造身份；跨角色重复头像按较小角色 ID 保留一份，另一角色计入缺失，避免全量匹配出现同图并列。数据库版本变化时会先清除 pcr-data 的对应图标缓存再重建，失败保留上一次完整包。桌面程序启动时会自动检查：缺失时弹窗初始化，发现新版本时弹窗自动更新（脚本 `--update --json` 协议供 GUI 读取进度）；离线且本地包校验通过时保持原包。`assets/character-pack` 是运行期缓存，不进入源码或运行包分发；CI 与本地测试先执行初始化脚本。
 
 ## 渠道服与账号库
 

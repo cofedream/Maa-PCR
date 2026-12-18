@@ -23,6 +23,9 @@ def test_initialized_pack_icons_are_hashed_and_variants_retained():
     indexed=json.loads((PACK/ICON_INDEX_FILE).read_text(encoding='utf-8'))['characterIcons']
     assert len(entries)==len(indexed)>0 and images.shape==(len(entries),128,128,3)
     assert len({e['unit_icon_id'] for e in entries})==len(entries)
+    owners={}
+    for row in indexed:owners.setdefault(row['sha256'],set()).add(row['ownerId'])
+    assert all(len(ids)==1 for ids in owners.values())
     assert all(len(e['unit_icon_id'])==6 for e in entries)
     assert {e['variant'] for e in entries if e['character_id']=='1001'}>={'11','31','61'}
     assert '1807' in names and canonical_id('100101')=='100101'

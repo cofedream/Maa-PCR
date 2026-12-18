@@ -243,3 +243,98 @@ def test_catalog_reports_missing_pack_without_guessing(tmp_path, monkeypatch):
     with pytest.raises(dataset.CharacterDataError, match='character_data_missing'):
         dataset.require_pack(tmp_path.parent)
     catalog.load_character_pack.cache_clear()
+
+
+def test_pack_ready_detects_missing_or_corrupt_icon_and_rebuilds(tmp_path, monkeypatch):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    root = tmp_path / 'player'
+    service = _FakeService(db, images={'100111'})
+    _run(dataset.initialize_pack(root, service=service))
+    pack = root / 'assets/character-pack'
+    icon = pack / 'icons/characters/icon_unit_100111.png'
+
+    icon.unlink()
+    assert not dataset.pack_ready(pack)
+    assert _run(dataset.initialize_pack(root, service=service, update=True))['status'] == 'updated'
+    assert dataset.pack_ready(pack)
+
+    icon.write_bytes(b'corrupted')
+    assert not dataset.pack_ready(pack)
+    assert _run(dataset.initialize_pack(root, service=service, update=True))['status'] == 'updated'
+    assert dataset.pack_ready(pack)
+
+
+def test_initialize_pack_deduplicates_cross_character_icons(tmp_path, monkeypatch):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+
+    class Duplicate(_FakeService):
+        async def get_unit_icon(self, unit_id, star=3):
+            return Image.new('RGBA', (128, 128), (star, 7, 9, 255))
+
+    result = _run(dataset.initialize_pack(tmp_path / 'player', service=Duplicate(db)))
+    pack = tmp_path / 'player' / 'assets/character-pack'
+    icons = json.loads((pack / dataset.ICON_INDEX_FILE).read_text(encoding='utf-8'))
+    rows = icons['characterIcons']
+    assert [row['ownerId'] for row in rows] == ['1000', '1000', '1000']
+    assert len({row['sha256'] for row in rows}) == 3
+    assert len(list((pack / dataset.ICONS_DIRECTORY).glob('*.png'))) == 3
+    assert result['icons'] == 3 and result['missingIcons'] == 15
+
+
+def test_initialize_pack_expires_cached_icons_on_version_change(tmp_path, monkeypatch):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    root = tmp_path / 'player'
+    first = _FakeService(db, images={'100111'})
+    _run(dataset.initialize_pack(root, service=first))
+
+    cache = tmp_path / 'pcr-cache' / 'image'
+    cache.mkdir(parents=True)
+    stale = cache / 'unit_icon_unit_100111.png'
+    stale.write_bytes(b'stale')
+    images = type('Images', (), {'path': cache})()
+
+    newer = tmp_path / '202612120000.db'
+    _official_database(newer)
+
+    class Cached(_FakeService):
+        async def get_unit_icon(self, unit_id, star=3):
+            return Image.new('RGBA', (128, 128), (unit_id % 256, star, 7, 255))
+
+    second = Cached(newer, version=202612120000)
+    second.images = images
+    result = _run(dataset.initialize_pack(root, service=second, update=True))
+    assert result['status'] == 'updated'
+    assert not stale.exists()
+
+
+def test_recover_pack_restores_backup_and_removes_stale_candidates(tmp_path):
+    assets = tmp_path / 'assets'
+    assets.mkdir()
+    target = assets / 'character-pack'
+    backup = assets / 'character-pack.old-123'
+    backup.mkdir()
+    (backup / 'manifest.json').write_text('{}', encoding='utf-8')
+    stale = assets / '.character-pack-dead'
+    stale.mkdir()
+    (stale / 'partial').write_text('partial', encoding='utf-8')
+
+    dataset._recover_pack(target)
+    assert (target / 'manifest.json').is_file()
+    assert not backup.exists() and not stale.exists()
+
+
+def test_initialize_pack_reports_busy_lock(tmp_path, monkeypatch):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    monkeypatch.setattr(dataset, 'LOCK_RETRIES', 1)
+    monkeypatch.setattr(dataset, '_try_lock',
+                        lambda stream: (_ for _ in ()).throw(OSError('busy')))
+    with pytest.raises(dataset.CharacterDataError, match='character_data_busy'):
+        _run(dataset.initialize_pack(tmp_path / 'player', service=_FakeService(db)))

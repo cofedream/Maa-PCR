@@ -90,11 +90,13 @@ internal static class PcrCharacterDataOwner
             {
                 var message = "无法启动角色数据初始化：" + error.Message;
                 if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
-                else if (!ready) await ShowErrorAsync(owner, message);
+                else await ShowErrorAsync(owner, message);
                 return;
             }
             var result = false;
             string? failure = null;
+            string? failureReason = null;
+            bool? localReady = null;
             await foreach (var line in child.Lines.Reader.ReadAllAsync())
             {
                 if (line.Error || line.Text.Length > 16384) continue;
@@ -131,16 +133,21 @@ internal static class PcrCharacterDataOwner
                 }
                 else if (kind == "error")
                 {
-                    failure = DescribeError((string?)row["reason"], (string?)row["detail"]);
+                    failureReason = (string?)row["reason"];
+                    localReady = row["localReady"]?.Type == JTokenType.Boolean
+                        ? (bool)row["localReady"]! : null;
+                    failure = DescribeError(failureReason, (string?)row["detail"]);
                 }
             }
             await Task.WhenAll(child.StdoutCompletion, child.StderrCompletion);
             while (!child.Exited) await Task.Delay(20);
             if (failure != null)
             {
+                var verified = ready && (localReady ?? ready);
                 if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(failure));
-                else if (!ready) await ShowErrorAsync(owner, failure);
-                // An offline version check keeps the previously verified pack silently.
+                else if (!(verified && failureReason == "character_data_download_failed"))
+                    await ShowErrorAsync(owner, failure);
+                // Only an offline version check with a verified local pack stays silent.
                 return;
             }
             if (child.ExitCode is 0 && result)
@@ -155,7 +162,14 @@ internal static class PcrCharacterDataOwner
             }
             var unexpected = "角色数据初始化进程异常退出（退出码 " + (child.ExitCode?.ToString() ?? "未知") + "）。";
             if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(unexpected));
-            else if (!ready) await ShowErrorAsync(owner, unexpected);
+            else await ShowErrorAsync(owner, unexpected);
+        }
+        catch (Exception error)
+        {
+            var message = "角色数据初始化异常：" + error.Message;
+            if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
+            else await ShowErrorAsync(owner, message);
+            MFAAvalonia.Helper.LoggerHelper.Error(message, error);
         }
         finally
         {
@@ -179,6 +193,9 @@ internal static class PcrCharacterDataOwner
         "character_data_icons_unavailable" => "官方角色头像资源不可用，请稍后重试。",
         "character_data_overrides_invalid" => "本地角色覆盖表损坏，请重新解压完整程序包。",
         "character_data_cancelled" => "角色数据初始化已取消。",
+        "character_data_busy" => "另一个程序正在初始化角色数据，请稍后重试。",
+        "character_data_lock_failed" => "无法创建角色数据更新锁，请检查程序目录是否可写。",
+        "character_data_unexpected" => "角色数据初始化发生异常，请重试或导出日志。",
         _ => "角色数据初始化失败（" + (reason ?? "未知原因") + "）。"
     };
 

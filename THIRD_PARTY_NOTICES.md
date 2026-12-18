@@ -62,7 +62,8 @@ client builds `assets/character-pack` at runtime from the official CN master and
 `unit_icon_unit_*` bundles through the pinned `pcr-data` dependency (AGPL-3.0,
 installed into the runtime site-packages with its LICENSE and NOTICE); the small curated
 `src/pcr_maa/character/overrides.json` keeps aliases and element attributes
-from the previously reviewed LandosolRoster-derived catalog.
+from the previously reviewed LandosolRoster-derived catalog. The derived
+overrides retain GPL-3.0; see `licenses/labyrinth/GPL-3.0.txt`.
 Original component terms and unresolved provenance statements are retained;
 the root MIT license applies only to original project source, not this entire
 aggregate. No maintainer settings, private game frames, journals, sessions or

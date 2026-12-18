@@ -23,6 +23,7 @@
 旧客户端读取的 `revision` 和 `base_revision` 仍写入更新清单和补丁。新版本的兼容值按 `(主版本 × 1000 + 次版本) × 1000 + 修订版本` 自动计算。旧版沿用原始清单，不能给旧版本套用这个公式。构建、检查更新和安装时都要核对新旧版本及清单。不要手填或单独递增兼容值。
 
 - `scripts/build_release.py --release-baseline` 从项目版本确定目标。构建和封版共用 `scripts/release_baselines.py` 中固定的补丁基线。
+- 离线构建使用 `--wheelhouse` 时，目录中需包含全部哈希锁定 wheel（包括 pcr-data release wheel）；缺失会明确失败，不会悄悄联网。
 - 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。下一次准备升级时，将已发布的清单原件放入 `delivery/baselines/v0.3.0-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
 - 候选未通过验收前不要改写 `delivery/acceptance.json`。新记录由版本推导兼容值，须绑定已验的 CI 提交和实际载荷。源码或载荷发生变化时，重新核对受影响的项目。
 - 已发布范围见 [发布说明](RELEASE_STATUS.md)，历史记录保留当时的版本，不批量替换。

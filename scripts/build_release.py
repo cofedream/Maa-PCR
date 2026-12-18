@@ -153,7 +153,9 @@ def copy_tree(source, target, *, ignore=IGNORED):
         relative = path.relative_to(source)
         if path.is_relative_to(ROOT) and path.relative_to(ROOT).as_posix() in LOCAL_ONLY_FILES:
             continue
-        if any(part in ignore for part in relative.parts) or path.suffix in ('.pyc', '.pdb'):
+        if (any(part in ignore or part.startswith('.character-pack-')
+                or part.startswith('character-pack.old-') for part in relative.parts)
+                or path.suffix in ('.pyc', '.pdb')):
             continue
         if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
             raise ValueError('nonregular_build_input')
@@ -236,22 +238,6 @@ def build_capture_worker(workspace, player, output, *, required=False):
     return inputs
 
 
-PCR_DATA_REQUIREMENT = 'pcr-data @ git+https://github.com/cofedream/pcr-data.git@v0.2.0'
-
-
-def install_pcr_data(site, output):
-    """Install the pinned pcr-data distribution beside the locked wheels.
-
-    pcr-data is a VCS dependency, not a PyPI wheel, so it cannot live in the
-    hash-locked wheel set; its transitive runtime dependencies are locked there.
-    """
-    command = [sys.executable, '-m', 'pip', 'install', '--no-deps', '--no-compile',
-               '--upgrade', '--target', str(site), PCR_DATA_REQUIREMENT]
-    run(command, cwd=ROOT, log=output / 'pcr-data-install.log')
-    if not (Path(site) / 'pcr_data' / '__init__.py').is_file():
-        raise ValueError('release_dependency_missing: pcr-data')
-
-
 def copy_locked_wheels(wheelhouse, lock, output):
     hashes = set()
     for line in lock.read_text(encoding='utf-8').splitlines():
@@ -259,7 +245,9 @@ def copy_locked_wheels(wheelhouse, lock, output):
             continue
         if line.strip() in ('--index-url https://pypi.org/simple', '--only-binary=:all:', '--require-hashes'):
             continue
-        match = re.fullmatch(r'[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+ --hash=sha256:([0-9a-f]{64})', line.strip())
+        match = re.fullmatch(
+            r'(?:[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+|.+?\s*@\s*\S+)\s+--hash=sha256:([0-9a-f]{64})',
+            line.strip())
         if match is None or match[1] in hashes:
             raise ValueError('invalid_runtime_wheel_lock')
         hashes.add(match[1])
@@ -305,6 +293,11 @@ def require_payload(player, metadata):
         'assets/labyrinth/boss-pack/PROVENANCE.json',
         'assets/labyrinth/labyrinth-relics.json', 'assets/labyrinth/relic-pack/PROVENANCE.json',
         'src/pcr_maa/character/dataset.py', 'src/pcr_maa/character/overrides.json',
+        'licenses/labyrinth/GPL-3.0.txt',
+        'runtime/python/Lib/site-packages/pcr_data/__init__.py',
+        'runtime/python/Lib/site-packages/pcr_data-0.2.0.dist-info/METADATA',
+        'runtime/python/Lib/site-packages/pcr_data-0.2.0.dist-info/licenses/LICENSE',
+        'runtime/python/Lib/site-packages/pcr_data-0.2.0.dist-info/licenses/NOTICE',
         'docs/RELEASE_STATUS.md', 'docs/SOURCE_AND_LICENSES.md', 'docs/LABYRINTH_INTEGRATION.md',
         'docs/LABYRINTH_SOURCES.json',
         'assets/resource/pipeline/alpha_entry.json', 'assets/resource/model/ocr/det.onnx',
@@ -519,7 +512,6 @@ def build(args):
     site = player / 'runtime/python/Lib/site-packages'
     for wheel in sorted(wheels.glob('*.whl')):
         extract(wheel, site, wheel=True)
-    install_pcr_data(site, output)
     version_digits = ''.join(metadata['python']['version'].split('.')[:2])
     (player / ('runtime/python/python' + version_digits + '._pth')).write_text(
         'python' + version_digits + '.zip\n.\nLib/site-packages\n', encoding='utf-8')
@@ -609,7 +601,8 @@ def main(argv=None):
                         help='fail instead of omitting the native MuMu frame helper without MSVC')
     parser.add_argument('--nuget-source', type=Path, help='optional official package cache/feed for offline builds')
     parser.add_argument('--nuget-cache', type=Path, help='optional isolated NuGet global package directory')
-    parser.add_argument('--wheelhouse', type=Path, help='optional directory of hash-locked official wheels')
+    parser.add_argument('--wheelhouse', type=Path,
+                        help='optional directory of hash-locked official wheels')
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument('--base', type=Path, help='immutable exact manifest-bound patch baseline')
     baseline.add_argument('--base-manifest', type=Path, help='exact pinned public baseline manifest')

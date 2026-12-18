@@ -25,7 +25,8 @@ OLD_GUI_IMAGES = frozenset((
     'gui/MFAAvalonia/docs/images/preview.png',
 ))
 LOCAL_ONLY_FILES = frozenset(('docs/GUIDE_CHECK.md',))
-LOCAL_ONLY_PREFIXES = ('assets/character-pack/',)
+LOCAL_ONLY_PREFIXES = (
+    'assets/character-pack/', 'assets/.character-pack-', 'assets/character-pack.old-')
 EXCLUDED_PARTS = frozenset((
     '.runtime', '.git', '.vs', '.idea', '.cache', 'bin', 'obj', '__pycache__',
     '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules',

@@ -1,10 +1,9 @@
 """Runtime character pack initialized on the client from official CN data.
 
 The character catalog, icon manifest and portrait PNGs are no longer shipped
-with a release.  ``initialize_pack`` uses the pinned ``pcr-data`` dependency
-(``pcr-data @ git+https://github.com/cofedream/pcr-data.git@v0.2.0`` in
-``pyproject.toml``; its runtime dependencies are hash-locked wheels in
-``requirements-runtime.lock``) to fetch the official CN master database and
+with a release.  ``initialize_pack`` uses the ``pcr-data`` release wheel pinned
+in ``requirements-runtime.lock`` (declared in ``pyproject.toml``) to fetch the
+official CN master database and
 the ``unit_icon_unit_*`` bundles, derives the catalog from ``unit_data``
 joined with ``unlock_unit_condition``, overlays the curated fields the master
 lacks (aliases, element attribute and identities absent from the current
@@ -30,6 +29,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -44,6 +44,8 @@ ATTRIBUTES = ('FIRE', 'WATER', 'WIND', 'LIGHT', 'DARK')
 STARS = ((1, '11'), (3, '31'), (6, '61'))
 ICON_SIZE = (128, 128)
 ICON_CONCURRENCY = 6
+LOCK_RETRIES = 120
+LOCK_INTERVAL = 0.5
 
 _CHARACTER_ID = re.compile(r'[0-9]{4,6}')
 
@@ -64,6 +66,94 @@ def pack_dir(root=None):
     """The writable pack directory under a checkout or installed player root."""
     base = Path(root).resolve() if root is not None else ROOT
     return base / PACK_DIRECTORY
+
+
+def _remove_path(path):
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink()
+    except OSError:
+        pass
+
+
+def _recover_pack(target):
+    """Restore a pack left behind between the rename and commit steps."""
+    parent = target.parent
+    if not parent.is_dir():
+        return
+    backups = []
+    for path in parent.glob(target.name + '.old-*'):
+        try:
+            backups.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    backups.sort()
+    if not target.exists() and backups:
+        _, restore = backups.pop()
+        try:
+            os.replace(restore, target)
+        except OSError:
+            backups.append((0, restore))
+    if target.exists():
+        for _, path in backups:
+            _remove_path(path)
+    for path in parent.glob('.character-pack-*'):
+        _remove_path(path)
+
+
+def _try_lock(stream):
+    stream.seek(0)
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(stream):
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+@asynccontextmanager
+async def _character_pack_lock(target):
+    lock = target.parent.parent / '.runtime' / 'character-pack.lock'
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        stream = lock.open('a+b')
+    except OSError as error:
+        raise CharacterDataError('character_data_lock_failed', str(error)) from error
+    locked = False
+    try:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b'0')
+            stream.flush()
+        for attempt in range(LOCK_RETRIES):
+            try:
+                _try_lock(stream)
+                locked = True
+                break
+            except OSError:
+                if attempt + 1 == LOCK_RETRIES:
+                    raise CharacterDataError('character_data_busy', str(lock))
+                await asyncio.sleep(LOCK_INTERVAL)
+        yield
+    finally:
+        if locked:
+            _unlock(stream)
+        stream.close()
 
 
 def _sha256_bytes(data):
@@ -192,6 +282,55 @@ def build_catalog(db_path, overrides=None):
     }
 
 
+def _expire_cached_unit_icons(service, characters):
+    """Drop cached 1/3/6-star portraits when the database version changes.
+
+    pcr-data caches images by unit id only, so a version bump would otherwise
+    keep returning the previous artwork for every existing character.
+    """
+    images = getattr(service, 'images', None)
+    if images is None:
+        return
+    try:
+        directory = Path(images.path)
+    except (AttributeError, OSError, TypeError):
+        return
+    for character in characters:
+        owner = character['id']
+        for _, variant in STARS:
+            try:
+                (directory / f'unit_icon_unit_{owner}{variant}.png').unlink()
+            except OSError:
+                pass
+
+
+def _deduplicate_icons(entries, missing, target):
+    """Keep one deterministic owner when several characters share artwork.
+
+    The official client can publish the same image for two unit ids (for
+    example 1057/1701 six-star).  Global portrait matching treats a tie as
+    unknown, so the lower unit id keeps the shared artwork and the other
+    character is recorded as a missing variant.
+    """
+    entries.sort(key=lambda row: (int(row['ownerId']), row['variant']))
+    owners = {}
+    for row in entries:
+        owners.setdefault(row['sha256'], set()).add(row['ownerId'])
+    keep = {digest: min(ids, key=int) for digest, ids in owners.items()}
+    kept = []
+    for row in entries:
+        if row['ownerId'] != keep[row['sha256']]:
+            missing.append((row['ownerId'] + row['variant'],
+                            'duplicate:' + keep[row['sha256']]))
+            try:
+                (target / row['file']).unlink()
+            except OSError:
+                pass
+        else:
+            kept.append(row)
+    return kept
+
+
 async def _collect_icons(service, characters, target, *, progress=None, cancelled=None):
     """Fetch every 1/3/6-star portrait and write the icon index for the pack."""
     icons_dir = target / ICONS_DIRECTORY
@@ -239,7 +378,8 @@ async def _collect_icons(service, characters, target, *, progress=None, cancelle
                            for character in characters for star, variant in STARS))
     if stopped():
         raise CharacterDataError('character_data_cancelled')
-    entries.sort(key=lambda row: (int(row['ownerId']), row['variant']))
+    entries = _deduplicate_icons(entries, missing, target)
+    missing.sort(key=lambda row: row[0])
     return entries, missing
 
 
@@ -276,6 +416,83 @@ def _commit_directory(candidate, target):
             pass
 
 
+async def _initialize_locked(target, service, *, update, force, overrides, progress, cancelled):
+    _recover_pack(target)
+    previous_version = _manifest_version(target)
+    if update:
+        try:
+            version = str(int(await service.latest_manifest_version()))
+        except Exception as error:
+            raise CharacterDataError('character_data_download_failed', str(error)) from error
+        if not force and _current(target, version, overrides['sha256']):
+            if progress is not None:
+                progress('done', 1, 1)
+            return dict(status='up_to_date', path=str(target), databaseVersion=version)
+        if progress is not None:
+            progress('start', 0, 1)
+        try:
+            db_path = await service.ensure_database(version=int(version), load_manifest=False)
+        except Exception as error:
+            raise CharacterDataError('character_data_download_failed', str(error)) from error
+    else:
+        try:
+            db_path = await service.ensure_database(force_update=False, load_manifest=False)
+        except Exception as error:
+            raise CharacterDataError('character_data_download_failed', str(error)) from error
+        version = str(getattr(service, 'db_version', None) or Path(db_path).stem)
+        if not force and _current(target, version, overrides['sha256']):
+            if progress is not None:
+                progress('done', 1, 1)
+            return dict(status='up_to_date', path=str(target), databaseVersion=version)
+        if progress is not None:
+            progress('start', 0, 1)
+    catalog = build_catalog(db_path, overrides)
+    catalog['source']['databaseVersion'] = version
+    if previous_version != version:
+        _expire_cached_unit_icons(service, catalog['characters'])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    candidate = Path(tempfile.mkdtemp(prefix='.character-pack-', dir=target.parent))
+    try:
+        catalog_sha = _write_json(candidate / CATALOG_FILE, catalog)
+        icon_entries, missing = await _collect_icons(service, catalog['characters'], candidate,
+                                                     progress=progress, cancelled=cancelled)
+        if not icon_entries:
+            raise CharacterDataError('character_data_icons_unavailable')
+        icons = {
+            'schemaVersion': 1,
+            'source': {
+                'icons': 'official CN client unit_icon_unit_* bundles via pcr-data',
+                'databaseVersion': version,
+            },
+            'coverage': {
+                'catalogCharacters': len(catalog['characters']),
+                'iconFiles': len(icon_entries),
+                'missingIcons': len(missing),
+            },
+            'characterIcons': icon_entries,
+        }
+        icons_sha = _write_json(candidate / ICON_INDEX_FILE, icons)
+        manifest = {
+            'schemaVersion': 1,
+            'databaseVersion': version,
+            'overridesSha256': overrides['sha256'],
+            'catalog': {'file': CATALOG_FILE, 'sha256': catalog_sha,
+                        'characters': len(catalog['characters'])},
+            'icons': {'file': ICON_INDEX_FILE, 'sha256': icons_sha,
+                      'count': len(icon_entries), 'missing': len(missing)},
+        }
+        _write_json(candidate / MANIFEST_FILE, manifest)
+        _commit_directory(candidate, target)
+    except BaseException:
+        shutil.rmtree(candidate, ignore_errors=True)
+        raise
+    if progress is not None:
+        progress('done', 1, 1)
+    return dict(status='updated', path=str(target), databaseVersion=version,
+                characters=len(catalog['characters']), icons=len(icon_entries),
+                missingIcons=len(missing))
+
+
 async def initialize_pack(root=None, *, data_dir=None, update=False, force=False,
                           service=None, progress=None, cancelled=None):
     """Ensure a verified pack exists; download official data when it does not.
@@ -296,76 +513,10 @@ async def initialize_pack(root=None, *, data_dir=None, update=False, force=False
         except Exception as error:
             raise CharacterDataError('character_data_download_failed', str(error)) from error
     try:
-        if update:
-            try:
-                version = str(int(await service.latest_manifest_version()))
-            except Exception as error:
-                raise CharacterDataError('character_data_download_failed', str(error)) from error
-            if not force and _current(target, version, overrides['sha256']):
-                if progress is not None:
-                    progress('done', 1, 1)
-                return dict(status='up_to_date', path=str(target), databaseVersion=version)
-            if progress is not None:
-                progress('start', 0, 1)
-            try:
-                db_path = await service.ensure_database(version=int(version), load_manifest=False)
-            except Exception as error:
-                raise CharacterDataError('character_data_download_failed', str(error)) from error
-        else:
-            try:
-                db_path = await service.ensure_database(force_update=False, load_manifest=False)
-            except Exception as error:
-                raise CharacterDataError('character_data_download_failed', str(error)) from error
-            version = str(getattr(service, 'db_version', None) or Path(db_path).stem)
-            if not force and _current(target, version, overrides['sha256']):
-                if progress is not None:
-                    progress('done', 1, 1)
-                return dict(status='up_to_date', path=str(target), databaseVersion=version)
-            if progress is not None:
-                progress('start', 0, 1)
-        catalog = build_catalog(db_path, overrides)
-        catalog['source']['databaseVersion'] = version
-        target.parent.mkdir(parents=True, exist_ok=True)
-        candidate = Path(tempfile.mkdtemp(prefix='.character-pack-', dir=target.parent))
-        try:
-            catalog_sha = _write_json(candidate / CATALOG_FILE, catalog)
-            icon_entries, missing = await _collect_icons(service, catalog['characters'], candidate,
-                                                         progress=progress, cancelled=cancelled)
-            if not icon_entries:
-                raise CharacterDataError('character_data_icons_unavailable')
-            icons = {
-                'schemaVersion': 1,
-                'source': {
-                    'icons': 'official CN client unit_icon_unit_* bundles via pcr-data',
-                    'databaseVersion': version,
-                },
-                'coverage': {
-                    'catalogCharacters': len(catalog['characters']),
-                    'iconFiles': len(icon_entries),
-                    'missingIcons': len(missing),
-                },
-                'characterIcons': icon_entries,
-            }
-            icons_sha = _write_json(candidate / ICON_INDEX_FILE, icons)
-            manifest = {
-                'schemaVersion': 1,
-                'databaseVersion': version,
-                'overridesSha256': overrides['sha256'],
-                'catalog': {'file': CATALOG_FILE, 'sha256': catalog_sha,
-                            'characters': len(catalog['characters'])},
-                'icons': {'file': ICON_INDEX_FILE, 'sha256': icons_sha,
-                          'count': len(icon_entries), 'missing': len(missing)},
-            }
-            _write_json(candidate / MANIFEST_FILE, manifest)
-            _commit_directory(candidate, target)
-        except BaseException:
-            shutil.rmtree(candidate, ignore_errors=True)
-            raise
-        if progress is not None:
-            progress('done', 1, 1)
-        return dict(status='updated', path=str(target), databaseVersion=version,
-                    characters=len(catalog['characters']), icons=len(icon_entries),
-                    missingIcons=len(missing))
+        async with _character_pack_lock(target):
+            return await _initialize_locked(target, service, update=update, force=force,
+                                            overrides=overrides, progress=progress,
+                                            cancelled=cancelled)
     finally:
         if own_service:
             try:
@@ -384,6 +535,14 @@ def _load_json(path):
         return json.loads(Path(path).read_bytes())
     except (OSError, ValueError):
         return None
+
+
+def _manifest_version(pack):
+    manifest = _load_json(Path(pack) / MANIFEST_FILE)
+    if type(manifest) is not dict:
+        return None
+    version = manifest.get('databaseVersion')
+    return version if type(version) is str and version else None
 
 
 def _current(pack, version, overrides_sha256):
@@ -414,7 +573,29 @@ def pack_ready(pack=None):
                 return False
         except OSError:
             return False
-    return (pack / ICONS_DIRECTORY).is_dir()
+    icon_index = _load_json(pack / icons.get('file', ICON_INDEX_FILE))
+    if (type(icon_index) is not dict or icon_index.get('schemaVersion') != 1
+            or type(icon_index.get('characterIcons')) is not list):
+        return False
+    rows = icon_index['characterIcons']
+    if not rows or not (pack / ICONS_DIRECTORY).is_dir():
+        return False
+    for row in rows:
+        if type(row) is not dict:
+            return False
+        name = row.get('file')
+        if type(name) is not str:
+            return False
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts:
+            return False
+        path = pack / relative
+        try:
+            if not path.is_file() or _sha256_file(path) != row.get('sha256'):
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def pack_status(root=None):
