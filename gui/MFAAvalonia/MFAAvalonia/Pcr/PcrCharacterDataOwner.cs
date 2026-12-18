@@ -12,19 +12,77 @@ using Newtonsoft.Json.Linq;
 namespace MFAAvalonia.Pcr;
 
 // Keeps assets/character-pack initialized from official CN data. Missing packs
-// open a modal progress dialog before the first interactive use; existing packs
-// are checked against the online manifest version in the background and updated
-// with the same dialog when a newer version is found.
+// freeze the main window before it is shown and keep it frozen until the
+// progress dialog completes; existing packs are checked against the online
+// manifest version in the background and freeze the window with the same dialog
+// when a newer version is needed.
+internal sealed class PcrStartupWindowGate
+{
+    private readonly Window owner;
+    private bool savedEnabled;
+    private bool savedHitTestVisible;
+
+    internal bool IsActive { get; private set; }
+
+    internal PcrStartupWindowGate(Window owner)
+    {
+        this.owner = owner;
+    }
+
+    internal void Freeze()
+    {
+        if (IsActive) return;
+        savedEnabled = owner.IsEnabled;
+        savedHitTestVisible = owner.IsHitTestVisible;
+        IsActive = true;
+        owner.Closing += CancelCloseWhileFrozen;
+        owner.IsEnabled = false;
+        owner.IsHitTestVisible = false;
+    }
+
+    internal void Release()
+    {
+        if (!IsActive) return;
+        owner.Closing -= CancelCloseWhileFrozen;
+        owner.IsHitTestVisible = savedHitTestVisible;
+        owner.IsEnabled = savedEnabled;
+        IsActive = false;
+    }
+
+    private void CancelCloseWhileFrozen(object? sender, WindowClosingEventArgs e)
+    {
+        if (IsActive) e.Cancel = true;
+    }
+}
+
 internal static class PcrCharacterDataOwner
 {
     private const string PackRelative = "assets/character-pack";
     private const string Script = "scripts/init-character-data.py";
     private static int running;
+    private static PcrStartupWindowGate? startupGate;
 
     internal static bool PackReady(string root) =>
         File.Exists(Path.Combine(root, PackRelative, "characters.json"))
         && File.Exists(Path.Combine(root, PackRelative, "icons.json"))
         && File.Exists(Path.Combine(root, PackRelative, "manifest.json"));
+
+    internal static void PrepareStartup(Window owner)
+    {
+        if (!OperatingSystem.IsWindows() || PcrFormalPreflight.SettingsOnly) return;
+        try
+        {
+            var root = PcrAlphaOwner.Repository;
+            PcrRuntimePaths.RequireUpdateComplete(AppContext.BaseDirectory, root);
+            if (PackReady(root)) return;
+            startupGate ??= new PcrStartupWindowGate(owner);
+            startupGate.Freeze();
+        }
+        catch (Exception)
+        {
+            // Startup runnability is reported by EnsureAtStartupAsync's existing path.
+        }
+    }
 
     internal static async Task EnsureAtStartupAsync(Window owner)
     {
@@ -57,6 +115,9 @@ internal static class PcrCharacterDataOwner
         }
         finally
         {
+            var gate = startupGate;
+            startupGate = null;
+            gate?.Release();
             Volatile.Write(ref running, 0);
         }
     }
@@ -68,6 +129,8 @@ internal static class PcrCharacterDataOwner
         void OpenDialog(string title, string heading, string status)
         {
             if (dialog != null) return;
+            startupGate ??= new PcrStartupWindowGate(owner);
+            startupGate.Freeze();
             dialog = new ProgressDialog(title, heading);
             dialog.Update(status, 0, 0);
             dialogTask = dialog.ShowDialog(owner);
