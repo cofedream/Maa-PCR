@@ -1,0 +1,215 @@
+# 渠道服设备令牌与登录策略（总览）
+
+> 范围：本项目所有非 B 服渠道的令牌读取与登录策略。国服 B 服（`cn-bilibili`）的 `users.db` 读取与接入见
+> [DEVICE_TOKEN.md](DEVICE_TOKEN.md)；各渠道的具体数据来源与换票字段见
+> [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)（应用宝）与 [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)（OPPO）。
+> 本文从原 `DEVICE_TOKEN.md` 拆出，只描述渠道服；不包含任何真实 `uid`、`access_key`、Cookie、ticket、会话或截图。
+>
+> 状态（2026-12-19）：应用宝已通过实机换票与设备令牌登录到索引（未跑整局）；OPPO 已通过实机换票（未做游戏协议登录/整局）；
+> 小米、华为、vivo、九游、4399、MuMu 尚未适配，在 GUI 渠道下拉中置灰禁用并显示提示。
+
+## 1. 模块结构
+
+设备令牌读取和渠道登录方式属于账号/设备能力，不是黎明界业务规则。当前分层为：
+
+```text
+src/pcr_maa/device_token/          独立账户/设备令牌模块（唯一读取与渠道策略实现）
+        │  读取器、DeviceToken、固定原因码、channels.json 策略
+        ▼
+src/pcr_maa/labyrinth/             黎明界协议与 Owner（消费方）
+        │  parse_request / LabyrinthClient(sdk_token=...) / _prepare_device_token
+        ▼
+gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方）
+           PcrLabyrinthSettings / PcrLabyrinthOwner / PcrAccountChannelCatalog
+```
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/pcr_maa/device_token/__init__.py` | 公共导出与 `read_device_token(server_id, adb_path, serial, package, stopped=...)` 统一分发入口 |
+| `src/pcr_maa/device_token/common.py` | `DeviceToken`、固定原因码集合，以及限时 ADB 探针、root 获取等公共原语 |
+| `src/pcr_maa/device_token/bilibili.py` | B 服 `users.db` 读取器 `read_sdk_token`（详见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)） |
+| `src/pcr_maa/device_token/tencent.py` | 应用宝微信/QQ 登录态读取与 UO `bind.session` 换票 `read_tencent_token`（详见 [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)） |
+| `src/pcr_maa/device_token/oppo.py` | OPPO GCSDK 加密账号 ticket 读取与 UO `bind.session` 换票 `read_oppo_token`（详见 [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)） |
+| `src/pcr_maa/device_token/channels.py` | 读取并校验 `channels.json`；导出 `MODES`、`CHANNELS`、`SUPPORTED_SERVERS`、`READER_SERVERS`、`allowed_modes()`、`supports_account_password()`、`supports_device_token()` |
+| `src/pcr_maa/device_token/channels.json` | 渠道与登录方式唯一配置源，GUI 内嵌同一文件，Python 包数据也包含它 |
+
+- `DeviceToken(uid, access_key, expires)` 的 `repr`/`str` 为 `<redacted>`，`clear()` 清空字段；读取器失败只返回固定原因码，
+  不携带异常文本、数据库内容或凭据。
+- 单独的测试 [test_device_login.py](../tests/test_device_login.py)、[test_device_token.py](../tests/test_device_token.py)、
+  [test_device_token_tencent.py](../tests/test_device_token_tencent.py)、[test_device_token_oppo.py](../tests/test_device_token_oppo.py)
+  验证账号/设备令牌模块及其消费契约，不挂在 `test_labyrinth_*` 命名下。
+- `SUPPORTED_SERVERS` 覆盖当前全部九个游戏渠道；`READER_SERVERS` 由配置中 `enabled: true` 的渠道派生，目前为
+  `cn-bilibili`、`cn-tencent` 与 `cn-oppo`。
+
+## 2. 渠道与登录方式配置（JSON 驱动）
+
+唯一配置源是 [src/pcr_maa/device_token/channels.json](../src/pcr_maa/device_token/channels.json)，
+不再在 GUI/Python 中各自硬编码。
+
+```json
+{
+  "schema_version": 1,
+  "modes": [
+    { "id": "account_password", "label": "账号密码登录", "tip": "仅国服 Bilibili 支持账号密码登录；…" },
+    { "id": "device_token", "label": "从模拟器读取令牌（需 root）", "tip": "设备令牌模式不会读取或发送已保存的账号密码；…" }
+  ],
+  "channels": [
+    { "id": "cn-bilibili", "label": "国服 B 服", "enabled": true, "modes": ["account_password", "device_token"] },
+    { "id": "cn-tencent", "label": "应用宝服", "enabled": true, "modes": ["device_token"] },
+    { "id": "cn-oppo", "label": "OPPO 服", "enabled": true, "modes": ["device_token"] },
+    { "id": "cn-xiaomi", "label": "小米服", "enabled": false, "modes": ["device_token"], "tip": "小米渠道服尚未适配从模拟器读取令牌，暂不可选择。" }
+  ]
+}
+```
+
+实际文件包含全部九个渠道。规则：
+
+- **仅国服 B 服**支持 `account_password` 与 `device_token` 两种模式。
+- **其他渠道**只允许 `device_token`；当前已适配且启用的非 B 渠道为 `cn-tencent` 与 `cn-oppo`。
+- `enabled: false` 的六个渠道（小米、华为、vivo、九游、4399、MuMu）必须带 `tip`；GUI 把它们排在已适配渠道之后、
+  降低透明度置灰、禁用选择并显示提示。
+- 读取顺序与启用状态变化由 `channels.py` / `PcrAccountChannelCatalog` 校验；配置缺字段、重复、未知 mode 等直接报错，
+  不静默猜测。
+- 旧的 `token_source` 配置值 `"password"` / `"device"` 继续兼容读取；GUI 模式 ID `account_password` / `device_token`
+  分别映射到它们。非 B 渠道省略/显式 `password` 或携带 `credentials` 一律拒绝。
+- 后续补齐某渠道读取器时：实现并在 `read_device_token` 注册 provider，再在 JSON 中把该渠道 `enabled` 设为 `true`、
+  配置其 `modes` 与 `tip`。GUI 下拉与登录方式会自动按配置渲染。
+
+## 3. 渠道读取器与换票规则
+
+| 渠道 | 读取器 | 本地登录态 | 最终游戏凭据 |
+| --- | --- | --- | --- |
+| 应用宝 `cn-tencent` | `tencent.read_tencent_token` | YSDK 微信/QQ 登录态（`.qq.com access_token` Cookie + `WXUser`/`QQUser` active 行）+ `device_data.xml` | UO `bind.session` 的 `user_id`/`session_id`；详见 [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md) |
+| OPPO `cn-oppo` | `oppo.read_oppo_token` | GCSDK 加密账号文件 `app_plugins/.Og.meta.crypt` 的 `ticket`/`recentAltId`/`username` + `device_data.xml` + `SP_KEY_ANTI_AGE` | UO `bind.session` 的 `user_id`/`session_id`；详见 [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md) |
+
+- 两者都通过 `https://l1-uosdk-api.biligame.net/api/client/bind.session` 的表单 POST 换票；签名规则统一为：
+  取表单中非空、键名非 `item_name/item_desc/feign_sign/token/sign/appkey`（大小写不敏感）的值，按键名排序后直接拼接，
+  再加对应客户端的公开 `BILIGAME_APPKEY` 做 MD5 小写 hex。各自的 `app_id`、`cp_id`、`channel_id`、
+  `channel_sdk_version`、`channel_sdk_type` 与账户字段见各渠道专文。
+- UO 返回的 `session_id` 不是可直接复用的密码缓存；不写 `SdkSessionStore` / DPAPI，不长期缓存。读取器只在本次任务内存中
+  持有 `DeviceToken`，登录成功/失败/`close()` 时清理。
+- **未适配渠道**（小米、华为、vivo、九游、4399、MuMu）：`read_device_token` 不触达 ADB、不申请 root，直接返回
+  `device_token_channel_unsupported`。GUI 已在渠道下拉中禁用这些渠道并提示，通常不会到达该原因码；后端仍保持
+  fail-closed 供旧请求/直接调用防御。
+- 读取器预算为 30 秒（`common.PROBE_SECONDS`）；只需要 root ADB 和游戏至少登录过一次。`ticket` / YSDK token
+  过期或被服务端拒绝时要先在游戏里重新登录，不静默回退账号密码。
+
+## 4. 黎明界接入（消费方）
+
+### 4.1 请求策略（`owned_runtime.parse_request`）
+
+- `token_source="device"`：所有已配置渠道均只允许该模式；必须不带 `credentials`，否则 `invalid_configuration`。
+- `token_source="password"`（缺省值）：只有配置 `modes` 包含 `account_password` 的渠道（当前仅 `cn-bilibili`）允许；
+  非 B 渠道或未知值一律 `invalid_configuration`，传入凭据会被清空。
+- 免协议识屏模式（`access_mode="screen"`）不登录账号，保持原有约束，不受上述协议登录方式影响。
+- 非 B 渠道的 `account_id` 仍是必填游戏玩家 ID，用于登录后 `viewer_id` 校验。
+
+### 4.2 协议客户端（`LabyrinthClient`）
+
+- `sdk_token=None` 为原有路径；设备模式下要求 `DeviceToken`、账号密码为空且配置允许 `device_token`，校验 UID 长度
+  （B 服 1..19，渠道服 1..32）与 key 长度，并设置 `DEVICE-ID=md5(uid)`（同账号稳定）。
+- `login()` 在设备分支跳过 `_password_login` 与 `SdkSessionStore`，用 `device.uid/access_key` 进入既有
+  `SourceIniIndexRequest → 维护状态 → _login_game → viewer_id 校验`。
+- `SdkSessionRejected` → `device_token_rejected`，不回退密码/不重试其它账号；`resume_protocol()` 使用内存中的
+  `_sdk_uid/_sdk_access_key`，设备会话被拒同样映射为 `device_token_rejected`。
+- 渠道服仍按既有 `closes_client_before_login` 策略在 `before_game_login` 强制证明 `am force-stop`（当前包含
+  `cn-tencent`、`cn-4399`、`cn-mumu` 等）；**`cn-oppo` 尚未加入，是否需要在协议登录前强制关闭客户端未实机确认**。
+- 非 B 渠道不带 `sdk_token` 的账密构造直接拒绝为 `channel_credentials_invalid`。
+
+### 4.3 Owner 接入（`OwnedRuntime._prepare_device_token`）
+
+- 仅在 `access_mode=protocol` 且 `token_source=device` 时执行，位于创建 Maa 控制器与动画设置之前；顺序为
+  `token_probe → animation_probe → local_cache → connecting → authenticating`。
+- 通过 `pcr_maa.device_token.read_device_token(server_id, adb_path, serial, package, stopped=self.stop)` 获取令牌，
+  不直接分支具体 provider。
+- 固定原因（含 `device_token_channel_unsupported`）→ `BatchStopped`，在连接、登录、动画和任何游戏输入之前停止；
+  `device_token_stopped` 映射为通用 `stopped`。
+- 成功日志只说明来源，不包含 `uid`、`access_key` 或数据库/账号文件内容；`token_probe` 已列入 `Timings` 的
+  `business_phase` 标签，GUI 启动阶段等待上限 45 秒（读取器自身预算 30 秒）。
+- 设备请求的 `request.username/password` 为空；`OwnedRequest.clear()` 与 Owner `finally` 清理内存令牌。异常只映射为
+  `device_token_unreadable`，不泄露异常文本。
+
+## 5. GUI 账号/登录方式界面（渠道相关）
+
+- [PcrAccountChannels.cs](../gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAccountChannels.cs) 从嵌入资源解析同一份
+  `channels.json`，构建 `PcrAccountChannelCatalog`、`PcrLoginMode`、`PcrLabyrinthServer`；`PcrLabyrinthSettings`
+  的渠道列表、登录方式列表、默认模式、禁用状态、透明度与 tooltip 均由配置生成。
+- **排序**：已启用渠道（B 服、应用宝、OPPO）始终排在下拉最前，未适配渠道保持配置顺序排在后面。
+- **禁用样式**：启用项 `DisplayOpacity=1.0`，禁用项 `DisplayOpacity=0.42`；渠道下拉 `ItemContainerTheme` 将
+  `Opacity`、`IsEnabled`、`ToolTip.Tip` 绑定到容器并设置 `ToolTip.ShowOnDisabled=True`。真实 Avalonia 控件测试确认
+  禁用项置灰不可选、tip 可读取。
+- **登录方式下拉**：B 服渲染“账号密码登录”和“从模拟器读取令牌（需 root）”两项；应用宝、OPPO 只渲染设备令牌一项
+  并禁用切换。tooltip 来自配置中对应 mode 的 `tip`。
+- **root 预检**：[PcrLabyrinthRootCheck.cs](../gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthRootCheck.cs) 在切换
+  B 服设备模式或应用宝、OPPO 渠道后立即用当前 ADB 目标执行 `id → root → wait-for-device → id`，结果写回账号区
+  状态文字，不弹模态；worker 启动时仍会重检。未适配渠道在 GUI 中不可选，不触发无效预检。
+- **账号资料读取**（`PcrGuideSyncOwner`）只支持 B 服账号密码模式：应用宝、OPPO 等仅支持设备令牌的已启用渠道会收到
+  “本渠道暂不支持读取账号资料”的明确提示，不会进入读取；未适配渠道在渠道下拉中已禁用，不能到达该流程。
+- 渠道账密：加载历史账号（包括已禁用渠道的旧渠道账密）不再清空或重写凭据；密文保持原样，内存仍可解密但界面隐藏
+  且不发送，保存/重启后仍保留。只有显式切换服务器沿用清空旧服务器账号/密码/玩家 ID 的规则；若当前账号有已填写
+  的玩家 ID、账号、密码或已保存凭据，渠道选择会先弹出 `SukiMessageBox` 确认，取消则完整保留原数据并还原下拉选择，
+  确认后才执行切换。具体 B 服登录方式切换的账密保留规则见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)。
+- 账号数据/凭据仍按账号加密保存；GUI 测试与文档均不含真实凭据。[gui-source-files.json](gui-source-files.json) 已登记
+  GUI 源码、`device_token` Python 文件与共享 JSON，`scripts/build_source_candidate.py` 的源码伴随白名单也已包含它们。
+
+## 6. 固定原因码
+
+| 原因码 | 触发条件 | 玩家提示要点 |
+| --- | --- | --- |
+| `device_token_adb_missing` | ADB 路径无效或不存在 | 检查设备绑定中的 ADB 路径 |
+| `device_token_root_unavailable` | `adb root` 失败或仍非 root | 在模拟器设置里开启 root 后重试 |
+| `device_token_timeout` | 30 秒总预算用尽 | 模拟器无响应，稍后重试 |
+| `device_token_database_missing` | 没有 `users.db`/账号行，没有 active 的 YSDK 账户，或没有 OPPO 的 GCSDK 登录账号/必需文件 | 先在游戏里登录一次后再开始 |
+| `device_token_schema_unknown` | 表/列/类型/值格式，OPPO 密文/HashMap/字段格式与预期不符 | 客户端版本可能已变化，导出日志反馈；不猜测 |
+| `device_token_unreadable` | 复制、打开、完整性校验或解析失败 | 重试或检查模拟器状态 |
+| `device_token_expired` | YSDK token 的 `expires` 已过（含 60 秒余量）；OPPO ticket 无可读本地有效期 | 在游戏里重新登录一次后再开始 |
+| `device_token_ambiguous` | 多行/多账号无法唯一确定（B 服 `login_time` 并列，应用宝多个 active 行/Cookie 不唯一，OPPO GCSDK 多个 `lastLoginUser=true`） | 只保留当前登录账号或重新登录 |
+| `device_token_exchange_failed` | 应用宝或 OPPO UO `bind.session` 网络失败/非 200/非 JSON/`code != 0`/缺或非法 `user_id`/`session_id`/签名失败 | 确认网络正常并在游戏里重新登录；不猜不重试 |
+| `device_token_rejected` | 游戏服拒绝设备 SDK 令牌（登录或恢复阶段） | 在游戏里重新登录；本次不改用密码 |
+| `device_token_channel_unsupported` | 渠道未适配读取器（后端防旧请求/直接调用） | 当前渠道仅在 GUI 中禁用并提示暂不可选 |
+| `device_token_stopped` | 读取期间玩家停止 | Owner 映射为通用 `stopped`，不提示 |
+| `account_mismatch` | 登录后的 `viewer_id` 与填写的玩家 ID 不符 | 沿用既有账号校验提示 |
+
+`ALL_REASONS` 包含上述设备令牌原因全集（不含通用的 `account_mismatch`/`stopped`）；Owner 把原因加入 `BatchStopped`
+前会校验是否在白名单内，其他字符串统一归一为 `device_token_unreadable`。B 服相关原因与读取流程见
+[DEVICE_TOKEN.md](DEVICE_TOKEN.md)。
+
+## 7. 安全边界
+
+- 只读：不写设备文件、不启动/停止游戏、不发送点击滑动输入；只把必要文件拉到进程私有临时目录，解析后立即删除。
+- 令牌只在内存中存活到登录成功或停止/关闭；不写 DPAPI 令牌缓存、不进入日志/异常/原因码/导出物。应用宝、OPPO 的
+  UO `session_id` 均不做长期缓存；OPPO 本地加密账号文件中的 `ticket` 也只保存在临时目录并在解析后清理。
+- 应用宝只读换票所必需的 `.qq.com access_token`，不读 B 站网页 Cookie；OPPO 只从 GCSDK 加密账号文件取 `ticket`、
+  `recentAltId`、`username` 三个换票字段并读安全相关的 `SP_KEY_ANTI_AGE`，不读 SQLCipher 用户中心库、手机号、邮箱或
+  头像；其他字段按各自专文表列最小读取。B 服不读 WebView Cookie、不读玩家昵称/头像等隐私字段。
+- 不做 frida/内存扫描/进程注入；设备模式失败停止并提示，不静默回退账密；仅显式选择账密模式才走 `login1/login2`。
+- 设备令牌依赖 root 且需要游戏至少登录过一次；有效期不可延长，客户端更新可能改变表结构、密文/签名参数。
+- 实机验证仅使用本机、本人已登录的模拟器账号与只读数据；仓库未提交真实 `uid`、`access_key`、Cookie、ticket、
+  会话、截图或配置密文。
+
+## 8. 验证与已知限制
+
+- Python 专项（2026-12-19 本次新增/受影响套件）：11 个相关文件共 **500 passed**（含 `test_device_token_oppo.py`、
+  更新 `test_device_login.py`，以及通道/协议启动/清单/渠道配置回归）；覆盖账密/设备请求组合、全渠道设备令牌路径、
+  未适配渠道零 ADB 即停、读取器只读命令/临时副本清理/超时/停止/不泄露值、OPPO GCSDK 密文解密与 UO 字段/签名、
+  应用宝 QQ active 选择、GUI 源码/伴随清单。此前 2026-12-16 的较宽套件回归为 540 passed、17 subtests passed。
+- GUI（当前）：`MFAAvalonia.Desktop` Release 构建 **0 错误**；`PcrLabyrinthCredentials.Tests` **259 项通过**；
+  `PcrLabyrinthAccounts.Tests` **75 项通过**；覆盖日志脱敏、root 预检、模式切换保留账密、历史渠道账密迁移保留、
+  确认切换渠道取消保留数据、JSON 排序与禁用项透明度/tip。
+- 实机范围：2026-12-16 应用宝已验证换票，微信账号及完成教程前置后的 QQ 测试账号均通过设备令牌协议登录到索引并
+  核对账号，未跑整局；手机号登录、其它腾讯登录方式、非 MuMu 模拟器、令牌过期/服务端立即吊销/多模拟器场景未实机验收。
+- 2026-12-19 OPPO 在 MuMu 12 上通过 `read_oppo_token`/`read_device_token('cn-oppo', ...)` 换票，返回 `user_id`
+  22 位、`session_id` 32 字符；**尚未**用该结果走游戏协议登录到索引、核对玩家 ID 或整局验收，也未确认 OPPO 是否
+  需要在协议登录前强制关闭客户端（`closes_client_before_login` 目前不含 `cn-oppo`）。OPPO 仅一个实机账号，
+  多账号（唯一 `lastLoginUser=true`）选择为离线测试覆盖。
+- 未适配渠道：小米、华为、vivo、九游、4399、MuMu 没有读取器实现与实机证据，当前明确不可选择/不可登录；
+  本地读取器不会尝试从这些渠道猜 token。
+- 历史限制：若某个开发版本在修复前已把某账号的 DPAPI 密文覆盖为空，该密文无法从代码恢复；只能从其它未覆盖的
+  备份/旧副本找回，或重新填写。当前代码保证未被覆盖的历史账密在加载、保存、重启与登录方式切换中不再被清空。
+
+## 9. 相关文档
+
+- [DEVICE_TOKEN.md](DEVICE_TOKEN.md)：国服 B 服设备令牌（`users.db`、B 服协议登录、B 服 GUI/原因码/安全边界/验证）。
+- [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)：应用宝渠道服（YSDK 登录态 + UO 换票）。
+- [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)：OPPO 渠道服（GCSDK ticket + UO 换票）。
+- [LABYRINTH_INTEGRATION.md](LABYRINTH_INTEGRATION.md)：历史实施流水与实机记录；[SDK_SESSION_CACHE.md](SDK_SESSION_CACHE.md)：本机凭据复用与设备令牌边界。

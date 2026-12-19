@@ -1026,6 +1026,7 @@
     "src/pcr_maa/device_token/channels.json",
     "src/pcr_maa/device_token/channels.py",
     "src/pcr_maa/device_token/common.py",
+    "src/pcr_maa/device_token/oppo.py",
     "src/pcr_maa/device_token/tencent.py",
     "src/pcr_maa/event.py",
     "src/pcr_maa/event_native.py",

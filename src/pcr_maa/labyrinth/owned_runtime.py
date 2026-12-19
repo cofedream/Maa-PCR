@@ -638,6 +638,8 @@ class OwnedRuntime:
         self.device_token = result
         if server.server_id == 'cn-tencent':
             self._log('已从模拟器读取微信或 QQ 登录态并换取渠道登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
+        elif server.server_id == 'cn-oppo':
+            self._log('已从模拟器读取 OPPO 账号 ticket 并换取渠道登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
         else:
             self._log('已从模拟器读取登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
 

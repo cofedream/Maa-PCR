@@ -14,21 +14,24 @@ from .channels import (
     SUPPORTED_SERVERS, AccountChannel, LoginMode, allowed_modes, default_mode,
     get_channel, supports_account_password, supports_device_token,
 )
-from . import bilibili, channels, tencent
+from . import bilibili, channels, oppo, tencent
 from .bilibili import read_sdk_token
+from .oppo import read_oppo_token
 from .tencent import read_tencent_token
 
 
 def read_device_token(server_id, adb_path, serial, package, *, stopped=lambda: False):
     """Return the signed-in device's token for ``server_id`` or a fixed reason.
 
-    Every supported server uses the device-token path.  Only Bilibili and
-    应用宝 have calibrated readers; the remaining channels fail closed with
+    Every supported server uses the device-token path.  Only Bilibili, 应用宝
+    and OPPO have calibrated readers; the remaining channels fail closed with
     ``device_token_channel_unsupported`` before touching ADB.  Unknown server
     ids raise ``ValueError``; request validation rejects them before this point.
     """
     if server_id == 'cn-tencent':
         return tencent.read_tencent_token(adb_path, serial, package, stopped=stopped)
+    if server_id == 'cn-oppo':
+        return oppo.read_oppo_token(adb_path, serial, package, stopped=stopped)
     if server_id == 'cn-bilibili':
         return bilibili.read_sdk_token(adb_path, serial, package, stopped=stopped)
     if server_id in SUPPORTED_SERVERS:
@@ -43,7 +46,7 @@ __all__ = [
     'EXPIRED', 'LoginMode', 'MODES', 'READER_SERVERS', 'ROOT_UNAVAILABLE',
     'SCHEMA_UNKNOWN', 'STOPPED', 'SUPPORTED_SERVERS', 'TENCENT_REASONS',
     'TIMEOUT', 'UNREADABLE', 'allowed_modes', 'bilibili', 'channels',
-    'default_mode', 'get_channel', 'read_device_token', 'read_sdk_token',
-    'read_tencent_token', 'supports_account_password', 'supports_device_token',
-    'tencent',
+    'default_mode', 'get_channel', 'oppo', 'read_device_token', 'read_oppo_token',
+    'read_sdk_token', 'read_tencent_token', 'supports_account_password',
+    'supports_device_token', 'tencent',
 ]

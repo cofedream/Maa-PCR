@@ -121,6 +121,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string LoginHint => UseDeviceToken
         ? Server=="cn-tencent"
             ? "从所选模拟器读取已登录的微信或 QQ 游戏状态，并向应用宝渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。"
+            : Server=="cn-oppo"
+                ? "从所选模拟器读取已登录的 OPPO 账号 ticket，并向渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。"
             : Server=="cn-bilibili"
                 ? "从所选模拟器读取已登录账号的 SDK 令牌（需要模拟器已开启 root，且游戏至少登录过一次）；已保存的账号密码会保留但不会使用或发送，令牌只在本次运行内存中使用。B 服可切回账号密码继续使用原凭据。"
                 : DeviceTokenReaderAvailable

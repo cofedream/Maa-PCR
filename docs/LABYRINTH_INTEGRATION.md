@@ -1,3 +1,13 @@
+## 2026-12-19 文档拆分：`DEVICE_TOKEN.md` 仅保留 B 服
+
+按需求方要求，原 `DEVICE_TOKEN.md` 已拆分：`DEVICE_TOKEN.md` 只保留国服 B 服（`users.db` 读取、B 服协议登录与 B 服验证）；渠道服公共策略、JSON 配置、未适配渠道与 GUI 归入 [`DEVICE_TOKEN_CHANNELS.md`](DEVICE_TOKEN_CHANNELS.md)；应用宝归入 [`DEVICE_TOKEN_TENCENT.md`](DEVICE_TOKEN_TENCENT.md)；OPPO 归入 [`DEVICE_TOKEN_OPPO.md`](DEVICE_TOKEN_OPPO.md)。下方 2026-12-16/19 的历史记录保留当时措辞，其中旧的 `DEVICE_TOKEN.md` 链接所指的渠道细节请以上述新文档为准。README、PLAYER_GUIDE、SDK_SESSION_CACHE、`DEVICE_TOKEN_OPPO.md` 的交叉引用已同步。
+
+## 2026-12-19 OPPO 渠道服设备令牌接入
+
+按需求方要求完成 OPPO 渠道服登录策略：新增 [`src/pcr_maa/device_token/oppo.py`](../src/pcr_maa/device_token/oppo.py)（`read_oppo_token`），从游戏 `app_plugins/.Og.meta.crypt` 的 Java 序列化 HashMap 中 AES-CBC 解密账号 JSON，只取 `ticket`（UO `channel_token`）、`recentAltId`（`channel_user_id`/`oppo_ssoid`）、`username`，读取 `SP_KEY_ANTI_AGE` 与 `device_data.xml`，按 OPPO 固定 UO 身份（`channel_id=17` 等）签名并调用 `bind.session` 换取 `user_id`/`session_id`；复用固定原因码与只读临时副本模式。`channels.json` 启用 `cn-oppo`（`device_token` only），`READER_SERVERS` 为 B 服、应用宝、OPPO；`read_device_token` 分发、Owner 日志、GUI 登录提示/原因文案同步；`docs/OPPO_TOKEN_INVESTIGATION.md` 改名为 [`DEVICE_TOKEN_OPPO.md`](DEVICE_TOKEN_OPPO.md) 并补齐实现/边界，`DEVICE_TOKEN.md`、README、PLAYER_GUIDE、SDK_SESSION_CACHE 同步。**尚未**确认 OPPO 是否需要加入 `closes_client_before_login`，也**尚未**用返回的 `user_id`/`session_id` 做游戏协议登录到索引、核对玩家 ID 或整局验收。
+
+验证：Python 11 个相关文件共 **500 passed**（含新增 `tests/test_device_token_oppo.py`、更新 `tests/test_device_login.py`、GUI 源码清单/渠道配置/协议启动回归）；`MFAAvalonia.Desktop` Release 构建 **0 错误**；`PcrLabyrinthCredentials.Tests` **259 项通过**；`PcrLabyrinthAccounts.Tests` **75 项通过**。**实机（MuMu 12 / Android 12，2026-12-19）**：`read_oppo_token` 返回 `uid` 22 位纯数字、`access_key` 32 字符、`expires=0`（ticket 无可读本地有效期），UO `bind.session` HTTP 200 / `code=0`；测试与文档未记录真实 ticket/uid/session 值，结束后已 `adb unroot`，临时副本已清理。详见 [`DEVICE_TOKEN_OPPO.md`](DEVICE_TOKEN_OPPO.md)。
+
 ## 2026-12-16 深夜 复审与实机 root 设备令牌登录
 
 代码复审范围 `28c0d5b..6262547`：Spec 轴未发现问题；Standards 轴无硬违规，保留两项非阻塞判断（GUI root 预检与 worker 跨语言重复、遗留 Label 别名 `TokenSource`/`TokenSources`）并修正两处当前文档措辞及 `tencent.py` 的一条旧回退注释。复审后本次运行受影响 Python 11 个文件共 **503 passed、17 subtests passed**。

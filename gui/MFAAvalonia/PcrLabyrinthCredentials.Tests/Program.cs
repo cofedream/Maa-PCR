@@ -235,20 +235,21 @@ try
         && (string?)setter.Attribute("Value") == "{ReflectionBinding DisplayOpacity}"),
         "disabled_channel_style_uses_configured_opacity");
     Require(PcrAccountChannelCatalog.Channels.Select(channel => channel.Id).SequenceEqual(new[] {
-                "cn-bilibili", "cn-tencent", "cn-xiaomi", "cn-huawei", "cn-vivo", "cn-oppo", "cn-aligames", "cn-4399", "cn-mumu" })
+                "cn-bilibili", "cn-tencent", "cn-oppo", "cn-xiaomi", "cn-huawei", "cn-vivo", "cn-aligames", "cn-4399", "cn-mumu" })
         && PcrAccountChannelCatalog.Modes.Select(mode => mode.Id).SequenceEqual(new[] {
                 PcrAccountChannelCatalog.AccountPassword, PcrAccountChannelCatalog.DeviceToken })
         && PcrAccountChannelCatalog.Modes.All(mode => !string.IsNullOrWhiteSpace(mode.Label) && !string.IsNullOrWhiteSpace(mode.Tip))
         && PcrAccountChannelCatalog.Find("cn-bilibili") is { IsEnabled: true, SupportsPassword: true, SupportsDeviceToken: true }
         && PcrAccountChannelCatalog.Find("cn-tencent") is { IsEnabled: true, SupportsPassword: false, SupportsDeviceToken: true }
+        && PcrAccountChannelCatalog.Find("cn-oppo") is { IsEnabled: true, SupportsPassword: false, SupportsDeviceToken: true }
         && PcrAccountChannelCatalog.Channels.Where(channel => !channel.IsEnabled).All(channel =>
-            channel.Id is not ("cn-bilibili" or "cn-tencent") && !channel.SupportsPassword && !string.IsNullOrWhiteSpace(channel.Tip)),
+            channel.Id is not ("cn-bilibili" or "cn-tencent" or "cn-oppo") && !channel.SupportsPassword && !string.IsNullOrWhiteSpace(channel.Tip)),
         "channel_catalog_loaded_from_json");
     var liveServerSelector = liveView.GetLogicalDescendants().OfType<ComboBox>().Single(control => control.Name == "ServerSelector");
     var liveServers = liveServerSelector.Items.OfType<PcrLabyrinthServer>().ToArray();
-    Require(liveServers.Length == 9 && liveServers.Count(server => server.IsEnabled) == 2
-        && liveServers.Take(2).All(server => server.IsEnabled) && liveServers.Skip(2).All(server => !server.IsEnabled)
-        && liveServers[0].DisplayOpacity == 1.0 && liveServers[2].DisplayOpacity < 0.6,
+    Require(liveServers.Length == 9 && liveServers.Count(server => server.IsEnabled) == 3
+        && liveServers.Take(3).All(server => server.IsEnabled) && liveServers.Skip(3).All(server => !server.IsEnabled)
+        && liveServers[0].DisplayOpacity == 1.0 && liveServers[3].DisplayOpacity < 0.6,
         "server_selector_renders_config_channels");
     liveServerSelector.SetCurrentValue(ComboBox.SelectedItemProperty, liveServers.Single(server => server.Id == "cn-xiaomi"));
     Dispatcher.UIThread.RunJobs();

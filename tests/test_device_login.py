@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from pcr_maa import device_token
-from pcr_maa.device_token import bilibili as bilibili_token, tencent as tencent_token
+from pcr_maa.device_token import bilibili as bilibili_token, oppo as oppo_token, tencent as tencent_token
 from pcr_maa.labyrinth import protocol
 from pcr_maa.labyrinth.owned_runtime import ConfigurationError, parse_request
 
@@ -23,7 +23,8 @@ NON_BILIBILI_SERVERS = (
     'cn-xiaomi', 'cn-huawei', 'cn-vivo', 'cn-oppo', 'cn-aligames',
     'cn-4399', 'cn-mumu', 'cn-tencent',
 )
-UNADAPTED_CHANNEL_SERVERS = tuple(server for server in NON_BILIBILI_SERVERS if server != 'cn-tencent')
+UNADAPTED_CHANNEL_SERVERS = tuple(
+    server for server in NON_BILIBILI_SERVERS if server not in ('cn-tencent', 'cn-oppo'))
 
 
 def body(tmp_path, **options):
@@ -46,9 +47,9 @@ def test_device_token_package_declares_every_labyrinth_server_and_fails_closed_w
     )
     from pcr_maa.labyrinth.servers import SERVERS
     assert SUPPORTED_SERVERS == frozenset(SERVERS)
-    assert READER_SERVERS == frozenset(('cn-bilibili', 'cn-tencent'))
+    assert READER_SERVERS == frozenset(('cn-bilibili', 'cn-tencent', 'cn-oppo'))
     assert tuple(mode.id for mode in MODES) == ('account_password', 'device_token')
-    assert [channel.id for channel in CHANNELS if channel.enabled] == ['cn-bilibili', 'cn-tencent']
+    assert [channel.id for channel in CHANNELS if channel.enabled] == ['cn-bilibili', 'cn-tencent', 'cn-oppo']
     assert allowed_modes('cn-bilibili') == frozenset(('account_password', 'device_token'))
     for server in SERVERS:
         if server != 'cn-bilibili':
@@ -229,13 +230,14 @@ def test_device_token_login_skips_password_and_cache_and_clears_token(monkeypatc
     assert value._sdk_uid == value._sdk_access_key == ''
 
 
-def test_tencent_device_token_login_uses_22_digit_uid_and_channel_server(monkeypatch, tmp_path):
+@pytest.mark.parametrize('server', ['cn-tencent', 'cn-oppo'])
+def test_channel_device_token_login_uses_22_digit_uid_and_channel_server(monkeypatch, tmp_path, server):
     from autopcr_sync.core import readonly
     from pcr_maa import sdk_session_store
     tencent_uid = '2026121522324301000000'
     calls = []
     holder = device_token.DeviceToken(tencent_uid, KEY, FUTURE)
-    value = protocol.LabyrinthClient('', '', server='cn-tencent', sdk_token=holder, cache_root=tmp_path,
+    value = protocol.LabyrinthClient('', '', server=server, sdk_token=holder, cache_root=tmp_path,
                                      before_game_login=lambda *args: True)
 
     async def auth_request(request):
@@ -265,11 +267,12 @@ def test_tencent_device_token_login_uses_22_digit_uid_and_channel_server(monkeyp
     value.close()
 
 
-def test_tencent_device_token_rejects_non_decimal_or_overlong_uid():
+@pytest.mark.parametrize('server', ['cn-tencent', 'cn-oppo'])
+def test_channel_device_token_rejects_non_decimal_or_overlong_uid(server):
     from pcr_maa.device_token import DeviceToken
     for uid in ('not-digits', '1' * 33):
         with pytest.raises(protocol.ProtocolFailure, match='^device_token_unreadable$'):
-            protocol.LabyrinthClient('', '', server='cn-tencent', sdk_token=DeviceToken(uid, KEY, FUTURE))
+            protocol.LabyrinthClient('', '', server=server, sdk_token=DeviceToken(uid, KEY, FUTURE))
 
 
 def test_device_token_rejection_never_falls_back_to_password(monkeypatch):
@@ -428,6 +431,54 @@ def test_owner_stops_before_controller_on_tencent_exchange_failure(tmp_path, mon
     assert 'token_probe' in [value['stage'] for value in events if 'stage' in value]
 
 
+def test_owner_uses_oppo_exchange_for_oppo_device_request(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    owned.request.server = 'cn-oppo'
+    seen = []
+    clients = []
+    holder = device_token.DeviceToken('2026121522324301000000', KEY, FUTURE)
+
+    def read(adb_path, serial, package, *, stopped):
+        calls.append('oppo_token')
+        seen.append((adb_path, serial, package, callable(stopped)))
+        return holder
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('another reader must not run for cn-oppo')
+
+    monkeypatch.setattr(oppo_token, 'read_oppo_token', read)
+    monkeypatch.setattr(tencent_token, 'read_tencent_token', forbidden)
+    monkeypatch.setattr(bilibili_token, 'read_sdk_token', forbidden)
+    monkeypatch.setattr('pcr_maa.labyrinth.app_version.read_installed_version',
+                        lambda *args, **kwargs: '11.7.2')
+    capture_client(monkeypatch, calls, clients)
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert seen == [('synthetic-adb.exe', '127.0.0.1:65530',
+                     'com.bilibili.priconne.nearme.gamecenter', True)]
+    assert calls.index('oppo_token') < calls.index('controller') < calls.index('client')
+    assert clients == [('', '', holder)]
+    logs = ' '.join(str(value) for value in events)
+    assert KEY not in logs and holder.uid not in logs
+
+
+@pytest.mark.parametrize('code', sorted(oppo_token.REASONS - {oppo_token.STOPPED}))
+def test_owner_stops_before_controller_on_oppo_exchange_failure(tmp_path, monkeypatch, code):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    owned.request.server = 'cn-oppo'
+    monkeypatch.setattr(oppo_token, 'read_oppo_token', lambda *a, **k: code)
+    monkeypatch.setattr(tencent_token, 'read_tencent_token',
+                        lambda *a, **k: pytest.fail('Tencent reader ran for cn-oppo'))
+    monkeypatch.setattr(bilibili_token, 'read_sdk_token',
+                        lambda *a, **k: pytest.fail('Bilibili reader ran for cn-oppo'))
+    capture_client(monkeypatch, calls, [])
+    assert owned.run() == dict(outcome=code, batch_complete=False)
+    for forbidden in ('animation', 'controller', 'connect', 'client', 'authenticate', 'batch'):
+        assert forbidden not in calls
+    assert 'token_probe' in [value['stage'] for value in events if 'stage' in value]
+
+
 @pytest.mark.parametrize('server', UNADAPTED_CHANNEL_SERVERS)
 def test_unadapted_channels_stop_with_explicit_reason_before_adb_or_controller(tmp_path, monkeypatch, server):
     owned, events, calls = runtime(tmp_path, monkeypatch)
@@ -437,6 +488,8 @@ def test_unadapted_channels_stop_with_explicit_reason_before_adb_or_controller(t
                         lambda *a, **k: pytest.fail('Bilibili reader ran for an unadapted channel'))
     monkeypatch.setattr(tencent_token, 'read_tencent_token',
                         lambda *a, **k: pytest.fail('Tencent reader ran for another channel'))
+    monkeypatch.setattr(oppo_token, 'read_oppo_token',
+                        lambda *a, **k: pytest.fail('OPPO reader ran for another channel'))
     capture_client(monkeypatch, calls, [])
     assert owned.run() == dict(outcome='device_token_channel_unsupported', batch_complete=False)
     for forbidden in ('animation', 'controller', 'connect', 'client', 'authenticate', 'batch'):

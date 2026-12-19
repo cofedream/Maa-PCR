@@ -9,16 +9,16 @@
     {
       "id": "device_token",
       "label": "从模拟器读取令牌（需 root）",
-      "tip": "设备令牌模式不会读取或发送已保存的账号密码；需要模拟器已开启 root 且游戏至少登录过一次。当前仅 B 服与应用宝渠道服已适配读取器。"
+      "tip": "设备令牌模式不会读取或发送已保存的账号密码；需要模拟器已开启 root 且游戏至少登录过一次。当前仅 B 服、应用宝与 OPPO 渠道服已适配读取器。"
     }
   ],
   "channels": [
     {"id": "cn-bilibili", "label": "国服 B 服", "enabled": true, "modes": ["account_password", "device_token"]},
     {"id": "cn-tencent", "label": "应用宝服", "enabled": true, "modes": ["device_token"]},
+    {"id": "cn-oppo", "label": "OPPO 服", "enabled": true, "modes": ["device_token"]},
     {"id": "cn-xiaomi", "label": "小米服", "enabled": false, "modes": ["device_token"], "tip": "小米渠道服尚未适配从模拟器读取令牌，暂不可选择。"},
     {"id": "cn-huawei", "label": "华为服", "enabled": false, "modes": ["device_token"], "tip": "华为渠道服尚未适配从模拟器读取令牌，暂不可选择。"},
     {"id": "cn-vivo", "label": "vivo 服", "enabled": false, "modes": ["device_token"], "tip": "vivo 渠道服尚未适配从模拟器读取令牌，暂不可选择。"},
-    {"id": "cn-oppo", "label": "OPPO 服", "enabled": false, "modes": ["device_token"], "tip": "OPPO 渠道服尚未适配从模拟器读取令牌，暂不可选择。"},
     {"id": "cn-aligames", "label": "九游服", "enabled": false, "modes": ["device_token"], "tip": "九游渠道服尚未适配从模拟器读取令牌，暂不可选择。"},
     {"id": "cn-4399", "label": "4399 服", "enabled": false, "modes": ["device_token"], "tip": "4399 渠道服尚未适配从模拟器读取令牌，暂不可选择。"},
     {"id": "cn-mumu", "label": "MuMu 服", "enabled": false, "modes": ["device_token"], "tip": "MuMu 渠道服尚未适配从模拟器读取令牌，暂不可选择。"}
