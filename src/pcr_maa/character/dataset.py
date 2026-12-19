@@ -458,6 +458,21 @@ async def _initialize_locked(target, service, *, update, force, overrides, progr
                                                      progress=progress, cancelled=cancelled)
         if not icon_entries:
             raise CharacterDataError('character_data_icons_unavailable')
+        # pcr-data returns None both for unpublished variants and failed
+        # downloads. get_unit_icon has already loaded this version's registry.
+        registry = getattr(getattr(service, 'assets', None), 'registries', None)
+        unavailable = {key for key, reason in missing if not reason.startswith('duplicate:')}
+        if registry:
+            lost = {key for key in unavailable if f'a/unit_icon_unit_{key}.unity3d' in registry}
+        elif unavailable and pack_ready(target):
+            # For providers without a manifest, retain previously verified coverage.
+            previous = _load_json(target / ICON_INDEX_FILE)['characterIcons']
+            lost = {row['ownerId'] + row['variant'] for row in previous} & unavailable
+        else:
+            lost = set()
+        if lost:
+            raise CharacterDataError('character_data_icons_unavailable',
+                                     'missing portraits: ' + ','.join(sorted(lost)))
         icons = {
             'schemaVersion': 1,
             'source': {

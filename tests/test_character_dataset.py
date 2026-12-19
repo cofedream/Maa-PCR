@@ -359,3 +359,61 @@ def test_initialize_pack_reports_busy_lock(tmp_path, monkeypatch):
                         lambda stream: (_ for _ in ()).throw(OSError('busy')))
     with pytest.raises(dataset.CharacterDataError, match='character_data_busy'):
         _run(dataset.initialize_pack(tmp_path / 'player', service=_FakeService(db)))
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'unavailable', 'wrong_size'])
+def test_partial_update_keeps_working_portraits_and_retries(tmp_path, monkeypatch, failure):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    root = tmp_path / 'player'
+    images = {'100111', '100131', '100211'}
+    _run(dataset.initialize_pack(root, service=_FakeService(db, images=images)))
+    pack = dataset.pack_dir(root)
+    before = {f.relative_to(pack): f.read_bytes() for f in pack.rglob('*') if f.is_file()}
+
+    class Interrupted(_FakeService):
+        async def get_unit_icon(self, unit_id, star=3):
+            if unit_id == 1002 and star == 1:
+                if failure == 'timeout':
+                    raise TimeoutError()
+                if failure == 'wrong_size':
+                    return Image.new('RGBA', (64, 64))
+                return None
+            return await super().get_unit_icon(unit_id, star)
+
+    version = 202612120000
+    broken = Interrupted(db, images=images, version=version)
+    with pytest.raises(dataset.CharacterDataError, match='character_data_icons_unavailable'):
+        _run(dataset.initialize_pack(root, service=broken, update=True))
+    assert dataset.pack_ready(pack)
+    assert before == {f.relative_to(pack): f.read_bytes() for f in pack.rglob('*') if f.is_file()}
+    recovered = _FakeService(db, images=images, version=version)
+    result = _run(dataset.initialize_pack(root, service=recovered, update=True))
+    assert result['status'] == 'updated' and result['icons'] == 3
+    assert dataset.pack_status(root)['databaseVersion'] == str(version)
+    assert _run(dataset.initialize_pack(root, service=recovered, update=True))['status'] == 'up_to_date'
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_update_requires_listed_icons_but_not_unpublished_stars(tmp_path, monkeypatch, existing):
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    root = tmp_path / 'player'
+    if existing:
+        previous = _FakeService(db, images={'100111', '100211', '100311'})
+        _run(dataset.initialize_pack(root, service=previous))
+    before = dataset.pack_status(root)
+    service = _FakeService(db, images={'100111'}, version=202612120000)
+    service.assets = type('Assets', (), {'registries': {
+        'a/unit_icon_unit_100111.unity3d': ('one', 'Android'),
+        'a/unit_icon_unit_100211.unity3d': ('two', 'Android'),
+    }})()
+    with pytest.raises(dataset.CharacterDataError, match='100211'):
+        _run(dataset.initialize_pack(root, service=service, update=True))
+    assert dataset.pack_status(root) == before
+    service.images.add('100211')
+    result = _run(dataset.initialize_pack(root, service=service, update=True))
+    assert result['status'] == 'updated' and result['icons'] == 2
+    assert _run(dataset.initialize_pack(root, service=service, update=True))['status'] == 'up_to_date'
