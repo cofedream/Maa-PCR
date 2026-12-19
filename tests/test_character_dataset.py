@@ -185,6 +185,64 @@ def test_initialize_pack_writes_verified_pack_and_is_idempotent(tmp_path, monkey
         'characters': 6, 'icons': 4}
 
 
+def test_loaded_character_views_follow_runtime_pack_update_without_manual_cache_clear(tmp_path, monkeypatch):
+    from pcr_maa.labyrinth import roles
+
+    old_db = tmp_path / '202612111840.db'
+    _official_database(old_db)
+    new_db = tmp_path / '202612120000.db'
+    _official_database(new_db)
+    current = [_overrides()]
+    current[0]['extraCharacters']['1999'] = {
+        'name': '旧角色', 'officialName': '旧角色', 'aliases': [],
+        'attribute': 'FIRE', 'available': True}
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: current[0])
+    root = tmp_path / 'player'
+    _run(dataset.initialize_pack(root, service=_FakeService(old_db, images={'100111'})))
+    pack = root / 'assets/character-pack'
+    monkeypatch.setattr(catalog, 'PACK', pack)
+    saved_optimizers = tuple(roles._CONFIGURED_OPTIMIZERS.items())
+    roles._CONFIGURED_OPTIMIZERS.clear()
+    catalog.load_character_pack.cache_clear()
+    roles.load_optimizer.cache_clear()
+    try:
+        old_entries, old_images, old_names = catalog.load_character_pack()
+        old_people = {row['id']: row for row in catalog.load_character_catalog()}
+        assert old_entries and old_images.shape[0] == len(old_entries)
+        assert old_names['1999']['name'] == old_people['1999']['name'] == '旧角色'
+        old_optimizer = roles.load_optimizer()
+        old_configured = roles.configured_optimizer()
+        assert old_optimizer.profiles['1999'].data['attribute'] == 'FIRE'
+        assert old_configured.profiles['1999'].data['displayName'] == '旧角色'
+
+        current[0] = _overrides()
+        current[0]['extraCharacters']['1999'] = {
+            'name': '新角色', 'officialName': '新角色', 'aliases': [],
+            'attribute': 'WATER', 'available': True}
+        result = _run(dataset.initialize_pack(
+            root, service=_FakeService(new_db, images={'100111'}, version=202612120000), update=True))
+        assert result['status'] == 'updated'
+
+        # The normal read paths see the committed pack without cache clearing or restart.
+        entries, images, names = catalog.load_character_pack()
+        people = {row['id']: row for row in catalog.load_character_catalog()}
+        assert entries and images.shape[0] == len(entries)
+        assert names['1999']['name'] == people['1999']['name'] == '新角色'
+        assert names['1999']['attribute'] == people['1999']['attribute'] == 'WATER'
+        optimizer = roles.load_optimizer()
+        configured = roles.configured_optimizer()
+        assert optimizer.profiles['1999'].data['displayName'] == '新角色'
+        assert optimizer.profiles['1999'].data['attribute'] == 'WATER'
+        assert configured is not old_configured
+        assert configured.profiles['1999'].data['displayName'] == '新角色'
+        assert configured.profiles['1999'].data['attribute'] == 'WATER'
+    finally:
+        catalog.load_character_pack.cache_clear()
+        roles.load_optimizer.cache_clear()
+        roles._CONFIGURED_OPTIMIZERS.clear()
+        roles._CONFIGURED_OPTIMIZERS.update(saved_optimizers)
+
+
 def test_initialize_pack_rebuilds_when_database_or_overrides_change(tmp_path, monkeypatch):
     db = tmp_path / '202612111840.db'
     _official_database(db)
@@ -233,12 +291,21 @@ def test_initialize_pack_keeps_previous_pack_on_failures(tmp_path, monkeypatch):
 
 
 def test_catalog_reports_missing_pack_without_guessing(tmp_path, monkeypatch):
+    from pcr_maa.labyrinth import roles
+
     monkeypatch.setattr(catalog, 'PACK', tmp_path)
     catalog.load_character_pack.cache_clear()
+    roles.load_optimizer.cache_clear()
     with pytest.raises(catalog.BatchStopped, match='character_data_missing'):
         catalog.resolve_character_name('日和')
     with pytest.raises(catalog.BatchStopped, match='character_data_missing'):
+        catalog.load_character_catalog()
+    with pytest.raises(catalog.BatchStopped, match='character_data_missing'):
         catalog.load_character_pack()
+    try:
+        assert roles.load_optimizer().profiles
+    finally:
+        roles.load_optimizer.cache_clear()
     assert dataset.pack_status(tmp_path)['initialized'] is False
     with pytest.raises(dataset.CharacterDataError, match='character_data_missing'):
         dataset.require_pack(tmp_path.parent)

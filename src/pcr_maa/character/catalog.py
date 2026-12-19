@@ -124,6 +124,47 @@ def _profile_name_index(names):
     return _index_character_names(names)
 
 
+def _file_revision(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _catalog_revision(pack):
+    try:
+        return _file_revision(pack / CATALOG_FILE)
+    except OSError:
+        raise BatchStopped('character_data_missing') from None
+
+
+def _pack_revision(pack):
+    try:
+        return _file_revision(pack / CATALOG_FILE), _file_revision(pack / ICON_INDEX_FILE)
+    except OSError:
+        raise BatchStopped('character_data_missing') from None
+
+
+@lru_cache(maxsize=1)
+def _catalog_for_revision(pack, revision):
+    """Parse one catalog revision; the revision is part of the cache key."""
+    try:
+        raw = json.loads((pack / CATALOG_FILE).read_text(encoding='utf-8'))
+    except OSError:
+        raise BatchStopped('character_data_missing') from None
+    return tuple(dict(row) for row in raw['characters'])
+
+
+def load_character_catalog():
+    """Return the initialized catalog's character rows as a tuple.
+
+    Callers that only need identity metadata use this instead of reading the
+    runtime pack layout themselves.  The cached rows follow pack replacement by
+    keying their cache on the active catalog file revision; callers treat the
+    returned rows as read-only.
+    """
+    pack = PACK
+    return _catalog_for_revision(pack, _catalog_revision(pack))
+
+
 def resolve_character_name(value, *, profiles=None):
     """Match exact names only. Different forms can share an ambiguous alias.
 
@@ -135,12 +176,8 @@ def resolve_character_name(value, *, profiles=None):
     if type(value) is not str or not value.strip():
         raise BatchStopped('character_identity_unknown')
     name = normalized_name(value)
+    revision = _catalog_revision(PACK)
     path = PACK / CATALOG_FILE
-    try:
-        stat = path.stat()
-    except OSError:
-        raise BatchStopped('character_data_missing') from None
-    revision = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
     keys = set(_catalog_name_index(path, revision).get(name, ()))
     if profiles:
         names = tuple((person.data.get('displayName', ''), key) for key, person in profiles.items())
@@ -152,19 +189,14 @@ def resolve_character_name(value, *, profiles=None):
 
 
 @lru_cache(maxsize=1)
-def load_character_pack():
-    """Every packed portrait, its catalog person and its decoded 128x128 image.
-
-    Returns ``(entries, images, names)``: the entries carry the identity and the
-    elemental attribute the catalog records for that character, ``images`` is one
-    stacked RGB array and ``names`` maps a catalog person id to its raw record.
-    """
+def _load_character_pack(pack, catalog_revision, icon_revision):
+    """Decode one catalog/icon-index revision into cached pack records."""
+    rows = _catalog_for_revision(pack, catalog_revision)
     try:
-        catalog = json.loads((PACK / CATALOG_FILE).read_text(encoding='utf-8'))
-        icons = json.loads((PACK / ICON_INDEX_FILE).read_text(encoding='utf-8'))
+        icons = json.loads((pack / ICON_INDEX_FILE).read_text(encoding='utf-8'))
     except OSError:
         raise BatchStopped('character_data_missing') from None
-    names = {c['id']: c for c in catalog['characters']}
+    names = {c['id']: c for c in rows}
 
     entries = []
     selected = []
@@ -187,7 +219,7 @@ def load_character_pack():
 
     def decode(index):
         icon = selected[index]
-        raw = (PACK / icon['file']).read_bytes()
+        raw = (pack / icon['file']).read_bytes()
         if hashlib.sha256(raw).hexdigest() != icon['sha256']:
             raise BatchStopped('character_resource_changed')
         image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -198,3 +230,28 @@ def load_character_pack():
     with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1), thread_name_prefix='portrait') as pool:
         list(pool.map(decode, range(len(entries))))
     return tuple(entries), images, names
+
+
+def load_character_pack():
+    """Every packed portrait, its catalog person and its decoded 128x128 image.
+
+    Returns ``(entries, images, names)``: the entries carry the identity and the
+    elemental attribute the catalog records for that character, ``images`` is one
+    stacked RGB array and ``names`` maps a catalog person id to its raw record.
+    The cache key includes the catalog and icon-index revisions, so a pack
+    replaced by the runtime updater is observed without a process restart.
+    """
+    pack = PACK
+    catalog_revision, icon_revision = _pack_revision(pack)
+    return _load_character_pack(pack, catalog_revision, icon_revision)
+
+
+def _clear_character_caches():
+    _catalog_for_revision.cache_clear()
+    _load_character_pack.cache_clear()
+
+
+# Keep the cache helpers callers already use for tests and diagnostics.
+load_character_catalog.cache_clear = _clear_character_caches
+load_character_pack.cache_clear = _clear_character_caches
+load_character_pack.cache_info = _load_character_pack.cache_info
