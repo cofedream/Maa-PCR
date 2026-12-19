@@ -2,11 +2,13 @@
 
 > 范围：本项目所有非 B 服渠道的令牌读取与登录策略。国服 B 服（`cn-bilibili`）的 `users.db` 读取与接入见
 > [DEVICE_TOKEN.md](DEVICE_TOKEN.md)；各渠道的具体数据来源与换票字段见
-> [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)（应用宝）与 [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)（OPPO）。
+> [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)（应用宝）、[DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)（OPPO）
+> 与 [DEVICE_TOKEN_MUMU.md](DEVICE_TOKEN_MUMU.md)（MuMu，仅静态实现、未实机测试）。
 > 本文从原 `DEVICE_TOKEN.md` 拆出，只描述渠道服；不包含任何真实 `uid`、`access_key`、Cookie、ticket、会话或截图。
 >
-> 状态（2026-12-19）：应用宝已通过实机换票与设备令牌登录到索引（未跑整局）；OPPO 已通过实机换票（未做游戏协议登录/整局）；
-> 小米、华为、vivo、九游、4399、MuMu 尚未适配，在 GUI 渠道下拉中置灰禁用并显示提示。
+> 状态（2026-12-20 更新）：应用宝已通过实机换票与设备令牌登录到索引（未跑整局）；OPPO 已通过实机换票（未做游戏协议登录/整局）；
+> 小米、华为、vivo、九游、4399 尚未适配；MuMu 已有未实机验证的静态读取器，但尚未启用，
+> 仍在 GUI 渠道下拉中置灰禁用并显示提示。
 
 ## 1. 模块结构
 
@@ -30,16 +32,19 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
 | `src/pcr_maa/device_token/bilibili.py` | B 服 `users.db` 读取器 `read_sdk_token`（详见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)） |
 | `src/pcr_maa/device_token/tencent.py` | 应用宝微信/QQ 登录态读取与 UO `bind.session` 换票 `read_tencent_token`（详见 [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)） |
 | `src/pcr_maa/device_token/oppo.py` | OPPO GCSDK 加密账号 ticket 读取与 UO `bind.session` 换票 `read_oppo_token`（详见 [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)） |
+| `src/pcr_maa/device_token/mumu.py` | MuMu 加密 SQLite 登录态读取与 UO `bind.session` 换票 `read_mumu_token`；**仅静态实现，未实机测试，未注册到 `read_device_token`**（详见 [DEVICE_TOKEN_MUMU.md](DEVICE_TOKEN_MUMU.md)） |
 | `src/pcr_maa/device_token/channels.py` | 读取并校验 `channels.json`；导出 `MODES`、`CHANNELS`、`SUPPORTED_SERVERS`、`READER_SERVERS`、`allowed_modes()`、`supports_account_password()`、`supports_device_token()` |
 | `src/pcr_maa/device_token/channels.json` | 渠道与登录方式唯一配置源，GUI 内嵌同一文件，Python 包数据也包含它 |
 
 - `DeviceToken(uid, access_key, expires)` 的 `repr`/`str` 为 `<redacted>`，`clear()` 清空字段；读取器失败只返回固定原因码，
   不携带异常文本、数据库内容或凭据。
 - 单独的测试 [test_device_login.py](../tests/test_device_login.py)、[test_device_token.py](../tests/test_device_token.py)、
-  [test_device_token_tencent.py](../tests/test_device_token_tencent.py)、[test_device_token_oppo.py](../tests/test_device_token_oppo.py)
+  [test_device_token_tencent.py](../tests/test_device_token_tencent.py)、[test_device_token_oppo.py](../tests/test_device_token_oppo.py)、
+  [test_device_token_mumu.py](../tests/test_device_token_mumu.py)
   验证账号/设备令牌模块及其消费契约，不挂在 `test_labyrinth_*` 命名下。
 - `SUPPORTED_SERVERS` 覆盖当前全部九个游戏渠道；`READER_SERVERS` 由配置中 `enabled: true` 的渠道派生，目前为
-  `cn-bilibili`、`cn-tencent` 与 `cn-oppo`。
+  `cn-bilibili`、`cn-tencent` 与 `cn-oppo`。`mumu` 模块虽已导出 `read_mumu_token`，但不在
+  `READER_SERVERS` 和统一分发中。
 
 ## 2. 渠道与登录方式配置（JSON 驱动）
 
@@ -81,6 +86,7 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
 | --- | --- | --- | --- |
 | 应用宝 `cn-tencent` | `tencent.read_tencent_token` | YSDK 微信/QQ 登录态（`.qq.com access_token` Cookie + `WXUser`/`QQUser` active 行）+ `device_data.xml` | UO `bind.session` 的 `user_id`/`session_id`；详见 [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md) |
 | OPPO `cn-oppo` | `oppo.read_oppo_token` | GCSDK 加密账号文件 `app_plugins/.Og.meta.crypt` 的 `ticket`/`recentAltId`/`username` + `device_data.xml` + `SP_KEY_ANTI_AGE` | UO `bind.session` 的 `user_id`/`session_id`；详见 [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md) |
+| MuMu `cn-mumu`（仅静态，未启用） | `mumu.read_mumu_token` | `databases/mumu_sdk.db` 的 `MUMU_SDK_1` active 行中 AES 加密的 Java 序列化 `t1` 的 `gameUid`/`gameToken`；应用 scoped `android_id` 派生密钥 + `device_data.xml` | UO `bind.session` 的 `user_id`/`session_id`；详见 [DEVICE_TOKEN_MUMU.md](DEVICE_TOKEN_MUMU.md) |
 
 - 两者都通过 `https://l1-uosdk-api.biligame.net/api/client/bind.session` 的表单 POST 换票；签名规则统一为：
   取表单中非空、键名非 `item_name/item_desc/feign_sign/token/sign/appkey`（大小写不敏感）的值，按键名排序后直接拼接，
@@ -88,9 +94,10 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
   `channel_sdk_version`、`channel_sdk_type` 与账户字段见各渠道专文。
 - UO 返回的 `session_id` 不是可直接复用的密码缓存；不写 `SdkSessionStore` / DPAPI，不长期缓存。读取器只在本次任务内存中
   持有 `DeviceToken`，登录成功/失败/`close()` 时清理。
-- **未适配渠道**（小米、华为、vivo、九游、4399、MuMu）：`read_device_token` 不触达 ADB、不申请 root，直接返回
-  `device_token_channel_unsupported`。GUI 已在渠道下拉中禁用这些渠道并提示，通常不会到达该原因码；后端仍保持
-  fail-closed 供旧请求/直接调用防御。
+- **未启用渠道**（小米、华为、vivo、九游、4399、MuMu）：`read_device_token` 不触达 ADB、不申请 root，直接返回
+  `device_token_channel_unsupported`。MuMu 的 `mumu.read_mumu_token` 已单独静态实现，但未实机验证、未注册到统一分发；
+  其余五个渠道没有读取器。GUI 已在渠道下拉中禁用这些渠道并提示，通常不会到达该原因码；后端仍保持 fail-closed
+  供旧请求/直接调用防御。
 - 读取器预算为 30 秒（`common.PROBE_SECONDS`）；只需要 root ADB 和游戏至少登录过一次。`ticket` / YSDK token
   过期或被服务端拒绝时要先在游戏里重新登录，不静默回退账号密码。
 
@@ -193,6 +200,9 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
   更新 `test_device_login.py`，以及通道/协议启动/清单/渠道配置回归）；覆盖账密/设备请求组合、全渠道设备令牌路径、
   未适配渠道零 ADB 即停、读取器只读命令/临时副本清理/超时/停止/不泄露值、OPPO GCSDK 密文解密与 UO 字段/签名、
   应用宝 QQ active 选择、GUI 源码/伴随清单。此前 2026-12-16 的较宽套件回归为 540 passed、17 subtests passed。
+- 2026-12-20 MuMu 静态实现：新增 `mumu.py` 与 `test_device_token_mumu.py`，MuMu 离线套件 **47 passed**；
+  覆盖合成 AES/Java 序列化账号、key 派生向量、UO 表单与签名、active 行选择、只读 ADB、临时文件清理、
+  固定失败原因。全部为合成夹具，**没有实机换票或游戏协议登录验证**。
 - GUI（当前）：`MFAAvalonia.Desktop` Release 构建 **0 错误**；`PcrLabyrinthCredentials.Tests` **259 项通过**；
   `PcrLabyrinthAccounts.Tests` **75 项通过**；覆盖日志脱敏、root 预检、模式切换保留账密、历史渠道账密迁移保留、
   确认切换渠道取消保留数据、JSON 排序与禁用项透明度/tip。
@@ -202,8 +212,8 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
   22 位、`session_id` 32 字符；**尚未**用该结果走游戏协议登录到索引、核对玩家 ID 或整局验收，也未确认 OPPO 是否
   需要在协议登录前强制关闭客户端（`closes_client_before_login` 目前不含 `cn-oppo`）。OPPO 仅一个实机账号，
   多账号（唯一 `lastLoginUser=true`）选择为离线测试覆盖。
-- 未适配渠道：小米、华为、vivo、九游、4399、MuMu 没有读取器实现与实机证据，当前明确不可选择/不可登录；
-  本地读取器不会尝试从这些渠道猜 token。
+- 未实机验证渠道：小米、华为、vivo、九游、4399 没有读取器实现；MuMu 已有静态实现但无实机证据，
+  当前仍不可选择/不可登录，统一读取器不会尝试它。MuMu 仅在实机换票与协议登录都通过后，才可讨论启用。
 - 历史限制：若某个开发版本在修复前已把某账号的 DPAPI 密文覆盖为空，该密文无法从代码恢复；只能从其它未覆盖的
   备份/旧副本找回，或重新填写。当前代码保证未被覆盖的历史账密在加载、保存、重启与登录方式切换中不再被清空。
 
@@ -212,4 +222,5 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
 - [DEVICE_TOKEN.md](DEVICE_TOKEN.md)：国服 B 服设备令牌（`users.db`、B 服协议登录、B 服 GUI/原因码/安全边界/验证）。
 - [DEVICE_TOKEN_TENCENT.md](DEVICE_TOKEN_TENCENT.md)：应用宝渠道服（YSDK 登录态 + UO 换票）。
 - [DEVICE_TOKEN_OPPO.md](DEVICE_TOKEN_OPPO.md)：OPPO 渠道服（GCSDK ticket + UO 换票）。
+- [DEVICE_TOKEN_MUMU.md](DEVICE_TOKEN_MUMU.md)：MuMu 渠道服（SQLite + AES/Java 序列化登录态；**未实机测试**）。
 - [LABYRINTH_INTEGRATION.md](LABYRINTH_INTEGRATION.md)：历史实施流水与实机记录；[SDK_SESSION_CACHE.md](SDK_SESSION_CACHE.md)：本机凭据复用与设备令牌边界。
