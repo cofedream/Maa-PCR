@@ -130,6 +130,25 @@ def test_workflow_runs_all_prepared_probes_and_retains_failure_evidence(name, fo
     assert '--base-manifest delivery/baselines/' not in text
 
 
+@pytest.mark.parametrize('workflow,tests', [
+    ('ci.yml', 'Public Tests'),
+    ('release.yml', 'Public Regression'),
+])
+def test_public_tests_initialize_runtime_character_data(workflow, tests):
+    text = (ROOT / '.github/workflows' / workflow).read_text(encoding='utf-8')
+    steps = {part.splitlines()[0].removeprefix('name: '): part
+             for part in text.split('\n      - ') if part.startswith('name: ')}
+    order = list(steps)
+    init = 'Initialize Character Data'
+    assert init in steps
+    assert order.index('Install Locked Test Dependencies') < order.index(init) < order.index(tests)
+    if workflow == 'release.yml':
+        assert order.index('Require Reviewed Acceptance') < order.index(init)
+    lines = [line.strip() for line in steps[init].splitlines()]
+    command = 'python -X utf8 -B scripts/init-character-data.py'
+    assert lines[lines.index(command) + 1] == EXIT_CHECK
+
+
 def test_release_promotes_only_the_exact_reviewed_ci_artifact_without_rebuilding():
     text = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
     steps = {part.splitlines()[0].removeprefix('name: '): part
