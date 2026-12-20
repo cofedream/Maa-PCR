@@ -17,13 +17,16 @@ EXPIRED = 'device_token_expired'
 AMBIGUOUS = 'device_token_ambiguous'
 EXCHANGE_FAILED = 'device_token_exchange_failed'
 CHANNEL_UNSUPPORTED = 'device_token_channel_unsupported'
+XIAOMI_ONLINE_SESSION_REQUIRED = 'device_token_xiaomi_online_session_required'
 
 BILIBILI_REASONS = frozenset((
     ADB_MISSING, ROOT_UNAVAILABLE, STOPPED, TIMEOUT, DATABASE_MISSING,
     SCHEMA_UNKNOWN, UNREADABLE, EXPIRED, AMBIGUOUS,
 ))
 TENCENT_REASONS = BILIBILI_REASONS | frozenset((EXCHANGE_FAILED,))
-ALL_REASONS = TENCENT_REASONS | frozenset((CHANNEL_UNSUPPORTED,))
+ALL_REASONS = TENCENT_REASONS | frozenset((
+    CHANNEL_UNSUPPORTED, XIAOMI_ONLINE_SESSION_REQUIRED,
+))
 
 _PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_.]{0,127}\Z')
 
