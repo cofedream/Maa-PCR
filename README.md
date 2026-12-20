@@ -54,6 +54,6 @@ R72 已在本机完整通关黎明界，验证了 300 币和 600 币的刷新扣
 
 黎明界玩家 ID 与 B 服账号密码使用当前 Windows 用户的 DPAPI 加密保存在本机，界面默认隐藏这些信息；渠道服不再录入账号密码，历史渠道账密会加密保留。B 服账密模式首次登录并核对玩家 ID 后，程序也会加密保存 SDK 令牌，供黎明界和公会战账号资料同步复用。服务器要求验证码时，请在软件的“人工安全验证”窗口完成验证。缺少 WebView2 或窗口打开失败时，改用系统浏览器。详见[登录复用说明](docs/SDK_SESSION_CACHE.md)。
 
-登录方式：仅国服 Bilibili 支持账号密码登录；B 服、应用宝与 OPPO 渠道服还支持“从模拟器读取令牌（需 root）”，其余渠道尚未适配。设备令牌只使用本次读取的令牌，不会使用或发送已保存的账号密码。详见开发文档：[B 服设备令牌](docs/DEVICE_TOKEN.md)、[渠道服总览](docs/DEVICE_TOKEN_CHANNELS.md)、[应用宝](docs/DEVICE_TOKEN_TENCENT.md)、[OPPO](docs/DEVICE_TOKEN_OPPO.md)。
+登录方式：仅国服 Bilibili 支持账号密码登录；B 服、应用宝与 OPPO 渠道服还支持“从模拟器读取令牌（需 root）”，其余渠道尚未启用。小米和 MuMu 仍只有静态分析/脚本、未实机验证；华为已在用户实机登录后只读复核，游戏 UO 会话不落盘，HMS Core 自身虽有加密的华为账号缓存，但不是 UO 令牌、当前读取器不读取。三者都不可视为可用登录：小米本地快照缺少在线 `openSession`，华为 `PlayerSign`/`signTs` 与最终会话只在 HMS Core 运行时链路中，MuMu 换票仍待实机校准。设备令牌只使用本次读取的令牌，不会使用或发送已保存的账号密码。详见开发文档：[B 服设备令牌](docs/DEVICE_TOKEN.md)、[渠道服总览](docs/DEVICE_TOKEN_CHANNELS.md)、[应用宝](docs/DEVICE_TOKEN_TENCENT.md)、[OPPO](docs/DEVICE_TOKEN_OPPO.md)、[小米（静态，未启用）](docs/DEVICE_TOKEN_XIAOMI.md)、[华为（已复核登录态，未启用）](docs/DEVICE_TOKEN_HUAWEI.md)、[MuMu（静态，未启用）](docs/DEVICE_TOKEN_MUMU.md)。
 
 请勿提交配置、账本、原始日志、截图或凭据。项目使用多种第三方许可证，根 MIT 不覆盖全部组件。
