@@ -68,7 +68,7 @@ v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-P
 
 开发期间先运行专项测试和必要构建。合并前按仓库规则运行回归，正式发布按本页的发布流程验收。[测试执行约束](TESTING_POLICY.md)
 
-角色图鉴与头像由客户端初始化，不随仓库或运行包分发。打包程序启动时会自动检查并在弹窗中初始化或更新；源码测试环境不启动 GUI，首次准备环境、切换分支或官方数据库版本变化后，先执行 `python -X utf8 -B scripts/init-character-data.py`（可用 `--data-dir` 复用已有的 pcr-data 缓存；本地已缓存官方数据库与图标时可离线完成），再运行涉及角色识别、编组或评分窗口的测试。初始化失败会保留上一次完整包，不写半成品。
+角色图鉴与头像由客户端初始化，不随仓库或运行包分发。打包程序启动时会自动检查并在弹窗中初始化或更新；源码测试环境不启动 GUI，`pytest` 运行到需要真实角色包的测试时会通过会话级 fixture 自动检查本地角色包，缺失或校验失败则先调用 `scripts/init-character-data.py` 为测试准备数据（默认复用已有的 pcr-data 缓存；首次联网初始化失败会中止测试并保留上一次完整包，不写半成品），不涉及角色数据的测试不会触发下载。需要提前更新缓存或检查状态时，仍可手动运行 `python -X utf8 -B scripts/init-character-data.py`。
 
 使用完整的 **CPython 3.13**（CI 为 3.13.16）和 `global.json` 固定的 .NET SDK。Python 开发依赖按 `requirements-dev.txt` 校验哈希安装；GUI 依赖预先准备到本地 NuGet 缓存。不要使用玩家的嵌入式 Python 做完整开发测试，它可能缺少 `venv` 或忽略子进程的 `PYTHONPATH`。首次准备环境（Python 与 .NET SDK 安装、NuGet 缓存、GUI 本地启动）见[本地开发环境初始化](DEVELOPMENT_SETUP.md)。
 
@@ -214,7 +214,7 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 - **只读巡检与本地控制**：`schedule-settings-audit --audit` 显式许可后在设备上打开日程和设置做只读巡检，不会触发一键；`supported-control <summary|stop> --run-id <ID>` 只读本地运行摘要或写协作式停止请求，零设备操作。两者都不消费，也都没有 `--execute`。
 - **执行类**：`execute-preset`、`execute-supported`、`event-hard`、`claim-rewards`、`schedule-onekey`、`schedule-house`。默认只做预检：`schedule-onekey` 必须显式 `--execute` 并逐项 `--authorize`，`execute-supported` 没有 `--execute` 时直接安全拒绝，`execute-preset` 与 `event-hard` 还可用 `--preview-confirm` 只走确认页；没有显式授权时会拒绝并提示改用只读命令。
 - **日志分析**：`analyze-native-timeline --pid <PID> --start <本地时间> --end <本地时间> <日志...>`，从本地 MaaFramework 日志统计指定进程在时间窗内的阶段耗时，用于定位“哪一步慢”。只读本地文件，不连接设备、不执行游戏操作；`--include-intervals` 额外输出不重叠的毫秒区间。
-- **角色数据**：`character-data <init|status>` 初始化或只读查看 `assets/character-pack`（默认仓库根；`--data-dir` 指向 pcr-data 缓存）。与 `scripts/init-character-data.py` 等价，首次测试前需要联网执行一次。
+- **角色数据**：`character-data <init|status>` 初始化或只读查看 `assets/character-pack`（默认仓库根；`--data-dir` 指向 pcr-data 缓存）。与 `scripts/init-character-data.py` 等价；`pytest` 会在角色包缺失时自动初始化，也可手动提前执行。
 
 新增或修改子命令时，同时更新本节、`src/pcr_maa/cli.py` 的 `--help` 和对应测试；只写进 CHANGELOG 会让使用者找不到入口。
 

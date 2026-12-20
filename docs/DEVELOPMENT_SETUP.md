@@ -96,7 +96,7 @@ dotnet restore gui\MFAAvalonia\PcrLabyrinthRatings.Tests\PcrLabyrinthRatings.Tes
 
 ## 4. 验证
 
-首次运行公开回归前，先执行 `python -X utf8 -B scripts\init-character-data.py` 生成角色数据包；需要联网，或复用已有的 `%USERPROFILE%\.pcr_data` 缓存。
+运行涉及角色包的 `pytest` 测试或公开回归时，会话级 fixture 会自动检查角色数据包，缺失则联网生成（或复用已有的 `%USERPROFILE%\.pcr_data` 缓存）；不涉及角色数据的测试不会触发下载。也可以在测试前手动执行 `python -X utf8 -B scripts\init-character-data.py` 预先准备或更新缓存。
 
 ```powershell
 cd <仓库>

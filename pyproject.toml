@@ -38,4 +38,7 @@ pcr-maa = "pcr_maa.cli:main"
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
-markers = ["private_replay: optional private evidence, excluded from mandatory public CI"]
+markers = [
+    "private_replay: optional private evidence, excluded from mandatory public CI",
+    "requires_character_pack: test consumes the initialized runtime character data pack",
+]
