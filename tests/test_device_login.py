@@ -59,6 +59,25 @@ def test_device_token_package_declares_every_labyrinth_server_and_fails_closed_w
                                      stopped=lambda: False) == CHANNEL_UNSUPPORTED
 
 
+def test_static_xiaomi_and_huawei_readers_are_exported_but_not_dispatched():
+    from pcr_maa.device_token import (
+        ALL_REASONS, CHANNEL_UNSUPPORTED, READER_SERVERS, XiaomiAccount,
+        XIAOMI_ONLINE_SESSION_REQUIRED, read_device_token, read_huawei_token,
+        read_xiaomi_account, read_xiaomi_token,
+    )
+
+    assert XIAOMI_ONLINE_SESSION_REQUIRED == 'device_token_xiaomi_online_session_required'
+    assert XIAOMI_ONLINE_SESSION_REQUIRED in ALL_REASONS
+    assert 'cn-xiaomi' not in READER_SERVERS and 'cn-huawei' not in READER_SERVERS
+    assert read_device_token('cn-xiaomi', 'missing-adb', 'serial', 'package') == CHANNEL_UNSUPPORTED
+    assert read_device_token('cn-huawei', 'missing-adb', 'serial', 'package') == CHANNEL_UNSUPPORTED
+    assert all(callable(value) for value in (
+        read_xiaomi_account, read_xiaomi_token, read_huawei_token,
+    ))
+    assert repr(XiaomiAccount(4, 'MI', 0, 1, 'synthetic', '', '', '', '', 0,
+                             False, False)) == 'XiaomiAccount(<redacted>)'
+
+
 def test_device_request_parses_without_credentials(tmp_path):
     value = body(tmp_path)
     parsed = parse_request(value)
