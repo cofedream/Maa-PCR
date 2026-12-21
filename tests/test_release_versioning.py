@@ -66,6 +66,8 @@ def test_public_tags_match_original_manifests_and_next_update_has_a_real_base():
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.2.23'
     elif releases.RELEASE_VERSION == 'v0.3.1':
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.0'
+    elif releases.RELEASE_VERSION == 'v0.3.2':
+        assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.1'
 
 
 def test_update_index_and_manifest_reject_stale_or_inflated_compatibility():

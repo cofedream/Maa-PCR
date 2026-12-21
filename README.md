@@ -2,11 +2,11 @@
 
 Windows x64 的 PCR 国服自动化。提供“日常&扫荡”“黎明界bot”和“公会战”三个独立配置，使用 MaaFramework 识别页面和执行输入。
 
-角色图鉴与角色头像不再随版本分发：客户端启动时自动检查并在弹窗中完成初始化/版本更新（底层由 `scripts/init-character-data.py` 或 `pcr-maa character-data init` 复用固定版本的 `pcr-data` 从官方国服数据库与客户端资源生成 `assets/character-pack`）；缓存不进入源码包或运行包。
+## v0.3.2
 
-## v0.3.1
+日常遇到限时入口换位时会重新查找。确认活动未开放后，助手会跳过该项，继续后面的任务。
 
-黎明界账号协议模式在登录、核对旧局和筛选开局时遇到短暂网络故障，会自动重新登录。每次点击「开始」最多尝试 5 次，含首次。想保留当前进度，请先勾选「保留旧局」。进入游戏操作阶段后，助手不会因报错自动重开。
+**首次安装或从旧版升级后，请联网启动一次。** 助手会下载国服角色图鉴和头像。请等进度窗口关闭后再开始任务。后续启动会检查更新，已有数据可离线使用。
 
 [下载已发布的稳定版](https://github.com/shiwandehongbai/Maa-PCR/releases/latest) · [更新记录](CHANGELOG.md) · [玩家使用说明](docs/PLAYER_GUIDE.md) · [截图方案](docs/CAPTURE_SCHEMES.md)
 

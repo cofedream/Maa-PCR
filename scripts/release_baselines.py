@@ -93,6 +93,7 @@ PATCH_BASES = {
 # (including v0.2.24) is not an upgrade baseline. Always target the latest pin.
 PUBLISHED_MANIFESTS: dict[str, str] = {
     'v0.3.0': '2e1af119e6adc5129d9f2aeae8f87671d30b08ac586361469f4bb7a40c099075',
+    'v0.3.1': '421891dfd22378077ca264f634dfba7231ddf132ccf40c8b5aae7d99d3e18666',
 }
 _BASELINE_TAGS = {compatibility_revision(tag): tag for tag in PUBLISHED_MANIFESTS}
 BASELINE_HASHES = {base: checksum for base, checksum in PATCH_BASES.values()}
