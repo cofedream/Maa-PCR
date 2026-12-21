@@ -30,7 +30,8 @@ def identity_ok(rows, kind):
         else:
             if row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}[kind]:
                 return False
-            limits = {'主线关卡': (3, 6) if kind == 'very_hard' else (3,), '外传': (5,)}
+            # Main Hard and Very Hard both gain three attempts during campaigns.
+            limits = {'主线关卡': (3, 6), '外传': (5,)}
             if row.get('limit') not in limits.get(row.get('category'), ()):
                 return False
     return True

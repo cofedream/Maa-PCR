@@ -120,11 +120,24 @@ def test_changed_limit_at_settlement_keeps_inflight(tmp_path):
     assert invoke(tmp_path, Port())['outcome'] == 'blocked_in_flight'
 
 
-def test_six_attempts_not_enabled_for_hard():
-    from pcr_maa.preset_execution import identity_ok
-    rows = reading(6, 6)['rows']
-    rows[0]['difficulty'] = '困难'
-    assert not identity_ok(rows, 'hard')
+@pytest.mark.parametrize('kind,difficulty', [('hard', '困难'), ('very_hard', '高难')])
+def test_main_attempt_limit_changes_across_game_days(tmp_path, monkeypatch, kind, difficulty):
+    from pcr_maa import game_day, preset_execution
+    from test_game_day_policy import freeze
+    preset = dict(PRESET, kind=kind)
+    journal = preset_execution.Journal(tmp_path)
+    for day, limit in [('2026-12-20', 3), ('2026-12-21', 6), ('2026-12-26', 3)]:
+        for module in (game_day, preset_execution):
+            freeze(monkeypatch, module, day + 'T05:10:00+08:00')
+        r = reading(limit, limit)
+        r['rows'][0]['difficulty'] = difficulty
+        port = Port(r)
+        port.journal = journal
+        result = preset_execution.execute_one(port, preset, 'gui-current-state', journal,
+                                              execute=True, game_day=day)
+        assert result['outcome'] == 'executed' and result['settlement_verified']
+        assert result['quote']['counts'] == [3]
+        assert result['after_goal']['preset_goal_met']
 
 
 @pytest.mark.parametrize('remaining,limit', [(0, 3), (2, 5), (3, 6)])
