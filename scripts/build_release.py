@@ -304,6 +304,8 @@ def require_payload(player, metadata):
         *(('runtime/python/Lib/site-packages/maa/bin/' + name) for name in ('MaaFramework.dll', 'MaaToolkit.dll',
             'MaaAgentClient.dll', 'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
             'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
+        'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch',
+        'runtime/python/Lib/site-packages/MaaAgentBinary/minicap/arm64-v8a/bin/minicap',
         *CRT_FILES,
         *(('runtime/python/' + name) for name in CRT_FILES)}
     missing = sorted(name for name in required if not (player / name).is_file())
@@ -495,10 +497,10 @@ def build(args):
     extra_env = {'NUGET_PACKAGES': str(args.nuget_cache.resolve())} if args.nuget_cache else {}
     run(command, cwd=ROOT, log=output / 'gui-build.log', extra_env=extra_env)
     copy_tree(app, player, ignore={'config', 'logs', 'resource', 'debug', 'temp', '__pycache__'})
-    # The Python wheel's maa/bin is the single Maa native distribution for both
-    # processes. Drop the GUI NuGet runtime copy and the unused root agent binary
-    # copy that dotnet publish stages beside the executable.
-    for legacy in ('runtimes', 'MaaAgentBinary'):
+    # The Python wheel's maa/bin is the single Maa native distribution and its
+    # MaaAgentBinary the single Android agent-binary copy for both processes.
+    # Drop the GUI NuGet runtime copy and both GUI agent-binary copies.
+    for legacy in ('runtimes', 'MaaAgentBinary', 'libs/MaaAgentBinary'):
         staged = player / legacy
         if staged.exists():
             shutil.rmtree(staged)

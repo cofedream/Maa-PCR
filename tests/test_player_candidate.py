@@ -205,6 +205,14 @@ def crt_build_inputs(tmp_path, monkeypatch):
                  'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
                  'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll'):
         (maa_bin/name).write_bytes(b'synthetic Maa native payload; never load')
+    agent_markers = ('maatouch/universal/maatouch', 'minicap/arm64-v8a/bin/minicap')
+    for relative in agent_markers:
+        path = python/'Lib/site-packages/MaaAgentBinary'/relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'synthetic agent binary payload; never load')
+    legacy_agent = app/'libs/MaaAgentBinary/maatouch/universal/maatouch'
+    legacy_agent.parent.mkdir(parents=True, exist_ok=True)
+    legacy_agent.write_bytes(b'synthetic legacy agent binary payload; never load')
     sdk = tmp_path/'sdk'
     sdk.mkdir()
     for name in ('dotnet.exe', 'LICENSE.txt', 'ThirdPartyNotices.txt'):
@@ -222,7 +230,10 @@ def crt_build_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(candidate, 'SDK', sdk)
     monkeypatch.setattr(candidate, 'runtime_distributions', lambda site: {
         'maafw': SimpleNamespace(version='5.16.1',
-            files=[f'maa/bin/{path.name}' for path in sorted((Path(site)/'maa/bin').glob('*.dll'))])})
+            files=[f'maa/bin/{path.name}' for path in sorted((Path(site)/'maa/bin').glob('*.dll'))]),
+        'maaagentbinary': SimpleNamespace(version='1.0.1',
+            files=['MaaAgentBinary/maatouch/universal/maatouch',
+                   'MaaAgentBinary/minicap/arm64-v8a/bin/minicap'])})
     monkeypatch.setattr(candidate, 'create_native_entry',
                         lambda output: (output/'MFAAvalonia.exe').write_bytes(b'fixture entry'))
     crt = tmp_path/'Microsoft.VC143.CRT'
@@ -366,6 +377,8 @@ def test_complete_crt_is_identical_in_both_process_directories(crt_build_inputs)
             assert inventory[relative]['size'] == len(expected)
     assert not (output/'runtimes').exists()
     assert not (output/'MaaAgentBinary').exists()
+    assert not (output/'libs/MaaAgentBinary').exists()
+    assert (output/'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch').is_file()
     from scripts import release_baselines
     assert report['distribution_ready'] is False
     assert report['update'] == {'schema_version': 1, 'product': 'maa-pcr-cn-windows-x64',

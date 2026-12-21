@@ -53,6 +53,8 @@ REQUIRED_PLAYER_FILES = frozenset({
         'MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll',
         'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
         'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
+    'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch',
+    'runtime/python/Lib/site-packages/MaaAgentBinary/minicap/arm64-v8a/bin/minicap',
     *VC_CRT_FILES,
     *(('runtime/python/'+name) for name in VC_CRT_FILES),
 })
@@ -360,6 +362,9 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
     for name in ('libs', 'zh-Hans', 'zh-Hant', 'en-US', 'cs', 'de', 'es', 'fr', 'it', 'ja', 'ja-JP', 'ko', 'pl', 'pt-BR', 'ru', 'tr'):
         if (app/name).is_dir():
             tree(app/name, name)
+    for name in [name for name in inputs if name.casefold().startswith('libs/maaagentbinary/')]:
+        del inputs[name]
+        input_names.discard(name.casefold())
     # The locked Python maa/bin is the sole Maa native distribution for both
     # processes; the GUI NuGet runtime copy and root agent-binary copy are not packaged.
     # Keep one GUI CRT beside the executable (always searched by the Windows
