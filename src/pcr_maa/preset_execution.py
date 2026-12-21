@@ -27,10 +27,12 @@ def identity_ok(rows, kind):
         elif kind == 'deep':
             if row.get('category') != '深域关卡' or row.get('difficulty') is not None or row.get('limit') != 10:
                 return False
-        elif (row.get('category') not in ('主线关卡', '外传')
-              or row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}.get(kind)
-              or row.get('limit') != (5 if row.get('category') == '外传' else 3)):
-            return False
+        else:
+            if row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}[kind]:
+                return False
+            limits = {'主线关卡': (3, 6) if kind == 'very_hard' else (3,), '外传': (5,)}
+            if row.get('limit') not in limits.get(row.get('category'), ()):
+                return False
     return True
 
 
@@ -483,9 +485,14 @@ def execute_one(port, preset, context, journal, *, execute=False, preview=False,
                     report.update(outcome='blocked_post_counts_unverified', retry_permitted=False)
                     return report
                 previous = None
-            if previous and not normal and ([list(key(r)) for r in reading['rows']] != [list(identity_key(i)) for i in previous['identities']]
-                             or any(a['remaining'] > b for a, b in zip(reading['rows'], previous['remaining']))):
-                status = 'counter_reset_or_identity_change'
+            if previous and not normal:
+                # 3/6 -> 3/3 resets apparent usage without increasing remaining.
+                prior_rows = (previous.get('after_goal') or {}).get('rows')
+                rows = reading['rows']
+                if ([list(key(r)) for r in rows] != [list(identity_key(i)) for i in previous['identities']]
+                        or any(a['remaining'] > b for a, b in zip(rows, previous['remaining']))
+                        or (prior_rows and [r.get('limit') for r in rows] != [r.get('limit') for r in prior_rows])):
+                    status = 'counter_reset_or_identity_change'
             report['outcome'] = status
             if status == 'skipped_goal_met':
                 finish_boundary()
