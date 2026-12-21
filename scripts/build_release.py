@@ -25,13 +25,11 @@ sys.path.insert(0, str(ROOT / 'src'))
 from pcr_maa import player_maintenance as maintenance
 
 if __package__:
-    from .prepare_dev_native import copy_maa_native
     from .release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from .source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
     from .sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from prepare_dev_native import copy_maa_native
     from release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
     from sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
@@ -303,9 +301,11 @@ def require_payload(player, metadata):
         'assets/resource/pipeline/alpha_entry.json', 'assets/resource/model/ocr/det.onnx',
         'assets/resource/model/ocr/rec.onnx', 'assets/resource/model/ocr/keys.txt',
         *(('scripts/' + name) for name in PAYLOAD_SCRIPTS),
-        *(('runtimes/win-x64/native/' + name) for name in ('MaaFramework.dll', 'MaaToolkit.dll',
+        *(('runtime/python/Lib/site-packages/maa/bin/' + name) for name in ('MaaFramework.dll', 'MaaToolkit.dll',
             'MaaAgentClient.dll', 'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
-            'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll'))}
+            'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
+        *CRT_FILES,
+        *(('runtime/python/' + name) for name in CRT_FILES)}
     missing = sorted(name for name in required if not (player / name).is_file())
     if missing:
         raise ValueError('release_payload_missing: ' + ', '.join(missing))
@@ -495,6 +495,13 @@ def build(args):
     extra_env = {'NUGET_PACKAGES': str(args.nuget_cache.resolve())} if args.nuget_cache else {}
     run(command, cwd=ROOT, log=output / 'gui-build.log', extra_env=extra_env)
     copy_tree(app, player, ignore={'config', 'logs', 'resource', 'debug', 'temp', '__pycache__'})
+    # The Python wheel's maa/bin is the single Maa native distribution for both
+    # processes. Drop the GUI NuGet runtime copy and the unused root agent binary
+    # copy that dotnet publish stages beside the executable.
+    for legacy in ('runtimes', 'MaaAgentBinary'):
+        staged = player / legacy
+        if staged.exists():
+            shutil.rmtree(staged)
     capture_inputs = build_capture_worker(workspace, player, output, required=args.require_capture_worker)
     cache = ROOT / '.runtime/downloads'
     extract(download(metadata['python'], cache), player / 'runtime/python')
@@ -515,11 +522,11 @@ def build(args):
     version_digits = ''.join(metadata['python']['version'].split('.')[:2])
     (player / ('runtime/python/python' + version_digits + '._pth')).write_text(
         'python' + version_digits + '.zip\n.\nLib/site-packages\n', encoding='utf-8')
-    # Both owners load the same locked Maa native distribution, not an older GUI snapshot.
-    native = player / 'runtimes/win-x64/native'
-    copy_maa_native(site / 'maa/bin', native)
+    # Keep one GUI CRT beside the executable (always searched by the Windows
+    # loader) and one beside the Python interpreter; Maa itself lives in the
+    # Python wheel and must not receive added files under runtime/python.
     for path in crt_paths:
-        shutil.copyfile(path, native / path.name)
+        shutil.copyfile(path, player / path.name)
         shutil.copyfile(path, player / 'runtime/python' / path.name)
     source_snapshot = {}
     for name in PAYLOAD_DIRS:

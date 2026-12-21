@@ -49,12 +49,12 @@ REQUIRED_PLAYER_FILES = frozenset({
     f'runtime/dotnet/host/fxr/{RUNTIME_VERSION}/hostfxr.dll',
     *(f'runtime/dotnet/shared/Microsoft.NETCore.App/{RUNTIME_VERSION}/'+name
       for name in ('coreclr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll')),
-    *('runtimes/win-x64/native/'+name for name in (
+    *('runtime/python/Lib/site-packages/maa/bin/'+name for name in (
         'MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll',
         'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
         'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
-    *(directory+'/'+name for directory in ('runtimes/win-x64/native', 'runtime/python')
-      for name in VC_CRT_FILES),
+    *VC_CRT_FILES,
+    *(('runtime/python/'+name) for name in VC_CRT_FILES),
 })
 
 
@@ -336,7 +336,7 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
         if relative.is_absolute() or '..' in relative.parts:
             raise ValueError('invalid_package_path')
         info = source.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & 0x400:
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise ValueError('nonregular_input: ' + str(source))
         name = relative.as_posix()
         if any(part.casefold() in PRIVATE_PAYLOAD_PARTS for part in relative.parts):
@@ -360,10 +360,12 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
     for name in ('libs', 'zh-Hans', 'zh-Hant', 'en-US', 'cs', 'de', 'es', 'fr', 'it', 'ja', 'ja-JP', 'ko', 'pl', 'pt-BR', 'ru', 'tr'):
         if (app/name).is_dir():
             tree(app/name, name)
-    tree(app/'runtimes/win-x64', 'runtimes/win-x64')
-    # Keep the GUI CRT beside Maa native DLLs; Python has its own executable directory.
+    # The locked Python maa/bin is the sole Maa native distribution for both
+    # processes; the GUI NuGet runtime copy and root agent-binary copy are not packaged.
+    # Keep one GUI CRT beside the executable (always searched by the Windows
+    # loader) and one beside the Python interpreter.
     for source in crt_sources:
-        add(source, Path('runtimes/win-x64/native')/source.name)
+        add(source, Path(source.name))
         add(source, Path('runtime/python')/source.name)
     tree(ROOT/'src/pcr_maa', 'src/pcr_maa', exclude=('__pycache__',))
     for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py',
@@ -436,8 +438,8 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
             'revision':revision,'version':player_version},
         'source_gui':app.relative_to(ROOT).as_posix(),'python_version':sys.version.split()[0],'dotnet_runtime':RUNTIME_VERSION,
         'python_distributions':{n:d.version for n,d in distributions.items()},
-        'vc_redist':{'architecture':'x64', 'destinations':['runtimes/win-x64/native', 'runtime/python'],
-            'files':[{'name':name, 'sha256':inputs['runtimes/win-x64/native/'+name][1]} for name in VC_CRT_FILES]},
+        'vc_redist':{'architecture':'x64', 'destinations':['.', 'runtime/python'],
+            'files':[{'name':name, 'sha256':inputs[name][1]} for name in VC_CRT_FILES]},
         'native_entry':{'dotnet_search':'app-relative-then-global','relative_runtime':'runtime/dotnet'},
         'private_assets_included_for_local_use':True,'personal_settings_or_ledgers_included':False,
         'blockers':['asset_redistribution_evidence_pending','real_device_and_business_acceptance_pending','player_machine_acceptance_pending'],

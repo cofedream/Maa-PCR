@@ -53,14 +53,14 @@ def package_case(candidate):
         "runtime/dotnet/shared/Microsoft.NETCore.App/10.0.1/coreclr.dll": b"synthetic coreclr; never load\n",
         "runtime/dotnet/shared/Microsoft.NETCore.App/10.0.1/hostpolicy.dll": b"synthetic hostpolicy; never load\n",
         "runtime/dotnet/shared/Microsoft.NETCore.App/10.0.1/System.Private.CoreLib.dll": b"synthetic .NET core library\n",
-        "runtimes/win-x64/native/MaaFramework.dll": b"synthetic MaaFramework; never load\n",
-        "runtimes/win-x64/native/MaaToolkit.dll": b"synthetic MaaToolkit; never load\n",
-        "runtimes/win-x64/native/MaaAgentClient.dll": b"synthetic MaaAgentClient; never load\n",
-        "runtimes/win-x64/native/MaaAdbControlUnit.dll": b"synthetic MaaAdbControlUnit; never load\n",
-        "runtimes/win-x64/native/MaaUtils.dll": b"synthetic MaaUtils; never load\n",
-        "runtimes/win-x64/native/onnxruntime_maa.dll": b"synthetic inference runtime; never load\n",
-        "runtimes/win-x64/native/fastdeploy_ppocr_maa.dll": b"synthetic OCR native runtime; never load\n",
-        "runtimes/win-x64/native/opencv_world4_maa.dll": b"synthetic OpenCV native runtime; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/MaaFramework.dll": b"synthetic MaaFramework; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/MaaToolkit.dll": b"synthetic MaaToolkit; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/MaaAgentClient.dll": b"synthetic MaaAgentClient; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/MaaAdbControlUnit.dll": b"synthetic MaaAdbControlUnit; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/MaaUtils.dll": b"synthetic MaaUtils; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/onnxruntime_maa.dll": b"synthetic inference runtime; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/fastdeploy_ppocr_maa.dll": b"synthetic OCR native runtime; never load\n",
+        "runtime/python/Lib/site-packages/maa/bin/opencv_world4_maa.dll": b"synthetic OpenCV native runtime; never load\n",
         "assets/resource/model/ocr/det.onnx": b"synthetic OCR detection weight\n",
         "assets/resource/model/ocr/rec.onnx": b"synthetic OCR recognition weight\n",
         "assets/resource/model/ocr/keys.txt": b"synthetic OCR keys\n",
@@ -81,8 +81,8 @@ def package_case(candidate):
         "runtime/python/Lib/logging/config.py": b"# synthetic standard-library payload\n",
     }
     for name in candidate.VC_CRT_FILES:
-        for directory in ("runtimes/win-x64/native", "runtime/python"):
-            payload[directory + "/" + name] = b"synthetic CRT payload; never load\n"
+        payload[name] = b"synthetic CRT payload; never load\n"
+        payload["runtime/python/" + name] = b"synthetic CRT payload; never load\n"
     for name, data in payload.items():
         path = package / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -255,12 +255,12 @@ def test_required_player_files_must_be_listed(package_case, name):
     "runtime/python/python.exe",
     "runtime/python/Lib/encodings/__init__.py",
     "assets/resource/model/ocr/det.onnx",
-    "runtimes/win-x64/native/MaaFramework.dll",
-    "runtimes/win-x64/native/fastdeploy_ppocr_maa.dll",
-    "runtimes/win-x64/native/opencv_world4_maa.dll",
+    "runtime/python/Lib/site-packages/maa/bin/MaaFramework.dll",
+    "runtime/python/Lib/site-packages/maa/bin/fastdeploy_ppocr_maa.dll",
+    "runtime/python/Lib/site-packages/maa/bin/opencv_world4_maa.dll",
     "runtime/dotnet/host/fxr/10.0.1/hostfxr.dll",
     "runtime/dotnet/shared/Microsoft.NETCore.App/10.0.1/coreclr.dll",
-    "runtimes/win-x64/native/msvcp140.dll",
+    "msvcp140.dll",
     "runtime/python/msvcp140.dll",
     "interface.json",
     "runtime/python/python311._pth",
