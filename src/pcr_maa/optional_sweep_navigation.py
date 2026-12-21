@@ -2,6 +2,8 @@
 import re
 from types import SimpleNamespace
 
+from .activity_navigation import ConsecutiveAbsence
+
 
 SURVEYS = {'sanctum_survey': '圣迹调查', 'temple_survey': '神殿调查'}
 TOWER = 'tower_cloister'
@@ -238,12 +240,40 @@ def _page(port, ctx, argv, words):
     return None
 
 
+def _missing_tower(ctx, argv, words):
+    # Only the special-quests menu can prove absence. Never infer closure
+    # from a missing cloister inside an open tower or from a partial dialog.
+    if not (_special(words) and _one(words, '圣迹调查', (642,343,931,438))
+            and _one(words, '神殿调查', (939,343,1230,438))
+            and _one(words, '地下城', (642,445,931,610))
+            and _one(words, '我的主页', _HOME)
+            and _hit(ctx, argv, 'OneKeyQuickAdventureHomeBright')):
+        return None
+    screen = ctx.run_recognition('ScreenOCR', argv.image)
+    raw = (screen.raw_detail or {}).get('all', []) if screen and screen.hit else []
+    if not raw or any(re.search('露娜|之塔|回廊|确认|确定|取消|关闭|错误|重试|连接中',
+                                ''.join(w['text'].split())) for w in [*raw, *words]):
+        return None
+    return 'special'
+
+
 def navigate(port):
     previous = None
     seen = set()
     for _ in range(18):
+        absence = ConsecutiveAbsence()
+
         def inspect(context, argv):
-            page = _page(port, context, argv, port.words(context, argv))
+            try:
+                words = port.words(context, argv)
+                page = _page(port, context, argv, words)
+                missing = port.module == TOWER and page is None and _missing_tower(context, argv, words)
+            except Exception:
+                absence.observe(None)
+                raise
+            if absence.observe(missing):
+                return _one(words, '特别关卡', _HEADER)['box'], dict(
+                    page='closed', module=TOWER, stage=None, state='closed', observations=absence.count)
             if page and (page[0], tuple(page[2].get('levels', ()))) != previous:
                 name, word, state = page
                 return word['box'], dict(page=name, **state)

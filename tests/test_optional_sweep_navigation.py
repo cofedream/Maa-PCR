@@ -15,6 +15,46 @@ def word(text, x=400, y=200, width=75):
     return dict(text=text, score=.98, box=[x,y,width,26])
 
 
+def test_missing_tower_requires_repeated_clear_special_menu_without_any_tower_cue():
+    menu = [word('特别关卡', 100, 12), word('经验值关卡', 740, 210), word('玛那关卡', 1040, 205),
+            word('圣迹调查', 745, 378), word('神殿调查', 1040, 378), word('地下城', 740, 560),
+            word('我的主页', 60, 680)]
+
+    class Port:
+        module, stage = 'tower_cloister', None
+
+        def words(self, ctx, argv):
+            return self.current
+
+        def run_recognition(self, name, image):
+            hit = self.bright and name in ('ScreenOCR', 'OneKeyQuickAdventureHomeBright')
+            return SimpleNamespace(hit=hit, raw_detail={'all': self.raw})
+
+        def frame(self, guard, *, click=False):
+            assert not click
+            def read(words, extra=(), bright=True):
+                self.current, self.raw, self.bright = words, words + list(extra), bright
+                return guard(self, SimpleNamespace(image=None))
+
+            for bad in [lambda: read(menu[:-1]), lambda: read(menu, bright=False),
+                        lambda: read(menu, [dict(word('露 娜之塔', 1000, 540), score=.1)]),
+                        lambda: read(menu + [word('取消')]), lambda: read([])]:
+                assert read(menu) is None and read(menu) is None
+                assert bad() is None
+            assert read(menu) is None and read(menu) is None
+            return read(menu)[1]
+
+    assert navigate(Port()) == dict(page='closed', module='tower_cloister', stage=None,
+                                    state='closed', observations=3)
+
+
+def test_open_tower_is_not_missing():
+    menu = [word('特别关卡', 100, 12), word('经验值关卡', 740, 210), word('玛那关卡', 1040, 205),
+            word('露娜之塔', 1000, 560)]
+    port = SimpleNamespace(module='tower_cloister', stage=None)
+    assert _page(port, None, SimpleNamespace(image=None), menu)[0] == 'special'
+
+
 def reading():
     return [word('圣迹调查关卡3级',80,52), word('剩余挑战次数',400,400,120),
             word('3/5',550,403), word('使用1张',820,430)]
