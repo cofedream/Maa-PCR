@@ -10,6 +10,7 @@ from uuid import uuid4
 from maa.custom_recognition import CustomRecognition
 
 from . import native
+from .frame_recognition import same_frame_context
 from .schedule import section_counts
 
 ITEMS = ('arena_coins', 'princess_arena_coins', 'dungeon_skip', 'mana_skip',
@@ -54,13 +55,38 @@ SETTINGS_PASSIVE = {'活动的每日任务设定','活动首领设定','普通�
     '团队战设定','追忆战・霸设定','追忆战·霸设定'}
 
 
+def _home_resources(words, reco):
+    from .schedule_house import one, text, words_from
+
+    pattern, roi = r'\d+[/／]\d+', [320, 5, 90, 30]
+    ap = one(words, pattern, roi)
+    if ap is None:
+        # Whole-screen OCR can pad the left edge by 2 px. Require the same
+        # unique fraction inside the original field on the very same frame.
+        edge = one(words, pattern, [318, 5, 92, 30])
+        if edge is not None:
+            crop = reco('OneKeyOCR', roi)
+            match = one(words_from(crop), pattern, roi) if crop.hit else None
+            if match is not None and text(match) == text(edge):
+                ap = match
+    jewels = one(words, r'[0-9,]+', [330, 65, 80, 30])
+    if ap is None or jewels is None:
+        raise ValueError('unreadable_home_resource')
+    return dict(ap=int(re.split('[/／]', text(ap))[0]), jewels=int(text(jewels).replace(',', '')))
+
+
+SETTINGS_NAVIGATION = frozenset({'enter', 'settings_open', 'settings_down', 'settings_close', 'close'})
+
+
 class OneKeyPage(CustomRecognition):
     """Same-frame Maa OCR/ColorMatch; custom code associates rows and states only."""
-    def __init__(self, game_day, *, allow_home_banner=False, attest_current_plan=False, gui_start_intent=False):
+    def __init__(self, game_day, *, allow_home_banner=False, attest_current_plan=False,
+                 gui_start_intent=False, settings_only=False):
         super().__init__()
         self.game_day = game_day
         # Compatibility argument only; page/control guards do not classify ads.
         self.allow_home_banner = allow_home_banner
+        self.settings_only = settings_only is True
         self.last = None
         self.expected = None
         self.allowed_action = None
@@ -135,6 +161,8 @@ class OneKeyPage(CustomRecognition):
         except Exception as exc:
             detail.update(state='unknown', reason=str(exc))
         self.last = detail
+        if self.settings_only and kind != 'observe' and kind not in SETTINGS_NAVIGATION:
+            return None
         if self.readonly_unresolved:
             if (detail.get('state') == 'schedule'
                     and detail.get('date') != [date.fromisoformat(self.game_day).month,
@@ -203,6 +231,7 @@ class OneKeyPage(CustomRecognition):
         from .schedule_house import words_from, one, text  # Generic validators only.
         from .schedule_onekey import observed_date
 
+        context = same_frame_context(context, image, request_debug_images=True)
         def reco(name, roi=None):
             r = context.run_recognition(name, image, {name: {'roi': roi}} if roi else None)
             if r is None:
@@ -245,15 +274,9 @@ class OneKeyPage(CustomRecognition):
             # Check its pixels, not its caption: blank/renamed buttons also stop.
             if reco('OneKeyHomeDialogBlue').hit:
                 raise ValueError('unexpected_home_dialog_control')
-            def home_number(pattern, roi):
-                word = one(words, pattern, roi)
-                if not word:
-                    raise ValueError('unreadable_home_resource')
-                return text(word).replace(',', '')
-            ap = home_number(r'\d+[/／]\d+', [320, 5, 90, 30])
-            detail.update(state='home', reason=None, resources=dict(
-                ap=int(re.split('[/／]', ap)[0]),
-                jewels=int(home_number(r'[0-9,]+', [330, 65, 80, 30]))))
+            # A standalone settings inspection never settles resources or authorizes a batch.
+            resources = None if self.settings_only else _home_resources(words, reco)
+            detail.update(state='home', reason=None, resources=resources)
             return
         for kind, title, roi in (
                 ('dungeon_finish', '完成地下城战斗1次吧', [530, 5, 215, 40]),
@@ -348,9 +371,17 @@ class OneKeyPage(CustomRecognition):
         require('OneKeySettingsTitle')
         require('OneKeySettingsClose')
         require('OneKeySettingsBright')
-        headers = sorted((w for w in words if 70 <= w['box'][0] <= 90
-                          and 96 <= w['box'][1] < 580 and text(w).endswith('设定')
-                          and w['score'] >= .9), key=lambda w: w['box'][1])
+
+        def visible_header(word):
+            x, y, _, height = word['box']
+            # A full 720p title can have OCR padding above the list at y=96.
+            # For an overlapping box require 22 visible pixels and at least 3/4 of the title.
+            clipped = max(0, 96 - y)
+            if clipped and (height - clipped < 22 or clipped * 4 > height):
+                return False
+            return 70 <= x <= 90 and y < 580 and word['score'] >= .9 and text(word).endswith('设定')
+
+        headers = sorted(filter(visible_header, words), key=lambda w: w['box'][1])
         selections = {}
         for header in headers:
             label = text(header)

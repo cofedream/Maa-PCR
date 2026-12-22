@@ -32,7 +32,8 @@ def gate(prepared, inventory_sha256, player):
         delivery.checked_row(source, row)
     build_input_row = player_rows.get('build-source-manifest.json')
     build_input_count = 0
-    if 'MFAAvalonia.dll' in player_rows:
+    capture = player_rows.get(delivery.CAPTURE_WORKER)
+    if 'MFAAvalonia.dll' in player_rows or capture:
         delivery.require(build_input_row is not None, 'gui_build_input_binding_missing')
     if build_input_row is not None:
         build_inputs = delivery.json_read(delivery.checked_row(player, build_input_row))
@@ -48,6 +49,15 @@ def gate(prepared, inventory_sha256, player):
                              'gui_build_input_source_mismatch: ' + name)
             delivery.checked_row(source, row)
         build_input_count = len(build_rows)
+        capture_rows = delivery.row_index(build_inputs.get('capture_inputs', []))
+        delivery.require(set(capture_rows) == (set(delivery.CAPTURE_INPUTS) if capture else set()),
+                         'capture_build_input_inventory_mismatch')
+        if capture:
+            delivery.checked_row(player, capture)
+            for name, row in capture_rows.items():
+                delivery.require(name in source_rows and all(source_rows[name][key] == row[key]
+                                 for key in ('size', 'sha256')), 'capture_build_input_source_mismatch: ' + name)
+                delivery.checked_row(source, row)
         snapshot = source / 'delivery/build-source-manifest.json'
         if snapshot.is_file():
             delivery.require(snapshot.read_bytes() == (player / 'build-source-manifest.json').read_bytes(),
@@ -55,6 +65,8 @@ def gate(prepared, inventory_sha256, player):
     revision = manifest['update']['revision']
     if 'revision' in inventory:
         delivery.require(inventory['revision'] == revision, 'source_revision_mismatch')
+    if 'version' in inventory:
+        delivery.require(inventory['version'] == manifest['update']['version'], 'source_version_mismatch')
     snapshot = source / 'delivery/runtime-package-manifest.json'
     snapshot_present = snapshot.is_file()
     if snapshot_present:
@@ -66,6 +78,7 @@ def gate(prepared, inventory_sha256, player):
         'staged_player_manifest_sha256': delivery.digest(player_manifest),
         'owned_program_source_alignment_count': len(selected),
         'gui_build_input_source_alignment_count': build_input_count,
+        'capture_build_input_source_alignment_count': len(delivery.CAPTURE_INPUTS) if capture else 0,
         'sealed_runtime_manifest_snapshot_present_and_matching': snapshot_present,
         'source_privacy_and_extra_file_checks_passed': True,
         'no_archive_or_publication_performed': True,

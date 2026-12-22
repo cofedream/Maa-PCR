@@ -56,6 +56,7 @@ try
     }
     const string fixtureId = "pcr-labyrinth-v1";
     ScreenRouteChecks.Run(args[1], Owner, Require);
+    CaptureSchemeChecks.Run(args[1], Owner, Require);
     if (screenRoutingOnly)
     {
         Console.WriteLine($"PCR labyrinth screen routing checks passed: {count}");

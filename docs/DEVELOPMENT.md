@@ -4,11 +4,13 @@
 
 ## 正式发布验收
 
+在 `pyproject.toml` 的 `[project].version` 中设置版本，例如 `0.3.0`。将 README 的第一个二级标题和更新记录首条标题写成 `## v0.3.0`。在 `CHANGELOG.md` 中说明玩家能感知的变化、升级步骤和已知限制。发布工作流提取这一节生成 GitHub Release 说明，正文链接使用完整 URL。
+
 发布前，用上一正式版的独立安装分别测试增量包和完整包，核对数据保留和回滚结果。将验收过的 CI 候选包记录在 `delivery/acceptance.json`，再推送正式标签。GitHub Actions 接手后本机即可关机，云端检查通过后会自动发布。
 
 ### 常规发布后的核对
 
-1. GitHub Releases 的最新稳定版标签与本次发布的标签一致。
+1. GitHub Releases 的最新稳定版标签、发布说明和仓库首页显示的版本均与本次发布一致。
 2. `SHA256SUMS.txt` 列出的附件齐全，GitHub 显示的附件 SHA-256 与清单一致。
 3. 从公开的 `releases/latest/download/update-index.json` 读取更新索引，用上一正式版的安装清单核对选包结果。目标版本应为本次发布，选中的应是从上一正式版升级的增量包。
 
@@ -16,25 +18,27 @@
 
 ## 版本与发布边界
 
-从 v0.2.0 起，客户端、发布标题和下载文件名统一使用公开版本号。后续修复依次发布为 v0.2.1、v0.2.2。Git 标签沿用 `v` 前缀。每次发布仍须递增清单中的整数 `revision`，供已安装的客户端检查更新和校验补丁。
+从 v0.3.0 起，只维护语义版本号。稳定标签使用 `v` 加三段十进制整数，每段范围为 0 到 999，不带多余的前导零。MFAAvalonia 的 2.16.x 仍是上游 GUI 组件版本。
 
-v0.2.8 使用内部修订号 96。正式 v0.2.7 使用增量包 `Maa-PCR-v0.2.7-to-v0.2.8.patch.zip`。其他受支持的旧版由更新器选择完整包。
+旧客户端读取的 `revision` 和 `base_revision` 仍写入更新清单和补丁。新版本的兼容值按 `(主版本 × 1000 + 次版本) × 1000 + 修订版本` 自动计算。旧版沿用原始清单，不能给旧版本套用这个公式。构建、检查更新和安装时都要核对新旧版本及清单。不要手填或单独递增兼容值。
 
-`scripts/release_baselines.py` 记录当前发布版本、上一版修订号和正式清单的 SHA-256。构建和封版使用 `--release-baseline` 读取同一份配置。Windows 工作流先核对源码版本和基线，再安装构建依赖、运行测试。
-
-- `pyproject.toml` 是 Python 项目的版本元数据。
-- `scripts/build_release.py` 的 `--version`、`--revision` 决定候选包身份；当前默认值对应上述源码版本，不代表修改后的源码已经正式验收。
-- `package-manifest.json` 的 `update.version` / `update.revision` 决定玩家实际安装版本；MFAAvalonia 的 2.16.x 是上游 GUI 组件版本。
-- `delivery/acceptance.json` 只证明其中修订号对应的精确提交和载荷。新改动不得借用旧验收晋级；后续正式发行需要新的修订号、候选及受影响验证。
+- `scripts/build_release.py --release-baseline` 从项目版本确定目标。构建和封版共用 `scripts/release_baselines.py` 中固定的补丁基线。
+- 离线构建使用 `--wheelhouse` 时，目录中需包含全部哈希锁定 wheel（包括 pcr-data release wheel）；缺失会明确失败，不会悄悄联网。
+- 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。v0.3.1 的基线为 v0.3.0，v0.3.2 的基线为 v0.3.1。下次升级时，将上一正式版的清单原件放入 `delivery/baselines/<标签>-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
+- 候选未通过验收前不要改写 `delivery/acceptance.json`。新记录由版本推导兼容值，须绑定已验的 CI 提交和实际载荷。源码或载荷发生变化时，重新核对受影响的项目。
 - 已发布范围见 [发布说明](RELEASE_STATUS.md)，历史记录保留当时的版本，不批量替换。
 
 R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包绑定本版 CI 和升级验收；已有真实游戏验证边界保持，旧验收和跳过项不能代替本版结果。
 
-## 当前整合范围
+## R63 时期整合范围（历史，2026-10-22）
+
+> 现行状态以 README 的“功能与验证范围”和[公会战分项验收](CLAN_ACCEPTANCE.md)为准。本节保留 R63 当时的边界，其中“正式出刀和补偿生产入口继续关闭”已不再成立。
 
 2026-10-22 的公会战候选已接入当前主线源码，保留 R62 启动、更新器与极难节点修复，以及 R63 运行反馈、目标摘要和保存状态。界面入口显示“公会战”，内部配置标识仍为 `pcr-agent-v1`。作业和图片首次进入或展开时才加载，切页复用已有控件。
 
 本次发行验证使用离线夹具和隔离安装，不覆盖现用 R63 测试版或操作游戏。真实校准清单仍为空，单次模拟在执行前停止，正式出刀和补偿生产入口继续关闭。当前操作流程与待验范围见[公会战作业](PCR_AGENT_CLAN.md)。
+
+## 当前整合范围
 
 2026-11-21 新增第四个固定配置“打轴器”，内部标识为 `pcr-axis-v1`：从训练场“魔物详情”页挑战→按保存的五人重建编队→战斗开始→暂停菜单设置开局 SET/倍速/AUTO→读回后返回战斗。2026-11-22 开放第二期战斗内轴执行：连续轮询战斗 HUD，按轴表逐行确认记录秒数上该角色的 UB 已由 AUTO／SET 自动释放（程序不点按 UB 卡片），再经暂停菜单整页读回应用该行 SET／AUTO；BOSS 行到秒后延迟约 100ms 再应用状态；轴走完后读 RESULT 页并点“下一步”返回训练场列表。战斗内执行只允许 1x／2x，4x 与剩余秒数超过 85 的步在开始前拒绝；没看到 UB 释放、读回不明或战斗提前结束都会立即暂停战斗并弹窗通知，不补点。断线恢复仍未开放；配置、校准资源、执行边界和验证见[打轴器](PCR_AXIS_RUNNER.md)，校准结论、时序测量与实机记录见[第二期记录](PCR_AXIS_RUNNER_STAGE2.md)。
 
@@ -116,15 +120,25 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 
 2026-11-30 打轴器开始设置（开始页面＋场景，离线功能点验证 + GUI 构建，待实机）：玩家要求在“结束设置”左侧添加开始设置，开始页面分队伍编组页面／魔物详情页面；魔物详情页分训练模式／公会战模拟战／公会战正式战等场景（玩家只实机测试过前两个），并明确正式战“允许尝试执行（风险自负）”。`config/axis-runner/library.json` 新增页面级 `start_page`（`boss_detail`／`formation`，旧文件缺省 `boss_detail`）与 `start_scene`（`auto`／`training`／`clan_simulation`／`clan_formal`／`training_ground`，旧文件缺省 `auto`），未知值拒绝、新建/重命名/切换/删除保持、切换立即保存，不写轴文档、不参与 `confirmed_for`。执行请求新增两个必填字段并严格校验（`axis_request_start_page_invalid`／`axis_request_start_scene_invalid`，不进摘要）。执行器支持队伍编组页起点（不点“挑战”）、按场景只读核对“行会模式”/“设定为模拟战”标记，不一致时 `axis_runner_start_scene_mismatch` 且不发任何输入；`clan_formal` 跳过模拟战编队门槛，把开始按钮识别扩展为“实战／消耗挑战次数／挑战”后尝试（未实机验证、可能消耗真实挑战次数），识别不到报 `axis_runner_formal_start_unverified` 且不发开战输入。GUI 顶行开始控件位于结束设置左侧，两行说明随选择变化、正式战固定风险提示；页面静态提示、`PcrSelectionSummary` 与前台焦点报错文案同步更新。检查（按玩家要求只跑功能点、未跑全量）：Python 轴契约／执行器／入口三文件 **412 passed**；GUI 两个 `dotnet build` 0 错误，`PcrProfileSwitch.Tests --axis-only` 契约 **222**、配置库 **122**、页面 **165**、通知 **14** 项通过。待实机：队伍编组页起点、各场景核对与不一致停止、正式战开始按钮实际文案/确认框/真实次数消耗。见[打轴器](PCR_AXIS_RUNNER.md)「开始设置」与[第二期记录](PCR_AXIS_RUNNER_STAGE2.md)「开始设置：队伍编组页起点、场景核对与正式战尝试」。
 
+2026-12-01 打轴器保存/切换交互精简（离线验证 + 全量回归）：页面只保留“核对保存”和“还原”两个动作——“核对并保存轴”更名为“核对保存”，“重新载入”改名为“还原”（放弃未保存修改并重读磁盘上的配置与开始／结束设置），删除“暂存草稿”按钮及其静默自动暂存路径（`SaveDraftBeforeSwitch` 删除）。切换配置、新建配置或打开导入弹窗前，如果当前编辑有未保存的修改，会弹窗询问“核对保存并继续／不保存并继续／取消”：保存走核对，轴不完整时保存失败并留在弹窗；选择不保存则丢弃内存修改，磁盘上已有的确认状态不变。导入仍立即写入本机配置（新建或覆盖），只是保持未核对，因此导入弹窗、轴卡和文档里残留的“草稿”措辞一并移除。检查：`PcrProfileSwitch.Tests --axis-only` 轴执行契约 222、配置库 122、页面 179（新增操作栏只有“核对保存／还原”和切换询问的取消、不保存、保存、保存失败四组用例）、轴文件 54、通知 14 项通过；`python -X utf8 -B scripts/verify.py all` 通过（记录 `20261201T143712.780797Z`：public 10378 passed、458 skipped、512 deselected，GUI 全部构建与套件通过，含 profile switch 275、Agent shutdown 56；本机需使用文档规定的 CPython，venv 启动器的 Python 作为子进程会让 Agent TCP 归属检查误判）。已合并当前 `upstream/main`。见[打轴器](PCR_AXIS_RUNNER.md)。
+
+2026-12-05 打轴器正式战编队校验加固（离线验证，待实机）：Owner 复核指出 `clan_formal` 把“读不到模拟战标记”当成正式战证据，两个入口都可能先清空/重编队再在开战按钮处停止。现在队伍编组页起点与魔物详情页进入编队后共用一次只读 `_require_formal_formation()`：读到模拟战标记/按钮即按 `axis_runner_start_scene_mismatch:clan_formal:clan_simulation` 停止；只有读到正式战开始按钮（`FORMAL_START_LABEL`）才继续，其它情况（只识别到通用编队页、标记读取失败）以 `axis_runner_start_scene_unverified:clan_formal:unknown` 在改队前停止且不发任何输入；报告文案同步。检查：`tests/test_axis_runner.py` 新增两入口“只有通用编队页证据”用例，轴契约/执行器/入口/诊断导出 447 passed；原“未知标记仍继续”的用例改为必须读到正式战证据。待实机：真正式战编队需能在改队前读到正式战开始按钮；若空编队/特定状态不显示该按钮会 fail-closed 停止，需实机确认按钮可见性。
+
 2026-11-28 公开回归支持按测试文件分片并行（`scripts/verify.py public --jobs N`）：`--jobs` 只对 `public` 生效，按 `tests/` 下的 `test_*.py`／`*_test.py` 贪心分片，每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 增加 `public_jobs` 和各分片步骤；默认串行入口不变。分片权重优先取 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时退回文件大小；4 分片时最大的单个测试文件仍是墙钟下限。并行第一次运行暴露 `tests/test_source_delivery.py` 依赖其他测试先把 `scripts/` 放进 `sys.path`（单跑即 `ModuleNotFoundError: release_baselines`），已改为自己加入。检查：`tests/test_verify.py` 覆盖分片覆盖全部测试文件、耗时权重、部分记录、并发执行与合并记录、`--jobs` 仅用于 public；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261128T143246.472996Z`：8411 passed、404 skipped、233 deselected，4 分片墙钟约 10 分 25 秒）。
 
 2026-12-01 黎明界商店与页面等待的卡住恢复（真机）：新增共享原语 `native.bounded`／`run_bounded`／`wait_timeout`／`stall_transcript`／`retry_after_stall`，商店 `_wait_state` 与 `scene.wait_for` 的每次观察改用产品统一单帧预算（20 秒，调用方更短预算和父截止仍优先）；原生派发超时后只有 stop 完成并证明 `idle`、tasker 未被隔离时才重读一帧（只读、不重发输入，最多 1 次，30 秒总预算与业务原因码不变），并输出“阶段=单帧取图超时／原生任务=…／停止后空闲=…”诊断。真实模拟器（MuMu 12、127.0.0.1:16384）实测：识别回调阻塞 3 秒时 1 秒单帧预算超时 3.18 秒、stop idle 后同一 Tasker 读商店页 1.32 秒成功；阻塞 22 秒时 `scene.wait_for` 与商店 `_wait_state` 分别在 22.92 秒／24.09 秒内停止并重读成功，不再以 `purchase_result_unknown` 停止整批。检查：`tests/test_labyrinth_shop_read_stall.py` 5 项、`tests/test_labyrinth_scene_budgets.py` 等商店/场景相关套件通过。
 
 2026-12-01 商店「购买完毕」场景锚点修复（真机）：录得该标题比 1920×1080 参考裁剪低约 3px，模板滑动匹配 NCC 0.796，但原精确同尺寸 ROI `[500,163,280,50]` 只在原点匹配、分数约 0.25，低于 0.7 阈值，场景分类把购买回执判成 `shop`。现将 `SHOP_PURCHASE_COMPLETE_TITLE` 的 ROI 改为可滑动搜索窗口 `[490,153,300,70]`（模板与阈值不变），并同步 `docs/LABYRINTH_SOURCES.json` 中该文件的 sha256；新增 `tests/test_labyrinth_scene_shop_dialog_titles.py` 覆盖搜索窗口、±3px 位移识别、原精确 ROI 复现和商店页不误判。真机购买炼狱战斧 1820、攻击型职能的随机印记 780 后，回执弹窗现由场景识别正确判为 `shop_complete`（默认观察与 `wait_for` 0.40 秒），商店页仍为 `shop`；扣款回商店余额核对（8,035→6,215→5,435）、角色加入弹窗识别与关闭均实测通过。检查：场景/商店相关 457 通过、43 跳过；`tests/data` 已提交的 2026-11-08 商店回执帧（同样存在约 3px 偏移）与用户原始失败帧离线回放也判为 `shop_complete`。
 
-2026-12-01 打轴器保存/切换交互精简（离线验证 + 全量回归）：页面只保留“核对保存”和“还原”两个动作——“核对并保存轴”更名为“核对保存”，“重新载入”改名为“还原”（放弃未保存修改并重读磁盘上的配置与开始／结束设置），删除“暂存草稿”按钮及其静默自动暂存路径（`SaveDraftBeforeSwitch` 删除）。切换配置、新建配置或打开导入弹窗前，如果当前编辑有未保存的修改，会弹窗询问“核对保存并继续／不保存并继续／取消”：保存走核对，轴不完整时保存失败并留在弹窗；选择不保存则丢弃内存修改，磁盘上已有的确认状态不变。导入仍立即写入本机配置（新建或覆盖），只是保持未核对，因此导入弹窗、轴卡和文档里残留的“草稿”措辞一并移除。检查：`PcrProfileSwitch.Tests --axis-only` 轴执行契约 222、配置库 122、页面 179（新增操作栏只有“核对保存／还原”和切换询问的取消、不保存、保存、保存失败四组用例）、轴文件 54、通知 14 项通过；`python -X utf8 -B scripts/verify.py all` 通过（记录 `20261201T143712.780797Z`：public 10378 passed、458 skipped、512 deselected，GUI 全部构建与套件通过，含 profile switch 275、Agent shutdown 56；本机需使用文档规定的 CPython，venv 启动器的 Python 作为子进程会让 Agent TCP 归属检查误判）。已合并当前 `upstream/main`。见[打轴器](PCR_AXIS_RUNNER.md)。
+v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-PCR/pull/113)。[截图方案与验证](CAPTURE_SCHEMES.md)列出各控制器的可用范围、实例核对和重启流程。旧分支的默认屏限制及单独测速数据只适用于当时的实现。
 
-2026-12-05 打轴器正式战编队校验加固（离线验证，待实机）：Owner 复核指出 `clan_formal` 把“读不到模拟战标记”当成正式战证据，两个入口都可能先清空/重编队再在开战按钮处停止。现在队伍编组页起点与魔物详情页进入编队后共用一次只读 `_require_formal_formation()`：读到模拟战标记/按钮即按 `axis_runner_start_scene_mismatch:clan_formal:clan_simulation` 停止；只有读到正式战开始按钮（`FORMAL_START_LABEL`）才继续，其它情况（只识别到通用编队页、标记读取失败）以 `axis_runner_start_scene_unverified:clan_formal:unknown` 在改队前停止且不发任何输入；报告文案同步。检查：`tests/test_axis_runner.py` 新增两入口“只有通用编队页证据”用例，轴契约/执行器/入口/诊断导出 447 passed；原“未知标记仍继续”的用例改为必须读到正式战证据。待实机：真正式战编队需能在改队前读到正式战开始按钮；若空编队/特定状态不显示该按钮会 fail-closed 停止，需实机确认按钮可见性。
+2026-12-05 黎明界地图固定槽位直点（离线验收；实机记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.6）：协议自动跑图原先每个节点至少两次全图 16 模板扫描（目标读取与点击帧各一次），现按协议已知的 `(列内节点数, row)` 从 CN master 行槽表（`map_layout.py`，与 screen 模式共用单一真源）取下一列屏幕槽位，在 ±30px 窗口内用与全图分类器相同的 masked NCC/颜色/激活/类型证据复核；Boss 固定平台槽并以首领名牌 ±40px 局部复核；普通节点 2–7 与 Boss 都覆盖。任何不一致（未激活、类型不符、2 节点同类型成对、槽位越界、非 +1 列、非地图页）都回退原全图 `collect`/`final_boss` + `route_viewport`，读帧页面守卫收窄为 `probe_kinds=('map',)`（`_probe_scope` 仍强制 move_confirmation/battle/team/home），非地图或槽位未命中立即回退全量守卫，点击帧仍保持全量守卫并重新取帧，确认框类型校验和停止原因不变；识别 detail 新增 `scan: fixed_slot|full_scan` 与 `fixed_slot` 槽位证据随原生回执写入账本，用于验收统计。生产默认生效（内部性能改动，无新增玩家设置项），回退本身就是安全阀。检查：新增 `tests/test_labyrinth_fixed_positioning.py` 32 项（15 张真实帧逐格槽位与点击点、未激活拒绝、2 节点歧义回退、局部失败回退、`read_marks` 不触发全图扫描、点击帧换页不点击、Boss 不调用 `final_boss`、非地图页不点击）；全部 `test_labyrinth_*` 3633 passed / 187 skipped；`scripts/verify.py public --jobs 4` 通过（10033 passed / 463 skipped）。同帧离线 A/B：普通节点识别约 6.0–6.5s → 2.5–3.4s，Boss 3.3s → 2.5s；读帧页面确认实测 1113ms → 254–255ms（收窄后每节点 1672–2023ms，较最初 5677–6500ms 约 −70%）；2026-12-05 新采“移动目标确认盖地图”帧（`tests/data/labyrinth-map-move-confirm-20261205.png`）证明窄守卫识别为 `move_confirmation` 而非地图，点击帧继续保留全量守卫。实机：难度 5 两局完整通关（收窄前 `4fa0b475…`、收窄后 `009bdd28…`，各 31 次移动、30 次 `fixed_slot`、1 次回退、0 同类型错节点、31/31 确认框原生成功；2 节点列 `row2`=上/`row1`=下 同时结案）。收窄后按回调模式：`read` 2057→692ms、`read_marks` 2275→923ms、`preview` 2134→2351ms（代码未变，负载波动），每移动识别合计 4409→3274ms；完整记录见该文档 §10.6。1080p 与点击帧页面确认收窄缺口见该文档 §10.7。
+
+2026-12-05 黎明界地图识别共用模块抽取（内部重构，行为不变；验收记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.1.1）：把协议自动跑图的像素分类从 `autoplay.py` 抽成 `labyrinth/node_pixels.py`（`NodePixels`、模板常量与 `_INACTIVE_NODE_SCORE` 原样迁移，`autoplay` 继续重导出；`screen_map_anchor` 改为直接引用分类器）。全图 `collect` 与固定槽位 `verify_slot` 此前是逐行复制的两套候选判定（槽位那套已遗漏全图的 EX 紫轨兜底，并把颜色门固定为 .75），现共用一组原语（`features`／`interior_of`／`masked_ncc`／`anchor_scores`／`colour_score`／`activation_evidence`／`ex_activation`／`semantic_of`／`type_support`）和同一个 `_classify` 策略；固定槽位策略成为显式子集（目标必须 active、底分 .40、颜色 .75、不接受 EX 分数兜底），`final_boss`／`verify_boss_slot` 共用 `map_layout.BOSS_ANCHOR_SPECS` 锚点表。`map_layout.py` 补齐剩余几何单一真源（active/inactive Boss 平台偏移 29/25、Boss 体框 203×141/204×119、由 `ROW_Y` 派生的槽位 y、`COLUMN_PITCH±6` 搜索窗），`screen_map_survey.py`／`screen_map_rails.py` 改为引用，不再硬编码 134/29/25/203×141/570/220。新增 `route_geometry.py` 收敛协议路由不变量（`next_node`／`edge_declared`／`can_move`／`column_nodes`），`route_viewport` 与 `locate_fixed` 不再各自实现“下一节点／同区前向边／同列节点”，各自错误码与回退保持不变。检查：新旧实现差分——20 张已提交 720p 地图/Boss 帧上 `collect`、`final_boss` 输出逐字段一致，2880 次 `verify_slot`、360 次 `verify_boss_slot` 一致；400 组随机协议图与视觉列的 `route_viewport`（含停止原因异常）、600 次 `locate_fixed` 一致。`tests/test_labyrinth_fixed_positioning.py` 新增 13 项“固定槽位只重复全图证据”用例（共 45 项）；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261205T124702.384097Z`：10046 passed、463 skipped，JUnit failures=0 errors=0，4 分片墙钟 628–731 秒）。抽取后用当前源码完整实跑一局难度 5（账本 `1d0d8715b6144590bfd16624e6ed589e`，`enter_id=14975`，21:05–22:00）：一次通关，31 次移动 = 30 次 `fixed_slot` + 1 次开局回退 `full_scan`，31/31 移动确认原生成功，0 同类型错节点、0 `scene_changed`、0 `map_scroll`；`recognition` 28771 / `page_wait` 2152 / `moving` 31 / `team` 30 / `swipe` 19 与重构前同条件实跑 `009bdd28…` 的 28683 / 2155 / 31 / 30 / 19 持平，玩家 `events.log` 与 `maafw.log` 无错误、异常或 traceback。
+
+2026-12-06 黎明界固定槽位 2 节点同类型列评审修复（P1；复现与修复记录见[可行性文档](LABYRINTH_DIRECT_POSITIONING_FEASIBILITY.md) §10.8）：评审离线回放发现，2 节点列两格同为普通战斗、只有一格通过局部复核时，旧实现会把另一格坐标绑定给协议目标；移动确认框只核对类型，同类型无法纠正这次绑定。现 2 节点列先按协议整列判断目标类型是否唯一（同类型成对直接回退全图拓扑），再只验证与协议 `row` 对应的期望槽（`row2`=上/`row1`=下，2026-12-05 实跑确认），不再“两槽都验、命中唯一即绑定”；读帧/点击帧回退路径不变。按评审方法用已提交 EX 帧合成两格列（清空下一列后贴入上方暗格 inactive + 下方亮格 active，目标设为上方同类型格）：修复前 `locate_fixed` 返回下方格坐标（点击 (639,421)），修复后返回 None，读帧/点击帧均为 `scan=full_scan`、`target_detection_gap`/`target_not_visible`，native 回放不发送点击。检查：`tests/test_labyrinth_fixed_positioning.py` 49 项通过（新增 3 个行身份/离线回放 + 1 个 native 回放用例）；`python -X utf8 -B scripts/verify.py public --jobs 4` 通过（记录 `20261206T030853.769566Z`：10256 passed / 463 skipped，JUnit failures=0 errors=0）。
+
+2026-12-10 黎明界连续自选误报 `role_reward_readback_unknown` 修复（MuMu 12 实机 + 回放）：诊断局 `cf0eb895`（v0.2.15，12-09 12:34）在料理事件选角后点「去邀请」，游戏先弹下一轮空选人页（该批次的「角色加入」弹窗只在最后一次性列出所有受邀角色），旧后继校验要求用头像识别证明“受邀卡已从重排列表消失/同视角的替换卡可信”；该帧 24 格里 3 格未识别且受邀卡落在未识别位置，两条证明都永远不成立，数据连接又把等待预算延到 60 秒，最终以 `role_reward_readback_unknown` 停下——实际邀请已生效，是假失败。修复：共用选人识别（`MaaCharacters`，`page='opening'`）新增左下角「角色 N」计数 OCR（`only_rec`，ROI `[190,628,40,26]`；实测早期局单数字 9 与两位 15/31/33/34 均可读，旧 ROI 会漏掉单数字）；`rewards.choose_free` 的后继判定抽成纯函数 `free_role_successor(current,actual,invited)`，在原有两条结构证明之后增加“角色数 == 邀请前 + 邀请人数”这条与头像识别无关的证据，角色数未涨或新列表仍显示受邀角色时仍停止；免协议识屏路径 `screen_free_roles.reconcile` 的同场景分支同步接入该证据（`observe` 把 `party_count` 放进 view）。接受与拒绝原因写入玩家日志（`黎明界连续选人已确认（角色数 33→34）…`、`黎明界选人后继校验未通过：…`）。实机：2026-12-10 料理事件（随机职能的选择印记×2）同一批次两轮自选，第一轮邀请后直接回到 0/1 选人页（角色 33→34），第二轮邀请后「角色加入」合并列出祈梨（1066）+碧（1040），角色 33→35，生产识别读回角色数正常。诊断帧与实机帧已提交为回放素材（`tests/data/labyrinth-free-role-diagnostic-20261209.png`、`labyrinth-cooking-*.png` 及真实 observation JSON）。检查：新增 `tests/test_labyrinth_free_role_replay.py`（诊断/实机帧页面与计数识别、真实 observation 后继判定：结构通过、模拟未识别替换格时计数通过）；`tests/test_labyrinth_free_role_rounds.py` 增 4 项、`tests/test_screen_free_roles.py` 增 2 项；相关 215 passed / 1 skipped，screen/event/free_role 20 个文件 378 passed / 40 skipped，引用 rewards 的 17 个文件 352 passed / 42 skipped。边界：本轮未跑 GUI 整批账本；`docs/LABYRINTH_SOURCES.json` 未逐文件同步（仓库当前另有若干与本改动无关的文件哈希已漂移，按发布步骤统一处理）。
 
 ## 日常核销证据的保留
 
@@ -137,6 +151,8 @@ R67 整合半截卡片、开局衔接修复和全部 11 组上游功能。新包
 ## 本地检查
 
 开发期间先运行专项测试和必要构建。合并前按仓库规则运行回归，正式发布按本页的发布流程验收。[测试执行约束](TESTING_POLICY.md)
+
+角色图鉴与头像由客户端初始化，不随仓库或运行包分发。打包程序启动时会自动检查并在弹窗中初始化或更新；源码测试环境不启动 GUI，`pytest` 运行到需要真实角色包的测试时会通过会话级 fixture 自动检查本地角色包，缺失或校验失败则先调用 `scripts/init-character-data.py` 为测试准备数据（默认复用已有的 pcr-data 缓存；首次联网初始化失败会中止测试并保留上一次完整包，不写半成品），不涉及角色数据的测试不会触发下载。需要提前更新缓存或检查状态时，仍可手动运行 `python -X utf8 -B scripts/init-character-data.py`。
 
 使用完整的 **CPython 3.13**（CI 为 3.13.16）和 `global.json` 固定的 .NET SDK。Python 开发依赖按 `requirements-dev.txt` 校验哈希安装；GUI 依赖预先准备到本地 NuGet 缓存。不要使用玩家的嵌入式 Python 做完整开发测试，它可能缺少 `venv` 或忽略子进程的 `PYTHONPATH`。首次准备环境（Python 与 .NET SDK 安装、NuGet 缓存、GUI 本地启动）见[本地开发环境初始化](DEVELOPMENT_SETUP.md)。
 
@@ -152,16 +168,6 @@ python -X utf8 -B scripts/verify.py all
 - `public` 使用 `scripts.public_test_policy`，明确排除 `private_replay`，不要求 .NET。
 - `gui` 校验 SDK 精确版本，依次离线锁定恢复、Release 构建桌面程序，运行 `PcrUpdate.Tests`、`PcrProfileSwitch.Tests`（包括 owner 契约）、`PcrLabyrinthCredentials.Tests`、`PcrLabyrinthAccounts.Tests` 和 `PcrLabyrinthRatings.Tests`。后两组覆盖账号迁移、隔离保存及评分窗口。每组检查使用的 Core 哈希必须与桌面构建一致。
 - `all` 执行上述两组；前置条件或任一步失败就停止并返回非零退出码。`passed` 只表示所选范围的命令成功，不把跳过、未选中或缺失的私有回放计作通过。
-
-`public` 是全量公开回归（本机最近记录约 33 分钟），入口刻意清除 `PYTEST_ADDOPTS`、不接受收窄参数，提交前必须跑完整一组。开发时可先按模块直接运行 pytest 取得快速反馈，再跑全量入口：
-
-```powershell
-python -X utf8 -B -m pytest tests/test_axis_runner.py tests/test_axis_agent_entry.py -q
-python -X utf8 -B -m pytest tests/test_axis_runner.py -k "log or form_team" -q
-python -X utf8 -B -m pytest tests/test_axis_runner.py::test_form_team_reuses_a_matching_team -q
-```
-
-`pyproject.toml` 的 pytest 配置已把 `src` 放进 `pythonpath`，可以直接按文件、`-k` 关键字或节点选择。这些窄范围结果只作开发反馈，不产生 `verify.py` 的整组记录，也不能代替全量 `passed` 结论；涉及 `private_replay` 标记的模块按全量入口的同一过滤运行。GUI 的轴执行契约另有 `PcrProfileSwitch.Tests --axis-only`（`verify.py gui` 会附带运行该模式）。
 
 公开回归也支持按测试文件分片并行，用于缩短本地全量等待：`python -X utf8 -B scripts/verify.py public --jobs 4`。`--jobs N` 只对 `public` 生效：按 `tests/` 下的 `test_*.py`／`*_test.py` 做贪心分片（单个文件不会拆到两个进程），每个分片有独立的 `--basetemp`、TEMP／LOCALAPPDATA 和 JUnit，仍使用同一 `public_test_policy` 与 `not private_replay` 过滤；全部分片退出码为 0 才记 `passed`，分片日志与 JUnit 合并回 `public-tests.log`／`public-tests.xml`，`result.json` 记录 `public_jobs` 和各分片步骤。分片权重优先使用 `.runtime/verification/` 下最新 JUnit 的模块耗时，记录未覆盖的新模块或被 `private_replay` 全过滤的模块按该记录的“秒/字节”速率估算，完全没有记录时才退回文件大小。墙钟下限是最大的单个测试文件。默认 `--jobs 1` 仍是串行全量，发布记录以完整通过为准；并行不改变测试集合与过滤，只改变执行方式。
 
@@ -242,6 +248,8 @@ Start-Process (Join-Path $app 'MFAAvalonia.exe')
 
 ## 性能与场景验收
 
+新版提供同图回放、原生日志统计和设备对照三种测量方式。命令、指标含义、回退条件和实测范围见[性能验证指南](PERFORMANCE.md)。
+
 性能分析复用 `src/pcr_maa/labyrinth/timing.py` 的 `Timings` 和 `PcrCapturePerformance` 报告。分别记录启动、连接准备、识别和任务执行耗时，在同一设备、相同设置与相近任务量下比较。至少收集 3 组可比样本再报告整体提速，注明冷启动或预热条件，保留慢样本。局部识别或缓存耗时不能换算成整局提速；不为取证新增常驻监控、轮询抓屏或全目录扫描。
 
 近期识别故障优先保留修复所需且获准使用的脱敏原图和路线，补能在旧代码上失败的回归。真实使用验收关注触发场景、完整后继及新增失败；未变更的已通过检查不无故重跑。反馈内容见[贡献与反馈](../CONTRIBUTING.md)。
@@ -266,7 +274,7 @@ Start-Process (Join-Path $app 'MFAAvalonia.exe')
 
 导出窗口与“关于”页共用单包导出入口，一次只写入用户选定的 ZIP。界面日志沿用 Serilog 按天分文件，单份达到 64 MiB 时轮换，最多保留两份（含当前文件）。约 128 MiB 是正常界面日志的容量规模，不是整个程序的硬上限；单条超长记录、占用导致无法删除的旧文件及独立运行记录不受这个估算保证。
 
-取消一键清理及应用额外的按天清理。发行包由 `requirements-runtime.lock` 统一锁定 Python 和 GUI 使用的 MaaFramework 运行库；开发 GUI 的 `Maa.Framework.Runtimes`、各 `packages.lock.json` 都必须与该锁文件一致，否则 Agent 与客户端协议不匹配（`tests/test_gui_dependency_pins.py` 校验）。运行库自带日志轮换及初始化时的过期文件清理。日志规则须以最终包的原生 DLL 在隔离目录中验证。应用保留 `.runtime` 下的历史运行目录、业务账本和检查点。日志占用统计包含 `debug/on_error` 和 `debug/vision` 图片。长期排错材料需提前导出。
+取消一键清理及应用额外的按天清理。发行包由 `requirements-runtime.lock` 统一锁定 Python 和 GUI 使用的 MaaFramework 运行库。运行库自带日志轮换及初始化时的过期文件清理。日志规则须以最终包的原生 DLL 在隔离目录中验证。应用保留 `.runtime` 下的历史运行目录、业务账本和检查点。日志占用统计包含 `debug/on_error` 和 `debug/vision` 图片。长期排错材料需提前导出。
 
 已有实例配置读取失败或不是 JSON 对象时，加载直接报错，保留原文件；只有文件确实不存在时才允许创建空配置。全局配置损坏时，保存和删除报告错误并保留原字节；有效配置改用已有原子写入逻辑，避免中途写断。原配置修好或占用解除后可重新加载。
 
@@ -282,9 +290,20 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 
 连接与首帧准备的界面等待预算为 30 秒。停止或超时只取消等待和后续工作，原生调用没有可用的中断接口。连接会话继续监督原生调用和资源清理，全部完成后才解除隔离；清理结果无法确认时，保留资源和隔离，提示重启软件。旧会话不能发布迟到画面、复用控制器或影响新会话。真实 ADB 卡死和实机资源回收尚未验证。
 
+## 命令行入口
+
+源码环境统一用 `python -X utf8 -B scripts/pcr.py <子命令>`（安装后等价于 `pcr-maa`）。子命令按用途分类：
+
+- **只读检查**：`doctor`（Maa 库/资源/Tasker 离线自检）和 `inspect-image` 只在本地读取，不连接设备；`inspect-daily`、`inspect-preset`、`inspect-schedule`、`navigate-presets` 连接设备做页面读取、菜单导航或有限滚动，均不消费、不领取（`inspect-daily` 的 version 2 配置默认只校验本地，须加 `--observe` 才连接）。
+- **只读巡检与本地控制**：`schedule-settings-audit --audit` 显式许可后在设备上打开日程和设置做只读巡检，不会触发一键；`supported-control <summary|stop> --run-id <ID>` 只读本地运行摘要或写协作式停止请求，零设备操作。两者都不消费，也都没有 `--execute`。
+- **执行类**：`execute-preset`、`execute-supported`、`event-hard`、`claim-rewards`、`schedule-onekey`、`schedule-house`。默认只做预检：`schedule-onekey` 必须显式 `--execute` 并逐项 `--authorize`，`execute-supported` 没有 `--execute` 时直接安全拒绝，`execute-preset` 与 `event-hard` 还可用 `--preview-confirm` 只走确认页；没有显式授权时会拒绝并提示改用只读命令。
+- **日志分析**：`analyze-native-timeline --pid <PID> --start <本地时间> --end <本地时间> <日志...>`，从本地 MaaFramework 日志统计指定进程在时间窗内的阶段耗时，用于定位“哪一步慢”。只读本地文件，不连接设备、不执行游戏操作；`--include-intervals` 额外输出不重叠的毫秒区间。
+- **角色数据**：`character-data <init|status>` 初始化或只读查看 `assets/character-pack`（默认仓库根；`--data-dir` 指向 pcr-data 缓存）。与 `scripts/init-character-data.py` 等价；`pytest` 会在角色包缺失时自动初始化，也可手动提前执行。
+
+新增或修改子命令时，同时更新本节、`src/pcr_maa/cli.py` 的 `--help` 和对应测试；只写进 CHANGELOG 会让使用者找不到入口。
+
 ## 核心职责
 
-- `control_io.py`：各功能运行目录共用的控制面文件原语——原子写 JSON、目录／文件安全检查；不含业务字段、报告结构或设备访问，运行根目录与报告内容仍由各功能自持。
 - `schedule_onekey.py`：公开入口、当前会话观察、输入守卫与原子账本生命周期。
 - `onekey_page.py`：同帧页面识别、行与设置标签、一次性输入守卫；日期校验继续使用调度模块的同一历史上下文。旧模块的类与常量导入保持兼容。
 - `onekey_flow.py`：九行清点及正常日程后继顺序；只通过调用方的受保护 `send` 执行。
@@ -293,5 +312,7 @@ Python 和 GUI 的 OCR 取证锁由操作系统持有，进程退出后自动释
 - `PcrAlphaOwner.Session.cs`：同一 owner 内的会话与子进程协议；保留原锁和释放顺序。
 - `PcrStartConsent.cs`：本次启动许可的数据与校验；不创建控制器或派发输入。当前界面继续使用原有配置控件，移除的两个旧私有弹窗没有调用入口。
 - `PcrPreviewConnection.cs`：独立连接的原生调用、取消和资源所有权；原生调用或清理未完成时持续隔离。
+- `character/dataset.py`：`assets/character-pack` 的定位、官方库/图标初始化、摘要校验与原子替换；`overrides.json` 保存官方库缺失的别名与元素属性。`character/catalog.py` 只读取初始化后的包。
+- `PcrCharacterDataOwner.cs`：启动时自动检查角色数据，缺失或版本过旧时弹出进度窗口并运行 `scripts/init-character-data.py --update --json`，失败保留旧包或给出原因。
 
-重构保持公开入口、错误码、等待预算、阈值、账本格式和停止/未知结果不重发语义。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。
+重构保持公开入口、错误码、等待预算、阈值、账本格式，以及未知结果不改写为成功、不重放旧会话操作的语义。同局开局撤退的暂时性失败在同一次“开始”的预算内按新会话重试；交接后、不同局和无法核对的记录仍不重发。先运行受影响的错误、停止、重复启动与恢复反例，再运行公开回归和 GUI 契约检查。

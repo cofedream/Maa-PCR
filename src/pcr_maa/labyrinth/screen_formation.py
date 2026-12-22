@@ -1,7 +1,9 @@
 """Plan and verify one native formation input per durable screen transaction."""
 import math
 import re
+from copy import deepcopy
 
+from ..result_checkpoint import action_completed
 from .batch import BatchStopped
 from .encounters import BY_ID, boss_quest_encounter
 from .roles import combat_context, configured_optimizer, strategy_value
@@ -146,8 +148,9 @@ def _tables(port, before, progress, decision):
     roster = before['roster']
     boss = before['page'] == 'boss'
     last = progress.get('last_action') or {}
+    retry_scope = 'boss' if boss else 'battle'
     failed_teams = tuple(tuple(team) for team in (progress.get('move_target') or {}).get(
-        'boss_retry_failed_teams', ())) if boss else ()
+        f'{retry_scope}_retry_failed_teams', ()))
     if (last.get('type') in _EDIT and last.get('page') == before['page']
             and last.get('roster') == roster and last.get('tables')):
         if any(tuple(team) in failed_teams for team in last['tables']):
@@ -202,7 +205,13 @@ def _tables(port, before, progress, decision):
             raise BatchStopped('team_strategy_unknown')
         tables = [sorted(team.members) for team in plan.teams]
         return tables + [[] for _ in range(3 - len(tables))], 0, None, note
-    plan = optimizer.best(roster, context, battle=True)
+    if failed_teams:
+        plan = optimizer.retry_best(roster, context, failed_teams=failed_teams,
+                                    last_failed_team=failed_teams[-1], retry_number=len(failed_teams))
+        if not plan or not plan.members or tuple(sorted(plan.members)) in failed_teams:
+            raise BatchStopped('battle_retry_team_exhausted')
+    else:
+        plan = optimizer.best(roster, context, battle=True)
     if not plan or not plan.members:
         raise BatchStopped('team_strategy_unknown')
     return [sorted(plan.members)], 0, None, note
@@ -327,7 +336,46 @@ def dispatch(port, action, before):
     else:
         raise BatchStopped('screen_team_action_unknown')
     _, receipt = port.characters.run(suffix, params, input=True)
+    if (typ in ('formation_tab', 'formation_toggle') and before.get('roster_complete') is True
+            and isinstance(receipt, dict) and receipt.get('native_ok') is True
+            and type(receipt.get('task_id')) is int and receipt['task_id'] > 0
+            and action_completed(receipt, port.characters.namespace + suffix)):
+        port._formation_edit = deepcopy((action, before))
     return receipt
+
+
+def read_after_edit(port, edit):
+    """A local ACK can narrow one post-read. Never restore it from the journal."""
+    action, before = edit
+    pending = port.progress.get('pending') or {}
+    if (pending.get('before') != before or pending.get('action') != action
+            or port.progress.get('pending_action') != action
+            or _roles(port.progress.get('owned_unit_ids')) != before['roster']):
+        return None
+    scene = port._classify(probe_kinds=('team', 'battle_defeat', 'battle_victory', 'boss_summary',
+                                        'shop_confirmation', 'shop_complete', 'shop_exit_confirmation'))
+    payload = scene.payload
+    if (scene.kind != 'team' or payload.get('same_frame') is not True
+            or payload.get('team_mode', 'battle') != before['page']
+            or payload.get('anchors', {}).get('TEAM_TITLE', {}).get('score', 0) < .70):
+        return None
+    # The white strips above the filters and below the party darken behind
+    # overlays. A visible title alone cannot rule out a foreground dialog.
+    image = port.tasker.controller.cached_image
+    if (image is None or image.shape != (720, 1280, 3)
+            or payload.get('frame_pixel_sha256') != port._digest()
+            or any((image[y:y+9, 60:1210].min(axis=2) > 220).mean() < .90 for y in (84, 670))):
+        return None
+    try:
+        reading = observe(port, scene)
+    except BatchStopped as error:
+        if str(error) not in ('team_readback_unknown', 'character_readback_unknown',
+                              'game_session_readback_unknown', 'character_stability_unknown'):
+            raise
+        return None
+    if reading and reading['roster_complete'] and reconcile(action, before, reading):
+        return dict(reading, handler='battle')
+    return None
 
 
 def reconcile(action, before, after):

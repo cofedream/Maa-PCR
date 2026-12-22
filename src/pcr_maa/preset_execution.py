@@ -1,10 +1,11 @@
 """One preset transaction, never a scheduler. No controller input here."""
 from copy import deepcopy
+from io import BytesIO
 import json
 import os
 import time
-from datetime import date, datetime, timezone
-from .game_day import current_game_day
+from datetime import date, datetime
+from .game_day import current_game_day, observation_guard
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -26,10 +27,13 @@ def identity_ok(rows, kind):
         elif kind == 'deep':
             if row.get('category') != '深域关卡' or row.get('difficulty') is not None or row.get('limit') != 10:
                 return False
-        elif (row.get('category') not in ('主线关卡', '外传')
-              or row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}.get(kind)
-              or row.get('limit') != (5 if row.get('category') == '外传' else 3)):
-            return False
+        else:
+            if row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}[kind]:
+                return False
+            # Main Hard and Very Hard both gain three attempts during campaigns.
+            limits = {'主线关卡': (3, 6), '外传': (5,)}
+            if row.get('limit') not in limits.get(row.get('category'), ()):
+                return False
     return True
 
 
@@ -102,12 +106,14 @@ def check_quote(quote, reading, goal, *, max_stamina=None):
 
 class Journal:
     """OS lock + append/fsync journal. No delete/reset/retry switch."""
+    _UNREAD = object()  # None is the stamp of an absent file.
+
     def __init__(self, directory):
         self.directory = Path(directory)
         self.path = self.directory / 'transactions.jsonl'
         self._locked = False
         self._cached_events = None
-        self._cached_stamp = None
+        self._cached_stamp = self._UNREAD
 
     @contextmanager
     def locked(self):
@@ -127,12 +133,12 @@ class Journal:
             try:
                 self._locked = True
                 self._cached_events = None
-                self._cached_stamp = None
+                self._cached_stamp = self._UNREAD
                 yield self
             finally:
                 self._locked = False
                 self._cached_events = None
-                self._cached_stamp = None
+                self._cached_stamp = self._UNREAD
                 handle.seek(0)
                 if os.name == 'nt':
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
@@ -187,24 +193,54 @@ class Journal:
             from .clan_battle import is_simulation_user_exit_history
             return is_simulation_user_exit_history(event, intent)
         if scope == 'labyrinth_restart':
-            from .labyrinth.restart import is_closed_run_history
-            return is_closed_run_history(event, intent)
+            from .labyrinth.restart import is_closed_run_history, is_superseded_history
+            return is_closed_run_history(event, intent) or is_superseded_history(event, intent)
         return False
 
-    def _current_events(self):
+    def _checked_stamp(self):
         stamp = self._file_stamp()
-        if self._locked and self._cached_events is not None:
+        if self._locked and self._cached_stamp is not self._UNREAD:
             if stamp != self._cached_stamp:
                 raise ValueError('Journal changed while locked')
-            return self._cached_events
-        events = [] if stamp is None else [json.loads(line) for line in self.path.read_text(encoding='utf-8').splitlines()]
-        offset = int(bool(events) and isinstance(events[0], dict) and events[0].get('state') == 'observed_external')
+        return stamp
+
+    def _records(self, stamp):
+        if stamp is None:
+            return
+        # One bulk read. Decode only the current line, keeping the legacy
+        # splitlines boundaries (including lone CR and Unicode separators).
+        with BytesIO(self.path.read_bytes()) as source:
+            for chunk in source:
+                for line in chunk.decode('utf-8').splitlines():
+                    yield json.loads(line)
+
+    def _validate_history(self, events, stamp, fields=()):
+        """Validate all records, optionally checking pair identities on the same pass."""
+        offset = 0
+        previous = None
+        paired = True
         for index, event in enumerate(events):
-            self._validate_event(event, index - offset if index else 0, events[index - 1] if index else None)
+            self._validate_event(event, index - offset, previous)
+            if index == 0 and event['state'] == 'observed_external':
+                offset = 1
+            if fields and index % 2 and not self._pair_matches(previous, event, fields):
+                # A mismatch must not bypass later validation or the final stamp check.
+                paired = False
+            previous = event
         if self._file_stamp() != stamp:
             raise ValueError('Journal changed during read')
         if self._locked:
-            self._cached_events, self._cached_stamp = events, stamp
+            self._cached_stamp = stamp
+        return (True, previous) if paired else (False, None)
+
+    def _current_events(self):
+        stamp = self._checked_stamp()
+        if self._locked and self._cached_events is not None:
+            return self._cached_events
+        events = list(self._records(stamp))
+        self._validate_history(events, stamp)
+        if self._locked:
+            self._cached_events = events
         return events
 
     def events(self):
@@ -228,12 +264,25 @@ class Journal:
         events = self._current_events()
         return deepcopy(events[-1]) if events else None
 
-    def paired_tail(self, *fields):
-        """Check completed pairs on one validated history and return an independent tail."""
+    def recent_events(self, count):
+        """Copy only the requested tail, without duplicating large native histories."""
+        if type(count) is not int or count < 1:
+            raise ValueError('positive event count required')
+        return deepcopy(self._current_events()[-count:])
+
+    @staticmethod
+    def _pair_matches(intent, result, fields):
+        return all(intent.get(field) == result.get(field) for field in fields)
+
+    def paired_tail(self, *fields, stream=False):
+        """One-shot preflights discard decoded records. Writers keep the locked cache."""
+        if stream and self._cached_events is None:
+            stamp = self._checked_stamp()
+            return self._validate_history(self._records(stamp), stamp, fields)
         events = self._current_events()
         pairs = iter(events)
         for intent, result in zip(pairs, pairs):
-            if any(intent.get(field) != result.get(field) for field in fields):
+            if not self._pair_matches(intent, result, fields):
                 return False, None
         return True, deepcopy(events[-1]) if events else None
 
@@ -398,35 +447,12 @@ def execute_one(port, preset, context, journal, *, execute=False, preview=False,
                             raise
                         report.setdefault('historical_evidence_unavailable', []).append(
                             dict(game_day=event['game_day'], error=str(exc)))
-            started = time.monotonic()
-            last_wall = datetime.now(timezone.utc)
-            if current_game_day(last_wall) != game_day:
-                raise ValueError('current_game_day_required')
+            fresh = observation_guard(game_day, report, read_day=current_game_day,
+                                      now=datetime.now, monotonic=time.monotonic)
 
-            def fresh():
-                nonlocal last_wall
-                now = datetime.now(timezone.utc)
-                reason = ('wall_clock_rollback_need_new_observation' if now < last_wall else
-                          'game_day_changed_need_new_observation' if current_game_day(now) != game_day else
-                          'reading_expired' if time.monotonic()-started > 180 else None)
-                last_wall = now
-                if reason:
-                    report['observation_invalid_reason'] = reason
-                return 'observation_invalid_reason' not in report
-
-            pending = next((e for e in reversed(events) if e.get('state') == 'settled' and e.get('slot') == preset['slot']), None)
-            if pending and pending.get('disposition') != checkpoints.DISPOSITION:
-                pending = None
-            if pending:
-                index = events.index(pending)
-                prefix = b''.join(journal.path.read_bytes().splitlines(keepends=True)[:index])
-                recovery_checkpoint = checkpoints.ResultCheckpoint(journal, kind='preset', original=events[index-1], prefix=prefix)
-            if pending and callable(getattr(port, 'recover_result', None)):
-                recovery = recovery_checkpoint.read()
-                report['result_recovery'] = call('recover_result', recovery)
-                if not report['result_recovery'].get('recovery_verified'):
-                    report.update(outcome='result_verified_followup_incomplete', recovery_available=True, retry_permitted=False)
-                    return report
+            pending, recovery_checkpoint = checkpoints.pending_result(journal, events, 'preset', slot=preset['slot'])
+            if not checkpoints.resume_result(port, report, recovery_checkpoint, call=call):
+                return report
             reading = call('read', preset['slot'])
             report['reading'] = reading
             if not fresh():
@@ -460,9 +486,14 @@ def execute_one(port, preset, context, journal, *, execute=False, preview=False,
                     report.update(outcome='blocked_post_counts_unverified', retry_permitted=False)
                     return report
                 previous = None
-            if previous and not normal and ([list(key(r)) for r in reading['rows']] != [list(identity_key(i)) for i in previous['identities']]
-                             or any(a['remaining'] > b for a, b in zip(reading['rows'], previous['remaining']))):
-                status = 'counter_reset_or_identity_change'
+            if previous and not normal:
+                # 3/6 -> 3/3 resets apparent usage without increasing remaining.
+                prior_rows = (previous.get('after_goal') or {}).get('rows')
+                rows = reading['rows']
+                if ([list(key(r)) for r in rows] != [list(identity_key(i)) for i in previous['identities']]
+                        or any(a['remaining'] > b for a, b in zip(rows, previous['remaining']))
+                        or (prior_rows and [r.get('limit') for r in rows] != [r.get('limit') for r in prior_rows])):
+                    status = 'counter_reset_or_identity_change'
             report['outcome'] = status
             if status == 'skipped_goal_met':
                 finish_boundary()
@@ -558,11 +589,7 @@ def execute_one(port, preset, context, journal, *, execute=False, preview=False,
             try:
                 result = call('submit', quote)
             except NativeInputNotSent as exc:
-                journal.append_not_sent(intent, exc.receipt)
-                report.update(outcome='native_input_not_sent', consumption_sent=False,
-                              input_execution='not_sent', native_evidence=exc.receipt,
-                              settlement_verified=False, retry_permitted=False)
-                return report
+                return checkpoints.not_sent(journal, intent, report, exc.receipt)
             report['submission'] = result
             if not fresh():
                 report['outcome'] = 'unknown_post_context'
@@ -595,17 +622,9 @@ def execute_one(port, preset, context, journal, *, execute=False, preview=False,
             if not report['boundary_verified'] and not (fit['attempted'] and fit['restored'] is False):
                 report['outcome'] = 'executed_home_failed' if exit_page == 'home' else 'executed_boundary_failed'
     except (Exception, KeyboardInterrupt) as exc:
-        if hasattr(exc, 'native_stop'):
-            report['native_stop'] = exc.native_stop
-        if hasattr(exc, 'receipt'):
-            report['native_evidence'] = exc.receipt
-        report.update(outcome=(report['outcome'] if fit['restoration_attempted'] and fit['restored'] is False else
-                               ('executed_home_failed' if exit_page == 'home' else 'executed_boundary_failed') if report['settlement_verified'] else
-                               'unknown_settlement' if report['consumption_sent'] else 'blocked_or_failed'),
-                      error=str(exc) or 'interrupted')
+        checkpoints.record_failure(report, exc, boundary=exit_page,
+                                   preserve=fit['restoration_attempted'] and fit['restored'] is False)
     finally:
-        if checkpoint is not None and callable(getattr(port, 'bind_result_checkpoint', None)):
-            port.bind_result_checkpoint(None)
-        checkpoints.annotate(report, checkpoint)
+        checkpoints.finish(port, report, checkpoint)
         performance['elapsed_seconds'] = time.monotonic() - elapsed_start
     return report

@@ -13,9 +13,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.16'
-      - name: Verify Release Baseline
+      - name: Verify Release Baseline and Notes
         run: |
-          python -X utf8 -B scripts/release_baselines.py
+          python -X utf8 -B scripts/release_baselines.py --notes-output .runtime/ci/release-notes.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-dotnet@v4
         with:
@@ -23,6 +23,10 @@ jobs:
       - name: Install Locked Test Dependencies
         run: |
           python -m pip install --require-hashes -r requirements-dev.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Initialize Character Data
+        run: |
+          python -X utf8 -B scripts/init-character-data.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Public Tests
         run: |
@@ -55,7 +59,7 @@ jobs:
                   (target / name).write_bytes(data)
           '@ | python -X utf8 -B -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -X utf8 -B scripts/build_release.py --output .runtime/ci/build --release-baseline --vc-redist .runtime/ci/vc-redist-r51
+          python -X utf8 -B scripts/build_release.py --output .runtime/ci/build --release-baseline --vc-redist .runtime/ci/vc-redist-r51 --require-capture-worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: GUI Update Contract Checks
         run: |

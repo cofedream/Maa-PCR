@@ -19,6 +19,7 @@ def parse_display(activity, input_report, package):
     input_report = input_report.replace('\r', '')
     component = re.escape(package) + r'/[\w.$]+'
     resumed = []
+    seen_resumed = 0
     logical = None
     for line in activity.splitlines():
         if line.startswith('ActivityTaskSupervisor state:'):
@@ -26,9 +27,25 @@ def parse_display(activity, input_report, package):
         header = re.match(r'^Display #(\d+) \(activities from top to bottom\):$', line)
         if header:
             logical = int(header[1])
-        match = re.fullmatch(r'\s*topResumedActivity=(ActivityRecord\{\S+ u\d+ ' + component + r' t\d+\})', line)
-        if match and logical is not None:
+        resumed_line = re.fullmatch(r'\s*topResumedActivity=(.*)', line)
+        if resumed_line is None:
+            continue
+        match = re.fullmatch(r'(ActivityRecord\{\S+ u\d+ ([^\s/]+)/[\w.$]+ t\d+\})', resumed_line[1])
+        if match is None or logical is None:
+            raise BatchStopped('screen_display_activity_unknown')
+        seen_resumed += 1
+        if match[2] == package:
             resumed.append((logical, match[1]))
+    if seen_resumed == 0:
+        raise BatchStopped('screen_display_activity_unknown')
+    if not resumed:
+        # A game that is merely backgrounded (or otherwise present in the
+        # activity dump) is not confirmed absent. Only a dump that mentions no
+        # game activity at all and ends on another package's resumed activity
+        # allows the Owner to bind the display later.
+        if re.search(r'(?<![\w.])' + re.escape(package) + r'(?![\w.])', activity):
+            raise BatchStopped('screen_display_activity_unknown')
+        raise BatchStopped('screen_display_game_not_foreground')
     if len(resumed) != 1 or not 0 <= resumed[0][0] <= 255:
         raise BatchStopped('screen_display_activity_unknown')
     logical, record = resumed[0]
@@ -74,7 +91,8 @@ def discover_display(connection, server):
 
     def read(*args):
         try:
-            result = subprocess.run([*prefix, *args], capture_output=True, timeout=5, check=True,
+            result = subprocess.run([*prefix, *args], stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=5, check=True,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (OSError, subprocess.SubprocessError) as error:
             raise BatchStopped('screen_display_read_failed') from error

@@ -12,9 +12,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import re
 from .batch import BatchStopped
-from .relics import (Word, THRESHOLD, TITLE_ROI, SUBTITLE_ROI, REMAINING_ROI,
-                     _ocr, _words, _normalized, _pattern, _inside, RESULT_TITLE_ROI,
-                     RESULT_MESSAGE_ROI, RESULT_ITEM_ROI, RESULT_CLOSE_ROI)
+from .pipeline_guard import pipeline_guard
+from .relics import (Word, obtained_item, obtained_pipeline, TITLE_ROI, SUBTITLE_ROI, REMAINING_ROI,
+                     _ocr, _words, _normalized, _pattern, _inside, require_bright_button)
+# The public receipt fixtures use the same regions as the shared dialog.
+from .relics import (RESULT_TITLE_ROI as RESULT_TITLE_ROI, RESULT_MESSAGE_ROI as RESULT_MESSAGE_ROI,
+                     RESULT_ITEM_ROI as RESULT_ITEM_ROI, RESULT_CLOSE_ROI as RESULT_CLOSE_ROI)
 
 ELEMENT_PRIORITY = ('火', '暗', '光', '风', '水')
 def _positive(value):
@@ -138,13 +141,7 @@ def link_offers(receipt):
     remaining=_positive_text(match[1])
     offers=[]
     for slot in range(3):
-        bright=rows[f'LabyLinkBright{slot}']
-        values=bright.get('filtered') if type(bright) is dict else None
-        if (type(values) is not list or len(values)!=1 or type(values[0]) is not dict
-                or not _inside(values[0].get('box'),BRIGHT_ROIS[slot])
-                or type(values[0].get('count')) is not int
-                or not 800<=values[0]['count']<=values[0]['box'][2]*values[0]['box'][3]):
-            raise BatchStopped('link_button_unknown')
+        require_bright_button(rows[f'LabyLinkBright{slot}'], BRIGHT_ROIS[slot], 'link_button_unknown')
         offers.append(_offer(slot,_link_words(rows[f'LabyLinkName{slot}'],NAME_ROIS[slot],maximum=2),
             _link_words(rows[f'LabyLinkQuantity{slot}'],QUANTITY_ROIS[slot]),
             _link_words(rows[f'LabyLinkButton{slot}'],BUTTON_ROIS[slot]),remaining))
@@ -186,17 +183,8 @@ def selection_override(offers,slot):
 @contextmanager
 def selection_guard(tasker,offers,slot):
     """Fresh selected-card identity guard; caller owns the durable intent/result reader."""
-    overrides=selection_override(offers,slot);resource=tasker.resource
-    original={key:resource.get_node_data(key) for key in overrides}
-    if any(not value for value in original.values()) or not resource.override_pipeline(overrides):
-        raise BatchStopped('link_guard_failed')
-    try:yield
-    except BaseException:
-        try:resource.override_pipeline(original)
-        except Exception:pass
-        raise
-    else:
-        if not resource.override_pipeline(original):raise BatchStopped('link_guard_restore_failed')
+    with pipeline_guard(tasker.resource, selection_override(offers, slot), 'link'):
+        yield
 
 
 # Obtained imprints are items; this page does not prove recruited characters.
@@ -221,54 +209,16 @@ def result_pipeline(selected=None,*,quantity=None):
     element = '__qualified_link_element_required__' if selected is None else _result_element(selected)
     count = '__qualified_link_quantity_required__' if selected is None else str(_result_quantity(selected,quantity))
     item = element+'属性的随机印记×'+count
-    nodes = {
-        'LabyLinkObtainedTitle': _ocr('^获得道具$', RESULT_TITLE_ROI),
-        'LabyLinkObtainedMessage': _ocr('^获得了以下道具[。.]?$', RESULT_MESSAGE_ROI),
-        'LabyLinkObtainedItem': _ocr(_pattern(item), RESULT_ITEM_ROI),
-        'LabyLinkObtainedClose': _ocr('^关闭$', RESULT_CLOSE_ROI),
-        'LabyLinkFollowingObserved': _ocr('.+', (0, 0, 1280, 720)),
-    }
-    observed = ['LabyLinkObtainedTitle', 'LabyLinkObtainedMessage',
-                'LabyLinkObtainedItem', 'LabyLinkObtainedClose']
-    nodes['LabyLinkObtainedObserved'] = dict(recognition='And', all_of=observed,
-        action='DoNothing', next=[], timeout=3000, pre_delay=0, post_delay=0)
-    nodes['LabyLinkObtainedCloseOnce'] = dict(recognition='And',
-        all_of=['LabyLinkObtainedClose']+observed[:-1], action='Click', target=True,
-        max_hit=1, next=[], timeout=2500, rate_limit=250, pre_delay=0, post_delay=0)
-    nodes['LabyLinkResultCloseOnce']=dict(recognition='And',all_of=['LabyLinkObtainedClose','LabyLinkObtainedTitle','LabyLinkObtainedMessage'],action='Click',target=True,max_hit=1,next=[],timeout=2500,pre_delay=0,post_delay=0)
-    return nodes
+    return obtained_pipeline('LabyLink', item)
 
 
 def link_obtained(receipt, selected, *, quantity=None):
     """Exact same-frame selected attribute and full quantity; no role inference."""
     element = _result_element(selected);quantity = _result_quantity(selected,quantity)
-    if type(receipt) is not dict or receipt.get('native_ok') is not True:
-        raise BatchStopped('link_result_unknown')
-    nodes = receipt.get('nodes')
-    if type(nodes) is not list or any(type(n) is not dict for n in nodes):
-        raise BatchStopped('link_result_unknown')
-    found = [n for n in nodes if n.get('name') == 'LabyLinkObtainedObserved']
-    if len(found) != 1 or found[0].get('completed') is not True:
-        raise BatchStopped('link_result_unknown')
-    raw = found[0].get('recognition')
     expected = set(result_pipeline()['LabyLinkObtainedObserved']['all_of'])
-    if (type(raw) is not list or any(type(r) is not dict or type(r.get('name')) is not str for r in raw)
-            or len(raw) != len(expected) or {r['name'] for r in raw} != expected):
-        raise BatchStopped('link_result_unknown')
-    rows = {r['name']:r.get('detail') for r in raw}
-    try:
-        for label, roi, texts in (
-                ('Title', RESULT_TITLE_ROI, ('获得道具',)),
-                ('Message', RESULT_MESSAGE_ROI, ('获得了以下道具.', '获得了以下道具')),
-                ('Close', RESULT_CLOSE_ROI, ('关闭',))):
-            words = _words(rows['LabyLinkObtained'+label], roi)
-            if _normalized(words[0].text) not in texts:
-                raise BatchStopped('link_result_unknown')
-        item = _words(rows['LabyLinkObtainedItem'], RESULT_ITEM_ROI, maximum=2)
-    except BatchStopped:
-        raise BatchStopped('link_result_unknown') from None
+    text, _ = obtained_item(receipt, 'LabyLinkObtained', expected, 'link_result_unknown')
     name = element+'属性的随机印记'
-    if _normalized(''.join(w.text for w in item)) != name+'×'+str(quantity):
+    if text != name+'×'+str(quantity):
         raise BatchStopped('link_result_mismatch')
     return dict(verified=True, element=element, imprint_name=name, quantity=quantity,
                 imprints_obtained=True, native=receipt)
@@ -278,17 +228,8 @@ def link_obtained(receipt, selected, *, quantity=None):
 def obtained_guard(tasker, selected, *, quantity=None):
     item = _result_element(selected)+'属性的随机印记×'+str(_result_quantity(selected,quantity))
     overrides = {'LabyLinkObtainedItem':dict(expected=_pattern(item))}
-    resource = tasker.resource
-    original = {key:resource.get_node_data(key) for key in overrides}
-    if any(not value for value in original.values()) or not resource.override_pipeline(overrides):
-        raise BatchStopped('link_result_guard_failed')
-    try:yield
-    except BaseException:
-        try:resource.override_pipeline(original)
-        except Exception:pass
-        raise
-    else:
-        if not resource.override_pipeline(original):raise BatchStopped('link_result_guard_restore_failed')
+    with pipeline_guard(tasker.resource, overrides, 'link_result'):
+        yield
 
 
 class MaaLinkReward:

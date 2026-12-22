@@ -5,6 +5,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from . import native
 from .preset_scan import Collector, checked_glyph
 from .preset_confirmation import ConfirmationPage
@@ -39,6 +40,32 @@ def _story_identity(recognition):
     if not valid_event_identity(identity):
         raise RuntimeError('Story event period is invalid')
     return identity
+
+
+def _hard_locked_map_name(navigation):
+    lock_nodes = [node for node in navigation['nodes']
+                  if node['name'] == 'EventHardLocked' and node['completed']]
+    if len(lock_nodes) != 1:
+        return None
+    detail = lock_nodes[0].get('recognition')
+    for name in ('EventNormalMapGuard', 'EventNormalMapName'):
+        if not isinstance(detail, list):
+            return None
+        matches = [node for node in detail if isinstance(node, dict) and node.get('name') == name]
+        if len(matches) != 1:
+            return None
+        detail = matches[0].get('detail')
+    words = detail.get('filtered') if isinstance(detail, dict) else None
+    if (not isinstance(words, list) or not words or not isinstance(words[0], dict)
+            or any(word != words[0] for word in words[1:])):
+        return None
+    # Batch OCR may repeat the same result with identical text, confidence and box.
+    text, score = words[0].get('text'), words[0].get('score')
+    if isinstance(text, str) and type(score) in (float, int) and .9 <= score <= 1:
+        name = re.sub(r'\s+', '', text)
+        if len(name) >= 2:
+            return name
+    return None
 
 
 class StoryEventNavigation(CustomRecognition):
@@ -100,6 +127,7 @@ class EventPage(CustomRecognition):
             return self.read_preset_guard(context, argv)
         evidence = {}
 
+        context = same_frame_context(context, argv.image, request_debug_images=True)
         def reco(name, override=None):
             r = context.run_recognition(name, argv.image, override)
             evidence[name] = dict(hit=bool(r and r.hit), raw=r.raw_detail if r else None)
@@ -111,7 +139,8 @@ class EventPage(CustomRecognition):
         if not hit('EventListGuard') or not hit('EventCheckedLabel'):
             return None
         story = valid_event_identity(self.event_identity)
-        if kind == 'short' and not story:
+        short_map = kind == 'short' and not story
+        if short_map and not self.map_name:
             return None
         top = hit('EventBlueTop') and hit('EventGrayBottom')
         bottom = hit('EventGrayTop') and hit('EventBlueBottom')
@@ -135,6 +164,8 @@ class EventPage(CustomRecognition):
             accepted = is_story_h_title(title) if story else re.fullmatch(r'[^\d]+\d+-\d+', title)
             if not accepted or x > 530:
                 continue
+            if short_map and not re.fullmatch(re.escape(self.map_name) + r'\d+-\d+', title):
+                return None
             if y <= 188 or y+64 > 501:
                 partial.append(w)
                 continue
@@ -155,14 +186,18 @@ class EventPage(CustomRecognition):
             difficulty = value('EventRowDifficulty', '困难')
             remaining = value('EventRowRemaining', r'\d+[/／]\d+')
             a, b = map(int, re.split('[/／]', remaining)) if remaining else (None, None)
-            if difficulty is None and (a, b) == (0, 3):
-                badge = reco('EventExhaustedHard', {
-                    'EventExhaustedHardText': {'roi': [281, y+41, 40, 16]},
-                    'EventExhaustedHardGray': {'roi': [550, y+45, 20, 10]},
-                    'EventExhaustedHardDimBadge': {'roi': [239, y+43, 32, 10]}})
-                notice = value('EventRowExhausted', '已无剩余挑战次数。?')
-                if badge and notice:
-                    difficulty = '困难'
+            if difficulty is None and (a, b) == (0, 3) and value('EventRowExhausted', '已无剩余挑战次数。?'):
+                # Only short map lists have evidence of an offset between the title and badge.
+                for offset in ((0, 1, 2) if short_map else (0,)):
+                    if reco('EventExhaustedHard', {
+                        'EventExhaustedHardText': {'roi': [281, y+41+offset, 40, 16]},
+                        'EventExhaustedHardGray': {'roi': [550, y+45, 20, 10]},
+                        'EventExhaustedHardDimBadge': {'roi': [239, y+43+offset, 32, 10]}}):
+                        difficulty = '困难'
+                        break
+                    if evidence['EventExhaustedHard']['raw'] is None:
+                        # A missing receipt is not a negative match at this offset.
+                        return None
             check_evidence = {}
             checked = checked_glyph(context, argv.image, [1098, max(188, y-8), 80, 76],
                                     evidence=check_evidence)
@@ -172,6 +207,8 @@ class EventPage(CustomRecognition):
             gaps |= not (category and difficulty and remaining and checked) or w['score'] < .9
         rows.sort(key=lambda r: r['ocr_box'][1])
         gaps |= not rows or any(b['ocr_box'][1]-a['ocr_box'][1] > 100 for a, b in zip(rows, rows[1:]))
+        if short_map and any(b['ocr_box'][1]-a['ocr_box'][1] < 64 for a, b in zip(rows, rows[1:])):
+            return None
         if kind in ('top', 'short'):
             gaps |= not rows or rows[0]['ocr_box'][1] > 217
         if kind == 'bottom':
@@ -188,8 +225,20 @@ class EventPage(CustomRecognition):
                    and 64 <= w['box'][1]-rows[-1]['ocr_box'][1] <= 100]
         # Visible counters without a title remain gaps, except the clipped top row.
         counters = reco('EventCountersOCR')
-        counts = [w for w in counters.raw_detail.get('filtered', [])
-                  if re.fullmatch(r'\d+[/／]\d+', w['text'].strip())] if counters else []
+        column = counters.raw_detail.get('filtered', []) if counters else []
+        if short_map:
+            # The two OCR passes must cover the same rows, regardless of detection order.
+            if len(column) != len(rows) or len({r['title'] for r in rows}) != len(rows):
+                return None
+            for row, word in zip(rows, sorted(column, key=lambda w: w['box'][1])):
+                pair = re.fullmatch(r'(\d+)[/／](\d+)', word['text'].strip())
+                if (not pair or word.get('score', 0) < .9
+                        or not 20 <= word['box'][1]-row['ocr_box'][1] <= 62
+                        or tuple(map(int, pair.groups())) != (row['remaining'], row['limit'])):
+                    return None
+            counts = []
+        else:
+            counts = [w for w in column if re.fullmatch(r'\d+[/／]\d+', w['text'].strip())]
         for w in counts:
             if kind != 'short' and w['box'][1] <= 238:
                 continue
@@ -355,6 +404,7 @@ class NativeEvent(NativePreset):
         self.map_name = None
         self.original_view = None
         self.closed_adventure_verified = False
+        self.hard_locked_map = None
         self.closed_home_notice = None
         self.event_identity = None
         self._event_identity_lost = False
@@ -385,36 +435,31 @@ class NativeEvent(NativePreset):
             'ExecOpenSweep': {'all_of': ['EventSweepButton', 'ExecPresetGuard', 'ExecOpenCount',
                                         'ExecOpenStaminaBefore', 'ExecOpenStaminaAfter']},
         }
-        registered = False
+        owns_guard = False
         bind_guard = story or bool(self.map_name and not self._event_identity_lost)
         if bind_guard:
             overrides['ExecPresetGuard'] = dict(recognition='Custom',
                 custom_recognition='EventPage', custom_recognition_param='preset_guard')
-        try:
-            # Confirmation may nest another event scope. Borrow the outer
-            # binding, because the Context registry forbids duplicate names.
+        with native.callback_scope(self.tasker, resource=resource) as callbacks:
+            # A nested confirmation borrows its outer binding.
             if bind_guard and not self._preset_guard_active:
                 page = EventPage(self.event_identity, map_name=self.map_name)
-                if not resource.register_custom_recognition('EventPage', page):
-                    raise RuntimeError('Cannot register event numeric guard')
-                registered = self._preset_guard_active = True
-            if not resource.override_pipeline(overrides):
-                raise RuntimeError('Cannot bind event confirmation scope')
-            yield
-        finally:
-            # A stopped/blocked borrowed Context may refuse restoration. Keep
-            # its original input gate; raise explicitly and abandon that root.
+                callbacks.register_custom_recognition('EventPage', page)
+                owns_guard = self._preset_guard_active = True
             try:
+                if not resource.override_pipeline(overrides):
+                    raise RuntimeError('Cannot bind event confirmation scope')
+                yield
+            finally:
+                if owns_guard:
+                    self._preset_guard_active = False
+                # A blocked borrowed Context cannot safely continue after a failed restore.
                 try:
                     restored = resource.override_pipeline(saved)
                 except BaseException as exc:
                     raise RuntimeError('Cannot restore event confirmation scope; root must stop') from exc
                 if not restored:
                     raise RuntimeError('Cannot restore event confirmation scope; root must stop')
-            finally:
-                if registered:
-                    self._preset_guard_active = False
-                    resource.unregister_custom_recognition('EventPage')
 
     def confirmation_page(self, *, stable_short=False):
         return ConfirmationPage(stable_short=stable_short, event=True, event_identity=self.event_identity, map_name=self.map_name)
@@ -471,6 +516,17 @@ class NativeEvent(NativePreset):
                 return dict(native_ok=True, event_verified=False, list_complete=False, rows=[],
                             availability='closed', closed_verified=True, navigation=navigation,
                             daily_complete=False)
+            if (completed(navigation, 'EventHardLocked')
+                    and (self.start == 'event' or completed(navigation, 'EventEnter'))
+                    and not completed(navigation, 'StoryEventOpenQuests')):
+                # From home, EventEnter already matched the requested tile on its action frame.
+                # A direct CLI start has no explicit target and identifies the current legacy map.
+                self.hard_locked_map = _hard_locked_map_name(navigation)
+                if self.hard_locked_map:
+                    return dict(native_ok=True, event_verified=False, list_complete=False, rows=[],
+                                availability='hard_locked', hard_locked_verified=True,
+                                hard_locked_map=self.hard_locked_map,
+                                navigation=navigation, daily_complete=False)
             if not completed(navigation, 'EventListReady'):
                 return dict(native_ok=False, event_verified=False, list_complete=False, rows=[],
                             incomplete_reason='entry_unknown_or_not_supported', navigation=navigation,
@@ -491,7 +547,8 @@ class NativeEvent(NativePreset):
                    if valid_event_identity(self.event_identity) else
                    all(re.fullmatch(re.escape(self.map_name)+r'\d+-\d+', r['title']) for r in result['rows']))
         if not (result['rows'] or result.get('empty_selection_verified')) or not matches:
-            result.update(event_verified=False, list_complete=False, incomplete_reason='event_map_title_mismatch')
+            result.update(event_verified=False, list_complete=False,
+                          incomplete_reason=result['incomplete_reason'] or 'event_map_title_mismatch')
         result['reading_receipt'] = str(native.save_receipt(result, 'event-reading'))
         return result
 
@@ -500,16 +557,10 @@ class NativeEvent(NativePreset):
             return dict(native_ok=False, event_verified=False, list_complete=False, rows=[], pages=[],
                         incomplete_reason='event_identity_changed', daily_complete=False)
         collector = EventCollector()
-        resource = self.tasker.resource
-        if not resource.register_custom_recognition('EventPage', EventPage(self.event_identity, map_name=self.map_name)):
-            raise RuntimeError('Cannot register event reader')
-        try:
-            if not resource.register_custom_action('CollectEvent', collector):
-                raise RuntimeError('Cannot register event collector')
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('EventPage', EventPage(self.event_identity, map_name=self.map_name))
+            callbacks.register_custom_action('CollectEvent', collector)
             receipt = native.run(self.tasker, 'EventScanStart')
-        finally:
-            resource.unregister_custom_recognition('EventPage')
-            resource.unregister_custom_action('CollectEvent')
         if self.original_view is None:
             self.original_view = ('all' if any(n['name'] == 'EventToggle' and n['completed']
                                              for n in receipt['nodes']) else 'checked')
@@ -580,6 +631,7 @@ class NativeEvent(NativePreset):
                         self.entered = self._navigation_attempted = False
                         self.map_name = self.original_view = None
                         self.closed_adventure_verified = False
+                        self.hard_locked_map = None
                 return result
         finally:
             self.event_identity = None  # next read must independently bind the current event
@@ -591,6 +643,8 @@ class NativeEvent(NativePreset):
             from .activity_navigation import return_home
             self.home_receipt = return_home(self.tasker)
             return completed(self.home_receipt, 'ObserveHome')
+        if self.hard_locked_map:
+            return self._locked_map_home()
         if self.original_view == 'all':
             if not completed(native.run(self.tasker, 'EventRestoreView',
                                         reset_hits=('EventRestoreToggle',)), 'EventAllReady'):
@@ -598,11 +652,24 @@ class NativeEvent(NativePreset):
         return completed(native.run(self.tasker, 'EventReturnHome',
                                     reset_hits=('EventListCancel', 'EventMapHome')), 'ObserveHome')
 
-    def _closed_adventure(self, entry):
+    def _locked_map_home(self):
         resource = self.tasker.resource
-        if not resource.register_custom_recognition('ClosedAdventurePage', ClosedAdventurePage()):
-            raise RuntimeError('Cannot register closed adventure reader')
+        name = 'EventNormalMapName'
+        saved = resource.get_node_data(name)
+        if not isinstance(saved, dict):
+            raise RuntimeError('Cannot snapshot locked event map recognition')
+        expected = r'^\s*' + r'\s*'.join(re.escape(char) for char in self.hard_locked_map) + r'\s*$'
         try:
-            return native.run(self.tasker, entry)
+            if not resource.override_pipeline({name: {'expected': expected}}):
+                raise RuntimeError('Cannot bind locked event map recognition')
+            self.home_receipt = native.run(self.tasker, 'EventHardLockedReturn',
+                                           reset_hits=('EventHardLockedHome',))
+            return completed(self.home_receipt, 'ObserveHome')
         finally:
-            resource.unregister_custom_recognition('ClosedAdventurePage')
+            if not resource.override_pipeline({name: saved}):
+                raise RuntimeError('Cannot restore locked event map recognition; root must stop')
+
+    def _closed_adventure(self, entry):
+        with native.callback_scope(self.tasker) as callbacks:
+            callbacks.register_custom_recognition('ClosedAdventurePage', ClosedAdventurePage())
+            return native.run(self.tasker, entry)

@@ -6,7 +6,6 @@ This does not execute the daily schedule and never writes the sweep ledger.
 import time
 from uuid import uuid4
 
-import cv2
 
 from . import native, player_log
 

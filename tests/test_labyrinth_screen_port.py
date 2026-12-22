@@ -49,6 +49,41 @@ def test_live_action_bound_to_its_observation_and_consumed_once(port):
     assert len(writes) == 1
 
 
+@pytest.mark.parametrize('case', ['pending', 'started', 'no_hud', 'unowned', 'result', 'after_next'])
+def test_moving_battle_hud_uses_classifier_frame_before_other_pages(port, monkeypatch, case):
+    driver, writes, scene, handlers = port
+    scene.kind = 'unknown'
+    scene.payload = dict(same_frame=True, controls={'next': {}} if case == 'result' else {})
+    scene.payload['frame_pixel_sha256'] = driver._digest()
+    calls = []
+    def entry(owner, item):
+        calls.append('entry')
+        owner.tasker.controller.cached_image[0, 0] = 42
+        return None
+    def battle(owner, item):
+        calls.append('battle')
+        if case != 'no_hud' and owner._digest() == item.payload['frame_pixel_sha256']:
+            return dict(scene='battle', timer='1:02')
+    handlers['entry'].SCENES = {'unknown'}
+    handlers['entry'].observe = entry
+    handlers['battle'] = SimpleNamespace(SCENES={'unknown'}, observe=battle)
+    monkeypatch.setattr(screen_port, '_HANDLERS', tuple(handlers))
+    driver.progress = dict(challenge_kind='ex_challenge', battle_started=case not in ('unowned', 'pending'),
+                           last_action=dict(type='start_battle'))
+    if case == 'pending':
+        driver.progress.update(last_action={}, pending_action=dict(type='start_battle'))
+    if case == 'after_next':
+        driver.progress['pending_action'] = dict(type='battle_next')
+    seen = driver.observe()
+    if case in ('pending', 'started'):
+        assert calls == ['battle'] and seen['scene'] == 'battle'
+        assert seen['frame'] == scene.payload['frame_pixel_sha256']
+    else:
+        assert seen['scene'] == 'unknown'
+        assert calls == (['battle', 'entry'] if case == 'no_hud' else ['entry', 'battle'])
+    assert not writes
+
+
 def test_reading_new_frame_invalidates_issued_click(port):
     driver, writes, *_ = port
     before = driver.observe()

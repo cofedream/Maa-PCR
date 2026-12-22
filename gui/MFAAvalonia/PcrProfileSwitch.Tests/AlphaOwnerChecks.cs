@@ -266,7 +266,18 @@ internal static class AlphaOwnerChecks
             // The emulator-native capture locates the game display by package. It must
             // receive the already-verified foreground package, never a later/configured
             // derivation; without a verified value the configured package stays as-is.
+            // Only the shared verified MuMu 12 route is open.
             var axisCapture = displayType.GetMethod("AxisCapture", hidden)!;
+            var extrasPackage = displayType.GetMethod("ExtrasPackage", hidden)!;
+            var captureBinding = new JObject {
+                ["connection"] = new JObject { ["adb_path"] = "/fixture/adb.exe", ["serial"] = "127.0.0.1:16384" },
+                ["mumu"] = new JObject { ["app_package"] = "com.bilibili.priconne" } };
+            string PackageFor(string? verifiedPackage)
+                => (string)extrasPackage.Invoke(null, [captureBinding, verifiedPackage, "invalid package"])!;
+            Require(PackageFor("com.example.channel") == "com.example.channel",
+                "axis_native_capture_uses_verified_bound_package");
+            Require(PackageFor(null) == "com.bilibili.priconne",
+                "axis_native_capture_keeps_configured_package_without_binding");
             var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
                 "pcr-axis-capture-fixture-" + Guid.NewGuid().ToString("N"));
             try
@@ -274,23 +285,14 @@ internal static class AlphaOwnerChecks
                 System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "Androws"));
                 var androwsAdb = System.IO.Path.Combine(root, "Androws", "adb.exe");
                 System.IO.File.WriteAllText(androwsAdb, "OFFLINE FIXTURE - MUST NEVER EXECUTE");
-                var captureBinding = new JObject {
-                    ["connection"] = new JObject { ["adb_path"] = androwsAdb, ["serial"] = "127.0.0.1:16384" },
-                    ["mumu"] = new JObject { ["app_package"] = "com.bilibili.priconne" } };
+                var androwsBinding = new JObject {
+                    ["connection"] = new JObject { ["adb_path"] = androwsAdb, ["serial"] = "127.0.0.1:16384" } };
                 var displayMapping = Activator.CreateInstance(mappingType,
                     BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
                     null, [0, "0", "viewport_verified"], null)!;
-                (AdbScreencapMethods Methods, string Options, string[] Allowed) Capture(string? verifiedPackage)
-                    => ((AdbScreencapMethods, string, string[]))axisCapture.Invoke(null,
-                        [PcrAxisRunner.EmulatorExtrasBackend, captureBinding, displayMapping, verifiedPackage])!;
-                string ExtrasPackage(string options)
-                    => (string)JObject.Parse(options)["extras"]!["androws"]!["app_package"]!;
-                var verified = Capture("com.example.channel");
-                Require(verified.Methods == AdbScreencapMethods.EmulatorExtras
-                    && ExtrasPackage(verified.Options) == "com.example.channel",
-                    "axis_native_capture_uses_verified_bound_package");
-                Require(ExtrasPackage(Capture(null).Options) == "com.bilibili.priconne",
-                    "axis_native_capture_keeps_configured_package_without_binding");
+                Rejected(() => axisCapture.Invoke(null,
+                    [PcrAxisRunner.EmulatorExtrasBackend, androwsBinding, displayMapping, null]),
+                    "axis_native_capture_closes_unverified_androws_route");
             }
             finally { try { System.IO.Directory.Delete(root, true); } catch { } }
         }

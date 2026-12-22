@@ -103,8 +103,21 @@
       "UnknownStop"
     ],
     "next": [
-      "ObserveHome"
+      "ObserveHome",
+      "ReturnHomeDayChanged",
+      "HomeDisconnect6002Stop"
     ],
     "pre_delay": 0
+  },
+  "ReturnHomeDayChanged": {
+    "recognition": "And",
+    "all_of": [
+      "ScheduleDayChangeTitle",
+      "ScheduleDayChangeBody"
+    ],
+    "action": "StopTask",
+    "pre_delay": 0,
+    "post_delay": 0,
+    "next": []
   }
 }

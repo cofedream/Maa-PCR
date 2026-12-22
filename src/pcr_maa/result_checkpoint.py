@@ -146,11 +146,12 @@ def bind(port, journal, kind, before, quote):
 
 def recover(journal, events, kind):
     """Append a phase-only terminal; post-counters/home remain explicitly unknown."""
-    raw = journal.path.read_bytes() if journal.path.exists() else b''
-    lines = raw.splitlines(keepends=True)
+    lines = None
     for index, event in enumerate(events):
         if event.get('disposition') != DISPOSITION:
             continue
+        if lines is None:
+            lines = journal.path.read_bytes().splitlines(keepends=True)
         checkpoint = ResultCheckpoint(journal, kind=kind, original=events[index-1], prefix=b''.join(lines[:index]))
         record = checkpoint.read()
         require(record is not None and event.get('checkpoint_sha256') == sha256(checkpoint.path.read_bytes()).hexdigest(), 'terminal_binding')
@@ -185,6 +186,62 @@ def recover(journal, events, kind):
             terminal['event_identity'] = record['before']['event_identity']
     journal.append(terminal)
     return journal.events()
+
+
+def pending_result(journal, events, kind, *, slot=None):
+    """Look only at the latest settlement in scope. Bind its actual byte prefix."""
+    for index in range(len(events) - 1, -1, -1):
+        event = events[index]
+        if event.get('state') != 'settled' or (kind == 'preset' and event.get('slot') != slot):
+            continue
+        if event.get('disposition') != DISPOSITION:
+            break
+        require(index > 0 and events[index - 1].get('state') == 'in_flight', 'original_state')
+        prefix = b''.join(journal.path.read_bytes().splitlines(keepends=True)[:index])
+        return event, ResultCheckpoint(journal, kind=kind, original=events[index - 1], prefix=prefix)
+    return None, None
+
+
+def resume_result(port, report, checkpoint, *, call=None):
+    """Resume post-result navigation only. A partial readback cannot authorize a retry."""
+    recover_result = getattr(port, 'recover_result', None)
+    if checkpoint is None or not callable(recover_result):
+        return True
+    record = checkpoint.read()
+    require(record is not None, 'missing_pending_result')
+    result = recover_result(record) if call is None else call('recover_result', record)
+    report['result_recovery'] = result
+    if result.get('recovery_verified'):
+        return True
+    report.update(outcome='result_verified_followup_incomplete', recovery_available=True, retry_permitted=False)
+    return False
+
+
+def not_sent(journal, intent, report, receipt):
+    journal.append_not_sent(intent, receipt)
+    report.update(outcome='native_input_not_sent', consumption_sent=False,
+                  input_execution='not_sent', native_evidence=receipt,
+                  settlement_verified=False, retry_permitted=False)
+    return report
+
+
+def record_failure(report, error, *, boundary='home', preserve=False):
+    if hasattr(error, 'native_stop'):
+        report['native_stop'] = error.native_stop
+    if hasattr(error, 'receipt'):
+        report['native_evidence'] = error.receipt
+    report['error'] = str(error) or 'interrupted'
+    if not preserve:
+        if report['settlement_verified']:
+            report['outcome'] = 'executed_home_failed' if boundary == 'home' else 'executed_boundary_failed'
+        else:
+            report['outcome'] = 'unknown_settlement' if report['consumption_sent'] else 'blocked_or_failed'
+
+
+def finish(port, report, checkpoint):
+    if checkpoint is not None and callable(getattr(port, 'bind_result_checkpoint', None)):
+        port.bind_result_checkpoint(None)
+    annotate(report, checkpoint)
 
 
 def annotate(report, checkpoint):

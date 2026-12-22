@@ -1,5 +1,7 @@
 {
   "OneKeyPreflight": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyRead"
@@ -10,6 +12,8 @@
     "timeout": 30000
   },
   "OneKeyRead": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "recognition": "Custom",
     "custom_recognition": "OneKeySnapshot",
     "action": "DoNothing",
@@ -640,6 +644,8 @@
     "action": "DoNothing"
   },
   "OneKeyExecRead": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyExecSnapshot"
@@ -650,6 +656,8 @@
     "timeout": 30000
   },
   "OneKeyExecSnapshot": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "recognition": "Custom",
     "custom_recognition": "OneKeyPage",
     "custom_recognition_param": "observe",
@@ -657,6 +665,8 @@
     "max_hit": 1
   },
   "OneKeyDo_enter": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_enter"
@@ -691,6 +701,8 @@
     ]
   },
   "OneKeyDo_onekey": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_onekey"
@@ -713,6 +725,8 @@
     ]
   },
   "OneKeyDo_close": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_close"
@@ -735,6 +749,8 @@
     ]
   },
   "OneKeyDo_dungeon_confirm": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_dungeon_confirm"
@@ -757,6 +773,8 @@
     ]
   },
   "OneKeyDo_mana_confirm": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_mana_confirm"
@@ -779,6 +797,8 @@
     ]
   },
   "OneKeyDo_exp_confirm": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_exp_confirm"
@@ -801,6 +821,8 @@
     ]
   },
   "OneKeyDo_dungeon_result": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_dungeon_result"
@@ -823,6 +845,8 @@
     ]
   },
   "OneKeyDo_mana_result": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_mana_result"
@@ -833,6 +857,7 @@
     "timeout": 30000
   },
   "OneKeyDo_mana_skip_finish": {
+    "pre_delay": 0,
     "action": "DoNothing",
     "post_delay": 0,
     "next": ["OneKeySkipResultReady", "OneKeyInput_mana_skip_finish"],
@@ -850,6 +875,7 @@
     "next": []
   },
   "OneKeyDo_exp_skip_finish": {
+    "pre_delay": 0,
     "action": "DoNothing",
     "post_delay": 0,
     "next": ["OneKeySkipResultReady", "OneKeyInput_exp_skip_finish"],
@@ -867,6 +893,7 @@
     "next": []
   },
   "OneKeyDo_mana_max_exp_dismiss": {
+    "pre_delay": 0,
     "action": "DoNothing",
     "post_delay": 0,
     "next": [
@@ -888,6 +915,7 @@
     "next": []
   },
   "OneKeyDo_exp_max_exp_dismiss": {
+    "pre_delay": 0,
     "action": "DoNothing",
     "post_delay": 0,
     "next": [
@@ -930,6 +958,8 @@
     ]
   },
   "OneKeyDo_exp_result": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_exp_result"
@@ -952,6 +982,8 @@
     ]
   },
   "OneKeyDo_like_result": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_like_result"
@@ -974,6 +1006,8 @@
     ]
   },
   "OneKeyDo_item_result": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_item_result"
@@ -996,6 +1030,8 @@
     ]
   },
   "OneKeyDo_down": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_down"
@@ -1023,6 +1059,8 @@
     "duration": 1000
   },
   "OneKeyDo_up": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_up"
@@ -1128,6 +1166,8 @@
     "action": "DoNothing"
   },
   "OneKeyDo_settings_open": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_settings_open"
@@ -1150,6 +1190,8 @@
     ]
   },
   "OneKeyDo_settings_close": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_settings_close"
@@ -1172,6 +1214,8 @@
     ]
   },
   "OneKeyDo_settings_down": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_settings_down"
@@ -1194,7 +1238,7 @@
     ],
     "end": [
       60,
-      244
+      283
     ],
     "duration": 1000
   },
@@ -1318,6 +1362,8 @@
     "action": "DoNothing"
   },
   "OneKeyDo_dungeon_finish": {
+    "pre_delay": 0,
+    "post_delay": 0,
     "action": "DoNothing",
     "next": [
       "OneKeyInput_dungeon_finish"

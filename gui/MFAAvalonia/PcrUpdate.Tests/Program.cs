@@ -11,6 +11,13 @@ using MFAAvalonia.ViewModels.UsersControls.Settings;
 using Newtonsoft.Json.Linq;
 using SukiUI.MessageBox;
 
+if (args.Length == 2 && Path.IsPathFullyQualified(args[0]) && args[1] == "--player-logs-only")
+{
+    PlayerLogChecks.CheckTransitionExports(args[0]);
+    Console.WriteLine("Player feedback export checks passed.");
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == LaunchForwardingChecks.Argument)
     return LaunchForwardingChecks.Run(args[1..]);
 
@@ -254,6 +261,30 @@ Require(savedDisplayManifest is null ? !File.Exists(displayManifest)
     "display_manifest_fixture_restored_byte_for_byte");
 File.WriteAllText(Path.Combine(testRoot, "package-manifest.json"), "{\"update\":{\"revision\":\"39\",\"version\":\"v2.16.6\"}}");
 Require(PcrSoftwareUpdateService.InstalledVersion(testRoot) == "Maa-PCR（版本清单无效）", "gui_semver_is_not_business_revision");
+foreach (var (version, number, valid) in new[] {
+    ("v0.2.23", 111, true), ("v0.3.0", 3000, true), ("v0.3.1", 3001, true),
+    ("v0.3.999", 3999, true), ("v0.4.0", 4000, true), ("v1.0.0", 1000000, true),
+    ("v0.3.0", 112, false), ("v0.2.23", 3000, false), ("v0.3.1", 3000, false),
+    ("v0.03.0", 3000, false), ("v0.3.1000", 4000, false), ("v0.3.0-rc", 3000, false) })
+{
+    var pair = new JObject { ["revision"] = number, ["version"] = version };
+    File.WriteAllText(Path.Combine(testRoot, "package-manifest.json"), new JObject { ["update"] = pair }.ToString());
+    Require(PcrSoftwareUpdateService.InstalledVersion(testRoot) ==
+        (valid ? version : "Maa-PCR（版本清单无效）"), "semantic_install_" + version + "_" + number);
+    var checkResult = new JObject { ["status"] = "update_available", ["current_revision"] = 39,
+        ["current_version"] = "v0.1.0", ["revision"] = number, ["version"] = version, ["asset"] = new JObject() };
+    if (valid) PcrSoftwareUpdateService.RequireCheckResponse(checkResult);
+    else Rejected(checkResult.ToString());
+    var local = (JObject)inspected.DeepClone();
+    local["revision"] = number;
+    local["version"] = version;
+    try
+    {
+        var summary = PcrSoftwareUpdateService.LocalPackageSummary(local);
+        Require(valid && summary.EndsWith(" → " + version + "。"), "semantic_local_" + version + "_" + number);
+    }
+    catch (InvalidOperationException ex) when (!valid && ex.Message == "invalid_update_response") { count++; }
+}
 var recoveryPlayer = Path.Combine(testRoot, "recovery-player");
 var markerRoot = Path.Combine(recoveryPlayer, ".runtime", "player-maintenance");
 var beforeRoot = Path.Combine(markerRoot, "update-" + new string('1', 32), "before");

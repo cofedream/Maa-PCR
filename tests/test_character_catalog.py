@@ -14,16 +14,60 @@ from pcr_maa.character.catalog import (BatchStopped, canonical_id, game_unit_id,
     load_character_pack, resolve_character_name)
 
 
-def test_all_original_icons_hashed_and_variants_retained():
+def test_initialized_pack_icons_are_hashed_and_variants_retained():
+    import json
+    from pcr_maa.character.dataset import ICON_INDEX_FILE, pack_ready
+    from pcr_maa.character.catalog import PACK
+    assert pack_ready(PACK), 'character pack is not initialized; run scripts/init-character-data.py'
     entries,images,names=load_character_pack()
-    assert len(entries)==800 and images.shape==(800,128,128,3)
-    assert len({e['unit_icon_id'] for e in entries})==800
+    indexed=json.loads((PACK/ICON_INDEX_FILE).read_text(encoding='utf-8'))['characterIcons']
+    assert len(entries)==len(indexed)>0 and images.shape==(len(entries),128,128,3)
+    assert len({e['unit_icon_id'] for e in entries})==len(entries)
+    owners={}
+    for row in indexed:owners.setdefault(row['sha256'],set()).add(row['ownerId'])
+    assert all(len(ids)==1 for ids in owners.values())
     assert all(len(e['unit_icon_id'])==6 for e in entries)
     assert {e['variant'] for e in entries if e['character_id']=='1001'}>={'11','31','61'}
     assert '1807' in names and canonical_id('100101')=='100101'
     assert canonical_id('1183')==canonical_id('1184')=='1807'
     assert canonical_id('1075')!='1001'
     with pytest.raises(BatchStopped):canonical_id('1075x')
+
+
+@pytest.mark.parametrize('failure', ['digest', 'size'])
+def test_portrait_decode_keeps_order_and_never_caches_partial_pack(tmp_path, monkeypatch, failure):
+    import hashlib
+    import cv2
+    import numpy as np
+
+    monkeypatch.setattr(catalog, 'PACK', tmp_path)
+    people, icons = [], []
+    for index, key in enumerate(('1005', '1001', '1003', '1002', '1004')):
+        people.append({'id': key, 'name': key})
+        pixels = np.full((128, 128, 3), (7, 11, 20 + index), dtype=np.uint8)
+        raw = cv2.imencode('.png', pixels)[1].tobytes()
+        name = key + '.png'
+        (tmp_path / name).write_bytes(raw)
+        icons.append(dict(ownerId=key, variant='11', file=name, width=128, height=128,
+                          sha256=hashlib.sha256(raw).hexdigest()))
+    (tmp_path / catalog.CATALOG_FILE).write_text(
+        json.dumps(dict(characters=people)), encoding='utf-8')
+    catalog_path = tmp_path / catalog.ICON_INDEX_FILE
+    bad = [*icons[:-1], dict(icons[-1], **({'sha256': '0' * 64} if failure == 'digest' else {'width': 1}))]
+    catalog_path.write_text(json.dumps(dict(characterIcons=bad)), encoding='utf-8')
+    load_character_pack.cache_clear()
+    try:
+        with pytest.raises(BatchStopped, match='character_resource_'):
+            load_character_pack()
+        assert load_character_pack.cache_info().currsize == 0
+        catalog_path.write_text(json.dumps(dict(characterIcons=icons)), encoding='utf-8')
+        entries, images, _ = load_character_pack()
+        assert [row['character_id'] for row in entries] == [row['id'] for row in people]
+        assert images.flags.c_contiguous
+        assert images[:, 0, 0, :].tolist() == [[20 + i, 11, 7] for i in range(5)]
+    finally:
+        load_character_pack.cache_clear()
+
 
 def test_full_names_do_not_collapse_seasonal_variants_or_unknown():
     assert resolve_character_name('可可萝')=='1059'
@@ -42,7 +86,7 @@ def test_name_index_tracks_catalog_replacement_and_profile_names(tmp_path, monke
 
     # PACK is patched where catalog reads it.
     monkeypatch.setattr(catalog, 'PACK', tmp_path)
-    path = tmp_path / 'characters.landosolroster.json'
+    path = tmp_path / catalog.CATALOG_FILE
     people = [
         {'id': '1183', 'name': 'Pair A', 'aliases': ['Combined', 'Collides']},
         {'id': '1184', 'name': 'Pair B', 'aliases': ['Combined']},

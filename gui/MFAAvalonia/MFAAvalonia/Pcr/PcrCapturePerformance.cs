@@ -24,6 +24,7 @@ internal sealed class PcrCapturePerformance : IDisposable
     private readonly int logical;
     private readonly string physical;
     private bool failed, written;
+    internal bool ExternalRenderer { get; set; }
     private const int MaxBytes = 32 * 1024 * 1024;
     private static readonly Regex LogName = new(@"^(?:maafw\.log|maafw\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{1,3}\.log)$", RegexOptions.IgnoreCase);
 
@@ -140,6 +141,8 @@ internal sealed class PcrCapturePerformance : IDisposable
                 ["display_binding_basis"] = basis, ["logical_input_display"] = logical, ["physical_screenshot_display"] = physical,
                 ["source_manifest_sha256"] = File.Exists(manifest) ? Hash(File.ReadAllBytes(manifest)) : null,
                 ["native_log_segments"] = segments };
+            if (ExternalRenderer && actual != null)
+                report["capture_provider"] = actual is 4 or 64 ? "MuMuExternalRenderer" : "ADB";
             var directory = Path.Combine(root, ".runtime", "capture-performance");
             var parent = Directory.Exists(directory) ? directory : Directory.Exists(Path.GetDirectoryName(directory))
                 ? Path.GetDirectoryName(directory)! : root;

@@ -76,7 +76,9 @@ def test_explicit_entry_on_original_adventure_frames(frame_name, target, xrange)
     from test_player_feedback_navigation import PROJECT, frame
     path = PROJECT / '.runtime/private-fixtures/hermes-pcr/live' / frame_name
     resource = native.load_resource()
-    assert resource.override_pipeline({'EventEnter': {'next': []}, 'EventEnterGate': {'timeout': 1400, 'on_error': []}})
+    # Absence needs three independent passes through the gate, even on a slow CPU.
+    timeout = 8000 if xrange is None else 1400
+    assert resource.override_pipeline({'EventEnter': {'next': []}, 'EventEnterGate': {'timeout': timeout, 'on_error': []}})
     controller = SavedImages([[frame(path)]])
     tasker = native.bind(resource, controller)
     with absent_entry(tasker, 'event', target):
@@ -97,31 +99,54 @@ def test_missing_entry_needs_positive_closed_layout_evidence(closed):
     assert (result is not None) is closed
 
 
-@pytest.mark.parametrize('car_slot,abyss,story,target_cue,closed', [
-    ('middle', False, True, False, True),
-    ('left', True, True, False, True),
-    ('left', False, True, False, False),
-    (None, True, True, False, False),
-    ('left', True, False, False, False),
-    ('left', True, True, True, False),
-])
-def test_single_story_layout_proves_revival_absent(car_slot, abyss, story, target_cue, closed):
-    class LayoutContext(Context):
-        def run_recognition(self, name, image, override=None):
-            if name == 'EventStoryActivityLabel':
-                return SimpleNamespace(hit=story)
-            if name == 'AbyssAdventureEntryLabel':
-                return SimpleNamespace(hit=abyss)
-            if name == 'EventSingleAdventureCar':
-                slot = 'left' if override == {name: {'roi': [253, 572, 106, 47]}} else 'middle'
-                return SimpleNamespace(hit=car_slot == slot)
-            return super().run_recognition(name, image)
+class AdventureContext(Context):
+    def __init__(self, tiles, extra=()):
+        super().__init__([word(t) for t in ('主线关卡', '团队战', '探险')] + list(extra))
+        self.tiles = tiles
 
-    words = [word('剧情活动', [500, 580, 96, 29])]
-    if target_cue:
-        words.append(word('复 刻', [370, 575, 55, 27], score=.3))
-    result = ActivityEntryAbsent('event', 'revival').analyze(LayoutContext(words), SimpleNamespace(image=None))
-    assert (result is not None) is closed
+    def run_recognition(self, name, image, override=None):
+        if name == 'ScreenOCR' and override:
+            return SimpleNamespace(hit=bool(self.tiles), raw_detail={'all': self.tiles})
+        return super().run_recognition(name, image)
+
+
+@pytest.mark.parametrize('module,target,neighbour,cue', [
+    ('event', 'revival', '剧情活动', '复 刻'),
+    ('event', 'current', '复刻', '剧 情活动'),
+    ('abyss', None, '剧情活动', '深 渊讨伐战'),
+])
+@pytest.mark.parametrize('other', ['次元断层', '深渊讨伐战', '未知限时入口'])
+def test_absence_needs_three_clear_frames_and_resets(module, target, neighbour, cue, other):
+    if module == 'abyss' and other == '深渊讨伐战':
+        other = '复刻'
+    tiles = [word('驾车游', [253, 580, 70, 22]), word(other), word(neighbour, [500, 580, 95, 27])]
+    good = AdventureContext(tiles)
+    check = ActivityEntryAbsent(module, target)
+
+    def read(ctx):
+        return check.analyze(ctx, SimpleNamespace(image=None))
+
+    for bad in (AdventureContext(tiles, [word(cue, [60, 110, 80, 28], .2)]),
+                AdventureContext(tiles + [word(cue, score=.2)]),
+                AdventureContext(tiles, [word('确认')]), AdventureContext([]),
+                Context([], adventure=False), Context([word()])):
+        assert read(good) is None and read(good) is None
+        assert read(bad) is None
+    assert read(good) is None and read(good) is None
+    assert read(good) is not None
+
+
+@pytest.mark.parametrize('cue', ['复', '复 刻', '刻', '复刻活动即将举办'])
+def test_faint_revival_on_narrow_crop_prevents_skip(cue):
+    class GlowingLabel(AdventureContext):
+        def run_recognition(self, name, image, override=None):
+            if override and override[name]['roi'][0] == 350:
+                return SimpleNamespace(hit=True, raw_detail={'all': [word(cue, score=.1)]})
+            return super().run_recognition(name, image, override)
+    ctx = GlowingLabel([word('驾车游')])
+    check = ActivityEntryAbsent('event', 'revival')
+    for _ in range(4):
+        assert check.analyze(ctx, SimpleNamespace(image=None)) is None
 
 
 @pytest.mark.parametrize('cue', ['', '剧情活动', '复刻', '联动讨伐'])
@@ -155,6 +180,7 @@ def test_partial_callback_registration_releases_already_registered_owners(reject
             return True
         def unregister_custom_recognition(self, name):
             del self.callbacks[name]
+            return True
     resource = Resource()
     with pytest.raises(RuntimeError, match='Cannot register'):
         with absent_entry(SimpleNamespace(resource=resource), 'event'):

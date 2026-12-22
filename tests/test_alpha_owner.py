@@ -1,9 +1,16 @@
 """Private parent channel tests. No native initialization or device access."""
 import io
 import json
+import runpy
+import sys
 import time
 import unittest
+from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+
 from pcr_maa import alpha_owner
 
 
@@ -35,6 +42,56 @@ class SnapshotTests(unittest.TestCase):
             config['presets'][0]['target_per_stage'] = 4
             with self.assertRaisesRegex(ValueError, 'config_changed'):
                 entry.load_config('ignored')
+
+
+@pytest.mark.parametrize('grant_serial', ['127.0.0.1:16384', '127.0.0.1:16416'])
+def test_owned_launcher_preserves_non_ascii_manager_path(monkeypatch, tmp_path, grant_serial):
+    from pcr_maa import agent_entry
+
+    adb = tmp_path / 'adb.exe'
+    adb.touch()
+    controller = dict(kind='adb', app_package='com.bilibili.priconne', manager_identity=dict(
+        source='mumu_manager_local_v1', installation=str(tmp_path / '游戏'), index=0,
+        created_timestamp=1700000000, app_package='com.bilibili.priconne'))
+    config = dict(version=4, start='home', count_context=None, controller=controller,
+                  connection=dict(adb_path=str(adb), serial='127.0.0.1:16384'), presets=[
+                      dict(kind=kind, slot=None, label='', target_per_stage=0)
+                      for kind in ('deep', 'very_hard', 'hard')])
+    config_path = tmp_path / 'daily.json'
+    config_path.write_text(json.dumps(config), encoding='utf-8')
+    selection = dict(version=1, selected_modules=['schedule_onekey'], rewards_final=False)
+    reply = OwnerTests().reply(combination=selection, controller=controller,
+                               serial=grant_serial, invocation_id='a' * 32, fixed_binding=True)
+    del reply['input_display'], reply['screenshot_display']
+    wire = (alpha_owner.config_snapshot(config) + '\n' + json.dumps(reply, ensure_ascii=False) + '\n').encode('utf-8')
+    launcher = Path(__file__).resolve().parents[1] / 'scripts/start-alpha-owned-agent.py'
+
+    def check_grant(argv, *, execution_context):
+        # The synthetic pipe reaches EOF immediately, unlike a live GUI session.
+        execution_context.on_disconnect = None
+        context = OwnerTests().context()
+        context.tasker.inited = True
+        context.tasker.stopping = False
+        action = agent_entry.AlphaEntry(None, execution_context=execution_context)
+        binding_check = (nullcontext() if grant_serial == config['connection']['serial'] else
+                         pytest.raises(ValueError, match='^local_config_owner_binding_mismatch$'))
+        with binding_check:
+            grant, loaded = action._authorize(context, 12, selection)
+            assert grant.controller == loaded['controller']
+        return 0
+
+    monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(wire), encoding='gbk'))
+    monkeypatch.setattr(sys, 'stdout', io.StringIO())
+    monkeypatch.setattr(sys, 'argv', [str(launcher), '12345', str(config_path)])
+    monkeypatch.setattr(sys, 'path', sys.path.copy())
+    monkeypatch.setattr(sys, 'dont_write_bytecode', sys.dont_write_bytecode)
+    monkeypatch.setitem(sys.modules, 'maa.agent.agent_server', SimpleNamespace(AgentServer=object()))
+    monkeypatch.setattr(agent_entry, 'load_config', agent_entry.load_config)
+    monkeypatch.setattr(agent_entry, 'CONFIG_PATH', agent_entry.CONFIG_PATH)
+    monkeypatch.setattr(agent_entry.supported_daily, 'validate', lambda *args, **kwargs: None)
+    monkeypatch.setattr(agent_entry, 'main', check_grant)
+    with pytest.raises(SystemExit, match='^0$'):
+        runpy.run_path(str(launcher), run_name='__main__')
 
 
 class OwnerTests(unittest.TestCase):

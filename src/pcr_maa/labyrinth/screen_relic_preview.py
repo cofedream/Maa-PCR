@@ -75,8 +75,22 @@ def observed_stacks(port, before, progress):
         return {}
     source = _values(progress['move_target']['map'])
     preview = getattr(port, 'relic_offer_marks', None)
-    if not preview or preview[0] != scope:
-        return source
-    other = preview[1]
+    other = preview[1] if preview and preview[0] == scope else {}
+    # Older checkpoints may contain a single template stroke from a two-digit
+    # map count. Drop that evidence only after an independent, identical card
+    # read. A fresh preview count and all other conflicts retain their veto.
+    awards = before.get('relic_awards')
+    if (isinstance(awards, dict) and set(awards) == {'0', '1', '2'}
+            and awards == progress['last_after'].get('relic_awards')):
+        from .screen_relic_offer_resume import matches_offer
+        if matches_offer(progress, before):
+            for award in awards.values():
+                if not isinstance(award, dict):
+                    continue
+                mark, current = award.get('mark'), award.get('current')
+                if (isinstance(mark, str) and mark not in other and source.get(mark) in (1, 2, 3)
+                        and type(current) is int and 10 <= current <= 30 and str(source[mark]) in str(current)
+                        and progress.get('relic_stacks', {}).get(mark) == current):
+                    del source[mark]
     return {mark: value for mark, value in (source | other).items()
             if mark not in source or mark not in other or source[mark] == other[mark]}

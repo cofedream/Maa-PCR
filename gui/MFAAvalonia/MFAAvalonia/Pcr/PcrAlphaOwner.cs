@@ -290,6 +290,11 @@ public static partial class PcrAlphaOwner
                     SelectedConfigPath = review ? selectedPath : null,
                     ConfigFileHash = review ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(selectedPath))) : null,
                     PreparationOnly = !offline && offlineMuMu != null,
+                    // The axis profile owns its capture scheme; the MuMu fast-capture
+                    // probe is only for the standard Encode|RawWithGzip pair.
+                    TryFastCapture = !offline && offlineMuMu == null && validatePhysicalViewport
+                        && (string?)selection["kind"] != PcrAxisRunner.Kind
+                        && Instances.PerformanceUserControlModel.UseMuMuCapture,
                     Preparing = true, Target = selectedTarget, ValidatePhysicalViewport = validatePhysicalViewport };
                 SessionCreations++;
             }
@@ -307,6 +312,26 @@ public static partial class PcrAlphaOwner
                 {
                     var mapping = await ReadMappingAsync(s);
                     RequirePendingStart(attempt);
+                    PcrMuMuCapture? capture = null;
+                    if (s.TryFastCapture)
+                    {
+                        capture = await PcrMuMuCapture.ProbeAsync(repository, s.Config.Binding(), mapping,
+                            s.Cancel.Token, launch =>
+                            {
+                                lock (Gate)
+                                {
+                                    RequirePendingStart(attempt);
+                                    if (current != s || s.Revoked) throw new OperationCanceledException(s.Cancel.Token);
+                                    launch();
+                                }
+                            });
+                        RequirePendingStart(attempt);
+                        if (mapping != await ReadMappingAsync(s))
+                            throw new InvalidOperationException("MuMu 截图预检期间游戏画面已切换，请重新开始。");
+                        RequirePendingStart(attempt);
+                        vm.Processor.AddLog(capture == null ? "MuMu 截图加速不可用，本次使用 ADB。"
+                            : "MuMu 只读截图预检通过，连接时将与 ADB 截图测速择优。", (Avalonia.Media.IBrush?)null);
+                    }
                     if (managerIdentity != null && !JToken.DeepEquals(managerIdentity,
                         await ReadManagerIdentityAsync(attempt, selectedTarget!, offline)))
                         throw new InvalidOperationException("schedule_identity_drift_during_start");
@@ -319,7 +344,7 @@ public static partial class PcrAlphaOwner
                     var latest = vm.Processor.PreviewPcrTask();
                     if (!JToken.DeepEquals(selection, Selection(latest.Entry!, latest.Param!)))
                         throw new InvalidOperationException("Selection changed during mapping");
-                    lock (Gate) { RequirePendingStart(attempt); s.Mapping = mapping; s.MappingChecked = s.Watch.Elapsed; }
+                    lock (Gate) { RequirePendingStart(attempt); s.Mapping = mapping; s.Capture = capture; s.MappingChecked = s.Watch.Elapsed; }
                 }
                 RequireClanConfirmation(vm, snapshot, clanConfirmation);
                 lock (Gate) { RequirePendingStart(attempt); s.Preparing = false; }
@@ -940,16 +965,33 @@ public static partial class PcrAlphaOwner
             if (current.Mapping != null && axis && verifiedPackage == null)
                 throw new InvalidOperationException(
                     "PCR 前台应用未在映射前绑定，无法配置原生截图；已停止且不会自动重连。请重新开始任务。");
-            var capture = !preparation && current.Mapping != null
+            var capture = !preparation && current.Mapping != null && axis
                 ? PcrMuMuDisplay.AxisCapture(backend, binding, current.Mapping, verifiedPackage) : default;
             if (!preparation && current.Mapping != null && !current.IsOffline)
-                current.CapturePerformance = PcrCapturePerformance.Begin(repository, current.Invocation,
-                    capture.Options, current.Mapping, (string)binding["connection"]!["serial"]!,
-                    (int)capture.Methods, capture.Allowed);
+            {
+                if (axis)
+                {
+                    current.CapturePerformance = PcrCapturePerformance.Begin(repository, current.Invocation,
+                        capture.Options, current.Mapping, (string)binding["connection"]!["serial"]!,
+                        (int)capture.Methods, capture.Allowed);
+                    if (current.CapturePerformance != null)
+                        current.CapturePerformance.ExternalRenderer = backend == PcrCaptureBackends.EmulatorExtras;
+                }
+                else
+                {
+                    current.CapturePerformance = PcrCapturePerformance.Begin(repository, current.Invocation,
+                        current.Capture?.Options(current.Mapping) ?? PcrMuMuDisplay.StandardOptions(current.Mapping),
+                        current.Mapping, (string)binding["connection"]!["serial"]!, 6,
+                        new[] { "Encode", "RawWithGzip" });
+                    if (current.CapturePerformance != null) current.CapturePerformance.ExternalRenderer = current.Capture != null;
+                }
+            }
             var controller = preparation
                 ? PcrMuMuDisplay.CreatePreparationController(binding, agentPath, current.MuMuFactory)
                 : current.Mapping != null
-                ? PcrMuMuDisplay.CreateAxisController(binding, agentPath, current.Mapping, capture, current.MuMuFactory)
+                ? axis
+                    ? PcrMuMuDisplay.CreateAxisController(binding, agentPath, current.Mapping, capture, current.MuMuFactory)
+                    : PcrMuMuDisplay.CreateStandardController(binding, agentPath, current.Mapping, current.MuMuFactory, current.Capture)
                 : builder != null
                 ? builder((JObject)binding.DeepClone()) ?? throw new InvalidOperationException("Injected controller returned null")
                 : PcrMuMuDisplay.CreateController(binding, agentPath);

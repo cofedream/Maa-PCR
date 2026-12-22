@@ -158,6 +158,16 @@ def _node(spec, *, expected=None, ocr_threshold=.9):
     return value
 
 
+def _page_label(page, label):
+    node = _node(label, ocr_threshold=.8 if page == 'adventure' else .9)
+    # The calibrated title already fills this ROI. Detecting the line again
+    # clips its strokes on the moving background. Keep all other page guards.
+    if (page == 'adventure' and node.get('expected') == '^冒险$'
+            and node['roi'] == [70, 10, 101, 55]):
+        node['only_rec'] = True
+    return node
+
+
 def _target_rows(calibration, capability):
     field = capability + '_targets'
     if field not in calibration:
@@ -231,6 +241,29 @@ def _difficulty_choice(calibration, plan):
     return calibration['actions']['select_difficulty']['choices'][phase]
 
 
+def opening_control_nodes(*, formal=False):
+    """Build fresh, single-use controls shared by simulation and formal runs."""
+    controls = [
+        ('CBOpeningRead', 'opening_read', False), ('CBOpeningConfirmed', 'opening_read', False),
+        ('CBOpeningAuto', 'opening_auto', True), ('CBOpeningSet', 'opening_set', True),
+        ('CBOpeningSpeed', 'opening_speed', True), ('CBResumeOpening', 'opening_resume', True),
+    ]
+    if formal:
+        controls.extend((('CBOpeningMatch', 'opening_match', False),
+                         ('CBDailyOpeningBinding', 'formal_pause', False),
+                         ('CBDailyOpeningRetryBinding', 'formal_pause_retry', False)))
+    nodes = {}
+    for name, mode, click in controls:
+        nodes[name] = dict(recognition='Custom', custom_recognition='ClanBattleCharacters',
+            custom_recognition_param=dict(mode=mode), action='Click' if click else 'DoNothing', target=True,
+            next=['CBOpeningConfirmed'] if name in ('CBOpeningAuto', 'CBOpeningSet', 'CBOpeningSpeed') else [],
+            timeout=15000, pre_delay=0, post_delay=300 if click else 0,
+            on_error=['LabyDisconnect6002Observed'])
+        if click:
+            nodes[name]['max_hit'] = 1
+    return nodes
+
+
 def auto_battle_pipeline(calibration, plan):
     spec = calibration.get('auto_battle')
     if spec is None:
@@ -266,16 +299,7 @@ def auto_battle_pipeline(calibration, plan):
         marker['roi'] = _roi(marker['roi']).copy()
         marker['roi'][0] += 116*index
         nodes['CBOpeningSet'+str(index)] = _node(marker)
-    for name, mode, click in (('CBOpeningRead', 'opening_read', False), ('CBOpeningConfirmed', 'opening_read', False),
-            ('CBOpeningAuto', 'opening_auto', True), ('CBOpeningSet', 'opening_set', True),
-            ('CBOpeningSpeed', 'opening_speed', True), ('CBResumeOpening', 'opening_resume', True)):
-        nodes[name] = dict(recognition='Custom', custom_recognition='ClanBattleCharacters',
-            custom_recognition_param=dict(mode=mode), action='Click' if click else 'DoNothing', target=True,
-            next=['CBOpeningConfirmed'] if name in ('CBOpeningAuto', 'CBOpeningSet', 'CBOpeningSpeed') else [],
-            timeout=15000, pre_delay=0, post_delay=300 if click else 0,
-            on_error=['LabyDisconnect6002Observed'])
-        if click:
-            nodes[name]['max_hit'] = 1
+    nodes.update(opening_control_nodes())
     nodes['CBOpeningObserve'] = dict(recognition='Custom', custom_recognition='ClanBattleCharacters',
         custom_recognition_param=dict(mode='opening_observe'), action='DoNothing', next=[],
         timeout=1000, pre_delay=0, post_delay=0)
@@ -455,7 +479,7 @@ def page_recognition_nodes(calibration, plan, page, *, simulation=True):
     if type(spec) is not dict or type(spec.get('labels')) is not list or len(spec['labels']) < 2:
         raise ValueError('clan_battle_calibration_page_guards_missing')
     for index, label in enumerate(spec['labels']):
-        nodes[f'CBLabel_{page}_{index}'] = _node(label, ocr_threshold=.8 if page == 'adventure' else .9)
+        nodes[f'CBLabel_{page}_{index}'] = _page_label(page, label)
     fields = spec.get('fields', {})
     if type(fields) is not dict:
         raise ValueError('clan_battle_calibration_fields_missing:' + page)
@@ -790,6 +814,18 @@ class ClanPageFields:
 
     def word(self, context, image, name, *, evidence=None):
         seen = context.run_recognition(name, image)
+        return self._checked_word(context, name, seen, evidence=evidence)['text']
+
+    def word_box(self, context, image, name):
+        """Use the location of the very word that passed the field checks."""
+        seen = context.run_recognition(name, image)
+        word = self._checked_word(context, name, seen)
+        if getattr(seen, 'box', None) is None or list(seen.box) != word['box']:
+            raise RuntimeError('clan_battle_page_field_unknown:' + name)
+        return word['box']
+
+    @staticmethod
+    def _checked_word(context, name, seen, *, evidence=None):
         if evidence is not None:
             evidence.update(node=name, hit=seen is not None and seen.hit is True,
                 raw=deepcopy(getattr(seen, 'raw_detail', None)))
@@ -820,17 +856,20 @@ class ClanPageFields:
                 or box[0]+box[2] > roi[0]+roi[2] or box[1]+box[3] > roi[1]+roi[3]
                 or re.fullmatch(expected, words[0]['text']) is None):
             raise RuntimeError('clan_battle_page_field_unknown:' + name)
-        return words[0]['text']
+        return words[0]
 
     def visible_boss_slot(self, context, image, boss):
         if type(boss) is not int or not 1 <= boss <= 5:
             raise RuntimeError('clan_battle_simulation_boss_changed')
-        dead = self.hit(context, image, 'CBNavDefeated'+str(boss))
-        alive = self.hit(context, image, 'CBNavRound'+str(boss))
-        if dead == alive:
+        dead = context.run_recognition('CBNavDefeated'+str(boss), image)
+        name = 'CBNavRound'+str(boss)
+        seen = context.run_recognition(name, image)
+        # Missing native details cannot establish the absence of either label.
+        if (type(getattr(dead, 'hit', None)) is not bool or type(getattr(seen, 'hit', None)) is not bool
+                or dead.hit == seen.hit):
             raise RuntimeError('clan_battle_simulation_boss_state_unknown')
-        round_ = None if dead else int(re.sub(r'\D', '', self.word(context, image, 'CBNavRound'+str(boss))))
-        return dict(boss=boss, round=round_, available=alive)
+        round_ = None if dead.hit else int(re.sub(r'\D', '', self._checked_word(context, name, seen)['text']))
+        return dict(boss=boss, round=round_, available=seen.hit)
 
 
 
@@ -959,12 +998,14 @@ class ClanBattlePage(ClanPageFields, CustomRecognition):
         if name in ('characters_top', 'characters_next', 'support_top', 'support_next'):
             return [0, 0, 1, 1]
         node = 'CBActionLabel_'+name
-        if not self.hit(context, image, node):
-            raise RuntimeError('clan_battle_action_label_unknown:' + name)
         if self.modern and name == 'select_difficulty':
+            if not self.hit(context, image, node):
+                raise RuntimeError('clan_battle_action_label_unknown:' + name)
             x, y, width, height = _roi(_difficulty_choice(self.calibration, self.plan)['selected']['roi'])
             return [x+width//2, y+height//2, 1, 1]
         result = context.run_recognition(node, image)
+        if result is None or result.hit is not True:
+            raise RuntimeError('clan_battle_action_label_unknown:' + name)
         return _roi(list(result.box))
 
     def read_boss_slot(self, context, image, boss):
@@ -1010,21 +1051,22 @@ class ClanBattlePage(ClanPageFields, CustomRecognition):
                 raise RuntimeError('clan_battle_simulation_difficulty_notice_unknown')
             for index in range(len(_DIFFICULTY_NOTICE_LABELS)):
                 self.word(context, image, 'CBNavDifficultyNoticeLabel'+str(index))
-            close = 'CBNavDifficultyNoticeCloseLabel'
-            self.word(context, image, close)
+            close_box = self.word_box(context, image, 'CBNavDifficultyNoticeCloseLabel')
             x, y, w, h = _DIFFICULTY_NOTICE_CONTENT_ROI
             reading = dict(page='difficulty_notice', content_sha256=hashlib.sha256(image[y:y+h, x:x+w].tobytes()).hexdigest())
             if mode == 'difficulty_notice_read':
                 return reading, [0, 0, 1, 1]
             if params.get('expected_sha256') != reading['content_sha256']:
                 raise RuntimeError('clan_battle_simulation_difficulty_notice_changed')
-            return reading, _roi(list(context.run_recognition(close, image).box))
+            return reading, _roi(close_box)
         if mode in ('reward_read', 'reward_confirm'):
             spec = self.calibration['pages']['lobby'].get('navigation_reward')
             if (context.tasker.stopping or image is None or image.shape != (720, 1280, 3)
                     or not spec or self.hit(context, image, 'LabyDisconnect6002Observed')
-                    or not all(self.hit(context, image, 'CBNavRewardLabel'+str(i)) for i in range(len(spec['labels'])))
-                    or not self.hit(context, image, 'CBNavRewardConfirmLabel')):
+                    or not all(self.hit(context, image, 'CBNavRewardLabel'+str(i)) for i in range(len(spec['labels'])))):
+                raise RuntimeError('clan_battle_simulation_reward_unknown')
+            confirm = context.run_recognition('CBNavRewardConfirmLabel', image)
+            if confirm is None or confirm.hit is not True:
                 raise RuntimeError('clan_battle_simulation_reward_unknown')
             x, y, w, h = _roi(spec['content_roi'])
             reading = dict(page='navigation_reward', content_sha256=hashlib.sha256(image[y:y+h, x:x+w].tobytes()).hexdigest())
@@ -1032,7 +1074,7 @@ class ClanBattlePage(ClanPageFields, CustomRecognition):
                 return reading, [0, 0, 1, 1]
             if params.get('expected_sha256') != reading['content_sha256']:
                 raise RuntimeError('clan_battle_simulation_reward_changed')
-            return reading, _roi(list(context.run_recognition('CBNavRewardConfirmLabel', image).box))
+            return reading, _roi(list(confirm.box))
         if mode == 'open_boss':
             expected = params.get('expected')
             if (type(expected) is not dict or set(expected) != {'boss', 'round'}
@@ -1070,9 +1112,10 @@ class ClanBattlePage(ClanPageFields, CustomRecognition):
             node = 'CBNavArrow_'+mode
         else:
             raise RuntimeError('clan_battle_simulation_navigation_forbidden')
-        if not self.hit(context, image, node):
+        result = context.run_recognition(node, image)
+        if result is None or result.hit is not True:
             raise RuntimeError('clan_battle_simulation_navigation_action_unknown')
-        return reading, _roi(list(context.run_recognition(node, image).box))
+        return reading, _roi(list(result.box))
 
     def require_team(self, reading):
         ids, stars = reading.get('unit_ids'), reading.get('stars')
@@ -1167,6 +1210,15 @@ def timing_capability(calibration):
                 source=str(path), source_sha256=binding['sha256'])
 
 
+def navigate_once(port, action, expected):
+    """Send one guarded click and wait for exactly its destination. Never retry the click."""
+    port.run(action, click=True)
+    observed = port.wait([expected], seconds=10)
+    if observed != expected:
+        raise RuntimeError('clan_battle_unexpected_destination')
+    return observed
+
+
 class NativeClanBattle(NativeGuideTrial):
     def __init__(self, tasker, directory, *, calibration=None, battle_speed=1):
         super().__init__(tasker, Path(directory))
@@ -1195,18 +1247,14 @@ class NativeClanBattle(NativeGuideTrial):
         if (not self.tasker.resource.override_pipeline(game_session_pipeline(int(plan['account_id'])))
                 or not self.tasker.resource.override_pipeline(nodes)):
             raise RuntimeError('clan_battle_pipeline_rejected')
-        resource = getattr(self.tasker, '_resource_holder', None) or self.tasker.resource
-        if not resource.register_custom_recognition('ClanBattlePage', self.page):
-            raise RuntimeError('clan_battle_callback_registration_failed:ClanBattlePage')
-        if not resource.register_custom_recognition('ClanBattleCharacters', self.characters):
-            raise RuntimeError('clan_battle_callback_registration_failed:ClanBattleCharacters')
-        inheritance = self.calibration.get('auto_battle', {}).get('inheritance')
-        if inheritance is not None:
-            from .clan_battle_inheritance import InheritancePage
-            self.inheritance_page = InheritancePage(inheritance, self.page)
-            if not resource.register_custom_recognition('ClanBattleInheritance', self.inheritance_page):
-                raise RuntimeError('clan_battle_callback_registration_failed:ClanBattleInheritance')
-        # Keep the callbacks with the real Resource; registration rejection is terminal.
+        with native.callback_scope(self.tasker, permanent=True) as callbacks:
+            callbacks.register_custom_recognition('ClanBattlePage', self.page)
+            callbacks.register_custom_recognition('ClanBattleCharacters', self.characters)
+            inheritance = self.calibration.get('auto_battle', {}).get('inheritance')
+            if inheritance is not None:
+                from .clan_battle_inheritance import InheritancePage
+                self.inheritance_page = InheritancePage(inheritance, self.page)
+                callbacks.register_custom_recognition('ClanBattleInheritance', self.inheritance_page)
         self.timing_capability = timing_capability(self.calibration)
 
     def choose(self, names, *, timeout=1000):
@@ -1374,8 +1422,7 @@ class NativeClanBattle(NativeGuideTrial):
                 for manager in pending:
                     manager.recover()
                 self.close_inheritance()
-        self.run('LabyClientMenuToAdventureOnce', click=True)
-        self.wait(['LabyClientAdventureObserved'], seconds=10)
+        navigate_once(self, 'LabyClientMenuToAdventureOnce', 'LabyClientAdventureObserved')
         self.run('CBAction_open_clan', click=True)
         if self.calibration.get('version') != 2 and self.wait(['CBPage_closed', 'CBPage_lobby'], seconds=15) == 'CBPage_closed':
             raise RuntimeError('clan_battle_closed')
@@ -1384,8 +1431,7 @@ class NativeClanBattle(NativeGuideTrial):
             self._open_formation_receipt = self.run('CBAction_open_formation', click=True)
         else:
             self.read_page('lobby')
-            self.run('CBAction_open_boss', click=True)
-            self.wait(['CBPage_target'], seconds=10)
+            navigate_once(self, 'CBAction_open_boss', 'CBPage_target')
             self.read_page('target')
             self.run('CBAction_open_simulation', click=True)
         self.wait(['CBPage_formation'], seconds=10)
@@ -1394,8 +1440,7 @@ class NativeClanBattle(NativeGuideTrial):
         self.run('CBAction_back_to_adventure', click=True)
         # The home banner and the adventure map give the lobby different back destinations.
         if self.wait([adventure_page, 'LabyClientGameHomeObserved'], seconds=10) == 'LabyClientGameHomeObserved':
-            self.run('LabyClientHomeToAdventure', click=True)
-            self.wait([adventure_page], seconds=10)
+            navigate_once(self, 'LabyClientHomeToAdventure', adventure_page)
 
     def _main_menu(self):
         modern = self.calibration.get('version') == 2
@@ -1406,29 +1451,21 @@ class NativeClanBattle(NativeGuideTrial):
             initial = ['CBInheritanceSettingsObserved', 'CBInheritanceFormationObserved', *initial]
         hit = self.wait(initial, seconds=10)
         if hit == PROFILE_NODE:
-            self.run('LabyClientProfileBackOnce', click=True)
-            self.wait(['LabyClientMainMenuObserved'], seconds=10)
-            hit = 'LabyClientMainMenuObserved'
+            hit = navigate_once(self, 'LabyClientProfileBackOnce', 'LabyClientMainMenuObserved')
         if hit == 'CBInheritanceSettingsObserved':
             self.close_inheritance()
             hit = 'LabyClientMainMenuObserved'
         if hit == 'CBInheritanceFormationObserved':
-            self.run('CBInheritanceFormationCancel', click=True)
-            self.wait(['CBObserve_boss_detail'], seconds=10)
-            hit = 'CBObserve_boss_detail'
+            hit = navigate_once(self, 'CBInheritanceFormationCancel', 'CBObserve_boss_detail')
         if hit == 'CBObserve_boss_detail':
-            self.run('CBAction_back_to_lobby', click=True)
-            self.wait(['CBObserve_lobby'], seconds=10)
-            hit = 'CBObserve_lobby'
+            hit = navigate_once(self, 'CBAction_back_to_lobby', 'CBObserve_lobby')
         if hit == 'CBObserve_lobby':
             self._leave_lobby_to_adventure('LabyClientAdventureObserved')
             self.page.reset_context()
         if hit == 'LabyClientGameHomeObserved':
-            self.run('LabyClientHomeToAdventure', click=True)
-            self.wait(['LabyClientAdventureObserved'], seconds=10)
+            navigate_once(self, 'LabyClientHomeToAdventure', 'LabyClientAdventureObserved')
         if hit != 'LabyClientMainMenuObserved':
-            self.run('LabyClientOpenMainMenuOnce', click=True)
-            self.wait(['LabyClientMainMenuObserved'], seconds=10)
+            navigate_once(self, 'LabyClientOpenMainMenuOnce', 'LabyClientMainMenuObserved')
 
     def invalidate_account_binding(self):
         characters = getattr(self, 'characters', None)
@@ -1460,14 +1497,12 @@ class NativeClanBattle(NativeGuideTrial):
             return
         source = self._account_source()
         try:
-            self.run('LabyClientOpenProfileOnce', click=True)
-            self.wait([PROFILE_NODE], seconds=10)
+            navigate_once(self, 'LabyClientOpenProfileOnce', PROFILE_NODE)
             receipt = self.run(PROFILE_NODE)
             account = str(profile_player_id(receipt))
             if account != plan['account_id']:
                 raise RuntimeError('clan_battle_account_mismatch')
-            self.run('LabyClientProfileBackOnce', click=True)
-            self.wait(['LabyClientMainMenuObserved'], seconds=10)
+            navigate_once(self, 'LabyClientProfileBackOnce', 'LabyClientMainMenuObserved')
             if self._account_source() != source:
                 raise RuntimeError('clan_battle_account_binding_changed')
         except Exception:
@@ -1516,8 +1551,7 @@ class NativeClanBattle(NativeGuideTrial):
         return deepcopy(policy)
 
     def open_inheritance(self):
-        self.run('CBInheritanceOpen', click=True)
-        self.wait(['CBInheritanceSettingsObserved'], seconds=10)
+        navigate_once(self, 'CBInheritanceOpen', 'CBInheritanceSettingsObserved')
         self.run('CBInheritanceBattle', click=True)
         if self.choose(['CBInheritanceRead', 'CBInheritanceAllExpanded']) == 'GTUnknown':
             self.run('CBInheritanceExpand', click=True)
@@ -1529,8 +1563,7 @@ class NativeClanBattle(NativeGuideTrial):
         raise RuntimeError('clan_battle_inheritance_unknown')
 
     def close_inheritance(self):
-        self.run('CBInheritanceClose', click=True)
-        self.wait(['LabyClientMainMenuObserved'], seconds=10)
+        navigate_once(self, 'CBInheritanceClose', 'LabyClientMainMenuObserved')
 
     def read_inheritance(self):
         result = _detail(self.run('CBInheritanceRead'))
@@ -1933,8 +1966,7 @@ class NativeClanBattle(NativeGuideTrial):
                 raise RuntimeError('clan_battle_character_not_found:' + str(uid))
             team = self._add_formation_unit(team, uid)
         if self.support_unit_id is not None:
-            self.run('CBAction_open_support', click=True)
-            self.wait(['CBPage_support'], seconds=10)
+            navigate_once(self, 'CBAction_open_support', 'CBPage_support')
             self._reset_list('support')
             selected = None
             for _ in range(16):
@@ -1948,8 +1980,7 @@ class NativeClanBattle(NativeGuideTrial):
                 if selected is not None:
                     self.tasker.resource.override_pipeline({'CBAddSupport': dict(custom_recognition_param=dict(
                         mode='support_add', support_id=selected['support_id'], unit_id=selected['unit_id'], stars=selected['stars']))})
-                    self.run('CBAddSupport', click=True)
-                    self.wait(['CBPage_formation'], seconds=10)
+                    navigate_once(self, 'CBAddSupport', 'CBPage_formation')
                     break
                 if not self._next_list('support'):
                     break

@@ -23,6 +23,7 @@ internal static class PcrLabyrinthOwner
 {
     private sealed class Run(TaskQueueViewModel vm) {
         internal readonly TaskQueueViewModel ViewModel = vm;
+        internal bool FastCapture { get; init; }
         internal readonly CancellationTokenSource Cancel = new();
         internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal PcrWindowsChild? Child;
@@ -38,6 +39,7 @@ internal static class PcrLabyrinthOwner
         "resources" or "ocr_warmup" or "ocr_ready"=>TimeSpan.FromSeconds(120), "connecting"=>TimeSpan.FromSeconds(45),
         "authenticating"=>TimeSpan.FromSeconds(200),
         "recovering" or "retiring"=>TimeSpan.FromSeconds(120),
+        "retrying"=>TimeSpan.FromSeconds(60),
         "ready" or "opening" or "handoff" or "playing" or "cleared" or "moving" or "team" or "battle" or "shop" or "reward"
             =>Timeout.InfiniteTimeSpan, _=>null };
     private static string? StartupLabel(string? stage) => stage switch {
@@ -87,7 +89,12 @@ internal static class PcrLabyrinthOwner
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
         "mid_run_not_supported" or "kept_existing_run"=>"已保留旧局，当前状态无法续跑。可手动完成旧局，或关闭“保留旧局”后再次开始。",
         "kept_run_unknown"=>"已保留旧局，上次操作结果尚未确认。可手动处理旧局，或关闭“保留旧局”后再次开始。",
-        "restart_retire_unknown"=>"上次撤退结果尚未确认，本次没有重复撤退或开新局。请稍后再次开始核对；若仍有旧局，请在游戏里手动撤退后再次开始。",
+        "screen_display_focus_unknown" or "screen_display_activity_unknown"=>
+            "未能确认游戏在前台，已停止。请等 PCR 窗口稳定。如果协议已经开局，先勾选“保留旧局”，保持原设置再开始，程序会核对能否继续。",
+        "screen_display_viewport_unknown" or "screen_display_read_failed"=>
+            "无法确认游戏窗口与输入屏幕对应，已停止。请检查模拟器和设备连接。协议已开局时，请先勾选“保留旧局”并核对进度。",
+        "opening_changed"=>"两次核对的开局信息不一致，已停止。请保留原记录，确认账号、设备和游戏进度。",
+        "restart_retire_unknown"=>"撤退结果尚未确认，已停止自动重试。请先核对游戏进度。要保留当前局，请勾选“保留旧局”。关闭该选项再次开始，可能会撤退当前局。",
         "restart_state_unknown"=>"旧局状态未确认，本次没有开新局。请检查网络和游戏状态后再次开始。",
         "restart_state_changed"=>"准备期间出现了新的活动局，本次没有再次撤退。请确认没有其他人或程序在操作，再次开始。",
         "restart_target_mismatch"=>"上次未结束任务属于其他账号或设备。请切回对应账号和设备后再次开始。",
@@ -103,11 +110,14 @@ internal static class PcrLabyrinthOwner
         "screen_no_tickets"=>"黎明界通行证已用完。",
         "screen_external_clear"=>"接手的黎明界进度已通关。画面未显示所属公会，已单独记录，本批公会目标次数保持原值。",
         "runtime_components_missing"=>"黎明界运行组件或依赖缺失，请核对完整候选包。",
+        "character_data_missing"=>"角色图鉴与头像尚未初始化。请联网后重新打开程序完成自动初始化，或运行 scripts/init-character-data.py，完成后重新开始。",
         "runtime_resources_timeout"=>"本地识别资源加载超时，本次已停止。请核对完整程序包与本机资源占用。",
         "runtime_ocr_preparation_failed"=>"本地文字识别初始化未通过，本次未开始游戏任务。请导出黎明界诊断记录。",
         "channel_window_dump_timeout"=>"读取渠道服窗口树超时，请检查游戏启动画面。",
         "channel_window_dump_failed"=>"模拟器未能返回渠道服窗口树，请检查游戏启动画面。",
         "controller_connection_timeout" or "controller_connection_failed"=>"连接所选设备失败或超时，本次已停止。请核对设备与 ADB 目标。",
+        "capture_backend_display_unsupported"=>"所选截图方案无法核对当前游戏屏。请将游戏切到前台，使用流式截图时请切回默认屏，或改用 raw-gzip。",
+        "capture_instance_unverified"=>"无法核对 MuMu 实例或游戏屏。请检查设备和游戏渠道，或改用 raw-gzip。",
         "content_update_required"=>"游戏资源版本已更新，当前程序需匹配新版数据；本次未开始游戏任务。",
         "protocol_version_invalid"=>"服务器资源版本信息未通过校验，本次未开始游戏任务。请稍后重试或导出诊断记录。",
         "game_version_unavailable"=>"无法核对所选设备上已安装的游戏版本，本次未开始登录。请确认已安装所选渠道的游戏，并核对设备。",
@@ -121,7 +131,8 @@ internal static class PcrLabyrinthOwner
         "captcha_failed" or "captcha_rejected" or "captcha_network_failed" or "captcha_network_or_protocol_failed"=>"人工验证码未通过或加载失败，本次已停止。",
         "captcha_response_invalid" or "captcha_proof_invalid" or "captcha_request_invalid"=>"人工验证码数据或验证结果不完整，本次已停止。请重新开始验证；仍失败时导出本次日志。",
         "captcha_type_unsupported"=>"登录服务要求的验证码类型暂不支持，本次已停止。请导出本次日志反馈。",
-        "game_session_readback_unknown"=>"游戏客户端页面未通过校验，本次已停止。请检查游戏是否仍在加载或有弹窗，并导出黎明界诊断记录。",
+        "game_session_readback_unknown"=>"未识别到游戏页面，助手已停止。请检查是否有弹窗或持续黑屏。若已开局并希望继续，请先勾选“保留旧局”再启动。仍无法进入时请导出诊断记录。",
+        "battle_timeout"=>"开战后未能及时确认结算。请先查看游戏进度，如需继续当前局，请勾选“保留旧局”再启动，并导出本次诊断记录。",
         "role_reward_readback_unknown"=>"选人后未能确认角色奖励。若卡在动画，请在黎明界右上角「菜单 → 设定」将「角色加入动画」设为「不播放」，再试一次。",
         "sdk_login_timeout" or "protocol_login_timeout"=>"协议账号登录网络超时，本次已停止；不会自动重试。请检查网络后重新点击开始。",
         "complete"=>"已完成本次目标。",
@@ -193,8 +204,9 @@ internal static class PcrLabyrinthOwner
                     throw new InvalidOperationException("请先在设备栏选择有效的 ADB 目标。");
                 bool webgpu=Instances.PerformanceUserControlModel.UseWebGpu;
                 request=settings.BuildStartRequest(path,serial,webgpu,
-                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU });
-                current=run=new Run(vm);
+                    !webgpu && Instances.PerformanceUserControlModel.GpuOption is { IsDirectML: false, Device: InferenceDevice.CPU },
+                    deferCapture:true);
+                current=run=new Run(vm) { FastCapture = Instances.PerformanceUserControlModel.UseMuMuCapture };
                 settings.IsPaused=false;
                 settings.PausePending=false;
                 vm.IsRunning=true;
@@ -248,10 +260,15 @@ internal static class PcrLabyrinthOwner
                 cancel.Token.ThrowIfCancellationRequested();
                 var child=run.Child=new PcrWindowsChild();
                 child.StartWithEnvironment(PcrRuntimePaths.ResolvePython(root),root,
-                    PcrNetworkProxy.DirectEnvironment(),arguments);
+                    PcrMuMuCapture.EnvironmentFor(run.FastCapture),arguments);
                 await child.Send(request.ToString(Formatting.None)).WaitAsync(cancel.Token);
                 if (request.Value<bool>("cpu_only")) request.Remove("credentials");
                 return child;
+            }
+            if ((string?)request["capture_backend"] == PcrCaptureBackends.EmulatorExtras) {
+                Trace(vm,"正在核对所选设备和 MuMu 实例…");
+                await Task.Run(() => PcrCaptureScheme.BindLabExtras(request), cancel.Token);
+                cancel.Token.ThrowIfCancellationRequested();
             }
             var worker=await StartWorkerAsync();
             var lastLogged=string.Empty;
@@ -370,6 +387,7 @@ internal static class PcrLabyrinthOwner
                         "authenticating"=>"正在登录协议账号并核对游戏玩家 ID…",
                         "recovering"=>"正在核对上次停止后的旧局状态…",
                         "retiring"=>"正在放弃旧局，确认结束后开始新局…",
+                        "retrying"=>"开局阶段未完成，正在自动重新登录并重试…",
                         "ready"=>screenMode ? "已从游戏画面核对玩家 ID，正在准备本次任务…" : "协议账号核对完成，正在准备本次任务…",
                         "opening"=>"正在读取和筛选新开局…", "handoff"=>"正在恢复客户端并核对账号、地图…",
                         "playing"=>"正在执行黎明界路线…", "cleared"=>"已确认本局通关。",

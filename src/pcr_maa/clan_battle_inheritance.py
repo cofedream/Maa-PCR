@@ -85,19 +85,14 @@ class InheritancePage(CustomRecognition):
         for name in ('SettingsTitle', 'BattleSelected'):
             if not self.reader.hit(context, image, 'CBInheritance'+name):
                 raise RuntimeError('clan_battle_inheritance_unknown')
-        self.reader.word(context, image, prefix+'Description')
-        boxes = []
-        for name in ('OnLabel', 'OffLabel'):
-            self.reader.word(context, image, prefix+name)
-            boxes.append(list(context.run_recognition(prefix+name, image).box))
-        left, right = boxes
+        description = self.reader.word_box(context, image, prefix+'Description')
+        left, right = (self.reader.word_box(context, image, prefix+name) for name in ('OnLabel', 'OffLabel'))
         if abs(left[1]+left[3]/2-right[1]-right[3]/2) > 5 or not 250 < right[0]-left[0] < 360:
             raise RuntimeError('clan_battle_inheritance_unknown')
         if prefix == 'CBSetReset':
-            description = list(context.run_recognition(prefix+'Description', image).box)
             if not 30 < left[1]+left[3]/2-description[1]-description[3] < 140:
                 raise RuntimeError('clan_battle_inheritance_unknown')
-        centers = [(box[0]-39, int(box[1]+box[3]/2)) for box in boxes]
+        centers = [(box[0]-39, int(box[1]+box[3]/2)) for box in (left, right)]
         states = []
         for x, y in centers:
             patch = image[y-17:y+18, x-17:x+18]

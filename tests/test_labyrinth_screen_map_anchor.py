@@ -29,6 +29,37 @@ def test_anchor_requires_actor_and_separate_platform_on_same_frame(anchor):
     assert _occupied(frame, anchor.actors, anchor.front) is None
 
 
+def test_jun_requires_one_occupied_platform(anchor):
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    pose = anchor.actors['jun'][0]
+    frame[274:359, 257:324] = pose
+    assert _occupied(frame, anchor.actors, anchor.front) is None
+    frame[394:431, 222:357] = anchor.front
+    assert _occupied(frame, anchor.actors, anchor.front) == ('jun', [215, 262, 149, 166])
+    frame[274:359, 647:714] = pose
+    frame[394:431, 612:747] = anchor.front
+    assert _occupied(frame, anchor.actors, anchor.front) is None
+
+
+@pytest.mark.parametrize('foreground', ['aligned', 'helmet', 'armour', 'misaligned'])
+def test_jun_on_cleared_platform_requires_aligned_foreground(anchor, foreground):
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    patch = frame[166:275, 249:332]
+    patch[:] = np.random.default_rng(41).integers(0, 256, size=patch.shape, dtype=np.uint8)
+    pose = anchor.actors['jun'][0]
+    if foreground in ('aligned', 'helmet', 'misaligned'):
+        patch[14:42, 34:62] = pose[9:37, 26:54]
+    if foreground in ('aligned', 'armour'):
+        patch[44:60, 38:62] = pose[39:55, 30:54]
+    if foreground == 'misaligned':
+        patch[46:62, 39:63] = pose[39:55, 30:54]
+    assert not _actor_matches(patch, pose, 'jun')
+    assert _occupied(frame, anchor.actors, anchor.front) is None
+    frame[294:331, 222:357] = anchor.front
+    expected = ('jun', [215, 162, 149, 166]) if foreground == 'aligned' else None
+    assert _occupied(frame, anchor.actors, anchor.front) == expected
+
+
 @pytest.mark.parametrize('foreground', ['aligned', 'face', 'sword', 'misaligned'])
 def test_pecorine_on_changed_backdrop_requires_aligned_foreground_and_platform(anchor, foreground):
     frame = np.zeros((720, 1280, 3), np.uint8)
@@ -80,6 +111,51 @@ def test_pecorine_extended_sword_requires_head_and_armour_at_one_platform(anchor
     assert _occupied(frame, anchor.actors, anchor.front) is None
     expected = ('pecorine', [215, 262, 149, 166]) if foreground == 'aligned' else None
     assert _occupied(frame, anchor.actors, anchor.front, **params) == expected
+
+
+@pytest.mark.parametrize('case', [
+    'standing', 'extended', 'missing_face', 'missing_body', 'misaligned', 'no_actor',
+    'left_stone', 'right_stone', 'left_foot', 'right_foot', 'two_platforms', 'other_leader',
+])
+def test_relic_preview_checks_visible_stone_edges_and_one_matching_leader(anchor, case):
+    from pcr_maa.labyrinth.screen_map_anchor import _relic_occupied
+
+    image = np.zeros((720, 1280, 3), np.uint8)
+    node = image[157:331, 565:715]
+    node[:] = next(t[2] for t in anchor.pixels.templates if t[0] == 'node_relic_active.png')
+    # The leader may cover the inner edge of the right stone on an occupied relic.
+    rng = np.random.default_rng(41)
+    node[16:64, 111:115] = rng.integers(0, 256, size=(48, 4, 3), dtype=np.uint8)
+    pose = anchor.actors['pecorine'][0]
+    actor = node[18:103, 42:109]
+    actor[:] = rng.integers(0, 256, size=actor.shape, dtype=np.uint8)
+    if case == 'extended':
+        pose = anchor.pecorine_sword_pose
+        actor[3:40, 21:60] = pose[3:40, 21:60]
+        actor[46:80, 18:53] = pose[46:80, 18:53]
+    elif case == 'other_leader':
+        actor[:] = anchor.actors['jun'][0]
+    elif case != 'no_actor':
+        if case != 'missing_face':
+            actor[3:54, 20:61] = pose[3:54, 20:61]
+        if case == 'misaligned':
+            actor[24:85, 17:61] = pose[24:85, 13:57]
+        elif case != 'missing_body':
+            actor[24:85, 13:57] = pose[24:85, 13:57]
+    if case == 'left_stone':
+        node[10:42, 8:34] = 0
+    if case == 'right_stone':
+        node[16:64, 115:139] = 0
+    if case == 'left_foot':
+        node[147:169, 5:32] = 0
+    if case == 'right_foot':
+        node[146:172, 115:143] = 0
+    if case == 'two_platforms':
+        image[157:331, 215:365] = node
+
+    found = _relic_occupied(image, anchor.actors, anchor.pixels.templates,
+                            pecorine_sword_pose=anchor.pecorine_sword_pose)
+    assert found == (('pecorine', [565, 162, 149, 166]) if case in ('standing', 'extended') else None)
 
 
 def test_edge_needs_contiguous_illumination_within_adjacent_gap():

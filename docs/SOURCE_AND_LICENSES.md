@@ -5,9 +5,9 @@
 ## 许可边界
 
 - 本项目原始 Python、pipeline 和工具代码使用根目录 `LICENSE` 的 MIT 许可。
-- 修改后的 MFAAvalonia 界面遵守 GPL-3.0，原文在 `licenses/MFAAvalonia-LICENSE.txt`，对应源码在源码包 `gui/MFAAvalonia/`。
+- 修改后的 MFAAvalonia 界面遵守 GPL-3.0，原文为 `gui/MFAAvalonia/LICENSE`，对应源码在源码包 `gui/MFAAvalonia/`。
 - MaaFramework 原生库和 C# binding 遵守 LGPL-3.0；MaaAgentBinary 项目与其内部各组件分别保留原许可，不能用一个许可证覆盖它们。
-- 字体、OCR 模型、GUI 第三方库、Python 包和 native vendor 库保留原始许可证及版权信息。旧来源审计是历史材料；本版新增来源和 notice 以 `licenses/verified-r24/MATERIALS.json` 为准。人工验证窗口使用 Microsoft.Web.WebView2，原始许可和 NOTICE 保留在 `docs/licenses/nuget/Microsoft.Web.WebView2/`；WebView2 Evergreen 运行时由系统单独安装，不随包分发。
+- 字体、OCR 模型、GUI 第三方库、Python 包和 native vendor 库保留原始许可证及版权信息。旧来源审计是历史材料；本版新增来源和 notice 以 `third_party/materials/MATERIALS.json` 为准。人工验证窗口使用 Microsoft.Web.WebView2，原始许可和 NOTICE 保留在 `docs/licenses/nuget/Microsoft.Web.WebView2/`；WebView2 Evergreen 运行时由系统单独安装，不随包分发。
 - 原创替换图标、缺图占位、通知音及文件夹矢量的作者、许可、生成代码和哈希保留在匹配 GUI 源码中。它们不是游戏截图或第三方图片的改色版本。
 
 整个压缩包不统一重许可为 MIT 或 GPL。GPL/LGPL 源码交付和哈希记录不代表游戏官方授权。
@@ -46,3 +46,5 @@ CPython 的原始许可证汇编保留在 `runtime/python/LICENSE.txt`，第三�
 公会战试刀调用国服兼容的 PCRCalculator v2.11.0。黎明界识屏候选调用 Lanly109 的 PCR Labyrinth Decision System。两者作为本机独立程序运行。计算器采用 MZQ 非商业与源码共享许可证，决策器采用 AGPL-3.0。固定版本源码、原始许可证和校验值见[独立组件清单](../licenses/local-services/SOURCES.json)。适配器源码随 Maa-PCR 相同版本的源码包提供。各上游所用模型和游戏素材沿用各自的许可与来源说明。
 
 上游 `wbero/limingjie-assistant` 固定版本与逐文件关联见 `docs/LABYRINTH_SOURCES.json`。其移植代码保留 CC BY-NC-SA 4.0；协议客户端、Maa、角色数据与各资源保留各自条款，不统一改授 MIT。当前集成供本机候选验证，许可文本与来源记录不推定整体公共分发授权。
+
+角色图鉴与角色头像不再随源码包或运行包分发：客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的 `pcr-data` 依赖（上游 `cofedream/pcr-data` `v0.2.0` release 附件 `pcr_data-0.2.0-py3-none-any.whl`，AGPL-3.0-only；构建运行包时安装到运行时 site-packages，许可与 NOTICE 随该包分发，传递依赖同样以哈希锁定 wheel 提供）在运行时从官方国服数据库与客户端资源包初始化 `assets/character-pack`，该缓存不进入交付包。`src/pcr_maa/character/overrides.json` 仅保留官方库没有的别名与元素属性，字段取自此前已核对的 LandosolRoster 派生图鉴；该派生数据沿用 GPL-3.0，许可文本见 `licenses/labyrinth/GPL-3.0.txt`。

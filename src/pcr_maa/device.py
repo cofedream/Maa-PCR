@@ -102,7 +102,6 @@ def navigate(input_display, screenshot_display, *, slot=None, schedule_start=Non
     from maa.define import MaaAdbInputMethodEnum, MaaAdbScreencapMethodEnum
     from maa.tasker import Tasker
     from .native import load_resource, run, inspect, wait_job, write_png, require_frame_size, stop_tasker
-    import cv2
     import time
 
     if onekey is not None:

@@ -8,7 +8,6 @@ is unavailable. Imprints and configured refresh share the same ACK/readback
 path. The final spend runs inside Batch.purchase's existing intent, never a
 nested one.
 """
-from dataclasses import dataclass
 from hashlib import sha256
 import json,math,re
 import cv2
@@ -17,7 +16,8 @@ from maa.custom_recognition import CustomRecognition
 from .. import native,player_log
 from ..frame_recognition import same_frame_context
 from .batch import BatchStopped
-from .scene import MaaSceneRuntime,SceneRecognition,OBSERVATION_TIMEOUT_SECONDS,_primitive,_box,_checkpoint,runtime_resource,_RULES
+from .scene import (MaaSceneRuntime, OBSERVATION_TIMEOUT_SECONDS, _primitive,
+                    _box, _complete_ocr_miss, runtime_resource, _RULES)
 from .strategies import Relic,shop_relic,choose_relic
 from .relics import Word,_attribute,RelicIconCapture,THRESHOLD,relic_catalog
 from .timing import Timings
@@ -378,7 +378,19 @@ class ShopRecognition(CustomRecognition):
             return self.AnalyzeResult(None,dict(status='unknown',reason='shop_connecting'))
         def read(key):
             return _words(context.run_recognition('LabyShopRead_'+key,argv.image),key)
-        words={key:read(key) for key in ('DialogTitle','DialogBody','Confirm')}
+        # Skip the large dialog text only when both possible dialog
+        # indicators are clean misses. A failed probe still needs a full read.
+        title_probe = context.run_recognition('LabyShopRead_DialogTitle', argv.image)
+        words = {'DialogTitle': _words(title_probe, 'DialogTitle')}
+        skip_body = False
+        if _complete_ocr_miss(title_probe):
+            confirm_probe = context.run_recognition('LabyShopRead_Confirm', argv.image)
+            skip_body = _complete_ocr_miss(confirm_probe)
+            words['DialogBody'] = [] if skip_body else read('DialogBody')
+            words['Confirm'] = _words(confirm_probe, 'Confirm')
+        else:
+            words['DialogBody'] = read('DialogBody')
+            words['Confirm'] = read('Confirm')
         title=_text(words['DialogTitle'])
         body=_normalized(_text(words['DialogBody']))
         refresh_dialog=title in ('更新确认','刷新确认','确认') and ('更新' in body or '刷新' in body)
@@ -449,6 +461,8 @@ class ShopRecognition(CustomRecognition):
             refresh_allowed=bool(refresh_allowed),refresh_price=refresh_price,refresh_known=bool(refresh_known),
             refresh_enabled=refresh_enabled,
             refresh_enabled_evidence=None if evidence is None else round(evidence,4))
+        if skip_body:
+            payload['dialog_body_skipped'] = True
         if state=='shop':
             try:
                 balance,items=parse_shop_inventory(words,buttons)

@@ -40,6 +40,53 @@ def test_original_map_and_preview_report_only_observed_marks():
     assert observed_stacks(port, offer, state) == {'加速': 4, '弱体': 1}
 
 
+def _two_digit_offer():
+    from test_labyrinth_screen_relic_offer_resume import checkpoint
+    state = checkpoint()['state']
+    state.update(gold=5910, relic_stacks={'会心': 11, '加速': 5})
+    graph = state['move_target']['map']
+    graph.update(gold=5910, relic_count=13, unit_count=19,
+                 relic_mark_counts=dict(frame_sha256=graph['frame_sha256'], values={'会心': 1, '加速': 5}))
+    state['last_after']['relic_awards'] = {
+        '0': dict(mark='加速', current=5, bonus=2), '1': dict(mark='会心', current=11, bonus=1),
+        '2': dict(mark='加速', current=5, bonus=1)}
+    return state, dict(deepcopy(state['last_after']), frame='d' * 64, gold=5910)
+
+
+def test_only_discard_an_old_map_fragment_when_the_same_full_offer_repeats():
+    state, offer = _two_digit_offer()
+    previous = deepcopy(state)
+    assert observed_stacks(SimpleNamespace(), offer, state) == {'加速': 5}
+    assert state == previous
+
+
+@pytest.mark.parametrize('change', [
+    lambda s, o: o['relic_awards']['1'].update(current=12),
+    lambda s, o: o['relic_awards']['2'].update(bonus=2),
+    lambda s, o: o['candidate_actions'][1].update(name='another'),
+    lambda s, o: s['last_after'].pop('relic_awards'),
+    lambda s, o: s['relic_stacks'].update(会心=1),
+    lambda s, o: s['move_target']['map']['relic_mark_counts']['values'].update(会心=2),
+    lambda s, o: s['last_before'].update(move_target_verified=False),
+])
+def test_a_real_conflict_still_reaches_the_strategy_guard(change):
+    state, offer = _two_digit_offer()
+    change(state, offer)
+    marks = observed_stacks(SimpleNamespace(), offer, state)
+    assert marks == state['move_target']['map']['relic_mark_counts']['values']
+
+
+def test_a_matching_new_preview_is_never_treated_as_an_old_map_fragment():
+    state, offer = _two_digit_offer()
+    port = SimpleNamespace()
+    graph = dict(state['move_target']['map'], frame_sha256='e' * 64)
+    graph['relic_mark_counts'] = dict(frame_sha256=graph['frame_sha256'], values={'会心': 1})
+    preview = dict(scene='map', map=graph, frame=graph['frame_sha256'], region=state['region'],
+                   offer_gold=5910, relic_count=13, unit_count=19)
+    assert bind_preview(port, preview, offer, state)
+    assert observed_stacks(port, offer, state) == {'会心': 1, '加速': 5}
+
+
 @pytest.mark.parametrize('change', [
     lambda state, offer, reading: offer['choices'].reverse(),
     lambda state, offer, reading: offer.update(remaining=2),

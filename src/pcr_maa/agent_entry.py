@@ -399,7 +399,8 @@ def main(argv=None, *, execution_context=None):
         from maa.define import LoggingLevelEnum
         Tasker.set_log_dir(LOG_ROOT / ('server-' + uuid4().hex))
         Tasker.set_stdout_level(LoggingLevelEnum.Off)
-        action = install_action(server, execution_context=execution_context)
+        # Keep the native callback alive through server shutdown.
+        _action = install_action(server, execution_context=execution_context)
         if not server.start_up(args[0]):
             raise RuntimeError('alpha_agent_startup_failed')
         started = True

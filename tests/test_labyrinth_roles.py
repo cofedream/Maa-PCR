@@ -94,6 +94,19 @@ def test_event_margin_fact_cache_is_local_and_preserves_live_profile_reads():
     assert actual==Planner(Optimizer({uid:Profile(dict(p.data)) for uid,p in profiles.items()},dict(base.config))).margins(owned,context)
 
 
+def test_one_pass_event_search_never_displaces_regular_teams():
+    profiles = {str(i): profile(str(i), 100 + i, tank=i == 0) for i in range(16)}
+    optimizer = Optimizer(profiles, dict(load_optimizer().config))
+    owned, ctx = tuple(profiles)[:12], Context(defense=4)
+    optimizer.score.cache_clear()
+    earlier = optimizer.score(owned[:5], ctx)
+    before = optimizer.score.cache_info()
+    first = Planner(optimizer).margins(owned, ctx)
+    assert first and Planner(optimizer).margins(owned, ctx) == first
+    assert optimizer.score.cache_info() == before
+    assert optimizer.score(owned[:5], ctx) is earlier
+
+
 def test_event_margin_reads_each_static_function_once_per_snapshot(monkeypatch):
     from collections import Counter
     roles=[profile(str(i),100+i,tank=i==0) for i in range(14)]
@@ -138,6 +151,44 @@ def test_configured_optimizer_separates_frozen_run_database_snapshots():
     assert configured_optimizer(strategy) is plain
 
 
+def test_nested_scoring_can_read_a_profile_outside_the_current_search(monkeypatch):
+    from pcr_maa.labyrinth import roles
+
+    profiles = {str(i): profile(str(i), 100+i) for i in range(7)}
+    optimizer = Optimizer(profiles, dict(load_optimizer().config))
+    context = Context(defense=4)
+    expected = optimizer._evaluate(('6',), context)
+    original = optimizer.score
+    seen = []
+
+    def evaluate(team, ctx):
+        seen.append(optimizer._evaluate(('6',), ctx))
+        return original(team, ctx)
+
+    monkeypatch.setattr(optimizer, 'score', evaluate)
+    assert optimizer.best(tuple(profiles)[:6], context)
+    assert seen and all(result == expected for result in seen)
+    assert roles._RANK_ROSTER.get() is None
+
+    def abort(team, ctx):
+        raise RuntimeError('interrupted')
+
+    monkeypatch.setattr(optimizer, 'score', abort)
+    with pytest.raises(RuntimeError, match='interrupted'):
+        optimizer.best(tuple(profiles)[:6], context)
+    assert roles._RANK_ROSTER.get() is None
+
+
+def test_repeated_bonus_evidence_is_shared_only_inside_a_rank():
+    profiles = {str(i): profile(str(i), 100+i) for i in range(6)}
+    optimizer = Optimizer(profiles, dict(load_optimizer().config))
+    context = Context(defense=4)
+    ranked = optimizer.ranked(tuple(profiles), context, limit=6)
+    assert len(ranked) == 6 and ranked[0].active_bonuses
+    assert all(row.active_bonuses is ranked[0].active_bonuses for row in ranked)
+    assert len({row.members for row in ranked}) == 6
+
+
 def test_team_score_memo_survives_configured_optimizer_reuse():
     strategy=dict(personal_scores={'1075':97})
     optimizer=configured_optimizer(strategy)
@@ -157,3 +208,73 @@ def test_team_score_memo_is_sized_for_one_full_reward_decision():
     # smaller memo missed nearly every repeated enumeration and dominated the
     # reward's wall time.
     assert SCORE_CACHE_SIZE>=1<<18
+
+
+def test_ranked_prepares_each_damage_profile_once_and_refreshes_next_search(monkeypatch):
+    from collections import Counter
+    a = Optimizer({str(i): profile(str(i), i + 1) for i in range(9)}, dict(load_optimizer().config))
+    original = Profile.damage
+    reads = Counter()
+
+    def observed(self, system, targets):
+        reads[self.id, system, targets] += 1
+        return original(self, system, targets)
+
+    monkeypatch.setattr(Profile, 'damage', observed)
+    before = a.ranked(tuple(a.profiles), Context(targets=1), limit=126)
+    assert len(before) == 126
+    assert max(reads.values()) == 1
+    a.profiles['0'].data['physicalDamage1Target'] += 500
+    a.score.cache_clear()
+    after = a.ranked(tuple(a.profiles), Context(targets=1), limit=126)
+    assert before != after
+    assert max(reads.values()) == 2
+
+
+def test_reward_search_shares_only_identical_ordered_team_requests(monkeypatch):
+    optimizer = Optimizer({str(i): profile(str(i), i + 1) for i in range(14)}, dict(load_optimizer().config))
+    expected = optimizer.choose_role(('11', '12', '13'), tuple(map(str, range(11))), Context())
+    calls = []
+    run = optimizer.best
+
+    def record(pool, context, **kwargs):
+        calls.append((pool, kwargs['required']))
+        return run(pool, context, **kwargs)
+
+    monkeypatch.setattr(optimizer, 'best', record)
+    assert optimizer.choose_role(('11', '12', '13'), tuple(map(str, range(11))), Context()) == expected
+    assert len(calls) == len(set(calls))
+
+
+@pytest.mark.parametrize('cohesive', [False, True])
+def test_ranked_keeps_filtered_combination_order_and_scores(cohesive):
+    from itertools import combinations
+    from pcr_maa.labyrinth.encounters import FROST_WOLF
+
+    roles = [profile('tank', 100, tank=True), profile('same_position', 100)]
+    roles += [profile(f'damage{i}', 200 + i) for i in range(4)]
+    roles += [profile('magic', 300, 'MAGIC'), profile('healer', 400, 'MAGIC')]
+    roles[-1].data['roleClass'] = '治疗者'
+    roles[-1].data['functions']['healing'] = 40
+    optimizer = Optimizer({p.id: p for p in roles}, dict(load_optimizer().config))
+    context = Context(defense=4, targets=3, boss=True, encounter=FROST_WOLF)
+    required = ('damage2', 'damage0')
+    excluded = tuple(p.id for p in (roles[0], *roles[2:6]))
+    matches = []
+    for combo in combinations(roles, 5):
+        ids = tuple(p.id for p in combo)
+        if not set(required) <= set(ids) or ids == excluded:
+            continue
+        if not optimizer.eligible(combo, context):
+            continue
+        if cohesive and optimizer.damage_type(combo) == 'MIXED':
+            continue
+        matches.append(optimizer.score(ids, context))
+    assert matches and any('healer' in team.members for team in matches)
+    assert len({team.score for team in matches}) < len(matches)
+    expected = tuple(sorted(matches, key=lambda team: team.score, reverse=True))
+
+    optimizer.score.cache_clear()
+    actual = optimizer.ranked(tuple(p.id for p in roles), context, required=required,
+                              battle=True, limit=40, cohesive=cohesive, excluded=(excluded,))
+    assert actual == expected

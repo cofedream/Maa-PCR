@@ -206,7 +206,7 @@ ActivityStackSupervisor state:
             "screenshot_backend_defaults_to_raw_gzip");
         load.Invoke(settings, [new JObject { ["screenshotBackend"] = "emulator-extras" }]);
         Check(settings.ScreenshotBackend == "emulator-extras"
-            && settings.ScreenshotBackendNote.Contains("模拟器原生", StringComparison.Ordinal),
+            && settings.ScreenshotBackendNote.Contains("MuMu", StringComparison.Ordinal),
             "screenshot_backend_setting_round_trip");
         try
         {

@@ -113,6 +113,8 @@ def test_workflow_runs_all_prepared_probes_and_retains_failure_evidence(name, fo
     assert f'.runtime/{folder}/bundled-runtime-temp/' in upload
     assert not re.search(r'^\s+\.runtime/(?:ci|release)/\*', upload, re.MULTILINE)
     if name == 'ci.yml':
+        build = next(line for line in steps[candidate_step].splitlines() if 'scripts/build_release.py' in line)
+        assert '--require-capture-worker' in build.split()
         assert 'retention-days: 30' in upload
         archives = [line.strip() for line in upload.splitlines() if line.strip().endswith('.zip')]
         assert len(archives) == 3 and set(archives) == {
@@ -120,12 +122,31 @@ def test_workflow_runs_all_prepared_probes_and_retains_failure_evidence(name, fo
             '.runtime/ci/build/Maa-PCR-*-source.zip',
             '.runtime/ci/build/Maa-PCR-v*-to-v*.patch.zip',
         }
-    verify = steps['Verify Release Baseline']
+    verify = steps['Verify Release Baseline and Notes']
     assert 'python -X utf8 -B scripts/release_baselines.py' in verify
     assert ('--tag $env:PCR_RELEASE_TAG' in verify) == (folder == 'release')
-    assert text.index('- name: Verify Release Baseline') < text.index('- name: Install Locked Test Dependencies')
+    assert text.index('- name: Verify Release Baseline and Notes') < text.index('- name: Install Locked Test Dependencies')
     assert '--release-baseline' in text
     assert '--base-manifest delivery/baselines/' not in text
+
+
+@pytest.mark.parametrize('workflow,tests', [
+    ('ci.yml', 'Public Tests'),
+    ('release.yml', 'Public Regression'),
+])
+def test_public_tests_initialize_runtime_character_data(workflow, tests):
+    text = (ROOT / '.github/workflows' / workflow).read_text(encoding='utf-8')
+    steps = {part.splitlines()[0].removeprefix('name: '): part
+             for part in text.split('\n      - ') if part.startswith('name: ')}
+    order = list(steps)
+    init = 'Initialize Character Data'
+    assert init in steps
+    assert order.index('Install Locked Test Dependencies') < order.index(init) < order.index(tests)
+    if workflow == 'release.yml':
+        assert order.index('Require Reviewed Acceptance') < order.index(init)
+    lines = [line.strip() for line in steps[init].splitlines()]
+    command = 'python -X utf8 -B scripts/init-character-data.py'
+    assert lines[lines.index(command) + 1] == EXIT_CHECK
 
 
 def test_release_promotes_only_the_exact_reviewed_ci_artifact_without_rebuilding():
@@ -144,7 +165,9 @@ def test_release_promotes_only_the_exact_reviewed_ci_artifact_without_rebuilding
     assert positions == sorted(positions)
     gate = steps['Require Reviewed Acceptance']
     assert 'id: promotion' in gate
-    assert 'require_acceptance(d,d[\'revision\'],version=sys.argv[1])' in gate
+    assert 'from release_baselines import RELEASE_REVISION' in gate
+    assert 'require_acceptance(d,RELEASE_REVISION,version=sys.argv[1])' in gate
+    assert "d['revision']" not in gate
     assert gate.index('require_acceptance(') < gate.index('scripts/promote_release_candidate.py request ')
     assert 'request --acceptance delivery/acceptance.json --tag $env:PCR_RELEASE_TAG --repository $env:GITHUB_REPOSITORY' in gate
     assert '--output .runtime/release/PROMOTION_REQUEST.json --github-output $env:GITHUB_OUTPUT' in gate

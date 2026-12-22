@@ -20,6 +20,20 @@ from .scene import OBSERVATION_TIMEOUT_SECONDS
 from .servers import get_server
 
 
+def require_restart_ack(receipt, *, package=None, command=None):
+    """Check the same native action and shell output at launch and on recovery."""
+    if (command is None) == (package is None):
+        raise ValueError('one restart action required')
+    node = 'LabyGamePortStopClientOnce' if command is None else 'LabyGamePortStartClientOnce'
+    action = _root(receipt, node).get('action')
+    raw = action.get('raw') if type(action) is dict else None
+    if (type(raw) is not dict or action.get('name') != node or action.get('success') is not True
+            or (command is None and raw.get('package') != package)
+            or (command is not None and (raw.get('cmd') != command
+                or launch_accepted(raw.get('output')) is not True))):
+        raise BatchStopped('game_port_restart_input_unknown')
+
+
 def game_port_pipeline(*,single_joined='LabyPortraitJoined1Observed'):
     """Dedicated single inputs, with separate fresh waiting tasks."""
     nodes=resume_home_pipeline()
@@ -49,6 +63,8 @@ class MaaGamePort:
         self.animation_setting_status=animation_setting
         self._restore_result=self._restore_snapshot=self._restore_batch=self._restore_facts=None
         self.server=get_server(server);self.stopped=stopped;self._hard_closed=None
+        self.on_client_started = None
+        self.before_client_restart = None
 
     def prepare_protocol_login(self,server,account_id):
         """ADB force-stop avoids channel SDK logout before a game-server login."""
@@ -59,6 +75,8 @@ class MaaGamePort:
             player_log.text('渠道服关闭游戏失败：登录目标校验失败。')
             raise BatchStopped('channel_client_close_failed')
         if self.stopped():raise BatchStopped('stopped')
+        if self.before_client_restart is not None:
+            self.before_client_restart()
         node='LabyChannelBeforeLoginStopOnce'
         package=self.server.package
         reason='关闭动作未能执行'
@@ -205,10 +223,16 @@ class MaaGamePort:
             self.session.cold_start_required=True
         key=(snapshot.enter_id,self._active_creation_oid)
         if key in self.restarted:raise BatchStopped('client_restart_already_attempted')
+        if self.before_client_restart is not None:
+            self.before_client_restart()
         self.restarted.add(key)
         component=self._launch_component()
         command=launch_command(component)
         nodes=game_session_pipeline(snapshot.account_id,server=self.server.server_id)
+        # A completed miss gives us a safe sampling point between read-only
+        # tasks. The ordinary disconnect recovery pipeline stays at 30 seconds.
+        if not self.server.channel:
+            nodes['LabyGameSessionRecoveryObserved']['timeout']=10000
         nodes.update({
             'LabyGamePortStopClientOnce':dict(recognition='DirectHit',action='StopApp',
                 package=self.server.package,max_hit=1,next=[],pre_delay=0,post_delay=0),
@@ -226,11 +250,7 @@ class MaaGamePort:
             self._checkpoint(batch)
             with batch.timings.measure('page_wait'):
                 receipt=native.run(self.tasker,'LabyGamePortStopClientOnce',reset_hits=('LabyGamePortStopClientOnce',))
-            action=_root(receipt,'LabyGamePortStopClientOnce').get('action')
-            if (type(action) is not dict or action.get('name')!='LabyGamePortStopClientOnce'
-                    or action.get('success') is not True or type(action.get('raw')) is not dict
-                    or action['raw'].get('package')!=fields['package']):
-                raise BatchStopped('game_port_restart_input_unknown')
+            require_restart_ack(receipt, package=fields['package'])
             self._checkpoint(batch)
             return self.stamp(operation_id=oid,**fields,stop_app_action_verified=True,
                 client_ready_verified=False,native=receipt,input_native=receipt)
@@ -239,16 +259,7 @@ class MaaGamePort:
             self._checkpoint(batch)
             with batch.timings.measure('page_wait'):
                 sent=native.run(self.tasker,'LabyGamePortStartClientOnce',reset_hits=('LabyGamePortStartClientOnce',))
-            action=_root(sent,'LabyGamePortStartClientOnce').get('action')
-            raw=action.get('raw') if type(action) is dict else None
-            # `success` is only the adb exit code, and am exits 0 on every
-            # outcome. The command it ran plus the printed Status are the
-            # launch evidence; neither can be minted by a stale receipt.
-            if (type(action) is not dict or action.get('name')!='LabyGamePortStartClientOnce'
-                    or action.get('success') is not True or type(raw) is not dict
-                    or raw.get('cmd')!=command
-                    or launch_accepted(raw.get('output')) is not True):
-                raise BatchStopped('game_port_restart_input_unknown')
+            require_restart_ack(sent, command=command)
             self._checkpoint(batch)
             return self.stamp(operation_id=oid,**fields,start_app_action_verified=True,
                 client_ready_verified=False,native=sent,input_native=sent)
@@ -256,7 +267,10 @@ class MaaGamePort:
         # The known input ACK is already durable. Waiting is readonly: Stop or
         # an unknown page cannot turn that ACK into an unresolved launch input.
         self._checkpoint(batch)
-        page,observed=self.session._entry(batch,recovery=True)
+        if self.on_client_started is not None:
+            self.on_client_started()
+            self._checkpoint(batch)
+        page,observed=self.session._entry(batch,recovery=True,protocol_start=True)
         self._checkpoint(batch)
         if page not in ('title','client_home'):raise BatchStopped('game_port_restart_unknown')
         ready=self.stamp(**fields,launch_operation_id=launched['operation_id'],
