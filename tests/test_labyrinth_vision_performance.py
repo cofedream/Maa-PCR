@@ -1,4 +1,4 @@
-"""R53 same-frame reuse is numerically equivalent and skips only absent map counters."""
+"""Verify exact portrait sampling and skip only absent map counters."""
 from dataclasses import replace
 from types import SimpleNamespace as NS
 import json
@@ -45,6 +45,20 @@ def art_frame(matcher,index=0,box=(106,206,116,116)):
     return frame
 
 
+def test_reference_samples_equal_full_image_calculations(matcher):
+    rows = [0, len(matcher.images)-1]
+    rgb = matcher.images[rows].astype(np.int64)
+    lum = (rgb[..., 0]*299 + rgb[..., 1]*587 + rgb[..., 2]*114 + 500)//1000
+    for xr, yr, colors, luma, gradient in matcher.expected.values():
+        x, y = c._round(xr*127), 20+c._round(yr*79)
+        horizontal = np.abs(lum[:, y, np.minimum(x+1, 127)] - lum[:, y, np.maximum(x-1, 0)])
+        vertical = np.abs(lum[:, np.minimum(y+1, 99), x] - lum[:, np.maximum(y-1, 20), x])
+        np.testing.assert_array_equal(colors[rows], rgb[:, y, x, :])
+        np.testing.assert_array_equal(luma[rows], lum[:, y, x])
+        np.testing.assert_array_equal(gradient[rows], horizontal+vertical)
+    assert 'luminance' not in vars(matcher)
+
+
 @pytest.mark.parametrize('mask,attribute,roster',[
     (c.IconMask(),None,None),
     (c.IconMask(right=True,top_left=True,top_right=True,bottom_left=True,bottom_band=True),None,None),
@@ -65,15 +79,14 @@ def test_all_scores_order_rivals_variants_and_refine_equal_original(matcher,monk
         patch.setattr(matcher,'_scores',lambda *a,**kw:original_scores(matcher,*a,**kw))
         assert matcher.match(frame,box,**kwargs)==actual
         assert matcher.refine(frame,box,initial,fallback=(104,204,120,120),**kwargs)==refined
-    assert prepared['rgb'].dtype==prepared['lum'].dtype==np.int64
+    assert set(prepared)=={'frame'} and prepared['frame'] is frame
 
 
-def test_preprocessing_rejects_other_array_even_identical_pixels_and_never_crosses_calls(matcher):
+def test_sampling_rejects_other_array_even_identical_pixels_and_never_caches_frames(matcher):
     frame=art_frame(matcher);other=frame.copy();box=(106,206,116,116)
     prepared=dict(frame=frame);first=matcher.match(frame,box,_prepared=prepared)
-    rgb,lum=prepared['rgb'],prepared['lum']
     matcher.refine(frame,box,replace(first,trusted=False),_prepared=prepared)
-    assert prepared['rgb'] is rgb and prepared['lum'] is lum
+    assert set(prepared)=={'frame'} and prepared['frame'] is frame
     assert matcher.match(other,box)==first
     for call in (lambda:matcher.match(other,box,_prepared=prepared),
                  lambda:matcher.refine(other,box,first,_prepared=prepared),
@@ -102,15 +115,16 @@ def test_character_list_and_members_share_only_callback_frame(matcher,monkeypatc
     real=matcher.match;calls=[]
     def tracked(image,box,**kwargs):
         prepared=kwargs['_prepared'];result=real(image,box,**kwargs)
-        calls.append((prepared,prepared['rgb'],prepared['lum']));return result
+        assert set(prepared)=={'frame'} and prepared['frame'] is image
+        calls.append(prepared);return result
     monkeypatch.setattr(matcher,'match',tracked)
     recognizer=c.CharacterRecognizer(matcher=matcher)
     recognizer.recognize(frame,'battle',current_filter='ALL')
-    assert len(calls)>=3 and all(p is calls[0][0] and rgb is calls[0][1] and lum is calls[0][2] for p,rgb,lum in calls)
-    previous=calls[0][0];calls.clear()
+    assert len(calls)>=3 and all(p is calls[0] for p in calls)
+    previous=calls[0];calls.clear()
     recognizer.recognize(frame.copy(),'battle',current_filter='ALL')
-    assert calls and calls[0][0] is not previous
-    assert all(p is calls[0][0] for p,_,_ in calls)
+    assert calls and calls[0] is not previous
+    assert all(p is calls[0] for p in calls)
     assert all(value is not previous for value in vars(recognizer).values())
 
 
@@ -238,3 +252,59 @@ def test_present_slot_missing_ambiguous_or_invalid_ocr_never_becomes_zero(monkey
     assert actual['values']=={} and all(value is None for value in actual['observed'].values())
     assert actual['slots']==[dict(slot=0,mark='会心',value=None)]
     assert r.map_relic_consensus(actual,dict(values={'会心':0}))=={}
+
+
+@pytest.mark.parametrize('template', [1, 2, 3])
+def test_a_bright_fragment_is_not_a_map_counter(template):
+    image = map_frame(['会心', None, None, None, None])
+    values = r.map_relic_values(image, {}, templates={0: dict(value=template)})
+    assert values['observed']['会心'] is None and values['values'] == {}
+
+
+@pytest.mark.parametrize('read,expected', [(11, 11), (1, None), (31, None), (None, None)])
+def test_map_counter_requires_both_glyphs_even_when_one_is_clipped_by_the_template(read, expected):
+    image = map_frame(['会心', None, None, None, None])
+    x, y, w, h = r.MAP_TEMPLATE_DIGIT_ROIS[0]
+    image[y:y+h, x-14:x+w] = 40
+    for offset in (-1, 10):
+        image[y+3:y+15, x+offset:x+offset+3] = 252
+    calls = []
+
+    def recognize(name, frame, *override):
+        calls.append((frame.shape, override))
+        if not override:
+            return NS(raw_detail=None)
+        node = override[0][name]
+        assert node['only_rec'] and node['roi'] == [0, 0, frame.shape[1], frame.shape[0]]
+        return NS(raw_detail=digit(read, box=node['roi']) if read is not None else None)
+
+    detail = r.read_map_marks_frame(NS(run_recognition=recognize), image)
+    assert len(calls) <= 2 and any(override for _, override in calls)
+    assert detail['observed']['会心'] == expected
+
+
+def test_map_ocr_full_number_is_not_replaced_by_a_fragment():
+    image = map_frame(['会心', None, None, None, None])
+    value = r.map_relic_values(image, {0: digit(11, box=r.MAP_DIGIT_ROIS[0])},
+                               templates={0: dict(value=1)})
+    assert value['values'] == {'会心': 11}
+
+
+@pytest.mark.parametrize('text,score,expected', [
+    (3, .99, 3), (3, .849, None), (2, .99, None), (None, .99, None), (13, .99, None)])
+def test_template_dispute_needs_identical_colour_and_mask_reads(monkeypatch, text, score, expected):
+    image = map_frame(['会心', None, None, None, None])
+    monkeypatch.setattr(r, 'map_small_counter', lambda *args: dict(value=2))
+    monkeypatch.setattr(r, '_map_digit_mask', lambda *args: (np.zeros((76, 52, 3), np.uint8), 1))
+    calls = []
+
+    def recognize(name, frame, *override):
+        calls.append(frame.shape)
+        if override:
+            return NS(raw_detail=digit(3, box=override[0][name]['roi']))
+        return NS(raw_detail=digit(text, score=score) if text is not None else None)
+
+    detail = r.read_map_marks_frame(NS(run_recognition=recognize), image)
+    assert calls == [(76, 52, 3), (128, 128, 3)]
+    assert detail['observed']['会心'] == expected
+    assert detail['digit_templates'][0].get('ocr_agreement') == expected

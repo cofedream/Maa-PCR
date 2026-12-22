@@ -10,7 +10,7 @@
 
 截图后端是 **MAA/控制器级配置**，放在打轴器页面顶部的 MAA 设置卡里（与“多显示屏映射校验”“保存设置”同一张卡），不属于单个轴配置、也不写入轴文档：
 - 一个下拉框：`raw-gzip`（默认）、`emulator-extras`、`minicap-stream`、`encode`；下方只读显示该后端的实测性能说明。
-- `emulator-extras` 选择后由 Owner 按所选设备的 adb.exe 位置与配套文件**自动识别** MuMu 12／LDPlayer 9／Androws 并解析对应实例；MuMu 12 已验证（无损、p50 约 6～7ms，需游戏在默认显示屏（0）），LDPlayer 9／Androws 为预配置但**未经本机验证**，识别或读取异常在输入前停止。
+- `emulator-extras` 复用共享截图方案的已验证本机 MuMu 12 路径（按所选 ADB 端口核对唯一 MuMu 实例，详见[截图方案与验证](CAPTURE_SCHEMES.md)）；MuMu 12 实测无损、p50 约 6～7ms。LDPlayer 9／Androws 尚未验证串号与实例的对应关系，选择后在输入前停止，不回退到其它后端。
 - 修改后点同一张卡的“保存设置”生效；它不参与轴文档的 `confirmed_for` 摘要，也不影响“核对保存”。协议层仍接受 `raw-netcat`（实测与 raw-gzip 同量级且更不稳，无收益，界面不提供入口）。逐后端实测与风险见[截图后端 A/B](CAPTURE_BACKENDS.md)。
 
 代码上，后端名单、默认值、设置下拉顺序与 MaaFramework 截图方法掩码集中在 Python 模块 `src/pcr_maa/capture_backend.py` 和 C# 文件 `PcrCaptureBackends.cs`；Owner 在创建控制器前按保存的设置应用后端，其他配置将来验证后也可复用同一设置。

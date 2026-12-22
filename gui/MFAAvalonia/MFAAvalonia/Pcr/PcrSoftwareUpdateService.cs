@@ -28,16 +28,31 @@ public static class PcrSoftwareUpdateService
     private static string Repository => PcrRuntimePaths.ResolveRepository(Player);
     private static VersionUpdateSettingsUserControlModel ViewModel => Instances.VersionUpdateSettingsUserControlModel;
 
+    // Old manifests keep their original integer. From v0.3.0 it must encode the tag.
+    private static bool ValidIdentity(JToken? number, JToken? version, bool allowLegacyWithoutName = false)
+    {
+        if (number?.Type != JTokenType.Integer || !int.TryParse(number.ToString(), out var value) || value < 1)
+            return false;
+        if (version == null) return allowLegacyWithoutName && value <= 112;
+        if (version.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)version)) return false;
+        var tag = (string)version!;
+        if (value <= 112)
+            return !tag.StartsWith('v') || Regex.IsMatch(tag, @"\Av0\.[0-2]\.(?:0|[1-9][0-9]{0,2})(?:[-+][A-Za-z0-9._+-]+)?\z");
+        var parts = Regex.Match(tag, @"\Av(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\z");
+        return value >= 3000 && parts.Success && value ==
+            (int.Parse(parts.Groups[1].Value) * 1000 + int.Parse(parts.Groups[2].Value)) * 1000
+            + int.Parse(parts.Groups[3].Value);
+    }
+
     public static string InstalledVersion(string directory)
     {
         try
         {
             var manifest = JObject.Parse(File.ReadAllText(Path.Combine(directory, "package-manifest.json")));
             var update = manifest["update"];
-            if (update?["revision"]?.Type != JTokenType.Integer || (long)update["revision"]! < 1
-                || update["version"]?.Type != JTokenType.String)
+            if (!ValidIdentity(update?["revision"], update?["version"]))
                 return "Maa-PCR（版本清单无效）";
-            return (string)update["version"]!;
+            return (string)update!["version"]!;
         }
         catch { return "Maa-PCR（开发模式）"; }
     }
@@ -101,11 +116,10 @@ public static class PcrSoftwareUpdateService
     {
         var status = (string?)result["status"];
         if (status is not ("up_to_date" or "update_available")
-            || result["current_revision"]?.Type != JTokenType.Integer || (long)result["current_revision"]! < 1)
+            || !ValidIdentity(result["current_revision"], result["current_version"], allowLegacyWithoutName: true))
             throw new InvalidOperationException("invalid_update_response");
-        if (status == "update_available" && (result["revision"]?.Type != JTokenType.Integer
+        if (status == "update_available" && (!ValidIdentity(result["revision"], result["version"])
             || (long)result["revision"]! <= (long)result["current_revision"]!
-            || result["version"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)result["version"])
             || result["asset"] is not JObject))
             throw new InvalidOperationException("invalid_update_response");
     }
@@ -177,7 +191,7 @@ public static class PcrSoftwareUpdateService
         RequirePlainPath(oldManifestPath);
         var oldBytes = File.ReadAllBytes(oldManifestPath);
         var oldManifest = JObject.Parse(System.Text.Encoding.UTF8.GetString(oldBytes));
-        if (oldManifest["update"]?["revision"]?.Type != JTokenType.Integer
+        if (!ValidIdentity(oldManifest["update"]?["revision"], oldManifest["update"]?["version"])
             || (long)oldManifest["update"]!["revision"]! != (long)receipt["base_revision"]!
             || Convert.ToHexString(SHA256.HashData(oldBytes)).ToLowerInvariant() != (string)receipt["base_manifest_sha256"]!)
             throw new InvalidOperationException("external_updater_baseline_mismatch");
@@ -262,10 +276,9 @@ public static class PcrSoftwareUpdateService
     public static string LocalPackageSummary(JObject result)
     {
         if ((string?)result["status"] != "validated"
-            || result["current_revision"]?.Type != JTokenType.Integer || (long)result["current_revision"]! < 1
-            || result["revision"]?.Type != JTokenType.Integer || (long)result["revision"]! <= (long)result["current_revision"]!
-            || result["current_version"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)result["current_version"])
-            || result["version"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)result["version"])
+            || !ValidIdentity(result["current_revision"], result["current_version"])
+            || !ValidIdentity(result["revision"], result["version"])
+            || (long)result["revision"]! <= (long)result["current_revision"]!
             || (string?)result["archive_kind"] is not ("full" or "delta")
             || result["manifest_sha256"]?.Type != JTokenType.String
             || !Regex.IsMatch((string)result["manifest_sha256"]!, "^[0-9a-f]{64}$")
@@ -379,7 +392,7 @@ public static class PcrSoftwareUpdateService
     {
         "archive_manifest_missing" => "这不是可直接导入的更新包。请从交付 ZIP 中取出完整运行包或补丁 ZIP，再导入。",
         "BadZipFile" => "更新包不是有效的 ZIP 文件，请重新下载后导入。",
-        "update_not_newer" => "更新包版本未高于当前版本，未安装。同修订测试版请使用对应的专用替换工具。",
+        "update_not_newer" => "更新包版本未高于当前版本，未安装。相同版本的测试包请使用对应的专用替换工具。",
         "patch_base_or_target_mismatch" => "补丁与当前安装不匹配，请选择对应补丁或完整运行包。",
         "payload_hash_mismatch" => "当前程序文件与安装清单不符，已停止更新。请保留原目录和更新记录。",
         "archive_hash_mismatch" or "download_hash_mismatch" or "download_size_mismatch" => "更新包不完整或校验失败，请重新下载。当前版本未改变。",

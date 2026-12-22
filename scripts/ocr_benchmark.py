@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import html
 import json
-import os
 import re
 from pathlib import Path
 import shutil
@@ -81,7 +80,6 @@ def worker(samples_path, models_path, model_id, output):
     from pcr_maa import native
     from pcr_maa.replay import SavedImages
     from maa.library import Library
-    import cv2
     import numpy as np
     deny_external_io()
     samples = read(samples_path)['samples']; models = read(models_path)['models']

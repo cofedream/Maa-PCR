@@ -27,6 +27,30 @@ def done():
     return dict(task_id=8, tasker_inited=True, native_ok=True, nodes=[dict(name=HOME, completed=True)])
 
 
+@pytest.mark.parametrize('blocked', [False, True])
+def test_map_preview_back_waits_out_home_fade_without_replaying_back(monkeypatch, blocked):
+    entry = 'LabyClientResumeHomeObserved'
+    calls = []
+
+    def run(tasker, node):
+        assert node == entry
+        calls.append(node)
+        if len(calls) == 1:
+            return miss(entry=node, action_started=blocked)
+        ready = done()
+        ready['nodes'][0]['name'] = entry
+        return ready
+
+    monkeypatch.setattr(native, 'run', run)
+    port = SimpleNamespace(tasker=SimpleNamespace(), stop=lambda: False)
+    if blocked:
+        with pytest.raises(BatchStopped, match='game_session_readback_unknown'):
+            screen_account._wait(port, entry)
+    else:
+        screen_account._wait(port, entry)
+    assert calls == [entry] * (1 if blocked else 2)
+
+
 @pytest.mark.parametrize('initial', ['ready', 'loading'])
 def test_ready_home_returns_immediately_and_clean_miss_only_reads_again(monkeypatch, initial):
     calls = []

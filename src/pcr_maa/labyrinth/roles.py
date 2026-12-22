@@ -10,6 +10,7 @@ from itertools import combinations
 from math import prod,isfinite
 from pathlib import Path
 from collections import OrderedDict
+from contextvars import ContextVar
 from collections.abc import Mapping
 import json
 import heapq
@@ -99,7 +100,70 @@ class Evaluation:
     player_coverage: float
     active_bonuses: tuple[tuple[str,float],...]
 
+# A ranking can visit tens of thousands of teams drawn from the same small
+# pool. Prepare the per-role numbers once, never mutate the catalog or retain
+# this snapshot in the team memo. Nested/concurrent searches get their own view.
+_RANK_ROSTER = ContextVar('rank_roster', default=None)
+
+
+def _damage_type(kinds):
+    physical = 'PHYSICAL' in kinds
+    if 'MAGIC' in kinds:
+        return 'MIXED' if physical else 'MAGIC'
+    return 'PHYSICAL' if physical else 'NONE'
+
+
+class _RankSearch:
+    """Immutable per-role values and ordered bonus tuples for one search."""
+
+    def __init__(self, optimizer, context, candidates):
+        self.optimizer = optimizer
+        self.context = context
+        self.roster = {p.id: _ScoredRole(optimizer, p, context) for p in candidates}
+        self.bonuses = {}
+
+
+class _ScoredRole:
+    def __init__(self, optimizer, role, context):
+        cfg = optimizer.config
+        targets = min(context.targets, 3)
+        self.role = role
+        self.attribute = role.data.get('attribute')
+        self.system = None if role.universal() else role.data.get('damageType')
+        self.position = role.position if role.position is not None else 2**31 - 1
+        self.frontline = role.vanguard(context)
+        self.rating = role.rating
+        self.physical = role.damage('PHYSICAL', targets)
+        self.magic = role.damage('MAGIC', targets)
+        self.physical_factor = 1 + optimizer.uplift(role, 'PHYSICAL')
+        self.magic_factor = 1 + optimizer.uplift(role, 'MAGIC')
+        self.heal = max(role.f('healing'), role.f('regeneration'))
+        self.survival = role.s('universalSurvival')
+        self.sustain = max(self.heal, self.survival * .85)
+        self.physical_reduction = role.f('physicalAttackReduction')
+        self.magic_reduction = role.f('magicAttackReduction')
+        self.physical_down = role.f('physicalDefenseDown')
+        self.magic_down = role.f('magicDefenseDown')
+        self.boss_mechanism = role.f('bossMechanismValue')
+        self.single = role.f('singleTargetDamage')
+        self.area = role.f('aoeDamage')
+        self.multi = role.data.get('functions', {}).get('threeTargetDamage' if targets == 3 else 'twoTargetDamage')
+        if self.multi is None:
+            self.multi = (self.physical + self.magic if targets >= 2 else
+                          role.damage('PHYSICAL', 2) + role.damage('MAGIC', 2))
+        threshold = cfg['compositeOffenseThreshold']
+        self.offensive = max(self.physical + self.magic, role.s('universalOffense')) >= threshold
+        self.physical_support = max(role.s('physicalOffense'), self.physical_down) >= threshold
+        self.magic_support = max(role.s('magicOffense'), self.magic_down) >= threshold
+        tank, healer = role.f('pureTank'), role.f('pureHealer')
+        self.pure = max(tank, healer) >= cfg['pureRoleThreshold']
+        self.tank = tank >= healer
+        self.penalized = self.pure and max(self.boss_mechanism, role.f('selfSustain')) < cfg['bossSpecialistThreshold']
+
+
 class Optimizer:
+    cache_teams = True
+
     def __init__(self,profiles,config):
         self.profiles=profiles;self.config=config
         if set(config['attributeDamageBonus'])!=set(str(i) for i in range(1,6)): raise ValueError('attribute_bonuses_required')
@@ -112,57 +176,91 @@ class Optimizer:
         return clamp((p.s(prefix+'Offense')+p.s('universalOffense'))/100*self.cfg('supportMultiplierAt100'),0,self.cfg('legacyRoleUpliftCap'))
     @staticmethod
     def damage_type(team):
-        kinds={p.data.get('damageType') for p in team if not p.universal()} & {'PHYSICAL','MAGIC'}
-        return 'MIXED' if len(kinds)==2 else next(iter(kinds),'NONE')
-    @lru_cache(maxsize=SCORE_CACHE_SIZE)
-    def score(self,ids,c):
+        return _damage_type({p.data.get('damageType') for p in team if not p.universal()})
+
+    def _evaluate(self,ids,c):
         if not ids or len(ids)>5 or len(set(ids))!=len(ids): raise ValueError('invalid_team')
-        team=[self.profiles[x] for x in ids];cfg=self.cfg;t=min(c.targets,3)
-        counts={};group={}
+        cfg = self.cfg
+        t = min(c.targets, 3)
+        search = _RANK_ROSTER.get()
+        if search is not None and search.optimizer is self and search.context is c:
+            try:
+                team = [search.roster[uid] for uid in ids]
+            except KeyError:
+                # A nested score can include a role outside the bounded candidates.
+                search = None
+        else:
+            search = None
+        if search is None:
+            team = [_ScoredRole(self, self.profiles[uid], c) for uid in ids]
+
+        # Preserve member order for equal attribute bonuses, front-line ties
+        # and floating point addition. It also determines the score tie-break.
+        counts, group = {}, {}
         for p in team:
-            a=p.data.get('attribute')
-            if a is None: continue
-            counts[a]=counts.get(a,0)+1;group[a]=group.get(a,0)+p.damage('PHYSICAL',t)+p.damage('MAGIC',t)
-        bonuses={a:self.config['attributeDamageBonus'][str(n)] for a,n in counts.items() if self.config['attributeDamageBonus'][str(n)]>0}
-        bonuses=dict(sorted(bonuses.items(),key=lambda item:group[item[0]]*item[1],reverse=True)[:cfg('maximumActiveAttributeBonuses')])
-        def output(system):
-            base=sum(p.damage(system,t)*(1+bonuses.get(p.data.get('attribute'),0)) for p in team)
-            uplift=clamp(prod(1+self.uplift(p,system) for p in team)-1,cfg('combinedTeamUpliftFloor'),cfg('combinedTeamUpliftCap'))
-            return base*(1+uplift)
-        physical,magic=output('PHYSICAL'),output('MAGIC');total=physical+magic;ratio=physical/total if total>0 else 0
-        dtype=self.damage_type(team)
-        front=min(team,key=lambda p:p.position if p.position is not None else 2**31-1)
-        frontline=front.vanguard(c)
-        front_for_team=cfg('minimumReliableVanguard')+(frontline-cfg('minimumReliableVanguard'))*cfg('bossExcessVanguardSurvivalRetention') if c.boss and frontline>cfg('minimumReliableVanguard') else frontline
-        sustain=max(max(p.f('healing'),p.f('regeneration'),p.s('universalSurvival')*.85) for p in team)
-        has_front=frontline>=cfg('minimumReliableVanguard');has_sustain=sustain>=cfg('minimumEffectiveSustain')
-        maxf=lambda k:max(p.f(k) for p in team)
-        pr,mr=maxf('physicalAttackReduction'),maxf('magicAttackReduction')
-        enemy=c.effective_enemy
-        reduction=pr if enemy=='PHYSICAL' else mr if enemy=='MAGIC' else (pr+mr)/2 if enemy=='MIXED' else max(pr,mr)
-        survival_support=(sum(p.s('universalSurvival') for p in team)/len(team)+max(max(p.f('healing'),p.f('regeneration')) for p in team)+reduction)/3
-        survival=front_for_team*.7+survival_support*.3
-        scenario_n=3 if t>=3 else 2
-        multi=max(p.data.get('functions',{}).get('threeTargetDamage' if t>=3 else 'twoTargetDamage') if p.data.get('functions',{}).get('threeTargetDamage' if t>=3 else 'twoTargetDamage') is not None else p.damage('PHYSICAL',scenario_n)+p.damage('MAGIC',scenario_n) for p in team)
-        pd,md=maxf('physicalDefenseDown'),maxf('magicDefenseDown')
-        defense_down=pd if dtype=='PHYSICAL' else md if dtype=='MAGIC' else (pd+md)/2 if dtype=='MIXED' else 0
-        scenario=maxf('singleTargetDamage') if t==1 else max(maxf('aoeDamage'),multi)
-        function=(scenario+defense_down+maxf('bossMechanismValue'))/3
-        missing=sum((not has_front,c.defense<cfg('defenseBaselineStacks') and not has_sustain,t>=2 and multi<cfg('minimumAoe'),t==1 and maxf('singleTargetDamage')<cfg('minimumSingleTarget'),defense_down<cfg('minimumDefenseDown')))
-        ratings=[p.rating for p in team if p.rating is not None];coverage=len(ratings)/len(team);player=sum(ratings)/len(ratings) if ratings else None
-        pure_penalty=sum(cfg('postFourDefensePureRolePenalty') for p in team if (p.f('pureTank')>=cfg('pureRoleThreshold') or p.f('pureHealer')>=cfg('pureRoleThreshold')) and max(p.f('bossMechanismValue'),p.f('selfSustain'))<cfg('bossSpecialistThreshold')) if c.defense>=cfg('defenseBaselineStacks') else 0
-        tanks=healers=0
+            a = p.attribute
+            if a is not None:
+                counts[a] = counts.get(a, 0) + 1
+                group[a] = group.get(a, 0) + p.physical + p.magic
+        levels = self.config['attributeDamageBonus']
+        bonuses = [(a, levels[str(n)]) for a, n in counts.items() if levels[str(n)] > 0]
+        bonuses.sort(key=lambda item: group[item[0]] * item[1], reverse=True)
+        active = tuple(bonuses[:cfg('maximumActiveAttributeBonuses')])
+        if search is not None and self.cache_teams:
+            active = search.bonuses.setdefault(active, active)
+        bonuses = dict(active)
+
+        def output(base, factors):
+            uplift = clamp(prod(factors) - 1, cfg('combinedTeamUpliftFloor'), cfg('combinedTeamUpliftCap'))
+            return sum(base) * (1 + uplift)
+
+        physical = output([p.physical * (1 + bonuses.get(p.attribute, 0)) for p in team],
+                          [p.physical_factor for p in team])
+        magic = output([p.magic * (1 + bonuses.get(p.attribute, 0)) for p in team],
+                       [p.magic_factor for p in team])
+        total = physical + magic
+        ratio = physical / total if total > 0 else 0
+        dtype = _damage_type({p.system for p in team})
+        frontline = min(team, key=lambda p: p.position).frontline
+        minimum = cfg('minimumReliableVanguard')
+        front_for_team = (minimum + (frontline - minimum) * cfg('bossExcessVanguardSurvivalRetention')
+                          if c.boss and frontline > minimum else frontline)
+        sustain = max(p.sustain for p in team)
+        has_front = frontline >= minimum
+        has_sustain = sustain >= cfg('minimumEffectiveSustain')
+        pr = max(p.physical_reduction for p in team)
+        mr = max(p.magic_reduction for p in team)
+        enemy = c.effective_enemy
+        reduction = pr if enemy == 'PHYSICAL' else mr if enemy == 'MAGIC' else (pr + mr) / 2 if enemy == 'MIXED' else max(pr, mr)
+        support = (sum(p.survival for p in team) / len(team) + max(p.heal for p in team) + reduction) / 3
+        survival = front_for_team * .7 + support * .3
+        pd = max(p.physical_down for p in team)
+        md = max(p.magic_down for p in team)
+        defense_down = pd if dtype == 'PHYSICAL' else md if dtype == 'MAGIC' else (pd + md) / 2 if dtype == 'MIXED' else 0
+        multi = max(p.multi for p in team)
+        scenario = max(p.single for p in team) if t == 1 else max(max(p.area for p in team), multi)
+        function = (scenario + defense_down + max(p.boss_mechanism for p in team)) / 3
+        defended = c.defense >= cfg('defenseBaselineStacks')
+        missing = sum((not has_front, not defended and not has_sustain, t >= 2 and multi < cfg('minimumAoe'),
+                       t == 1 and scenario < cfg('minimumSingleTarget'), defense_down < cfg('minimumDefenseDown')))
+        ratings = [p.rating for p in team if p.rating is not None]
+        coverage = len(ratings) / len(team)
+        player = sum(ratings) / len(ratings) if ratings else None
+        pure_penalty = sum(cfg('postFourDefensePureRolePenalty') for p in team if p.penalized) if defended else 0
+        tanks = healers = 0
         for p in team:
-            threshold=cfg('compositeOffenseThreshold')
-            composite=(p.damage('PHYSICAL',t)+p.damage('MAGIC',t)>=threshold or p.s('universalOffense')>=threshold
-                or dtype in ('PHYSICAL','MIXED') and max(p.s('physicalOffense'),p.f('physicalDefenseDown'))>=threshold
-                or dtype in ('MAGIC','MIXED') and max(p.s('magicOffense'),p.f('magicDefenseDown'))>=threshold)
-            if composite: continue
-            tank,healer=p.f('pureTank'),p.f('pureHealer')
-            if tank>=cfg('pureRoleThreshold') and tank>=healer: tanks+=1
-            elif healer>=cfg('pureRoleThreshold'): healers+=1
-        duplicate_factor=1 if c.defense>=cfg('defenseBaselineStacks') else cfg('lowestDefenseDuplicateMultiplier') if c.defense<=1 else cfg('lowDefenseDuplicateMultiplier')
-        if c.recovery or not has_front or c.defense<cfg('defenseBaselineStacks') and not has_sustain: duplicate_factor*=cfg('survivalRecoveryDuplicateMultiplier')
+            if (not p.pure or p.offensive or dtype in ('PHYSICAL', 'MIXED') and p.physical_support
+                    or dtype in ('MAGIC', 'MIXED') and p.magic_support):
+                continue
+            if p.tank:
+                tanks += 1
+            else:
+                healers += 1
+        duplicate_factor = 1
+        if not defended:
+            duplicate_factor = cfg('lowestDefenseDuplicateMultiplier' if c.defense <= 1 else 'lowDefenseDuplicateMultiplier')
+        if c.recovery or not has_front or not defended and not has_sustain:
+            duplicate_factor *= cfg('survivalRecoveryDuplicateMultiplier')
         duplicate=(max(0,tanks-1)+max(0,healers-1))*cfg('duplicatePureRolePenalty')*duplicate_factor
         multiplier=1;gate_penalty=0
         if c.defense<=3:
@@ -172,16 +270,19 @@ class Optimizer:
         damage=clamp(total/len(team)/cfg('damageSoftCeiling'))
         formation=clamp(100-gate_penalty*cfg('formationSurvivalGatePenaltyMultiplier')-missing*cfg('formationMissingFunctionPenalty')-pure_penalty)
         cohesion=clamp(max(ratio,1-ratio)*100,50,100) if total>0 else 100
-        effective=sum(p.id in c.effective_ids for p in team)*cfg('encounterEffectiveCharacterBonus')/len(team)
+        effective=sum(uid in c.effective_ids for uid in ids)*cfg('encounterEffectiveCharacterBonus')/len(team)
         from .encounters import contribution
-        guide=contribution(team,c.encounter)*cfg('encounterPreferredCapabilityBonus')
+        guide=contribution([p.role for p in team],c.encounter)*cfg('encounterPreferredCapabilityBonus') if c.encounter is not None else 0
         raw=clamp(damage*cfg('systemDamageWeight')+clamp(survival)*cfg('systemSurvivalWeight')+clamp(function)*cfg('systemFunctionWeight')+formation*cfg('systemFormationWeight')+cohesion*cfg('systemCohesionWeight')+effective+guide)
         mixed=cfg('battleMixedDamagePenalty') if c.prefer_single and dtype=='MIXED' else 0
         system=max(0,raw-duplicate-mixed)
         weight=cfg('playerWeight')*coverage if player is not None else 0
         pre=z(player)*weight+raw*(1-weight)
         score=max(0,max(0,pre*multiplier-gate_penalty*cfg('riskGatePenaltyWeight'))-duplicate-mixed)
-        return Evaluation(ids,score,system,dtype,frontline,sustain,coverage,tuple(bonuses.items()))
+        return Evaluation(ids, score, system, dtype, frontline, sustain, coverage, active)
+
+    score = lru_cache(maxsize=SCORE_CACHE_SIZE)(_evaluate)
+
     def priority(self,p,c):
         scenario=p.f('singleTargetDamage') if c.targets==1 else max(p.f('aoeDamage'),p.f('threeTargetDamage' if c.targets>=3 else 'twoTargetDamage'))
         system=(max(p.damage('PHYSICAL',c.targets),p.damage('MAGIC',c.targets))+p.f('reliableVanguard')*.5+clamp(max(p.val('physicalTeamUplift'),p.val('magicTeamUplift'))*100)*.45+max(p.f('physicalDefenseDown'),p.f('magicDefenseDown'))*.3+scenario*.2)/2.45
@@ -200,57 +301,77 @@ class Optimizer:
         from .encounters import formation_risk
         ids=tuple(dict.fromkeys(ids))
         if not ids or any(x not in self.profiles for x in ids): return ()
-        if not set(required)<=set(ids): return ()
+        required=tuple(required)
+        required_ids=set(required)
+        if not required_ids<=set(ids): return ()
         team=[self.profiles[x] for x in ids]
         if battle:team=[p for p in team if p.position is not None]
-        if not team or not set(required)<={p.id for p in team}:return ()
+        if not team or not required_ids<={p.id for p in team}:return ()
         size=min(5,len(team));bound=self.cfg('exhaustiveRosterLimit')
         gate=self.cfg('relaxedMinimumReliableVanguard' if c.relaxed else 'minimumReliableVanguard')
         # A front-line gate can only choose between alternatives. A forced roster
         # (the three-role opening, or a pool where nobody reaches the gate) has
         # nothing to choose, and the no-anchor penalty already lowers its score;
         # filtering it here would turn a legal opening into a terminal dead end.
-        gated=battle and len(team)>size and any(p.vanguard(c)>=gate for p in team)
+        vanguards={p.id for p in team if p.vanguard(c)>=gate} if battle and len(team)>size else set()
+        gated=bool(vanguards)
         if len(team)>bound:
             ordered=sorted(team,key=lambda p:self.priority(p,c),reverse=True)
             forced=[]
             if gated:
-                front=min((p for p in team if p.vanguard(c)>=gate),key=lambda p:(p.position,p.id))
-                compatible=sorted((p for p in ordered if p!=front and (p.vanguard(c)>=gate or p.position>front.position)),
+                front=min((p for p in team if p.id in vanguards),key=lambda p:(p.position,p.id))
+                compatible=sorted((p for p in ordered if p!=front and (p.id in vanguards or p.position>front.position)),
                     key=lambda p:formation_risk((front,p),c))[:size-1]
                 if len(compatible)!=size-1:return ()
                 forced=[front]+compatible
             forced.extend(self.profiles[x] for x in required)
             team=list(dict.fromkeys(forced+ordered))[:bound]
         excluded={tuple(sorted(group)) for group in excluded}
+        members=tuple(p.id for p in team)
+        if len(required_ids)>size or not required_ids<=set(members):return ()
+        if gated:
+            # An unqualified role at the same foremost position blocks the team.
+            front_order={p.id:(p.position,p.id in vanguards) for p in team}
+        if cohesive:
+            kinds={p.id:p.data.get('damageType') for p in team if not p.universal()}
+            physical={uid for uid,kind in kinds.items() if kind=='PHYSICAL'}
+            magic={uid for uid,kind in kinds.items() if kind=='MAGIC'}
+
+        def candidates():
+            if not required_ids:
+                return combinations(members,size)
+            # Inserting the same fixed indices preserves the combination order
+            # used to break equal scores, including after shortlist truncation.
+            fixed=tuple(i for i,uid in enumerate(members) if uid in required_ids)
+            optional=tuple(i for i,uid in enumerate(members) if uid not in required_ids)
+            return (tuple(members[i] for i in sorted(fixed+other))
+                    for other in combinations(optional,size-len(fixed)))
+
+        isolated=getattr(c.encounter,'isolation_radius',None) is not None
+        evaluate = self.score if self.cache_teams else self._evaluate
+
         def rank(apply_gate):
             ranked=[]
-            for ordinal,combo in enumerate(combinations(team,size)):
-                keys=tuple(p.id for p in combo)
-                if tuple(sorted(keys)) in excluded or not set(required)<=set(keys) or apply_gate and not self.eligible(combo,c):continue
-                if cohesive and self.damage_type(combo)=='MIXED':continue
-                evaluation=self.score(keys,c)
-                item=(-formation_risk(combo,c),evaluation.system_score if system_only else evaluation.score,-ordinal,evaluation)
+            for ordinal,keys in enumerate(candidates()):
+                if excluded and tuple(sorted(keys)) in excluded:continue
+                if apply_gate and min(keys,key=front_order.__getitem__) not in vanguards:continue
+                if cohesive and not physical.isdisjoint(keys) and not magic.isdisjoint(keys):continue
+                evaluation=evaluate(keys,c)
+                risk=formation_risk(tuple(self.profiles[x] for x in keys),c) if isolated else 0
+                item=(-risk,evaluation.system_score if system_only else evaluation.score,-ordinal,evaluation)
                 if len(ranked)<limit: heapq.heappush(ranked,item)
                 elif item[:3]>ranked[0][:3]: heapq.heapreplace(ranked,item)
             ranked.sort(key=lambda v:v[:3],reverse=True)
             return tuple(v[3] for v in ranked)
-        found=rank(gated)
-        # The gate may only prefer a safer formation when one actually exists. A
-        # pool can hold a gate-reaching front role while every five-member
-        # combination still fails the gate (an unmodelled front role or several
-        # fragile low-position roles). An invested middle/back line can clear that
-        # fight, and the no-anchor penalty already scores it lower, so it fights
-        # the best available team instead of ending the batch (2026-11-02 live
-        # run, six-role pool).
-        # This relaxation belongs to the caller's ladder, not to the cohesive
-        # pass: with prefer_single the gate-reachable front may be the other
-        # damage system, so a relaxed pure-system team is not an alternative to
-        # the mixed team, it is a worse one. Both cohesive callers (best(), and
-        # boss_plan's supplement fill) treat an empty result as "search the mixed
-        # pool", which is where the relaxation then happens.
-        if not found and gated and not cohesive:found=rank(False)
-        return found
+        token = _RANK_ROSTER.set(_RankSearch(self, c, team))
+        try:
+            found = rank(gated)
+            # Only relax an impossible front-line gate after trying the mixed
+            # pool. An empty cohesive pass must first give mixed teams a chance.
+            return rank(False) if not found and gated and not cohesive else found
+        finally:
+            _RANK_ROSTER.reset(token)
+
     def best(self,ids,c,*,required=(),battle=False,system_only=False,excluded=()):
         ids=tuple(dict.fromkeys(ids))
         if not ids or any(uid not in self.profiles for uid in ids):return None
@@ -302,6 +423,12 @@ class Optimizer:
         if not candidates or len(set(candidates))!=len(candidates):return None
         owned=tuple(x for x in acquired if x not in candidates)
         if any(x not in self.profiles for x in set(owned)|set(candidates)):return None
+        # Repeated placements often have the same remaining ordered roster.
+        # The winner can depend on order, the forced candidate and this context.
+        @lru_cache(maxsize=64)
+        def choose(pool, required):
+            return self.best(pool, c, required=required, system_only=True)
+
         rankings=[]
         for candidate in candidates:
             pool=tuple(dict.fromkeys(owned+(candidate,)));plans=[]
@@ -313,7 +440,7 @@ class Optimizer:
                     team_pool=tuple(x for x in remaining if x!=candidate) if layer<placement else remaining
                     if layer<placement and len(team_pool)<5:break
                     required=(candidate,) if layer==placement else ()
-                    team=self.best(team_pool,c,required=required,system_only=True)
+                    team=choose(team_pool, required)
                     if team is None:break
                     teams.append(team);remaining=tuple(x for x in remaining if x not in team.members)
                 if len(teams)<=placement or candidate not in teams[placement].members:continue
@@ -325,28 +452,49 @@ class Optimizer:
         rankings.sort(key=lambda v:(v['score'],z(self.profiles[v['character_id']].rating)),reverse=True)
         return tuple(rankings)
 
+def _catalog_identities():
+    """Catalog facts the scorer consumes, without knowing the pack layout."""
+    from ..character.catalog import BatchStopped, load_character_catalog
+    try:
+        people = load_character_catalog()
+    except BatchStopped as error:
+        if error.args != ('character_data_missing',):
+            raise
+        return ()
+    return tuple((person['id'], person.get('officialName') or person['name'], person.get('attribute'))
+                 for person in people)
+
+
 @lru_cache(maxsize=1)
-def load_optimizer():
+def _load_optimizer(catalog_identities):
     raw=json.loads((DATA/'labyrinth-role-decision.json').read_text(encoding='utf-8'))
     defaults=json.loads((DATA/'scoring-defaults.json').read_text(encoding='utf-8'));defaults.update(raw['scoring'])
     profiles={r['characterId']:Profile(r) for r in raw['characters']}
     # Upstream withKnownRoleIdentities: a catalog identity can participate with
     # only existing facts. It never acquires a synthetic attribute/position/T.
-    catalog=DATA/'character-pack/characters.landosolroster.json'
-    if catalog.is_file():
-        people=json.loads(catalog.read_text(encoding='utf-8'))['characters']
-        for person in people:
-            key=person['id']
-            if key not in profiles and key!='1000':
-                profiles[key]=Profile(dict(characterId=key,displayName=person.get('officialName') or person['name']))
-        # The elemental attribute is a game fact and lives on the character.  The
-        # scoring table predates that move and still carries a copy; the catalog
-        # wins so there is one source, and the table only fills unknown ids.
-        for person in people:
-            profile=profiles.get(person['id'])
-            if profile is not None and person.get('attribute'):
-                profile.data['attribute']=person['attribute']
+    for key, display_name, _ in catalog_identities:
+        if key not in profiles and key!='1000':
+            profiles[key]=Profile(dict(characterId=key,displayName=display_name))
+    # The elemental attribute is a game fact and lives on the character.  The
+    # scoring table predates that move and still carries a copy; the catalog
+    # wins so there is one source, and the table only fills unknown ids.
+    for key, _, attribute in catalog_identities:
+        profile=profiles.get(key)
+        if profile is not None and attribute:
+            profile.data['attribute']=attribute
     return Optimizer(profiles,defaults)
+
+
+def load_optimizer():
+    """Scoring profiles for the active catalog revision.
+
+    The cached argument is the catalog's identity/attribute tuple, so replacing
+    the runtime character pack also replaces identities derived from it.
+    """
+    return _load_optimizer(_catalog_identities())
+
+
+load_optimizer.cache_clear = _load_optimizer.cache_clear
 
 
 def strategy_value(strategy,key,default=None):
@@ -396,7 +544,7 @@ def configured_optimizer(strategy=None):
     planning, events and both reward kinds now reuse the same scored teams.
     Invalid configuration still raises on first use and is never cached.
     """
-    key=(_strategy_fingerprint(strategy),_database_fingerprint())
+    key=(_strategy_fingerprint(strategy),_database_fingerprint(),_catalog_identities())
     optimizer=_CONFIGURED_OPTIMIZERS.get(key)
     if optimizer is not None:
         _CONFIGURED_OPTIMIZERS.move_to_end(key)

@@ -4,10 +4,24 @@ import sys
 from .game_day import current_game_day
 
 
+def _check_game_day(value, *, current):
+    from datetime import date
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError('game-day must be YYYY-MM-DD')
+    if current and value != current_game_day():
+        raise ValueError('current_game_day_required')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="PCR 国服：查看扫荡预设（完整日常未交付）")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("doctor", help="离线真实 Maa 库/资源/Tasker 检查")
+    timeline = sub.add_parser('analyze-native-timeline', help='从本地 Maa 日志分析单进程时间占用')
+    timeline.add_argument('logs', nargs='+', help='原生日志路径，按轮转顺序从旧到新排列')
+    timeline.add_argument('--pid', type=int, required=True)
+    timeline.add_argument('--start', required=True, help='窗口起点（使用日志本地时间）')
+    timeline.add_argument('--end', required=True, help='窗口终点（使用日志本地时间）')
+    timeline.add_argument('--include-intervals', action='store_true', help='输出不重叠的毫秒区间')
     onekey_parser = sub.add_parser('schedule-onekey', help='独立日程一键候选；默认保存帧只读预检')
     onekey_parser.add_argument('--image', help='本地保存帧；零连接、零输入，不证明当前现场')
     onekey_parser.add_argument('--game-day', help='北京时间05:00划分的游戏日 YYYY-MM-DD；不证明服务端刷新')
@@ -91,9 +105,40 @@ def main(argv=None):
                                  help="明确起点：主页或已打开的日程表（顶/中/底）")
     schedule_parser.add_argument("--input-display", required=True, type=int, choices=[2])
     schedule_parser.add_argument("--screenshot-display", required=True)
+    character_parser = sub.add_parser('character-data', help='初始化/查看角色数据包（来自官方国服库与客户端图标）')
+    character_parser.add_argument('action', choices=['init', 'status'])
+    character_parser.add_argument('--root', help='检出或安装根目录（默认仓库根）')
+    character_parser.add_argument('--data-dir', help='pcr-data 缓存目录（默认 PCR_DATA_DIR 或 ~/.pcr_data）')
+    character_parser.add_argument('--update', action='store_true', help='检查线上最新官方库版本')
+    character_parser.add_argument('--force', action='store_true', help='重建已有角色数据包')
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help()
+        return 0
+    if args.command == 'character-data':
+        from .character.dataset import CharacterDataError, initialize_pack_sync, pack_status
+        if args.action == 'status':
+            print(json.dumps(pack_status(args.root), ensure_ascii=False, indent=2))
+            return 0
+        def report(stage, done, total):
+            print(('完成' if stage == 'done' else '[' + stage + ']') + f' {done}/{total}', flush=True)
+        try:
+            result = initialize_pack_sync(args.root, data_dir=args.data_dir, update=args.update,
+                                          force=args.force, progress=report)
+        except CharacterDataError as exc:
+            print(json.dumps({'outcome': 'failed', 'reason': exc.reason, 'detail': exc.detail}, ensure_ascii=False),
+                  file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == 'analyze-native-timeline':
+        from .native_timeline import analyze_native_timeline
+        try:
+            result = analyze_native_timeline(args.logs, pid=args.pid, start=args.start, end=args.end,
+                                             include_intervals=args.include_intervals)
+        except (OSError, ValueError, EOFError) as exc:
+            timeline.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.command == 'supported-control':
         from .supported_daily import CONTROL_ERRORS, inspect_run, request_stop
@@ -202,7 +247,6 @@ def main(argv=None):
             print('结构化报告：' + str(receipt))
             return 130 if result['outcome'] == 'interrupted' else (0 if result['supported_chain_complete'] else 2)
         elif args.command == 'schedule-house':
-            from datetime import date
             from uuid import uuid4
             from . import native
             from .schedule_house import schedule_house
@@ -210,8 +254,8 @@ def main(argv=None):
                 raise ValueError('--image is offline preview only; no execute/device arguments')
             if args.execute and not args.game_day:
                 raise ValueError('--execute requires an explicit --game-day')
-            if args.game_day and date.fromisoformat(args.game_day).isoformat() != args.game_day:
-                raise ValueError('game-day must be YYYY-MM-DD')
+            if args.game_day:
+                _check_game_day(args.game_day, current=False)
             if not args.image:
                 from .device import fixed_config
                 fixed_config(args.input_display, args.screenshot_display)
@@ -231,15 +275,11 @@ def main(argv=None):
             return 0 if result['outcome'] in ('ready_not_executed', 'already_claimed_not_executed',
                                               'already_recorded_not_executed', 'claimed') else 2
         elif args.command == 'event-hard':
-            from datetime import date
             from uuid import uuid4
             import time
             from . import native
             from .device import navigate
-            if date.fromisoformat(args.game_day).isoformat() != args.game_day:
-                raise ValueError('game-day must be YYYY-MM-DD')
-            if args.game_day != current_game_day():
-                raise ValueError('current_game_day_required')
+            _check_game_day(args.game_day, current=True)
             native.RUNTIME = native.ROOT / '.runtime/event-work' / ('cli-' + uuid4().hex)
             native.setup()
             token = native.RUN_DEADLINE.set(time.monotonic() + 300)
@@ -253,7 +293,8 @@ def main(argv=None):
             print(json.dumps(result | {'receipt': str(receipt)}, ensure_ascii=False, indent=2))
             ok = result['outcome'] == 'ready_not_executed' or (result['outcome'] in (
                 'preview_complete', 'executed', 'skipped_goal_met', 'skipped_insufficient_stamina',
-                'skipped_insufficient_tickets', 'skipped_no_selection') and result.get('home_verified') is True)
+                'skipped_insufficient_tickets', 'skipped_no_selection',
+                'skipped_event_hard_locked') and result.get('home_verified') is True)
             return 0 if ok else 2
         elif args.command == 'claim-rewards':
             from .device import navigate
@@ -272,7 +313,6 @@ def main(argv=None):
             print(json.dumps(result | {'receipt': str(receipt)}, ensure_ascii=False, indent=2))
             return 0 if result['outcome'] == 'complete' and result['home_verified'] else 2
         elif args.command == 'execute-preset':
-            from datetime import date
             from .daily import load_config
             from .device import navigate
             from . import native
@@ -285,10 +325,7 @@ def main(argv=None):
             if config['version'] == 2 and not (args.execute or args.preview_confirm):
                 print('安全拒绝：新版单预设须显式 --preview-confirm 或 --execute；零设备操作。')
                 return 2
-            if date.fromisoformat(args.game_day).isoformat() != args.game_day:
-                raise ValueError('game-day must be YYYY-MM-DD')
-            if args.game_day != current_game_day():
-                raise ValueError('current_game_day_required')
+            _check_game_day(args.game_day, current=True)
             native.RUNTIME = native.ROOT / '.runtime/preset-count-fit-work' / ('cli-' + uuid4().hex)
             native.setup()
             import time

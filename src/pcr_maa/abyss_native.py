@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from . import native
 from .abyss import DIFFICULTIES, SCOPE, assess_home, check_quote, check_ticket, normalize_period, same_quote
 from .schedule_house import completed
@@ -33,6 +34,7 @@ class _Words:
     def __init__(self, context, image):
         if image.shape != (720, 1280, 3) or image.dtype.name != 'uint8':
             raise _NoMatch('abyss_frame_layout_unknown')
+        context = same_frame_context(context, image, request_debug_images=True)
         self.context, self.image, self.evidence = context, image, {}
         self._recognitions = {}
 
@@ -268,13 +270,10 @@ class AbyssTicketPage(CustomRecognition):
 
 
 @contextmanager
-def _reader(resource, name, callback):
-    if not resource.register_custom_recognition(name, callback):
-        raise RuntimeError('Cannot register abyss reader:' + name)
-    try:
+def _reader(resource, name, callback, *, tasker=None):
+    with native.callback_scope(tasker, resource=resource) as callbacks:
+        callbacks.register_custom_recognition(name, callback)
         yield
-    finally:
-        resource.unregister_custom_recognition(name)
 
 
 def read_abyss_home(tasker, expected=None):
@@ -282,7 +281,7 @@ def read_abyss_home(tasker, expected=None):
                   rows=[], outcome='reading_unknown', consumption_sent=False,
                   settlement_verified=False, home_verified=False, daily_complete=False,
                   execution_permitted=False)
-    with _reader(tasker.resource, 'AbyssHomePage', AbyssHomePage(expected)):
+    with _reader(tasker.resource, 'AbyssHomePage', AbyssHomePage(expected), tasker=tasker):
         receipt = native.run(tasker, 'AbyssHomeSnapshot')
     report['reading_receipt'] = str(native.save_receipt(receipt, 'abyss-home-reading'))
     report['native_receipt'] = receipt
@@ -345,7 +344,7 @@ class NativeAbyss:
         return reading
 
     def _quote_read(self, reading, expected=None):
-        with _reader(self.tasker.resource, 'AbyssQuotePage', AbyssQuotePage(reading, expected)):
+        with _reader(self.tasker.resource, 'AbyssQuotePage', AbyssQuotePage(reading, expected), tasker=self.tasker):
             receipt = native.run(self.tasker, 'AbyssQuoteSnapshot')
         quote = deepcopy(_detail(receipt, 'AbyssQuoteSnapshot')) or dict(verified=False, identity_verified=False)
         quote['quote_receipt'] = str(native.save_receipt(receipt, 'abyss-quote-reading'))
@@ -357,7 +356,7 @@ class NativeAbyss:
                 or reading.get('abyss_identity') != self.identity):
             return dict(verified=False, identity_verified=False, incomplete_reason='abyss_quote_binding')
         self._quote_opened = True
-        with _reader(self.tasker.resource, 'AbyssOpenPage', AbyssHomePage(reading, require_sweep=True)):
+        with _reader(self.tasker.resource, 'AbyssOpenPage', AbyssHomePage(reading, require_sweep=True), tasker=self.tasker):
             receipt = native.run(self.tasker, 'AbyssOpenSweep', reset_hits=('AbyssOpenSweep',))
         if not completed(receipt, 'AbyssOpenSweep'):
             return dict(verified=False, identity_verified=False, native_receipt=receipt)
@@ -375,8 +374,8 @@ class NativeAbyss:
             return dict(verified=False, reading=actual, challenge_opened=False)
         # Challenge opens the small confirmation; it is not the consumer.
         self._challenge_opened = True
-        with _reader(self.tasker.resource, 'AbyssConfirmedQuote', AbyssQuotePage(reading, quote)):
-            with _reader(self.tasker.resource, 'AbyssTicketPage', AbyssTicketPage(reading, quote)):
+        with _reader(self.tasker.resource, 'AbyssConfirmedQuote', AbyssQuotePage(reading, quote), tasker=self.tasker):
+            with _reader(self.tasker.resource, 'AbyssTicketPage', AbyssTicketPage(reading, quote), tasker=self.tasker):
                 receipt = native.run(self.tasker, 'AbyssChallenge', reset_hits=('AbyssChallenge',))
         self._opening_receipt = receipt
         ticket = deepcopy(_detail(receipt, 'AbyssTicketSnapshot')) or dict(native_ok=False)
@@ -409,7 +408,7 @@ class NativeAbyss:
             raise native.NativeInputNotSent(dict(input_execution='not_sent',
                 reason='abyss_one_shot_snapshot_missing_or_expired', dispatch_attempted=False))
         self._submitted = True
-        with _reader(self.tasker.resource, 'AbyssTicketPage', AbyssTicketPage(snapshot[0], quote, require_ready=True)):
+        with _reader(self.tasker.resource, 'AbyssTicketPage', AbyssTicketPage(snapshot[0], quote, require_ready=True), tasker=self.tasker):
             receipt = native.run(self.tasker, 'AbyssTicketCommit', reset_hits=('AbyssTicketCommit',))
         native.require_native_input(receipt, ('AbyssTicketCommit',))
         from .result_checkpoint import action_completed
@@ -421,7 +420,7 @@ class NativeAbyss:
         if dispatched:
             images = []
             with _reader(self.tasker.resource, 'AbyssResultPage', AbyssResultPage(quote, images,
-                    getattr(self, '_result_checkpoint', None), receipt)):
+                    getattr(self, '_result_checkpoint', None), receipt), tasker=self.tasker):
                 result = native.run(self.tasker, 'AbyssResultStart',
                     reset_hits=('AbyssResultClose', 'AbyssLimitedShopCancel', 'AbyssLevelUpDismiss',
                                 'AbyssSweepSkipFinish', 'AbyssMaxExpDismiss'))
@@ -462,7 +461,7 @@ class NativeAbyss:
         self.entered = self._quote_opened = self._challenge_opened = True
         self.identity, self.reading = deepcopy(before['abyss_identity']), deepcopy(before)
         self._opening_receipt = deepcopy(opening_receipt)
-        with _reader(self.tasker.resource, 'AbyssTicketPage', AbyssTicketPage(before, quote)):
+        with _reader(self.tasker.resource, 'AbyssTicketPage', AbyssTicketPage(before, quote), tasker=self.tasker):
             ticket_receipt = native.run(self.tasker, 'AbyssTicketSnapshot')
         ticket = deepcopy(_detail(ticket_receipt, 'AbyssTicketSnapshot')) or dict(native_ok=False)
         report = dict(scope=SCOPE, original_intent_id=intent['intent_id'],
@@ -503,7 +502,7 @@ class NativeAbyss:
 
     def recover_result(self, record):
         images = []
-        with _reader(self.tasker.resource, 'AbyssResultPage', AbyssResultPage(record['quote'], images)):
+        with _reader(self.tasker.resource, 'AbyssResultPage', AbyssResultPage(record['quote'], images), tasker=self.tasker):
             receipt = native.run(self.tasker, 'AbyssRecoverResultStart',
                 reset_hits=('AbyssResultClose', 'AbyssLimitedShopCancel', 'AbyssLevelUpDismiss'))
         at_abyss = completed(receipt, 'AbyssHomeArrived')
@@ -519,7 +518,7 @@ class NativeAbyss:
         if self._submitted and not self._post_counts_verified:
             return False
         with _reader(self.tasker.resource, 'AbyssHomePage', AbyssHomePage(
-                self.reading if self.identity is not None else None)):
+                self.reading if self.identity is not None else None), tasker=self.tasker):
             receipt = native.run(self.tasker, 'AbyssReturnHome',
                 reset_hits=('AbyssReturnHome', 'ReturnHomeGate'))
         self.home_receipt = receipt

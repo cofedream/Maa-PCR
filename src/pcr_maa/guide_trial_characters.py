@@ -4,6 +4,7 @@ import cv2
 from pathlib import Path
 import numpy as np
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from .guide_trial import TEAM, STARS, correct_team, team_matches
 from .character.catalog import load_character_pack
 from .labyrinth.character_recognition import member_slots
@@ -20,24 +21,40 @@ class GuideTrialCharacters(CustomRecognition):
         self.source_ids = {m['UnitId'] for m in source['Members']}
         if self.source_ids != set(self.team):
             raise RuntimeError('guide_source_plan_mismatch')
+        self._load_battle_art(clan=False)
+
+    def _load_battle_art(self, *, clan):
+        """Share the same portrait crops and controls, with extra small carryover icons for clans."""
+        owner = 'clan_battle' if clan else 'guide_trial'
         entries, images, _ = load_character_pack()
         self.templates = {uid: [] for uid in self.team}
+        sizes = (124, 126, 128)
+        if clan:
+            sizes += tuple(range(56, 65))
+            self.carry_templates = {uid: [] for uid in self.team}
+            self.list_hint_templates = {uid: [] for uid in self.team}
         for entry, rgb in zip(entries, images):
             uid = int(entry['character_id']) * 100 + 1
             if uid not in self.templates:
                 continue
             # Cropped interior avoids level, check mark, stars and attribute overlays.
-            for size in (124,126,128):
-                icon = cv2.resize(rgb[:, :, ::-1], (size, size))
+            bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            for size in sizes:
+                icon = cv2.resize(bgr, (size, size))
                 x, y, right, bottom = int(size*.12), int(size*.22), int(size*.82), int(size*.68)
-                self.templates[uid].append((icon[y:bottom, x:right].copy(), x, y, size))
+                bank = self.carry_templates if size < 100 else self.templates
+                template = icon[y:bottom, x:right].copy()
+                bank[uid].append((template, x, y, size))
+                if clan and size == 126:
+                    self.list_hint_templates[uid].append(cv2.resize(
+                        template, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA))
         if any(not templates for templates in self.templates.values()):
-            raise RuntimeError('guide_trial_character_resources_missing')
+            raise RuntimeError(owner + '_character_resources_missing')
         image_root = Path(__file__).resolve().parents[2] / 'assets/resource/image/guide-trial'
         self.controls = {name: cv2.imdecode(np.frombuffer((image_root / f'battle-{name}.png').read_bytes(), np.uint8), cv2.IMREAD_COLOR)
                          for name in ('auto-on','auto-off','set-on','set-off','set-badge','set-border-off')}
         if any(image is None for image in self.controls.values()):
-            raise RuntimeError('guide_trial_control_resources_missing')
+            raise RuntimeError(owner + '_control_resources_missing')
         # Saved frames cover 38–43px; a bounded pulse range keeps the confidence/ring gates unchanged.
         self.badge_names = []
         for width in range(34,49):
@@ -137,6 +154,7 @@ class GuideTrialCharacters(CustomRecognition):
         try:
             if context.tasker.stopping:
                 return None
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             params = json.loads(argv.custom_recognition_param)
             if str(params.get('mode','')).startswith('battle_'):
                 return self.battle_control(context, argv, params)
@@ -153,9 +171,12 @@ class GuideTrialCharacters(CustomRecognition):
                 if abs(x+w/2-nx-nw/2) > 25 or not 175 <= y-ny <= 235 or context.tasker.stopping:
                     return None
                 return self.AnalyzeResult(box=list(label.box), detail=dict(stage=self.stage, uncleared=True))
-            for node in ('LabyTeamTitle', 'LabyTeamMembersLabel', 'LabyTeamBattleStartLabel'):
+            for node in ('LabyTeamTitle', 'LabyTeamMembersLabel'):
                 if not context.run_recognition(node, argv.image).hit:
                     return None
+            start_label = context.run_recognition('LabyTeamBattleStartLabel', argv.image)
+            if not start_label.hit:
+                return None
             members = self.read(argv.image)
             ids = [row['unit_id'] if row else None for row in members]
             boxes = member_slots(argv.image)
@@ -186,7 +207,7 @@ class GuideTrialCharacters(CustomRecognition):
             elif mode == 'start':
                 if not team_matches(detail,self.plan) or set(ids) != self.source_ids or len(boxes) != 5:
                     return None
-                target = list(context.run_recognition('LabyTeamBattleStartLabel', argv.image).box)
+                target = list(start_label.box)
             elif mode != 'read':
                 return None
             if mode in ('clear','add'):

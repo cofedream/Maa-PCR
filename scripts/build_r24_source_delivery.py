@@ -12,4 +12,4 @@ globals().update({name: getattr(_delivery, name) for name in dir(_delivery)
 
 
 if __name__ == '__main__':
-    main()
+    _delivery.main()

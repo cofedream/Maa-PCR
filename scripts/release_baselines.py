@@ -3,12 +3,24 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
+import sys
 import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_REVISION = 103
-RELEASE_VERSION = 'v0.2.15'
+sys.path.insert(0, str(ROOT / 'src'))
+from pcr_maa.player_maintenance import LAST_LEGACY_REVISION, compatibility_revision, valid_version_pair
+
+
+def _project_version(root):
+    return 'v' + tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+
+
+RELEASE_VERSION = _project_version(ROOT)
+RELEASE_REVISION = compatibility_revision(RELEASE_VERSION)
+
+# Historical patch edges remain pinned. Never add a new release number here.
 
 PATCH_BASES = {
     39: (38, '59fa329ba5ac76de8e51ee10765573a7be737b81228137aa2aaf0cac55726668'),
@@ -67,12 +79,31 @@ PATCH_BASES = {
     101: (100, '83458a5dd345be0783b3005049bd06b3da3b13b0a4b4eb25088b50e20c09953e'),
     102: (101, '1f8c1996b055cd3d93e6a625fa2def0c8fd09d14a3b643c66be07b5f5df0eb2e'),
     103: (102, 'ef0458a37c5bb0ab6c9f0ed94a9e68293e0646d5872dac39e9d6312d11707c7c'),
+    104: (103, '522c980f6b1996f25ef26cec218d676a8480c09b4a8ec77f5cc284498b5401a0'),
+    105: (104, '2bcc9a6d857e1351084c561b2fefde76a2be9db6ded33a90534fc4a283a2ec38'),
+    106: (105, 'e19dc6f09f9fb5d3ef923f1dae61e9a518887e57b901dca8486d34ab8619013c'),
+    107: (106, '7e39915083b0b5ed1095ea178c8e51ff2bf17bdc929c8d8a9163a67de73d39a5'),
+    108: (107, 'e7db9bc6d65a680c3ab2774f4cc70075e4874834b5cd17d41ab572a8d7ba8d58'),
+    109: (108, '8020f756e88739217e20441262a8eef2c9ebf589e7b9e10dd7aeaa82f137d37d'),
+    110: (109, '4c1d43f9a62478f7fafb5e69f0b3b2f36b04631a4bdcc213a75a9751aaca0a1e'),
+    111: (110, '178af5e0bc6d63b0ed3dc3f5eb2293561881994048d0a556f022c6f107833f46'),
+    112: (111, '40452edd6be47634305030299576bc0ee6ff3da79e379bfa224a022d9ecf8762'),
 }
+# After publication, pin the exact manifest by tag and sha256. An unshipped tag
+# (including v0.2.24) is not an upgrade baseline. Always target the latest pin.
+PUBLISHED_MANIFESTS: dict[str, str] = {
+    'v0.3.0': '2e1af119e6adc5129d9f2aeae8f87671d30b08ac586361469f4bb7a40c099075',
+    'v0.3.1': '421891dfd22378077ca264f634dfba7231ddf132ccf40c8b5aae7d99d3e18666',
+}
+_BASELINE_TAGS = {compatibility_revision(tag): tag for tag in PUBLISHED_MANIFESTS}
 BASELINE_HASHES = {base: checksum for base, checksum in PATCH_BASES.values()}
+BASELINE_HASHES.update((key, PUBLISHED_MANIFESTS[tag]) for key, tag in _BASELINE_TAGS.items())
+PATCH_BASES[RELEASE_REVISION] = max(BASELINE_HASHES.items())
 
 
 def baseline_filename(revision):
-    return f'delivery/baselines/r{revision}-package-manifest.json'
+    label = _BASELINE_TAGS.get(revision, f'r{revision}')
+    return f'delivery/baselines/{label}-package-manifest.json'
 
 
 def require_patch_base(revision, manifest):
@@ -80,28 +111,56 @@ def require_patch_base(revision, manifest):
     if previous is None:
         return
     base, checksum = previous
+    error = ('release_requires_exact_public_patch_base' if revision == RELEASE_REVISION
+             else f'R{revision}_requires_exact_R{base}_patch_base')
     if manifest is None or not manifest.is_file():
-        raise ValueError(f'R{revision}_requires_exact_R{base}_patch_base')
+        raise ValueError(error)
     with manifest.open('rb') as source:
         if hashlib.file_digest(source, 'sha256').hexdigest() != checksum:
-            raise ValueError(f'R{revision}_requires_exact_R{base}_patch_base')
+            raise ValueError(error)
 
 
 def check_release_baseline(*, revision=RELEASE_REVISION, version=RELEASE_VERSION, root=ROOT):
     if (revision, version) != (RELEASE_REVISION, RELEASE_VERSION):
         raise ValueError('release_identity_mismatch')
-    project = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
-    if 'v' + project['project']['version'] != version:
+    if _project_version(root) != version:
         raise ValueError('release_project_version_mismatch')
     base, _ = PATCH_BASES[revision]
     manifest = root / baseline_filename(base)
     require_patch_base(revision, manifest)
-    if json.loads(manifest.read_bytes())['update']['revision'] != base:
+    update = json.loads(manifest.read_bytes())['update']
+    if (base >= revision or update['revision'] != base or not valid_version_pair(update['version'], base)
+            or (base in _BASELINE_TAGS and update['version'] != _BASELINE_TAGS[base])):
         raise ValueError('release_baseline_revision_mismatch')
     return manifest
+
+
+def read_release_notes(*, revision=RELEASE_REVISION, version=RELEASE_VERSION, root=ROOT):
+    if not valid_version_pair(version, revision):
+        raise ValueError('release_identity_mismatch')
+    title = f'{version} / R{revision}' if revision <= LAST_LEGACY_REVISION else version
+    readme = (root / 'README.md').read_text(encoding='utf-8')
+    readme_heading = re.search(r'^## (.+)$', readme, flags=re.MULTILINE)
+    if readme_heading is None or readme_heading.group(1) != title:
+        raise ValueError(f'Update the first README.md section to "## {title}"')
+
+    changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8')
+    sections = re.split(r'^## ', changelog, maxsplit=2, flags=re.MULTILINE)
+    if len(sections) < 2:
+        raise ValueError(f'Add a "## {title}" section at the top of CHANGELOG.md')
+    changelog_title, _, notes = sections[1].partition('\n')
+    if changelog_title != title or not notes.strip():
+        raise ValueError(f'Add nonempty release notes under "## {title}" at the top of CHANGELOG.md')
+    return notes.strip() + '\n'
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', default=RELEASE_VERSION)
-    print(check_release_baseline(version=parser.parse_args().tag))
+    parser.add_argument('--notes-output', type=Path, help='validate and write the current release notes')
+    args = parser.parse_args()
+    print(check_release_baseline(version=args.tag))
+    if args.notes_output:
+        notes = read_release_notes(version=args.tag)
+        args.notes_output.parent.mkdir(parents=True, exist_ok=True)
+        args.notes_output.write_text(notes, encoding='utf-8', newline='\n')

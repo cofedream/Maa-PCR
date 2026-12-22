@@ -253,9 +253,10 @@ def test_backups_target_and_changed_staging_are_synced_before_intent(update_case
             changed = {name for name in new if old.get(name) != new[name]}
             before_names = {name for name in changed if name in old} | set(old).difference(new) | {maintenance.MANIFEST}
             work = path.parent / value['workspace']
-            assert {work / 'staged' / name for name in changed | {maintenance.MANIFEST}}.issubset(synced)
-            assert {work / 'before' / name for name in before_names}.issubset(synced)
-            assert work / 'target-manifest.json' in synced
+            expected = {work / 'staged' / name for name in changed | {maintenance.MANIFEST}}
+            expected.update(work / 'before' / name for name in before_names)
+            expected.add(work / 'target-manifest.json')
+            assert all(any(p.samefile(item) for item in synced) for p in expected)
             assert kwargs.get('durable') is True
         return save(path, value, **kwargs)
 

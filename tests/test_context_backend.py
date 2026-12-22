@@ -157,15 +157,22 @@ def test_sdk_failure_blocks_further_dispatch(sdk):
 
 
 @pytest.mark.parametrize('phase', ['before', 'after'])
-def test_sdk_deadline_no_retry(sdk, phase):
-    from pcr_maa.context_backend import ContextTasker
+def test_sdk_deadline_no_retry(sdk, phase, monkeypatch):
+    from pcr_maa import context_backend
+
+    # Advance only the borrowed context's clock after the actual SDK click.
+    # A 50 ms wall-clock budget could expire before dispatch on a busy host.
+    budget = 30 if phase == 'after' else -1
+    def now():
+        return time.monotonic() + (budget + 1 if sdk[2].clicks else 0)
 
     def callback(context):
-        with ContextTasker(context) as facade:
-            assert facade.resource.override_pipeline({'Nested': {'post_delay': 100}})
-            token = native.RUN_DEADLINE.set(time.monotonic() + (0.05 if phase == 'after' else -1))
+        with context_backend.ContextTasker(context) as facade, monkeypatch.context() as patch:
+            patch.setattr(context_backend, 'time', SimpleNamespace(monotonic=now))
+            token = native.RUN_DEADLINE.set(time.monotonic() + budget)
+            expected = 'after synchronous return' if phase == 'after' else 'before task input'
             try:
-                with pytest.raises(RuntimeError, match='deadline exceeded'):
+                with pytest.raises(RuntimeError, match='deadline exceeded ' + expected):
                     native.run(facade, 'Nested')
             finally:
                 native.RUN_DEADLINE.reset(token)

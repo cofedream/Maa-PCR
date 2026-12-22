@@ -4,12 +4,11 @@ real_dry_run remains diagnostic only. The isolated synthetic append is an audit 
 not an operational settlement or permission to resume schedule-onekey.
 The separate parent-assisted entry accepts only the fixed approval and review.
 """
-import hashlib
 import json
 from pathlib import Path
 import re
 
-from .onekey_history import path_in, require
+from .onekey_history import decode, path_in, require, sha
 
 SIDECAR_ACTIONS = (('dungeon_confirm',), ('dungeon_result',),
                    ('mana_confirm', 'mana_result'),
@@ -20,20 +19,6 @@ POINTS = dict(onekey=[880,640], dungeon_confirm=[785,493], mana_confirm=[785,493
 REQUIRED = ('root', 'child', 'original_report', 'original_log', 'schedule_report',
             'schedule_log', 'schedule_frame', 'home_report', 'home_log', 'home_frame') + tuple(
                 f'sidecar{i}_{kind}' for i in range(5) for kind in ('report','intent','dispatch','log'))
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def decode(data):
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            require(key not in result, 'duplicate_json_key')
-            result[key] = value
-        return result
-    return json.loads(data, object_pairs_hook=unique)
 
 
 def lines(data):
@@ -197,14 +182,14 @@ def real_native(data, receipts, day, device):
     A log digest scopes task IDs. The native resource hash is not a Python
     session ID and is never inherited across independently launched processes.
     """
-    from .onekey_reconcile import navigation_detail
+    from .onekey_reconcile import LegacyAdbTrace, navigation_detail
     text = data.decode('utf-8')
     require(data.endswith(b'\n') and text.count('[Logger] MAA Process Start') >= 1
             and text.count('[Logger] Close log') == 1, 'native_log_envelope')
     require(text.rindex('MAA Process Start') < text.index('!!!OnEventNotify!!!')
             < text.rindex('!!!OnEventNotify!!!') < text.index('[Logger] Close log'), 'native_log_envelope')
-    active = action = pid = size = session = None
-    controllers = 0
+    active = action = session = None
+    trace = LegacyAdbTrace(device, backend_error='native_connection_binding', size_error='raw_resolution_changed')
     tasks, ids, actual, physical, failed, all_actions = {}, set(), [], [], [], []
     uuid = re.sub('[^a-zA-Z0-9-]', '', device['serial'])
     def expected_detail(name):
@@ -217,37 +202,11 @@ def real_native(data, receipts, day, device):
         require(op in POINTS, 'unknown_native_input')
         return dict(point=POINTS[op], contact=0, pressure=1)
     for lineno, line in enumerate(text.splitlines(), 1):
-        process = re.search(r'\[Px([^\]]+)\]', line)
-        if process:
-            pid = pid or process[1]
-            require(process[1] == pid, 'multiple_native_processes')
-        if '[MaaAdbControllerCreate]' in line and '| enter' in line:
-            controllers += 1
-            require('[address='+device['serial']+']' in line and '[input_methods=1]' in line
-                    and '[screencap_methods=2]' in line, 'native_connection_binding')
-        if 'Resolution changed [raw.cols=' in line:
-            match = re.search(r'\[raw.cols=(\d+)\] \[raw.rows=(\d+)\]', line)
-            require(match is not None, 'raw_resolution_missing')
-            current = tuple(map(int, match.groups()))
-            require(current[0]*720 == current[1]*1280 and (size is None or size == current), 'raw_resolution_changed')
-            size = current
-        if '[MaaNS::ChildPipeIOStream::ChildPipeIOStream]' in line:
-            match = re.search(r'\[args_=(\[.*\])\] \[child_', line)
-            require(match is not None, 'malformed_native_dispatch')
-            args = decode(match[1])
-            require(args[:2] == ['-s', device['serial']], 'dispatch_serial_mismatch')
-            command = args[2:]
-            if command not in (['get-serialno'], ['get-state'], ['shell','cat'],
-                               ['exec-out','screencap -p -d '+device['screenshot_display']]):
-                require(action is not None and not action['physical'] and size, 'unbound_physical_input')
-                detail = expected_detail(action['start']['name'])
-                def scaled(point):
-                    return [int(point[0]*size[0]/1280+.5), int(point[1]*size[1]/720+.5)]
-                words = (['tap', *scaled(detail['point'])] if 'point' in detail else
-                         ['swipe', *scaled(detail['begin']), *scaled(detail['end'][0]), 1000])
-                require(command == ['shell','input -d '+str(device['input_display'])+' '+' '.join(map(str,words))],
-                        'dispatch_target_or_display_mismatch')
-                action['physical'].append(lineno)
+        command = trace.input_command(line)
+        if command is not None:
+            require(action is not None and not action['physical'] and trace.size, 'unbound_physical_input')
+            trace.verify_input(command, expected_detail(action['start']['name']))
+            action['physical'].append(lineno)
         if '!!!OnEventNotify!!!' not in line:
             require('[msg=' not in line, 'damaged_native_event')
             continue
@@ -288,7 +247,7 @@ def real_native(data, receipts, day, device):
                              physical_line=action['physical'][0], success_line=lineno, kind=kind)
                 physical.append(event); tasks[d['task_id']]['inputs'].append(event)
             action = None
-    require(active is None and action is None and tasks and controllers == 1 and size and pid, 'unfinished_native_log')
+    require(active is None and action is None and tasks and trace.verified, 'unfinished_native_log')
     expected, reported_actions = [], []
     require(len({r['task_id'] for r in receipts}) == len(receipts), 'duplicate_report_task')
     for receipt in receipts:
@@ -305,7 +264,7 @@ def real_native(data, receipts, day, device):
     require(actual == expected, 'native_report_input_mismatch')
     require(all_actions == reported_actions, 'native_report_action_mismatch')
     return dict(physical_inputs=len(physical), inputs=physical, failed_zero_input_tasks=failed,
-                task_identity_scope='this log SHA + process + local task/node', process=pid,
+                task_identity_scope='this log SHA + process + local task/node', process=trace.pid,
                 native_resource_hash=session, original_session_inherited=False)
 
 

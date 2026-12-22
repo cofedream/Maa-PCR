@@ -25,15 +25,19 @@ def bind(value):
 
 @pytest.fixture
 def daily_request(tmp_path, request):
+    return synthetic_request(tmp_path, NOW, getattr(request, 'param', (1, 2, 3)))
+
+
+def synthetic_request(tmp_path, observed_at, bosses=(1, 2, 3)):
     image = tmp_path / 'synthetic-source.png'
     image.write_bytes(b'SYNTHETIC ONLY - never a game frame')
     snapshot = tmp_path / 'synthetic-snapshot.json'
     snapshot.write_text(json.dumps(dict(schema_version=1, server='cn-bilibili', account_id='123456789',
-        content_version='202610141431', observed_at=NOW.isoformat(),
+        content_version='202610141431', observed_at=observed_at.isoformat(),
         ownership_complete=True, units=[dict(unit_id=slot * 100 + offset, battle_rarity=5)
             for slot in (1, 2, 3) for offset in range(1, 6)], unknown_fields=[])), encoding='utf-8')
     plans, materials = {}, {}
-    for slot, boss in enumerate(getattr(request, 'param', (1, 2, 3)), start=1):
+    for slot, boss in enumerate(bosses, start=1):
         ids = [slot * 100 + offset for offset in range(1, 6)]
         job = dict(version=1, server='cn-bilibili', account_id='123456789', content_version='202610141431',
             period='2026-10', phase='BC', round_min=1, round_max=10, boss=boss, boss_name='',
@@ -353,13 +357,17 @@ def test_same_day_frozen_plan_cannot_be_replaced_after_consumption(tmp_path, dai
     assert not port.observations and not port.prepared and not port.executions
 
 
-def test_new_game_day_requires_explicit_start_and_actual_reset_preserves_old_unknown(tmp_path, daily_request):
-    old = Port(daily_request)
+def test_new_game_day_requires_explicit_start_and_actual_reset_preserves_old_unknown(tmp_path):
+    # Use a fresh snapshot, but avoid starting on the reset boundary. At
+    # 21:00 UTC it would already be 24 h old when the next batch begins.
+    before_reset = NOW - timedelta(hours=1) if NOW.hour == 21 else NOW
+    daily_request = synthetic_request(tmp_path, before_reset)
+    old = Port(daily_request, now=before_reset)
     old.fail = '6002'
-    run(tmp_path, daily_request, old)
+    run(tmp_path, daily_request, old, now=before_reset)
     old_path = ledgers(tmp_path)[0]
     old_bytes = old_path.read_bytes()
-    tomorrow = (datetime.fromisoformat(batch.current_game_day(NOW)).replace(tzinfo=batch.BEIJING)
+    tomorrow = (datetime.fromisoformat(batch.current_game_day(before_reset)).replace(tzinfo=batch.BEIJING)
         + timedelta(days=1, hours=5))
     new = Port(daily_request, now=tomorrow)
     result = batch.execute_batch(new, Journal(tmp_path / 'daily-ledger'), daily_request, now=tomorrow)
@@ -371,6 +379,14 @@ def test_new_game_day_requires_explicit_start_and_actual_reset_preserves_old_unk
     result, _ = run(tmp_path, daily_request, new, now=tomorrow)
     assert result['outcome'] == 'complete'
     assert old_path.read_bytes() == old_bytes and len(ledgers(tmp_path)) == 2
+
+
+def test_snapshot_expiry_during_batch_stops_remaining_starts(tmp_path, daily_request):
+    start = NOW + timedelta(hours=24)
+    port = Port(daily_request, now=start)
+    result, _ = run(tmp_path, daily_request, port, now=start)
+    assert result['outcome'] == 'stopped' and result['error'] == 'clan_battle_snapshot_expired'
+    assert 0 < len(port.executions) < 3
 
 
 @pytest.mark.parametrize('fault', ['remaining', 'used', 'stock'])

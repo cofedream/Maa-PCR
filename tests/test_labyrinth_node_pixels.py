@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import native
-from pcr_maa.labyrinth import autoplay
+from pcr_maa.labyrinth import autoplay, node_pixels
 from pcr_maa.labyrinth.autoplay import NodePixels, MaaNodeNavigator, bind_route_target
 from pcr_maa.labyrinth.routes import Node, Route
 from pcr_maa.labyrinth.scene import MaaSceneRuntime
@@ -41,11 +41,42 @@ def test_bottom_row_aliases_are_derived_from_the_single_shipped_crop(pixels):
 
 def test_parallel_template_scan_returns_identical_nodes(pixels, monkeypatch):
     image = original_frame('labyrinth-map-ex-20261022-target.png')
-    monkeypatch.setattr(autoplay, '_SCAN_WORKERS', 1)
+    monkeypatch.setattr(node_pixels, '_SCAN_WORKERS', 1)
     serial = pixels.collect(image)
-    monkeypatch.setattr(autoplay, '_SCAN_WORKERS', 4)
+    monkeypatch.setattr(node_pixels, '_SCAN_WORKERS', 4)
     parallel = pixels.collect(image)
     assert parallel == serial
+
+
+@pytest.mark.parametrize('shape,window', [((71, 91), (11, 15)), ((76, 94), (17, 14)),
+                                          ((85, 96), (16, 19)), ((72, 93), (19, 20))])
+def test_shared_spectra_cover_every_valid_masked_window_including_the_last(shape, window):
+    rng = np.random.default_rng(111)
+    image = rng.integers(0, 256, (*shape, 3), dtype=np.uint8)
+    h, w = window
+    channels = node_pixels.features(image)
+    ref = tuple(channel[-h:, -w:].copy() for channel in channels)
+    mask = rng.integers(0, 2, window, dtype=np.uint8)
+    expected = node_pixels.masked_ncc(*channels, *ref, mask)
+    planes = node_pixels._frame_spectra(*channels)
+    scores = node_pixels._spectral_ncc(planes, *ref, mask)
+    assert cv2.minMaxLoc(scores)[3] == (shape[1] - w, shape[0] - h)
+    np.testing.assert_allclose(scores, expected, atol=2e-5, rtol=0)
+    assert np.all(node_pixels._spectral_ncc(planes, *ref, np.zeros_like(mask)) == -1)
+
+
+def test_shared_spectra_match_shipped_templates_on_original_route(pixels, monkeypatch):
+    image = original_frame('labyrinth-map-ex-20261022-target.png')
+    accelerated = pixels.collect(image)
+    channels = node_pixels.features(image)
+    monkeypatch.setattr(node_pixels, '_spectral_ncc',
+                        lambda _planes, *args: node_pixels.masked_ncc(*channels, *args))
+    reference = pixels.collect(image)
+    assert [len(column) for column in accelerated] == [len(column) for column in reference]
+    for new, old in zip(sum(accelerated, []), sum(reference, [])):
+        for name in ('score', 'type_score'):
+            assert new.pop(name) == pytest.approx(old.pop(name), abs=2e-5)
+        assert new == old
 
 
 @pytest.fixture(scope='module')

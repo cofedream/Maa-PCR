@@ -229,7 +229,8 @@ def test_inventory_covers_the_agent_runtime_import_closure(listed):
 def test_inventory_python_modules_are_import_closed(listed):
     # Every module the companion already ships must keep its own imports
     # shipped too; e.g. clan_calculator runs from the GUI's Python bootstrap.
-    sources = sorted(name for name in listed if name.startswith('src/pcr_maa/'))
+    sources = sorted(name for name in listed
+                     if name.startswith('src/pcr_maa/') and name.endswith('.py'))
     closure = python_import_closure(sources)
     missing = sorted(closure - set(listed))
     assert missing == [], (
@@ -270,6 +271,29 @@ def test_the_companion_builder_accepts_every_listed_path(inventory):
     assert rejected == [], 'the GUI companion builder rejects these reviewed paths'
     assert len(names) == len(set(names))
     assert builder.GUI_REQUIRED_FILES <= set(names)
+
+
+def test_inventory_includes_character_runtime_files(listed):
+    assert {
+        'scripts/init-character-data.py',
+        'src/pcr_maa/character/dataset.py',
+        'src/pcr_maa/character/overrides.json',
+    } <= set(listed)
+
+
+def test_builders_review_character_runtime_files():
+    builder = _builder()
+    assert builder._gui_source_path('src/pcr_maa/character/overrides.json').as_posix() == (
+        'src/pcr_maa/character/overrides.json')
+    assert {
+        'src/pcr_maa/character/dataset.py',
+        'src/pcr_maa/character/overrides.json',
+    } <= builder.GUI_REQUIRED_FILES
+    assert {
+        'scripts/init-character-data.py',
+        'src/pcr_maa/character/dataset.py',
+        'src/pcr_maa/character/overrides.json',
+    } <= set(builder.PUBLIC_FILES)
 
 
 def test_acceptance_harness_projects_stay_excluded(inventory, listed):

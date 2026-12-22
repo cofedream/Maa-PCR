@@ -13,7 +13,7 @@ import urllib.request
 import zipfile
 
 sys.dont_write_bytecode = True
-from assemble_release import owned_payload_sha256, require_acceptance
+from assemble_release import acceptance_revision, owned_payload_sha256, require_acceptance
 from build_release import ROOT, digest, extract, maintenance, save
 from source_delivery import prepare
 from source_gate import gate
@@ -24,7 +24,8 @@ MAX_METADATA = 2 * 1024 * 1024
 
 def accepted(acceptance, tag, repository):
     receipt = maintenance._read_json(Path(acceptance))
-    require_acceptance(receipt, receipt.get('revision'), version=tag)
+    receipt['revision'] = acceptance_revision(receipt)
+    require_acceptance(receipt, receipt['revision'], version=tag)
     binding = receipt.get('accepted_ci_artifact')
     maintenance._require(repository == REPOSITORY and type(binding) is dict
         and set(binding) == {'repository', 'run_id', 'run_attempt', 'artifact_id', 'source_commit', 'runtime_archive'}

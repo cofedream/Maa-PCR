@@ -25,8 +25,6 @@ public partial class PcrScheduleChoice(string id, string label) : ObservableObje
 }
 
 // Uses MFA's existing per-instance persistence. A saved plan is data, never a grant.
-// One selectable screenshot scheme for the MAA-level settings card.
-public sealed record PcrScreenshotBackendOption(string Value, string Label);
 
 public partial class PcrPlayerSettings : ObservableObject
 {
@@ -60,16 +58,14 @@ public partial class PcrPlayerSettings : ObservableObject
     [ObservableProperty] private bool validateDisplayMapping;
     // MAA-level capture backend: applies to the axis runner (and later to other
     // profiles once validated); not part of the saved axis document.
-    [ObservableProperty] private string screenshotBackend = PcrCaptureBackends.Default;
-    public System.Collections.Generic.IReadOnlyList<PcrScreenshotBackendOption> ScreenshotBackendOptions { get; } =
-        PcrCaptureBackends.Ui.Select(backend =>
-            new PcrScreenshotBackendOption(backend, PcrCaptureBackends.UiLabel(backend))).ToList();
+    [ObservableProperty] private string screenshotBackend = PcrCaptureScheme.Default;
+    public System.Collections.Generic.IReadOnlyList<PcrScreenshotBackendOption> ScreenshotBackendOptions => PcrCaptureScheme.Options;
     public PcrScreenshotBackendOption? SelectedScreenshotBackend
     {
         get => ScreenshotBackendOptions.FirstOrDefault(option => option.Value == ScreenshotBackend);
         set { if (value != null) ScreenshotBackend = value.Value; }
     }
-    public string ScreenshotBackendNote => PcrCaptureBackends.PerformanceNote(ScreenshotBackend);
+    public string ScreenshotBackendNote => PcrCaptureScheme.Note(ScreenshotBackend);
     partial void OnScreenshotBackendChanged(string value)
     {
         OnPropertyChanged(nameof(SelectedScreenshotBackend));

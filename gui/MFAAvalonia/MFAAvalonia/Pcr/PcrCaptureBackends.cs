@@ -3,21 +3,23 @@ using MaaFramework.Binding;
 
 namespace MFAAvalonia.Pcr;
 
-// Single source for screenshot backend names, the settings dropdown order, the
-// MaaFramework screencap-mask mapping and the read-only performance note.
+// Single source for screenshot backend names, the settings dropdown order,
+// labels, the MaaFramework screencap-mask mapping and the read-only
+// performance note.
 //
-// The axis runner is the first consumer. Once another configuration (for example
-// the labyrinth flow) has been validated with a non-default backend, this can back
-// a global settings entry without touching each business module.
+// The Labyrinth child builds its controller in Python, so the MaaFramework
+// method mask and speed-test log names live in src/pcr_maa/capture_backend.py
+// as well; both lists must stay in step. The axis profile builds its controller
+// here and reads the mask mapping from this class.
 internal static class PcrCaptureBackends
 {
     internal const string RawGzip = "raw-gzip";
     internal const string Encode = "encode";
     internal const string RawNetcat = "raw-netcat";
     internal const string MinicapStream = "minicap-stream";
-    // One backend for the emulator-native path: the Owner auto-detects the vendor
-    // (MuMu 12 / LDPlayer 9 / Androws) from the selected device. Only MuMu 12 has
-    // device evidence here; the other routes are pre-configured but untested.
+    // One backend for the emulator-native path. Only the verified local MuMu 12
+    // route is open; LDPlayer 9 / Androws are not enabled until their ADB serial
+    // has a verified correspondence to a local emulator instance.
     internal const string EmulatorExtras = "emulator-extras";
     internal const string Default = RawGzip;
 
@@ -27,10 +29,6 @@ internal static class PcrCaptureBackends
 
     // The subset offered in the settings dropdown, in display order.
     internal static readonly string[] Ui = { RawGzip, EmulatorExtras, MinicapStream, Encode };
-
-    // Emulator vendors the extras resolver can recognise. Only "mumu" is tested.
-    internal static readonly string[] EmulatorExtrasKinds = { "mumu", "ldplayer", "androws" };
-    internal const string TestedEmulatorExtrasKind = "mumu";
 
     // Log names MaaFramework may print for the emulator-native mask; the actual
     // vendor name is only known after the controller connects.
@@ -42,10 +40,11 @@ internal static class PcrCaptureBackends
     // Settings dropdown label for one backend.
     internal static string UiLabel(string backend) => backend switch
     {
-        EmulatorExtras => "emulator-extras（模拟器原生截图，自动识别）",
-        MinicapStream => "minicap-stream（快速，有损）",
-        Encode => "encode（ADB PNG，最慢）",
-        _ => "raw-gzip（默认，ADB 无损）"
+        EmulatorExtras => "emulator-extras（MuMu 直连）",
+        MinicapStream => "minicap-stream（有损，仅默认屏）",
+        RawNetcat => "raw-netcat（旧设置，仅默认屏）",
+        Encode => "encode（ADB PNG）",
+        _ => "raw-gzip（默认，无损）"
     };
 
     internal static AdbScreencapMethods Methods(string backend) => backend switch
@@ -77,17 +76,16 @@ internal static class PcrCaptureBackends
         _ => throw new InvalidOperationException("未知的截图方法。")
     };
 
-    // Measured on this project's MuMu 12 baseline (see docs/CAPTURE_BACKENDS.md).
-    // The auto-detected LDPlayer/Androws routes must stay explicit about being
-    // untested.
     internal static string PerformanceNote(string backend) => backend switch
     {
         EmulatorExtras =>
-            "模拟器原生截图（EmulatorExtras），自动识别 MuMu 12／LDPlayer 9／Androws；MuMu 12 实测 p50 约 6–7ms、无损，LDPlayer/Androws 为预配置但**未经本机验证**，识别或读取异常在输入前停止（MuMu 需游戏在默认显示屏（0））。",
+            "仅支持本机 MuMu 12。按所选设备核对实例、游戏和显示屏，截图走原生接口，操作仍走 ADB。切换游戏或实例后需重新开始。",
         MinicapStream =>
-            "流式 JPEG，实测 p50 约 12–16ms；有损、静屏可能返回旧帧，会改变模板/槽位阈值判定，不推荐。",
+            "仅支持默认屏。JPEG 有损压缩可能影响识别，静止画面可能返回旧帧。",
+        RawNetcat =>
+            "已保留旧设置，仅支持默认屏。连接不稳定时建议改用 raw-gzip。",
         Encode =>
-            "ADB PNG，实测 p50 约 265–355ms；无损但最慢，仅作兼容兜底。",
-        _ => "ADB gzip 截图，实测 p50 约 171–212ms；无损、兼容性最好（默认）。"
+            "使用 ADB PNG 无损截图。其他方式连接失败时可选用，通常耗时较长。",
+        _ => "优先使用 ADB gzip 无损截图。若在性能设置里开启 MuMu 加速，将先核对独立游戏屏，条件不符时使用 ADB。"
     };
 }

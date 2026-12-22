@@ -18,7 +18,7 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get('DOTNET_ROOT') or Path(shutil.which('dotnet') or 'dotnet').absolute().parent)
 RUNTIME_VERSION = '10.0.1'
-REQUIRED_PACKAGES = ('maafw', 'numpy', 'opencv-python-headless', 'pillow', 'jsonschema')
+REQUIRED_PACKAGES = ('maafw', 'numpy', 'opencv-python-headless', 'pillow', 'jsonschema', 'pcr-data')
 PRIVATE_PAYLOAD_PARTS = {'.runtime', '.venv', '.git', 'pcr-alpha-v1', '.pcr-alpha-v1',
     'ledger', 'ledgers', 'evidence', 'screenshot', 'screenshots'}
 VC_CRT_FILES = ('concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
@@ -38,6 +38,8 @@ REQUIRED_PLAYER_FILES = frozenset({
     'MFAAvalonia.deps.json', 'MFAAvalonia.runtimeconfig.json',
     'scripts/validate-alpha-config.py', 'scripts/start-alpha-owned-agent.py',
     'scripts/player-maintenance.py', 'src/pcr_maa/player_maintenance.py',
+    'scripts/init-character-data.py', 'src/pcr_maa/character/dataset.py',
+    'src/pcr_maa/character/overrides.json',
     'src/pcr_maa/agent_entry.py', 'assets/resource/pipeline/alpha_entry.json',
     'assets/resource/model/ocr/det.onnx', 'assets/resource/model/ocr/rec.onnx',
     'assets/resource/model/ocr/keys.txt',
@@ -271,10 +273,24 @@ def startup_launcher():
             '"%~dp0MFAAvalonia.exe" %*\r\nexit /b %errorlevel%\r\n')
 
 
-def build(app, output, *, bind_checkout=False, vc_redist=None, revision=8, player_version='r8-pilot-candidate'):
-    if (type(revision) is not int or revision < 1 or type(player_version) is not str
+def candidate_version(player_version=None, revision=None):
+    # The offline builder and the portable builder share one version source.
+    if __name__ == '__main__':
+        import release_baselines as versions
+    else:
+        from scripts import release_baselines as versions
+    if player_version is None:
+        player_version = versions.RELEASE_VERSION
+    if revision is None:
+        revision = versions.compatibility_revision(player_version)
+    if (not versions.valid_version_pair(player_version, revision)
             or re.fullmatch('[A-Za-z0-9][A-Za-z0-9._+-]{0,95}', player_version) is None):
         raise ValueError('invalid_player_update_version')
+    return player_version, revision
+
+
+def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, player_version=None):
+    player_version, revision = candidate_version(player_version, revision)
     app, output = Path(app).resolve(), Path(output).absolute()
     if output.exists() or output.is_symlink():
         raise ValueError('output_exists')
@@ -352,6 +368,7 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=8, playe
     tree(ROOT/'src/pcr_maa', 'src/pcr_maa', exclude=('__pycache__',))
     for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py',
                  'player-maintenance.py', 'start-labyrinth-owned-agent.py', 'read-guide-snapshot.py',
+                 'init-character-data.py',
                  'prepare-clan-guide.py', 'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'):
         add(ROOT/'scripts'/name, 'scripts/'+name)
     # Private resources stay in a local-only candidate. Publication is a separate gate.
@@ -437,8 +454,8 @@ def main():
     parser.add_argument('--archive',type=Path,help='new ZIP path outside the package; no publication')
     parser.add_argument('--vc-redist',type=Path,help='explicit official Microsoft.VC143.CRT x64 directory; no installation')
     parser.add_argument('--bind-checkout',action='store_true',help='local user entry retains original repository and journals')
-    parser.add_argument('--revision',type=int,default=8,help='monotonically increasing offline update revision')
-    parser.add_argument('--player-version',default='r8-pilot-candidate',help='human-readable package version')
+    parser.add_argument('--revision', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--player-version', help='stable version, defaults to the project version')
     args=parser.parse_args()
     if args.package:
         if args.app or args.output or args.bind_checkout or args.vc_redist is not None or not args.archive:

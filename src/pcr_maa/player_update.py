@@ -87,7 +87,7 @@ def validate_index(index, old_manifest_bytes):
         and type(index.get('tag')) is str and len(index['tag']) <= 96
         and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', index['tag'])
         and index.get('version') == index['tag']
-        and type(index.get('revision')) is int and index['revision'] > 0
+        and maintenance.valid_version_pair(index['version'], index['revision'])
         and _digest(index.get('target_manifest_sha256'))
         and type(index.get('patches')) is list and len(index['patches']) <= 1000,
         'invalid_update_index')
@@ -241,11 +241,7 @@ def validate_archive(player, archive, *, expected=None):
             _require(name in old_rows or not (player / name).exists(), 'unowned_file_conflict')
             if name in rows:
                 _require(names[name].file_size == row['size'], 'archive_size_mismatch')
-                digest = hashlib.sha256()
-                with source.open(name) as reader:
-                    while block := reader.read(1024 * 1024):
-                        digest.update(block)
-                _require(digest.hexdigest() == row['sha256'], 'archive_hash_mismatch')
+                maintenance._verify_member(source, name, row)
         _require({'MFAAvalonia.exe', 'pcr-repository.txt', 'scripts/player-maintenance.py',
             'src/pcr_maa/player_maintenance.py'}.issubset(new_rows), 'update_payload_incomplete')
         binding = source.read('pcr-repository.txt') if 'pcr-repository.txt' in rows else (

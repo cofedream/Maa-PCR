@@ -1,0 +1,12 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MFAAvalonia.Pcr.PcrCaptureSchemeSelector">
+    <StackPanel Spacing="4">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="截图方案" VerticalAlignment="Center" />
+            <ComboBox x:Name="Selector" MinWidth="260" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBlock x:Name="Note" FontSize="12" TextWrapping="Wrap"
+                   Foreground="{DynamicResource SukiLowText}" />
+    </StackPanel>
+</UserControl>

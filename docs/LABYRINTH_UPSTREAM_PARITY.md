@@ -38,16 +38,16 @@
 
 当前动态事实用于角色站位和物理／魔法攻击类型；个人评分、主观评分、原有战斗估计和头像模板保留。无法可靠辨认的字段继续使用原有静态事实。缓存位于 `data/master-cn`（旧版为 `data/labyrinth/master-cn`，已装用户首次启动时原地迁移），不进入源码交付。
 
-## 角色图鉴同步
+## 角色图鉴初始化
 
-先从上游固定提交取得角色图鉴原文件，核对仓库、完整提交号和 SHA-256，再从仓库根目录执行。
+角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的共享 `pcr-data` 依赖（上游 `v0.2.0` release 附件 `pcr_data-0.2.0-py3-none-any.whl`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
 
 ```powershell
-python -X utf8 -B scripts/sync_role_catalog.py --upstream $catalogFile --upstream-repository $upstreamRepo --upstream-commit $upstreamCommit --upstream-sha256 $upstreamSha256 --write
-python -X utf8 -B scripts/sync_role_catalog.py
+python -X utf8 -B scripts/init-character-data.py --update   # 或 pcr-maa character-data init
+python -X utf8 -B scripts/init-character-data.py --status   # 只读查看本地状态
 ```
 
-首次重放已登记的来源或重复同步同一个版本时，可以省略三个来源参数，脚本会核对来源清单中已登记的 SHA-256。同步按角色 ID 保留现有已核实属性，应用已登记的官方名修订。新角色没有可靠属性时保持未知。属性冲突、上游删除现有 ID 或改动已有官方名修订时会停止，先核实差异。头像和头像索引保留现有文件，图鉴同步完成后一起核对角色包库存和来源哈希。若旧图鉴意外被覆盖或输出中断，先恢复最近一次已核对的图鉴和两份清单，再重新同步。
+身份来自官方库 `unit_data` 与 `unlock_unit_condition` 的交集（ID、中文名、职业、站位等）；别名与元素属性由 `src/pcr_maa/character/overrides.json` 覆盖；官方解锁表暂缺或旧图鉴保留的身份放在 `extraCharacters`。头像按 1/3/6 星从官方资源包提取为 128×128 PNG，记录尺寸与 SHA-256；官方不提供的头像按缺失计数，不借用其他来源，也不臆造身份；跨角色重复头像按较小角色 ID 保留一份，另一角色计入缺失，避免全量匹配出现同图并列。数据库版本变化时会先清除 pcr-data 的对应图标缓存再重建，失败保留上一次完整包。桌面程序启动时会自动检查：缺失时弹窗初始化，发现新版本时弹窗自动更新（脚本 `--update --json` 协议供 GUI 读取进度）；离线且本地包校验通过时保持原包。`assets/character-pack` 是运行期缓存，不进入源码或运行包分发；CI 与本地测试先执行初始化脚本。
 
 ## 渠道服与账号库
 
@@ -93,7 +93,7 @@ python -X utf8 -B scripts/sync_role_catalog.py
 
 `src/pcr_maa/labyrinth/opening.py` 的 `UPSTREAM_OPENING_SLOTS` 现在覆盖 1–10，三个槽位留空即沿用上游默认；没有默认候选的公会仍以 `opening_roster_required` 停止，不会借用其他公会的候选。GUI 不再要求 6–10 号公会必须显式选人，只保留“部分槽位已选时必须补满三个”的校验。所有候选 ID 都已核对：存在于本地图鉴、`available=true`，且属于对应公会的名单。
 
-未同步：上游同一提交允许空槽位、全空时返回“未配置”的界面分支（本地用 `UPSTREAM_OPENING_SLOTS` 提供默认值，等价覆盖，不需要该分支）；上游的公会卡识别模板与 `LabyrinthRerollOptions` 公会列表（本地已有 10 个公会）。上游把 `guild_id` 6–10 标为占位，本地协议同样按序号 1–10 使用；双方都还没有 6–10 号公会的实机开局证据，本次不据此升级任何实机结论。
+未同步：上游同一提交允许空槽位、全空时返回“未配置”的界面分支（本地用 `UPSTREAM_OPENING_SLOTS` 提供默认值，等价覆盖，不需要该分支）；上游的公会卡识别模板与 `LabyrinthRerollOptions` 公会列表（本地已有 10 个公会）。上游把 `guild_id` 6–10 标为占位，本地协议同样按序号 1–10 使用。2026-11-13 当时双方都没有 6–10 号公会的实机开局证据，未据此升级结论；2026-12-10 的 v0.2.18 记录已核对十个公会的难度 5 通关（王宫骑士团为免协议修复候选），6–10 号公会的证据以《发布状态》该条为准。
 
 GUI 按上游的「内置方案」展示方式做了回显：未自定义时逐槽显示默认角色并标记「使用内置默认」，5 号公会显示「公会附赠（不可编辑）」，不在本公会可选名单的默认候选（破晓之星的 1801 公主形态）标注「（当前公会不可选）」，切换账号后重新刷新方案标签和默认名单；默认数据写入 GUI 内嵌 `labyrinth-guilds.json` 的 `defaults` / `granted`，只用于显示，执行仍取 `strategies.py` 的 `UPSTREAM_OPENING_SLOTS`（`MaaOpening.invite` 与旧辅助函数共用），由公开回归校验两者完全一致。未同步上游的「恢复内置」按钮（本地清空三个槽位等价恢复默认）。
 

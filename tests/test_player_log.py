@@ -348,11 +348,14 @@ def test_transition_uses_only_its_own_input_and_failure_frames(tmp_path, case):
             diagnostic['click_point']) == ('a' * 32, 'confirmed', 71, [111, 222])
     assert 'opaque' not in str(diagnostic)
     images = [row for row in rows if row['event'] == 'image']
-    assert [row['role'] for row in images] == (['failure', 'before'] if case == 'filter_returned' else ['before'])
+    assert [row['role'] for row in images] == {
+        'filter_returned': ['failure', 'before'], 'filter_evicted': ['before'],
+        'settlement_timeout': ['before', 'prior_miss'],
+    }[case]
     for row in images:
         got = cv2.imdecode(np.fromfile(next(tmp_path.rglob(row['name'])), np.uint8), cv2.IMREAD_COLOR)
         assert row['operation_id'] == diagnostic['operation_id']
-        if row['role'] == 'failure':
+        if row['role'] in ('failure', 'prior_miss'):
             assert (row['task_id'], row['reco_id']) == (73, 603)
             assert np.array_equal(got, failed)
         else:
@@ -382,3 +385,125 @@ def test_transition_reports_input_certain_only_with_native_evidence(tmp_path, st
     player_log.flush()
     diagnostic, = [row for row in rows if row['event'] == 'diagnostic']
     assert diagnostic['input_state'] == state and diagnostic['input_task'] == 71
+
+
+def test_filter_history_survives_a_later_timeout_without_mislabeling(tmp_path):
+    rows = []
+    player_log.configure(tmp_path, 'e' * 32, 'labyrinth', rows.append)
+    op = 'b' * 32
+    player_log.begin_transition('character_filter', op, 'battle', ('battle',),
+                                target_filter='EFFECTIVE_EFFECT', block_id=10501)
+    player_log.transition_confirmed(dict(task_id=9))
+    for task in range(10, 17):
+        entry = 'LabyCharactersaaRead'
+        success = task in (10, 16)
+        frame = np.full((24, 32, 3), task, np.uint8)
+        row = dict(task_id=task, reco_id=task+100, entry=entry, node=entry, hit=success)
+        player_log.observe(dict(task_id=task, native_ok=success, nodes=[dict(name=entry)]),
+                           entry, [(row, frame)], elapsed_ms=31)
+        player_log.character_sample(task, dict(stable=success, filter='ALL') if success
+                                    else dict(issue='empty_unconfirmed', empty_verified=False))
+    player_log.wait_failure(timeout_task=17, native_idle=True)
+    player_log.capture(NS(), 'stopped', timings={'ocr': dict(total_ms=234, count=8)})
+    player_log.flush()
+    diag, = [r for r in rows if r['event'] == 'diagnostic']
+    assert diag['failed_reads'] == 5 and diag['ocr_total_ms'] == 234
+    assert diag['last_issue'] == 'filter_mismatch' and diag['issue_task'] == 16
+    assert diag['reads'][-2]['issue'] == 'empty_unconfirmed'
+    assert diag['reads'][-2]['native_ms'] == 31
+    assert 'failure_task' not in diag and diag['timeout_task'] == 17
+    assert [(r['role'], r['task_id']) for r in rows if r['event']=='image'] == [
+        ('prior_miss', 15), ('prior_miss', 14), ('prior_miss', 13), ('after', 10), ('last', 16)]
+
+
+def test_failed_team_selection_contains_only_current_operation(tmp_path):
+    from pcr_maa.labyrinth.team_execution import MaaTeam
+    from pcr_maa.labyrinth.batch import BatchStopped
+    rows = []
+    player_log.configure(tmp_path, 'd'*32, 'labyrinth', rows.append)
+    calls = []
+    def run(suffix, params, *, input):
+        calls.append(suffix)
+        return None, dict(task_id=101)
+    def wait(*args, **kwargs):
+        error = RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+        error.native_task = ('LabyCharactersaaRead', 103)
+        error.native_stop = dict(idle=True)
+        raise BatchStopped('character_readback_unknown') from error
+    team = MaaTeam(NS(), lambda **kw: kw, ('1047', '1297'), optimizer=NS(),
+                   characters=NS(run=run, wait_for=wait), combat_kind='boss_challenge')
+    batch = NS(checkpoint=lambda: None, transaction=lambda kind, fields, send: send('a'*32))
+    with pytest.raises(BatchStopped):
+        team._edit(batch, 297, 50801, 'boss', ['1297'],
+                   dict(selected=['1047', '1297'], members=[], boss_tab=2))
+    player_log.capture(NS(), 'stopped')
+    player_log.flush()
+    diag, = [r for r in rows if r['event'] == 'diagnostic']
+    assert calls == ['ToggleOnce']
+    assert diag['operation'] == 'team_toggle' and diag['team'] == 2
+    assert diag['block_id'] == 50801 and diag['role_id'] == '1047'
+    assert diag['expected_selected'] == ['1297'] and diag['timeout_task'] == 103
+    assert diag['input_state'] == 'confirmed' and diag['native_idle']
+    assert player_log.role_ids(['123456789']) is None
+
+
+@pytest.mark.parametrize('function', ['daily', 'labyrinth', 'clan'])
+def test_recent_native_tasks_are_bounded_and_exclude_private_nodes(tmp_path, function):
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, function, rows.append)
+    for task in range(1, 9):
+        player_log.observe(dict(native_ok=True, task_id=task, nodes=[dict(name='Safe')]),
+                           'Safe', elapsed_ms=10)
+    player_log.native_timeout('LoginPassword', 9, 3000)
+    player_log.native_timeout('Safe', 10, 4000)
+    player_log.capture(NS(controller=NS(cached_image=None)), 'failed')
+    player_log.flush()
+    diag, = [r for r in rows if r['event'] == 'diagnostic']
+    assert [item['task_id'] for item in diag['recent']] == [5, 6, 7, 8, 10]
+    assert diag['recent'][-1]['result'] == 'timeout'
+    assert 'LoginPassword' not in str(rows)
+
+
+def test_player_replay_only_reads_selected_bound_images(tmp_path):
+    import cv2
+    import hashlib
+    from zipfile import ZipFile
+    from scripts.replay_player_feedback import read_bundle
+
+    path = tmp_path / 'feedback.zip'
+    data = cv2.imencode('.png', np.zeros((720, 1280, 3), np.uint8))[1].tobytes()
+    name = 'image-' + 'f'*32 + '.png'
+    image = dict(name=name, role='prior_miss', operation_id='d'*32, sha256=hashlib.sha256(data).hexdigest())
+    diagnostic = dict(source_page='boss', roster=['1047'], operation_id='d'*32, mode='toggle')
+
+    def write(**changes):
+        with ZipFile(path, 'w') as z:
+            z.writestr('manifest.json', json.dumps(dict(schema='pcr-player-log-v1', function='labyrinth',
+                diagnostic=diagnostic, exported_images=[dict(image, **changes)])))
+            z.writestr(name, data)
+            z.writestr('image-'+'a'*32+'.png', b'not selected')
+
+    write()
+    _, options, frames = read_bundle(path)
+    assert options == dict(mode='read', page='boss', roster=['1047'])
+    assert frames == [(image, data)]
+    for change, reason in ((dict(sha256='0'*64), 'image_hash_mismatch'),
+                           (dict(operation_id='1'*32), 'unrelated_operation'),
+                           (dict(name='../image.png'), 'invalid_image_entry')):
+        write(**change)
+        with pytest.raises(ValueError, match=reason):
+            read_bundle(path)
+    diagnostic['roster'] = ['123456789']
+    write()
+    with pytest.raises(ValueError, match='invalid_roster'):
+        read_bundle(path)
+
+
+def test_ocr_measurements_do_not_double_count_recognition():
+    from pcr_maa.labyrinth.timing import NativeTimingTrace, Timings
+    timings = Timings()
+    trace = NativeTimingTrace(timings, None)
+    trace._record_trace_line('[VisionNS::OCRer::analyze] [cost=135ms]')
+    trace._record_trace_line('[VisionNS::TemplateMatcher::analyze] [cost=19ms]')
+    assert (trace.ocr_count, trace.ocr_ms) == (1, 135)
+    assert timings.payload()['recognition']['total_ms'] == 154

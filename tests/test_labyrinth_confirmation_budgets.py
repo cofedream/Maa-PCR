@@ -1,4 +1,5 @@
 """Offline confirmation timing, including successful results returned too late."""
+from contextlib import nullcontext
 from types import SimpleNamespace as NS
 
 import pytest
@@ -389,6 +390,53 @@ def test_confirmation_has_no_retry_without_remaining_budget(slow, monkeypatch):
         native.RUN_DEADLINE.reset(token)
 
 
+@pytest.mark.parametrize('page, tab', [('battle', None), ('boss', 2)])
+def test_team_toggle_confirms_after_a_later_read_stalls(page, tab, slow, monkeypatch):
+    import time
+
+    from pcr_maa.labyrinth.team_execution import MaaTeam
+
+    monkeypatch.setattr(time, 'monotonic', slow.monotonic)
+    before = ['1047', '1068']
+    desired = ['1068']
+
+    def frame(selected, *, stable=True):
+        return dict(selected=selected, count=len(selected), stable=stable, boss_tab=tab,
+                    members=[dict(trusted=True) for _ in selected], members_only=True)
+
+    stalled = StalledSelectionReads(slow, [(frame(desired), 2.)])
+    first = SlowSelectionReads(slow, [(frame(desired, stable=False), 2.)])
+    reads = []
+    inputs = []
+    acknowledgments = []
+
+    def read(batch, selected_page, **options):
+        assert selected_page == page and options['roster'] == tuple(before)
+        if not options.get('members_only'):
+            return frame(desired), {'native_ok': True}
+        reads.append(selected_page)
+        return (first if len(reads) == 1 else stalled)(batch, selected_page, **options)
+
+    def run(suffix, params, *, input):
+        assert input and params['expected_selected'] == before
+        assert params.get('expected_tab') == tab
+        inputs.append((suffix, params['role_id']))
+        return None, {'native_ok': True}
+
+    characters = selection_characters(read)
+    characters.run = run
+    team = MaaTeam(NS(), lambda **values: values, before, optimizer=NS(), characters=characters)
+    batch = NS(checkpoint=lambda: None, transaction=lambda kind, fields, send: send('single-input'),
+               observation=lambda value, **fields: acknowledgments.append(value))
+
+    actual, receipt = team._edit(batch, 297, 50801, page, desired, frame(before))
+
+    assert actual['selected'] == desired and receipt['native_ok']
+    assert inputs == [('ToggleOnce', '1047')]
+    assert len(reads) == 3 and slow.now == pytest.approx(cr.READ_TIMEOUT_SECONDS + 4.)
+    assert [value['operation_id'] for value in acknowledgments if value['selection_verified']] == ['single-input']
+
+
 @pytest.mark.parametrize('page,stalls,deadline,slots,recovered', [
     ('opening', (), 60, [12], True),
     ('opening', (True,), 60, [12, 24], True),
@@ -430,3 +478,62 @@ def test_successor_probe_bounds_stall_recovery(slow, page, stalls, deadline, slo
         assert native.RUN_DEADLINE.get() == deadline
     finally:
         native.RUN_DEADLINE.reset(token)
+
+
+@pytest.mark.parametrize('page,expected', [('joined', 0), ('opening', 1500), ('reward', 1500)])
+def test_optional_probe_limits_only_joined_and_restores_required_read(monkeypatch, page, expected):
+    actor, batch, calls = _probe_harness(monkeypatch)
+    assert actor.probe(batch, page) is None
+    assert calls == [expected]
+    with pytest.raises(cr.BatchStopped, match='character_readback_unknown'):
+        actor.run('Read', dict(mode='read', page=page))
+    assert calls == [expected, 1500]
+
+
+def test_single_joined_probe_still_needs_portrait_proof(monkeypatch):
+    data = callback(monkeypatch).detail
+    actor, batch, calls = _probe_harness(monkeypatch, receipt(data))
+    assert actor.probe(batch, 'joined') == data
+    data['portraits'][0]['trusted'] = False
+    with pytest.raises(cr.BatchStopped, match='portrait_joined_unknown'):
+        actor.probe(batch, 'joined')
+    assert calls == [0, 0]
+
+
+@pytest.mark.parametrize('fail_restore', ['raise', 'rejected'])
+def test_unrestored_joined_timeout_must_not_look_like_a_miss(monkeypatch, fail_restore):
+    actor, batch, calls = _probe_harness(monkeypatch, fail_restore=fail_restore)
+    with pytest.raises(cr.BatchStopped, match='character_guard_restore_failed'):
+        actor.probe(batch, 'joined')
+    assert calls == [0]
+
+
+def _probe_harness(monkeypatch, result=None, fail_restore=None):
+    actor = cr.MaaCharacters.__new__(cr.MaaCharacters)
+    actor.namespace = 'LabyCharacters' + 'a' * 32
+    actor.timings = NS(measure=lambda _: nullcontext())
+    name = actor.namespace + 'Read'
+    node = cr.character_pipeline(actor.namespace)[name]
+    calls = []
+
+    def override(pipeline):
+        assert set(pipeline) == {name}
+        update = pipeline[name]
+        if 'action' in update and fail_restore:
+            if fail_restore == 'raise':
+                raise ValueError('restore rejected')
+            return False
+        node.update(update)
+        return True
+
+    def dispatch(owner, entry, *, reset_hits):
+        assert owner is actor.tasker and entry == name and not reset_hits
+        assert node['action'] == 'DoNothing' and not node['next']
+        calls.append(node['timeout'])
+        if result is None:
+            raise cr.BatchStopped('character_readback_unknown')
+        return result
+
+    actor.tasker = NS(resource=NS(get_node_data=lambda _: node.copy(), override_pipeline=override))
+    monkeypatch.setattr(native, 'run', dispatch)
+    return actor, NS(checkpoint=lambda: None), calls

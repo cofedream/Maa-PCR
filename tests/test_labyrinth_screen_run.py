@@ -56,7 +56,8 @@ def test_screen_request_rejects_conflicting_options(tmp_path, field):
 
 
 @pytest.mark.parametrize('wrong_account', [False, True])
-def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart(tmp_path, monkeypatch, wrong_account):
+@pytest.mark.parametrize('fast', [None, False, True])
+def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart(tmp_path, monkeypatch, wrong_account, fast):
     import maa.controller
     from test_labyrinth_owned_startup import runtime
     from pcr_maa import sdk_session_store
@@ -75,7 +76,10 @@ def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart
 
     class ScreenController(maa.controller.AdbController):
         def __init__(self, *args, config):
-            assert config == fixed_config(2, physical, preset_list=True)
+            expected = fixed_config(2, physical, preset_list=True)
+            if fast:
+                expected['command']['ScreencapRawWithGzip'] = ['fixed-reader']
+            assert config == expected
             calls.append('controller')
 
     def screen_for(tasker, settings, server, stop, *, timings):
@@ -83,6 +87,14 @@ def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart
         return game
 
     physical = '4619827767814508545'
+    from pcr_maa import mumu_capture
+    monkeypatch.delenv('PCR_MUMU_CAPTURE', raising=False)
+    if fast is not None:
+        monkeypatch.setenv('PCR_MUMU_CAPTURE', '1')
+    def prepare(conn, server, logical, screen):
+        assert fast is not None and (logical, screen) == (2, physical)
+        return ['fixed-reader'] if fast else None
+    monkeypatch.setattr(mumu_capture, 'prepare', prepare)
     monkeypatch.setattr(screen_display, 'discover_display', lambda connection, server: (2, physical))
     monkeypatch.setattr(maa.controller, 'AdbController', ScreenController)
     monkeypatch.setattr(protocol, 'LabyrinthClient', forbidden)
@@ -102,13 +114,45 @@ def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart
     assert 'native_stop' in calls
 
 
-def test_unsettled_legacy_purchase_blocks_screen_start_without_altering_original(tmp_path, monkeypatch):
+@pytest.mark.parametrize('case,reason', [
+    ('settled', None),
+    ('operation', 'restart_records_invalid'),
+    ('operation_id', 'restart_records_invalid'),
+    ('binding', 'restart_records_invalid'),
+    ('pending', 'blocked_in_flight'),
+])
+def test_screen_protocol_preflight_validates_pairs_without_caching_history(tmp_path, case, reason):
+    from pcr_maa.labyrinth.screen_run import check_protocol_journal
+    journal = Journal(tmp_path)
+    intent = dict(state='in_flight', operation='purchase', operation_id='a' * 32,
+                  binding=dict(account_id=123, device_id='synthetic'))
+    result = dict(intent, state='settled')
+    if case in ('operation', 'operation_id', 'binding'):
+        result[case] = 'mismatch'
+    # A later valid pair must not mask a broken one.
+    last = dict(intent, operation_id='b' * 32)
+    rows = [intent, result, last, dict(last, state='settled')]
+    if case == 'pending':
+        rows.append(dict(intent, operation_id='c' * 32))
+    original = b''.join((json.dumps(row) + '\r\n').encode() for row in rows)
+    journal.path.write_bytes(original)
+    with journal.locked():
+        with pytest.raises(BatchStopped, match=f'^{reason}$') if reason else nullcontext():
+            check_protocol_journal(journal)
+        assert journal._cached_events is None
+    assert journal.path.read_bytes() == original
+
+
+@pytest.mark.parametrize('recovery', [False, True])
+def test_unsettled_legacy_action_blocks_screen_start_without_altering_original(tmp_path, monkeypatch, recovery):
     from test_labyrinth_owned_startup import runtime
     from test_labyrinth_restart_policy import pending
     owner, _, calls = runtime(tmp_path, monkeypatch)
     owner.request = parse_request(request_body(tmp_path))
-    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
-    pending(journal, 'purchase', binding=dict(account_id=123, device_id=owner.request.connection['serial']))
+    directory = tmp_path / '.runtime/labyrinth-work/ledger'
+    journal = Journal(directory / 'restart' if recovery else directory)
+    pending(journal, 'restart_retire' if recovery else 'purchase',
+            binding=dict(account_id=123, device_id=owner.request.connection['serial']))
     original = journal.path.read_bytes()
     result = owner.run()
     assert result['batch_complete'] is False

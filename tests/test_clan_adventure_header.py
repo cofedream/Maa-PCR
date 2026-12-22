@@ -13,14 +13,20 @@ def test_adventure_title_on_brown_background_keeps_ocr_threshold_and_rejects_mis
     plan = sampled_plan()
     profile = load_calibration(plan, capability='formal')
     frame = np.zeros((720,1280,3), dtype=np.uint8)
-    frame[:80,60:190] = cv2.imread(str(native.ROOT/'tests/data/clan-adventure-title.png'))
+    source = native.ROOT / 'tests/data/clan-adventure-title.png'
+    frame[:80,60:190] = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_COLOR)
     nodes = calibration_pipeline(profile, plan)
     nodes.update(require_daily_execution(profile, plan))
     nodes['HeaderMissing'] = dict(recognition='DirectHit',action='DoNothing',next=[],pre_delay=0,post_delay=0)
     names = ('CBLabel_adventure_0','CBDaily_adventure_labels_0')
     for name in names:
         assert nodes[name]['threshold'] == .8
+        assert nodes[name]['roi'] == [70, 10, 101, 55]
+        assert nodes[name].get('only_rec') is True
         nodes['Check'+name] = dict(recognition='DirectHit',action='DoNothing',next=[name,'HeaderMissing'],pre_delay=0,post_delay=0)
+    for name in ('CBLabel_adventure_1', 'CBDaily_adventure_labels_1',
+                 'CBLabel_adventure_3', 'CBDaily_adventure_labels_3'):
+        assert nodes[name]['threshold'] == .8 and not nodes[name].get('only_rec')
     assert nodes['CBDaily_lobby_cp']['threshold'] == .9
     assert nodes['CBDaily_result_damage']['threshold'] == .9
     resource = native.load_resource()
@@ -29,11 +35,19 @@ def test_adventure_title_on_brown_background_keeps_ocr_threshold_and_rejects_mis
     tasker = native.bind(resource, controller)
     tasker._resource_holder = resource
     try:
-        for name in names:
-            assert native.run(tasker,'Check'+name)['nodes'][-1]['name'] == name
-        controller.stages = [[np.zeros_like(frame)]]
-        for name in names:
-            assert native.run(tasker,'Check'+name)['nodes'][-1]['name'] == 'HeaderMissing'
+        # The moving brown background can shrink the detected line and clip
+        # both glyphs even though the calibrated title box still contains them.
+        dim = np.maximum(frame, 25) - 25
+        for title in (frame, dim, np.roll(dim, (2, 2), axis=(0, 1))):
+            controller.stages = [[title]]
+            for name in names:
+                assert native.run(tasker,'Check'+name)['nodes'][-1]['name'] == name
+        for left, right in ((60, 122), (122, 190), (60, 190)):
+            missing = frame.copy()
+            missing[:,left:right] = 0
+            controller.stages = [[missing]]
+            for name in names:
+                assert native.run(tasker,'Check'+name)['nodes'][-1]['name'] == 'HeaderMissing'
         assert not controller.clicks and not controller.swipes
     finally:
         stopped = native.stop_tasker(tasker)

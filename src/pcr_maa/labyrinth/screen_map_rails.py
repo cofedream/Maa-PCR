@@ -1,9 +1,10 @@
 """Inspect the exposed span between visible platforms on the same 720p map frame."""
-from hashlib import sha256
-
 import cv2
 import numpy as np
 
+from ..frame_recognition import frame_pixel_sha256
+from .map_layout import (BOSS_PLATFORM_SIZE, BOSS_PLATFORM_SIZE_INACTIVE,
+                         PLATFORM_OFFSET, boss_platform_offset)
 from .visible_edges import _masks
 
 
@@ -36,8 +37,8 @@ def platform_center(node):
     if node.get('kind') == 'boss':
         # final_boss expands a 首领 nameplate, whereas ordinary boxes include
         # the whole map icon above the bridge. Both offsets land on the deck.
-        return x+w/2, y + (29 if node['active'] else 25)
-    return x+w/2, y+134
+        return x+w/2, y + boss_platform_offset(node['active'])
+    return x+w/2, y+PLATFORM_OFFSET
 
 
 def _foreground_on_horizontal_bridge(image, node, source):
@@ -46,8 +47,8 @@ def _foreground_on_horizontal_bridge(image, node, source):
         return 0
     box = source['box'] if isinstance(source, dict) else source
     x, y, _, _ = node['box']
-    cy = y + 29
-    if abs(box[1] + 134 - cy) > 8 or x < 90 or cy < 18 or x+5 > 1280 or cy+11 > 720:
+    cy = y + boss_platform_offset(True)
+    if abs(box[1] + PLATFORM_OFFSET - cy) > 8 or x < 90 or cy < 18 or x+5 > 1280 or cy+11 > 720:
         return 0
     # Detect where the purple foreground grows into the platform. The leading
     # edge is measured on this frame, independently of which boss is present.
@@ -84,9 +85,23 @@ def boss_foot_occlusion(image, node, source=None):
     if node.get('kind') != 'boss' or node.get('active') is not True:
         return 0
     x, y, w, h = node['box']
-    if (w, h) != (203, 141):
+    if (w, h) != BOSS_PLATFORM_SIZE:
         return 0
     from .screen_map_survey import _art, _match
+    if source is not None:
+        box = source['box'] if isinstance(source, dict) else source
+        gap = x - (box[0] + box[2])
+        if abs(box[1] + PLATFORM_OFFSET - platform_center(node)[1]) <= 8:
+            # The green dragon's moving jaw covers the light ribbon before
+            # its claw. Match the jaw above the ribbon, then verify the full
+            # exposed span with the same bridge checks used on other bosses.
+            for pose in ('boss_green_dragon_jaw.png', 'boss_green_dragon_jaw_open.png'):
+                jaw = _art('map_anchor/' + pose)
+                found = _match(image, jaw, x-78, y-12, 4, minimum=.92, max_error=10)
+                if found is not None:
+                    covered = x - found[0]
+                    if covered * 2 < gap and gap - covered >= 90:
+                        return covered
     # On both dragon captures the left claw covers the final 27 pixels of
     # the otherwise visible ribbon. That exception requires the same sprite
     # detail at the measured position relative to this specific nameplate.
@@ -185,7 +200,7 @@ def observe_rails(image, graph):
     if (not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)
             or image.dtype != np.uint8 or not isinstance(graph, dict)):
         return {'pairs': []}
-    digest = sha256(image.tobytes()).hexdigest()
+    digest = frame_pixel_sha256(image)
     if digest != graph.get('frame_sha256'):
         return {'pairs': []}
     nodes = graph.get('nodes')
@@ -204,8 +219,8 @@ def observe_rails(image, graph):
         if y+h > 650:
             clipped.append(node)
         if node.get('kind') == 'boss' and not (
-                (node.get('active') is True and (w, h) == (203, 141)) or
-                (node.get('active') is False and (w, h) == (204, 119))):
+                (node.get('active') is True and (w, h) == BOSS_PLATFORM_SIZE) or
+                (node.get('active') is False and (w, h) == BOSS_PLATFORM_SIZE_INACTIVE)):
             return {'pairs': []}
         ids.add(node['id'])
     if clipped:

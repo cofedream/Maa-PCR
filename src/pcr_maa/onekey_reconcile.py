@@ -5,7 +5,7 @@ No device/config access. The CLI has fixed evidence/ledger locations and is dry
 by default. This module never labels a no-input closure as game settlement.
 """
 import argparse
-import hashlib
+from enum import Enum, auto
 import json
 from pathlib import Path
 import re
@@ -13,7 +13,7 @@ from contextvars import ContextVar
 
 from .preset_execution import Journal
 # Public compatibility alias for ordinary and historical evidence paths.
-from .onekey_history import path_in
+from .onekey_history import decode, path_in, require, sha
 
 DISPOSITION = 'verified_pre_input_abort'
 RUN = re.compile(r'run-[0-9a-f]{32}\Z')
@@ -77,23 +77,57 @@ def verify_closed_prefix(journal, events, prefix_length, device):
         _HISTORY_VIEW.reset(token)
 
 
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
+class LegacyAdbTrace:
+    """Check the process, backend and physical inputs in historical v5.13 logs."""
 
+    def __init__(self, device, *, backend_error, size_error):
+        self.device = device
+        self.backend_error = backend_error
+        self.size_error = size_error
+        self.pid = self.size = None
+        self.controllers = 0
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
+    @property
+    def verified(self):
+        return self.controllers == 1 and self.size is not None and self.pid is not None
 
+    def input_command(self, line):
+        process = re.search(r'\[Px([^\]]+)\]', line)
+        if process:
+            self.pid = self.pid or process[1]
+            require(process[1] == self.pid, 'multiple_native_processes')
+        if '[MaaAdbControllerCreate]' in line and '| enter' in line:
+            self.controllers += 1
+            require('[address='+self.device['serial']+']' in line and '[input_methods=1]' in line
+                    and '[screencap_methods=2]' in line, self.backend_error)
+        if 'Resolution changed [raw.cols=' in line:
+            match = re.search(r'\[raw.cols=(\d+)\] \[raw.rows=(\d+)\]', line)
+            require(match is not None, 'raw_resolution_missing')
+            current = tuple(map(int, match.groups()))
+            require(current[0] > 0 and current[0]*720 == current[1]*1280
+                    and self.size in (None, current), self.size_error)
+            self.size = current
+        if '[MaaNS::ChildPipeIOStream::ChildPipeIOStream]' not in line:
+            return None
+        match = re.search(r'\[args_=(\[.*\])\] \[child_', line)
+        require(match is not None, 'malformed_native_dispatch')
+        args = decode(match[1])
+        require(args[:2] == ['-s', self.device['serial']], 'dispatch_serial_mismatch')
+        command = args[2:]
+        if command in (['get-serialno'], ['get-state'], ['shell', 'cat']):
+            return None
+        if command == ['exec-out', 'screencap -p -d '+self.device['screenshot_display']]:
+            return None
+        return command
 
-def decode(data):
-    def unique(items):
-        result = {}
-        for key, value in items:
-            require(key not in result, 'duplicate_json_key')
-            result[key] = value
-        return result
-    return json.loads(data, object_pairs_hook=unique)
+    def verify_input(self, command, detail):
+        def scaled(point):
+            return [int(point[0]*self.size[0]/1280+.5), int(point[1]*self.size[1]/720+.5)]
+
+        words = (['tap', *scaled(detail['point'])] if 'point' in detail else
+                 ['swipe', *scaled(detail['begin']), *scaled(detail['end'][0]), 1000])
+        expected = 'input -d '+str(self.device['input_display'])+' '+' '.join(map(str, words))
+        require(command == ['shell', expected], 'dispatch_target_or_display_mismatch')
 
 
 def read(root, path, limit=64 * 1024 * 1024):
@@ -191,6 +225,19 @@ def native_zero_input(log, task_ids, game_day):
     require(cursor == len(events), 'extra_native_task_or_action')
 
 
+def _stopped_schedule_result(report, run_id, game_day, *, binding_error='report_binding_invalid'):
+    """Only the first step may have run. Each caller proves why it stopped."""
+    require(report.get('run_id') == run_id and report.get('game_day') == game_day
+            and report.get('source') == 'live supported chain' and report.get('outcome') == 'stopped'
+            and report.get('daily_complete') is False and report.get('supported_chain_complete') is False,
+            binding_error)
+    steps = report['steps']
+    require([s.get('name') for s in steps] == ['schedule_onekey','event','deep','rewards','very_hard','hard']
+            and steps[0].get('status') == 'stopped'
+            and all(s == {'name':s['name'], 'status':'not_run'} for s in steps[1:]), 'later_steps_or_wrong_chain')
+    return steps[0]['result']
+
+
 def validate_locked(root, ledger, actions, run_id, game_day, pin, *, successor=None, settings_successor=None):
     """Caller holds root then action locks. Re-read every byte on every use."""
     from .schedule_onekey import check_day, validate_execution
@@ -257,15 +304,7 @@ def validate_locked(root, ledger, actions, run_id, game_day, pin, *, successor=N
     report_bytes = read(root, report_path, 16 * 1024 * 1024)
     log_bytes = read(root, log_path)
     report = decode(report_bytes)
-    require(report.get('run_id') == run_id and report.get('game_day') == game_day
-            and report.get('source') == 'live supported chain' and report.get('outcome') == 'stopped'
-            and report.get('daily_complete') is False and report.get('supported_chain_complete') is False,
-            'report_not_first_abort')
-    steps = report['steps']
-    require([s.get('name') for s in steps] == ['schedule_onekey','event','deep','rewards','very_hard','hard']
-            and steps[0].get('status') == 'stopped'
-            and all(s == {'name':s['name'], 'status':'not_run'} for s in steps[1:]), 'later_steps_or_wrong_chain')
-    result = steps[0]['result']
+    result = _stopped_schedule_result(report, run_id, game_day, binding_error='report_not_first_abort')
     require(result.get('outcome') == 'unknown' and result.get('reason') == 'input_unverified_no_retry:enter'
             and result.get('sent') == ['enter'] and result.get('game_day') == game_day
             and result.get('device') == parent['device'] and result.get('authorizations') == parent['authorizations']
@@ -396,38 +435,61 @@ def same_detail(actual,expected):
     return json.dumps(actual,sort_keys=True,allow_nan=False)==json.dumps(expected,sort_keys=True,allow_nan=False)
 
 
-def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
-    """Complete sequential task/action proof, not a search for absent Clicks."""
-    tasks=[]; active=None; action=None; action_ids=set(); reco_ids=set(); task_ids=set()
-    session=None; guards={}; failed=0; auxiliaries={}; node_ids=set(); resources={}
-    action_proofs={}; pipeline_actions=set()
-    recognition_nodes={}; inner_recos={}; inner_tasks=set(); inner_count=0
-    wait_pending=None; wait_ids=set()
-    def identity(d,fields):
-        return {key:d[key] for key in fields}
-    def recognition_only(d):
-        # Recognition callbacks cannot smuggle action evidence into a proof.
-        for value in (d,d.get('node_details',{})):
-            require(isinstance(value,dict),'invalid_recognition_details')
-            require(value.get('action_id') is None or
-                    (type(value['action_id']) is int and value['action_id']==0),'recognition_contains_action')
-            require(all(value.get(key) is None or same_detail(value[key],{})
-                        for key in ('action','action_details')),'recognition_contains_action')
-    def reco_proof(proof,rid,name,phase):
-        fields={'algorithm','box','detail','name','reco_id'}
-        require(isinstance(proof,dict) and set(proof) in (fields,fields|{'hit'})
-                and type(proof.get('reco_id')) is int
-                and proof['reco_id']==rid and proof.get('name')==name
-                and ('hit' not in proof or proof['hit'] is (phase=='Succeeded')),
-                'nested_recognition_proof_mismatch')
-        recognition_only(proof)
-    for line in log.decode('utf-8').splitlines():
+def identity(d,fields):
+    return {key:d[key] for key in fields}
+
+
+def recognition_only(d):
+    # Recognition callbacks cannot smuggle action evidence into a proof.
+    for value in (d,d.get('node_details',{})):
+        require(isinstance(value,dict),'invalid_recognition_details')
+        require(value.get('action_id') is None or
+                (type(value['action_id']) is int and value['action_id']==0),'recognition_contains_action')
+        require(all(value.get(key) is None or same_detail(value[key],{})
+                    for key in ('action','action_details')),'recognition_contains_action')
+
+
+def reco_proof(proof,rid,name,phase):
+    fields={'algorithm','box','detail','name','reco_id'}
+    require(isinstance(proof,dict) and set(proof) in (fields,fields|{'hit'})
+            and type(proof.get('reco_id')) is int
+            and proof['reco_id']==rid and proof.get('name')==name
+            and ('hit' not in proof or proof['hit'] is (phase=='Succeeded')),
+            'nested_recognition_proof_mismatch')
+    recognition_only(proof)
+
+
+class ProofKind(Enum):
+    NAVIGATION = auto()
+    SETTINGS = auto()
+    CONSUMER_GUARD = auto()
+
+
+def _native_events(text, game_day):
+    for line in text.splitlines():
         if '!!!OnEventNotify!!!' not in line:
             require('[msg=' not in line, 'damaged_native_event_marker')
             continue
         match=re.search(r'\[msg=([^\]]+)\] \[details=(\{.*\})\]\s*$',line)
         require(match is not None and line.startswith('['+game_day+' '), 'malformed_or_cross_day_event')
-        msg,body=match.groups(); d=decode(body)
+        yield match[1], decode(match[2])
+
+
+def native_tasks(text, game_day, native_uuid, receipt_count, kind):
+    """Pair every event before accepting the caller's distinct guard/receipt policy."""
+    require(isinstance(kind, ProofKind), 'invalid_proof_kind')
+    navigation = kind is ProofKind.NAVIGATION
+    settings_abort = kind is ProofKind.SETTINGS
+    allowed_actions = {'OneKeyExecRead', 'OneKeyExecSnapshot', 'OneKeyStop'}
+    allowed_actions.update('OneKey' + part + op for part in ('Do_', 'Input_') for op in NAVIGATION)
+    if kind is ProofKind.CONSUMER_GUARD:
+        allowed_actions.add('OneKeyDo_onekey')
+    tasks=[]; active=None; action=None; action_ids=set(); reco_ids=set(); task_ids=set()
+    session=None; guards={}; failed=0; auxiliaries={}; node_ids=set(); resources={}
+    action_proofs={}; pipeline_actions=set()
+    recognition_nodes={}; inner_recos={}; inner_tasks=set(); inner_count=0
+    wait_pending=None; wait_ids=set()
+    for msg, d in _native_events(text, game_day):
         require(wait_pending is None or msg.startswith('Node.WaitFreezes.'), 'unfinished_wait_freezes')
         if msg in ('Resource.Loading.Starting','Resource.Loading.Succeeded'):
             require(active is None and not tasks and type(d.get('res_id')) is int,'resource_changed_during_run')
@@ -494,7 +556,7 @@ def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
                     pipeline_actions.add(aid)
                 elif group=='Node.PipelineNode':
                     require(not d.get('action_details'),'failed_pipeline_contains_action')
-        elif msg.startswith('Node.WaitFreezes.'):
+        elif not navigation and msg.startswith('Node.WaitFreezes.'):
             phase=msg.rsplit('.',1)[1];wid=d.get('wf_id')
             require(active is not None and d.get('task_id')==active['start']['task_id'],
                     'wait_freezes_outside_task')
@@ -526,7 +588,7 @@ def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
             require(active is None and not auxiliaries and not recognition_nodes
                     and all(r.get('hash') for r in resources.values())
                     and type(tid) is int and tid not in task_ids and tid not in inner_tasks, 'duplicate_or_overlapping_task')
-            require(d.get('uuid')=='12700116384' and isinstance(d.get('hash'),str) and d['hash'], 'native_device_binding')
+            require(d.get('uuid')==native_uuid and isinstance(d.get('hash'),str) and d['hash'], 'native_device_binding')
             if session is None: session=d['hash']
             require(d['hash']==session, 'native_session_changed')
             task_ids.add(tid); active=dict(start=d,actions=[],guards={},proof_ids=set(),wait_seen=False);guards=active['guards']
@@ -539,9 +601,12 @@ def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
             require(active is not None and action is None,'recognition_outside_task')
             rid=d.get('reco_id');name=d.get('name');phase=msg.rsplit('.',1)[1]
             require(type(rid) is int and isinstance(name,str), 'invalid_recognition_identity')
-            if settings_abort:
+            if navigation or settings_abort:
                 recognition_only(d)
-                require(name != 'OneKeyInput_onekey', 'unexpected_consumer_guard')
+                if navigation and name.startswith('OneKeyInput_'):
+                    require(name[12:] in NAVIGATION, 'consumer_or_unknown_guard')
+                if settings_abort:
+                    require(name != 'OneKeyInput_onekey', 'unexpected_consumer_guard')
             if d.get('task_id')!=active['start']['task_id']:
                 # Inner callbacks belong to one pending RN, never outer guards.
                 fields=('task_id','name','focus')
@@ -583,11 +648,12 @@ def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
                     'OneKeyDo_settings_down','OneKeyInput_settings_down'}, 'unexpected_settings_abort_action')
             require(type(aid) is int and aid not in action_ids, 'duplicate_action_id')
             action_ids.add(aid)
-            require(name in ('OneKeyExecRead','OneKeyExecSnapshot','OneKeyStop','OneKeyDo_onekey')
-                    or name in {'OneKey'+part+op for part in ('Do_','Input_') for op in NAVIGATION},
-                    'consumer_or_unknown_action_started')
-            if name=='OneKeyStop':
-                require(failed>0 and all(v[1]!='Starting' for v in guards.values()), 'stop_without_complete_failed_guard')
+            require(name in allowed_actions, 'consumer_or_unknown_action_started')
+            if name == 'OneKeyStop':
+                stopped = (any(n.startswith('OneKeyInput_') and p == 'Failed' for n, p in guards.values())
+                           if navigation else failed > 0)
+                require(stopped and all(v[1] != 'Starting' for v in guards.values()),
+                        'stop_without_complete_failed_guard')
             if name.startswith('OneKeyInput_'):
                 require(any(v==(name,'Succeeded') for v in guards.values()), 'input_without_verified_guard')
             action=d
@@ -605,24 +671,40 @@ def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
             active['actions'].append((name,expected));action=None
         else:
             raise ValueError('unrecognized_or_failed_native_event:'+msg)
-    require(active is None and action is None and wait_pending is None and not recognition_nodes and not inner_recos
-            and (failed==0 if settings_abort else failed>0) and len(tasks)==len(receipts)
+    if navigation:
+        complete = bool(tasks and resources)
+    else:
+        complete = failed == 0 if settings_abort else failed > 0
+    require(complete and active is None and action is None and wait_pending is None
+            and not recognition_nodes and not inner_recos and len(tasks) == receipt_count
             and all(r.get('hash') for r in resources.values()), 'incomplete_native_task_coverage')
+    return tasks
+
+
+def verify_action_receipt(native, actual, names, order_error, guard_error):
+    require([n.get('name') for n in native['nodes']] == names
+            and actual == [n for n in names if n], order_error)
+    for node in native['nodes']:
+        if not node['name']:
+            require(node.get('completed') is False and node.get('action') is None, guard_error)
+        else:
+            require(node.get('completed') is True and same_detail(node.get('action'),
+                    dict(name=node['name'], success=True, raw=navigation_detail(node['name']))),
+                    'receipt_action_mismatch')
+
+
+def native_no_consumer(log, receipts, game_day, *, settings_abort=False):
+    """These historic proofs were recorded on exactly one bound local instance."""
+    kind = ProofKind.SETTINGS if settings_abort else ProofKind.CONSUMER_GUARD
+    tasks = native_tasks(log.decode('utf-8'), game_day, '12700116384', len(receipts), kind)
     for task,receipt in zip(tasks,receipts):
         native=receipt['native'];entry=receipt['entry']
         require(type(native.get('task_id')) is int and task['start']['entry']==entry and task['start']['task_id']==native['task_id']
                 and native.get('native_ok') is True, 'task_receipt_binding')
         names=(['OneKeyExecRead','OneKeyExecSnapshot'] if entry=='OneKeyExecRead' else
                [entry,'','OneKeyStop'] if entry=='OneKeyDo_onekey' else [entry,entry.replace('Do_','Input_')])
-        require([n.get('name') for n in native['nodes']]==names
-                and [name for name,_ in task['actions']]==[n for n in names if n], 'unexpected_receipt_or_action_order')
-        for node in native['nodes']:
-            if not node['name']:
-                require(node.get('completed') is False and node.get('action') is None, 'consumer_not_failed')
-            else:
-                require(node.get('completed') is True and same_detail(node.get('action'),
-                        dict(name=node['name'],success=True,raw=navigation_detail(node['name']))),
-                        'receipt_action_mismatch')
+        verify_action_receipt(native, [name for name, _ in task['actions']], names,
+                              'unexpected_receipt_or_action_order', 'consumer_not_failed')
         for name,phase in task['guards'].values():
             if name.startswith('OneKeyInput_'):
                 expected=entry.replace('Do_','Input_')
@@ -702,14 +784,7 @@ def validate_no_consumer_locked(root,ledger,actions,run_id,game_day,pin,*,settin
     run=root/'.runtime/supported-daily-work'/run_id;report_path=run/'report.json';log_path=run/'maa/maafw.log'
     report_bytes=read(root,report_path,16*1024*1024);log_bytes=read(root,log_path)
     report=decode(report_bytes)
-    require(report.get('run_id')==run_id and report.get('game_day')==game_day and report.get('outcome')=='stopped'
-            and report.get('source')=='live supported chain' and report.get('daily_complete') is False
-            and report.get('supported_chain_complete') is False,'report_binding_invalid')
-    steps=report['steps']
-    require([s.get('name') for s in steps]==['schedule_onekey','event','deep','rewards','very_hard','hard']
-            and steps[0].get('status')=='stopped' and all(s==dict(name=s['name'],status='not_run') for s in steps[1:]),
-            'later_steps_or_wrong_chain')
-    result=steps[0]['result']
+    result = _stopped_schedule_result(report, run_id, game_day)
     require(result.get('outcome')=='unknown' and result.get('reason')=='input_unverified_no_retry:onekey'
             and result.get('game_day')==game_day and result.get('device')==parent['device']
             and result.get('authorizations')==parent['authorizations'] and result.get('sent')==ops
@@ -879,15 +954,7 @@ def validate_settings_abort_locked(root,ledger,actions,run_id,game_day,pin):
     report_path=run/'report.json';log_path=run/'maa/maafw.log'
     report_bytes=read(root,report_path,16*1024*1024);log_bytes=read(root,log_path)
     report=decode(report_bytes)
-    require(report.get('run_id')==run_id and report.get('game_day')==game_day
-            and report.get('source')=='live supported chain' and report.get('outcome')=='stopped'
-            and report.get('daily_complete') is False and report.get('supported_chain_complete') is False,
-            'report_binding_invalid')
-    steps=report['steps']
-    require([s.get('name') for s in steps]==['schedule_onekey','event','deep','rewards','very_hard','hard']
-            and steps[0].get('status')=='stopped'
-            and all(s==dict(name=s['name'],status='not_run') for s in steps[1:]),'later_steps_or_wrong_chain')
-    result=steps[0]['result']
+    result = _stopped_schedule_result(report, run_id, game_day)
     require(result.get('outcome')=='unknown' and result.get('reason')==SETTINGS_ABORT_REASON
             and result.get('game_day')==game_day and result.get('device')==parent['device']
             and result.get('authorizations')==parent['authorizations'] and result.get('sent')==ops

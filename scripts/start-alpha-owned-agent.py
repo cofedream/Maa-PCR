@@ -34,6 +34,8 @@ if __name__ == '__main__':
     from maa.agent.agent_server import AgentServer  # select server mode first
     from pcr_maa import agent_entry
     from pcr_maa.alpha_owner import OwnerProvider
+    # The GUI writes the owner protocol as UTF-8 on every Windows code page.
+    sys.stdin.reconfigure(encoding='utf-8', errors='strict')
     bind_selected_config(agent_entry, sys.stdin.readline().strip(), sys.argv[2])
     import os
     provider = OwnerProvider(sys.stdin, sys.stdout, on_disconnect=lambda: os._exit(4))

@@ -38,6 +38,20 @@ def test_request_mask_is_distinct_from_selected_backend(method, expected):
         serial='emulator-5554') == expected
 
 
+@pytest.mark.parametrize('requested,method,expected', [
+    (2, 'Encode', 2), (4, 'RawWithGzip', 4), (8, 'RawByNetcat', 8),
+    (32, 'MinicapStream', 32), (64, 'MuMuPlayerExtras', 64),
+    (64, 'LDPlayerExtras', 64), (64, 'AndrowsExtras', 64)])
+def test_labyrinth_single_method_schemes_are_observed_from_their_own_mask(requested, method, expected):
+    assert selected_backend([create(requested), selection(method)], requested=requested,
+        input_methods=1, serial='emulator-5554') == expected
+    # A vendor method outside the requested mask is never inferred.
+    other = 'Encode' if method != 'Encode' else 'RawWithGzip'
+    with pytest.raises(ValueError):
+        selected_backend([create(requested), selection(other)], requested=requested,
+            input_methods=1, serial='emulator-5554')
+
+
 @pytest.mark.parametrize('lines', [[], [create()], [selection()],
     [create(), selection('6')], [create(), selection(), selection()],
     [create(), create(), selection()], [create(2), selection()],
@@ -53,12 +67,27 @@ def test_incomplete_ambiguous_or_other_run_backend_is_not_inferred(lines):
 def test_read_only_ab_scope_requires_null_input_and_matching_method(requested, method, expected):
     assert selected_backend([create(requested, 0), selection(method)], requested=requested,
         input_methods=0, serial='emulator-5554') == expected
+    # Do not accept a lossy stream in a lossless A/B probe.
     with pytest.raises(ValueError):
-        selected_backend([create(requested, 1), selection(method)], requested=requested,
-            input_methods=1, serial='emulator-5554')
+        selected_backend([create(32, 0), selection('MinicapStream')], requested=32,
+            input_methods=0, serial='emulator-5554')
+    # The product (Labyrinth) may request either lossless method with input.
+    assert selected_backend([create(requested, 1), selection(method)], requested=requested,
+        input_methods=1, serial='emulator-5554') == expected
     with pytest.raises(ValueError):
         selected_backend([create(requested, 0), selection('RawWithGzip' if requested == 2 else 'Encode')],
             requested=requested, input_methods=0, serial='emulator-5554')
+
+
+def test_raw_report_still_requires_the_actual_device_and_selected_method():
+    args = dict(requested=4, input_methods=1, serial='emulator-5554')
+    lines = [create(4, 1), selection()]
+    assert selected_backend(lines, **args) == 4
+    with pytest.raises(ValueError, match='connection_binding_mismatch'):
+        selected_backend(lines, **(args | {'serial': '192.0.2.1:16384'}))
+    for tail in ([], [selection('Encode')], [selection(pid=1)], [selection(), selection()]):
+        with pytest.raises(ValueError):
+            selected_backend(lines[:1] + tail, **args)
 
 
 def report(tmp_path):
@@ -68,6 +97,29 @@ def report(tmp_path):
     return path, CapturePerformance(tmp_path, 'synthetic-run', path,
         options={'command': {'ScreencapEncode': ['synthetic']}}, serial='emulator-5554',
         display_binding=dict(basis='default_screen_only', logical=0, physical=None))
+
+
+@pytest.mark.parametrize('method, provider', [('Encode', 'ADB'), ('RawWithGzip', 'MuMuExternalRenderer')])
+def test_opt_in_provider_is_reported_only_for_selected_method(tmp_path, method, provider):
+    path, capture = report(tmp_path)
+    capture.display_binding['raw_provider'] = 'MuMuExternalRenderer'
+    path.write_text(create() + selection(method), encoding='utf-8')
+    result = capture.finish()
+    assert result['capture_provider'] == provider and result['actual_backend'] == method
+
+
+@pytest.mark.parametrize('requested,method,name', [
+    (8, 'RawByNetcat', 'RawByNetcat'), (32, 'MinicapStream', 'MinicapStream'),
+    (64, 'MuMuPlayerExtras', 'MuMuPlayerExtras'), (64, 'AndrowsExtras', 'AndrowsExtras')])
+def test_connection_report_observes_each_single_method_scheme(tmp_path, requested, method, name):
+    path, _ = report(tmp_path)
+    capture = CapturePerformance(tmp_path, 'synthetic-run', path, options={}, serial='emulator-5554',
+        display_binding=dict(basis='default_screen_only', logical=0, physical=None),
+        requested=requested, input_methods=1)
+    path.write_text(create(requested) + selection(method), encoding='utf-8')
+    result = capture.finish()
+    assert result['actual_screencap_method'] == requested
+    assert result['actual_backend'] == name and result['observation'] == 'observed'
 
 
 def test_connection_report_uses_initial_offsets_and_rotation_identity(tmp_path):

@@ -3,6 +3,7 @@
 from maa.custom_recognition import CustomRecognition
 
 from .. import native
+from ..frame_recognition import same_frame_context
 from .batch import BatchStopped
 from .game_session import _root
 from .scene import runtime_resource
@@ -131,6 +132,7 @@ class _ScreenMapRecognition(CustomRecognition):
     def analyze(self, context, argv):
         if context.tasker.stopping:
             return None
+        context = same_frame_context(context, argv.image)
         preview = argv.node_name == _READ and self.read_preview_marks
         graph = (self.anchor.read_relic_preview_frame(context, argv.image) if preview
                  else self.anchor.read_frame(context, argv.image, details=argv.node_name == _READ))
@@ -166,12 +168,12 @@ def _reader(port):
     resource = runtime_resource(port.tasker)
     holder = getattr(resource, '_labyrinth_screen_map_reader', None)
     if holder is None:
-        from .relics import relic_business_pipeline
+        from .relics import map_digit_pipeline
         holder = _ScreenMapRecognition(resource)
         setting = dict(recognition='Custom', custom_recognition=_OBSERVER, roi=[0, 0, 1280, 720],
                        timeout=1100, pre_delay=0, post_delay=0, next=[])
         if not resource.override_pipeline({
-                'LabyRelicMapDigitScaled': relic_business_pipeline()['LabyRelicMapDigitScaled'],
+                **map_digit_pipeline(),
                 _READ: dict(setting, action='DoNothing'),
                 _MOVE: dict(setting, action='Click', target=True, max_hit=1),
                 _PAN: dict(setting, action='Swipe', begin=[861, 418, 1, 1], end=[573, 418, 1, 1],
