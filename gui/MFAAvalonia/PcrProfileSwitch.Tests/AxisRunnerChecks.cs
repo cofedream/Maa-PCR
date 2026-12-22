@@ -673,11 +673,11 @@ internal static class AxisRunnerChecks
             "unit_facts_reads_playable_units");
 
         var catalogFixture = Path.Combine(root, "shared-character-catalog");
-        var rosterDirectory = Path.Combine(catalogFixture, "assets", "labyrinth", "character-pack");
+        var rosterDirectory = Path.Combine(catalogFixture, "assets", "character-pack");
         Directory.CreateDirectory(rosterDirectory);
-        var rosterFile = Path.Combine(rosterDirectory, "characters.landosolroster.json");
+        var rosterFile = Path.Combine(rosterDirectory, "characters.json");
         File.WriteAllText(rosterFile,
-            """{"schemaVersion":1,"characters":[{"id":"1001","name":"Test One","attribute":3},{"id":"1002","name":"Test Two","attribute":null},{"id":"1003","name":"Test Three"}]}""");
+            """{"schemaVersion":2,"characters":[{"id":"1001","name":"Test One","attribute":"WIND"},{"id":"1002","name":"Test Two","attribute":null},{"id":"1003","name":"Test Three"}]}""");
         var guideDirectory = Path.Combine(catalogFixture, "assets", "guide");
         Directory.CreateDirectory(guideDirectory);
         File.WriteAllText(Path.Combine(guideDirectory, "account-progress-202601010000.json"),
@@ -703,13 +703,17 @@ internal static class AxisRunnerChecks
             && migratedCatalog.Find(100301)?.Attribute == 0
             && migratedCatalog.AttributeNames.TryGetValue(3, out var wind) && wind == "风",
             "catalog_uses_shared_attributes_and_keeps_unknown");
+        File.WriteAllText(rosterFile,
+            """{"schemaVersion":1,"characters":[{"id":"1001","name":"Test One","attribute":3}]}""");
+        Check(PcrAxisCatalog.Load(catalogFixture).Find(100101)?.Attribute == 3,
+            "catalog_accepts_legacy_roster_format");
 
         File.WriteAllText(Path.Combine(migratedFacts, "master_cn.metadata.json"), "{}");
         CopyFactsTo(Path.Combine(catalogFixture, "data", "labyrinth", "master-cn"));
         Check(PcrAxisCatalog.Load(catalogFixture).Find(100101)?.SearchAreaWidth == 200,
             "catalog_falls_back_to_verified_legacy_master");
         File.WriteAllText(rosterFile,
-            """{"schemaVersion":1,"characters":[{"id":"1001","name":"Test One"}]}""");
+            """{"schemaVersion":2,"characters":[{"id":"1001","name":"Test One"}]}""");
         Check(PcrAxisCatalog.Load(catalogFixture).Find(100101)?.Attribute == 1,
             "catalog_reads_guide_attributes_for_legacy_roster");
 
