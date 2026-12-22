@@ -81,3 +81,40 @@ def test_component_requires_installed_signed_files_before_launch(tmp_path):
         with component.DecisionComponent(tmp_path, run):
             pytest.fail('started a changed executable')
     assert not run.exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_v10_keeps_its_own_checks_until_v11_is_installed(tmp_path, monkeypatch, legacy):
+    current = component.install_directory(tmp_path)
+    parent = current.parent.parent if legacy else current.parent
+    old = parent / component.V10_REVISION
+    old.mkdir(parents=True)
+    name = "labyrinth_server.exe"
+    (old / name).write_bytes(b"old")
+    digest = hashlib.sha256(b"old").hexdigest()
+    monkeypatch.setattr(component, "V10_PAYLOAD_FILES", (name,))
+    monkeypatch.setattr(component, "V10_PAYLOAD_SHA256", hashlib.sha256(f"{name} {digest}\n".encode()).hexdigest())
+    assert component.component_directory(tmp_path) == old
+    component.verify_payload(old)
+    (old / name).write_bytes(b"changed")
+    with pytest.raises(component.DecisionComponentError, match="revision_mismatch"):
+        component.verify_payload(old)
+    (old / name).write_bytes(b"old")
+    current.mkdir(parents=True)
+    (current / name).write_bytes(b"old")
+    assert component.component_directory(tmp_path) == current
+    with pytest.raises(component.DecisionComponentError, match="file_set_changed"):
+        component.verify_payload(current)
+    component.verify_payload(old)
+
+
+def test_pinned_onnx_files_and_sources_are_version_specific():
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[1] / "licenses/local-services"
+    info = json.loads((folder / "SOURCES.json").read_bytes())["PCR_Labyrinth_Decision_System"]
+    assert info["source"].endswith("/" + component.REVISION)
+    assert info["release_archive_sha256"] == component.ARCHIVE_SHA256
+    assert info["compatible_installations"][0]["source"].endswith("/" + component.V10_REVISION)
+    assert set(component.PAYLOAD_FILES) - set(component.V10_PAYLOAD_FILES) == {"models/transformer.onnx"}
+    assert set(component.V10_PAYLOAD_FILES) - set(component.PAYLOAD_FILES) == {
+        "models/context.onnx", "models/decoder.onnx"}
