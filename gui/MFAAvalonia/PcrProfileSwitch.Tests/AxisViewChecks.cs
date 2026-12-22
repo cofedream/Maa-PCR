@@ -994,7 +994,7 @@ internal static class AxisViewChecks
         if (OperatingSystem.IsWindows())
         {
             var managerRead = typeof(PcrAlphaOwner).Assembly
-                .GetType("MFAAvalonia.Pcr.PcrMuMuDisplay", true)!
+                .GetType("MFAAvalonia.Pcr.PcrCaptureExtras", true)!
                 .GetMethod("ReadManagerOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
             var shell = Environment.GetEnvironmentVariable("ComSpec")
                 ?? Path.Combine(Environment.SystemDirectory, "cmd.exe");
@@ -1003,7 +1003,7 @@ internal static class AxisViewChecks
             try
             {
                 managerRead.Invoke(null, new object?[] { shell, new[] { "/c", "ping -n 7 127.0.0.1 >nul" },
-                    Encoding.UTF8, "manager_start_failed", "manager_timeout", "manager_result_failed" });
+                    Encoding.UTF8, "manager_start_failed", "manager_timeout", "manager_result_failed", null });
             }
             catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException inner
                 && inner.Message == "manager_timeout")

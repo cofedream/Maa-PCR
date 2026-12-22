@@ -53,8 +53,8 @@ public sealed class PcrAxisCatalog
     {
         if (string.IsNullOrWhiteSpace(repositoryRoot) || !Path.IsPathFullyQualified(repositoryRoot))
             throw new InvalidDataException("角色目录需要 checkout 或安装目录的绝对路径。");
-        var pack = Path.Combine(repositoryRoot, "assets", "labyrinth", "character-pack");
-        var bytes = ReadFile(Path.Combine(pack, "characters.landosolroster.json"), "原角色目录");
+        var pack = Path.Combine(repositoryRoot, "assets", "character-pack");
+        var bytes = ReadFile(Path.Combine(pack, "characters.json"), "原角色目录");
         JObject root;
         try
         {
@@ -66,7 +66,8 @@ public sealed class PcrAxisCatalog
         }
         catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
         { throw new InvalidDataException("原角色目录格式无效或字段重复。", ex); }
-        if (root["schemaVersion"]?.Type != JTokenType.Integer || (int)root["schemaVersion"]! != 1
+        if (root["schemaVersion"]?.Type != JTokenType.Integer
+            || (int)root["schemaVersion"]! is not (1 or 2)
             || root["characters"] is not JArray rows || rows.Count is < 1 or > 2000)
             throw new InvalidDataException("原角色目录版本或角色列表无效。");
         var icons = ReadIconPaths(pack);
