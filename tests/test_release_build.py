@@ -201,6 +201,18 @@ def test_release_copy_ignores_character_pack_scratch(tmp_path):
     assert set(copied) == {'keep.txt'}
 
 
+def test_portable_gui_staging_includes_the_embedded_channel_policy(tmp_path):
+    workspace = tmp_path / 'build-source'
+    snapshot = builder.stage_gui_source(workspace)
+    shared = 'src/pcr_maa/device_token/channels.json'
+    assert builder.GUI_SHARED_SOURCE_FILES == (shared,)
+    assert (workspace / shared).read_bytes() == (builder.ROOT / shared).read_bytes()
+    assert snapshot[shared] == builder.digest(builder.ROOT / shared)
+    project = (builder.ROOT / 'gui/MFAAvalonia/MFAAvalonia/MFAAvalonia.csproj').read_text(encoding='utf-8')
+    assert 'EmbeddedResource Include="..\\..\\..\\src\\pcr_maa\\device_token\\channels.json"' in project
+    assert 'gui/MFAAvalonia/MFAAvalonia/Pcr/PcrAccountChannels.cs' in snapshot
+
+
 @pytest.mark.parametrize('name', ['../outside', '/outside', 'A\\B', 'CON.txt', '.runtime/secret'])
 def test_dependency_zip_rejects_unsafe_paths(tmp_path, name):
     archive = tmp_path / 'bad.zip'

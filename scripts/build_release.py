@@ -38,6 +38,9 @@ else:
 
 SDK_VERSION = '10.0.101'
 GUI_PROJECT = 'gui/MFAAvalonia/MFAAvalonia.Desktop/MFAAvalonia.Desktop.csproj'
+# MFAAvalonia.csproj embeds this reviewed account/channel policy file from src/.
+# The portable build stages it beside the copied gui/ tree so MSBuild can read it.
+GUI_SHARED_SOURCE_FILES = ('src/pcr_maa/device_token/channels.json',)
 PAYLOAD_DIRS = ('src', 'vendor', 'assets', 'third_party', 'licenses', 'docs')
 PAYLOAD_SCRIPTS = ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py',
                    'start-alpha-owned-agent.py', 'start-labyrinth-owned-agent.py',
@@ -169,6 +172,24 @@ def copy_tree(source, target, *, ignore=IGNORED):
             if digest(destination) != expected or digest(path) != expected:
                 raise ValueError('source_changed_during_copy')
             snapshot[relative.as_posix()] = expected
+    return snapshot
+
+
+def stage_gui_source(workspace):
+    """Copy the GUI tree plus the reviewed shared files embedded by its project."""
+    snapshot = {'gui/' + name: sha for name, sha in
+                copy_tree(ROOT / 'gui', workspace / 'gui').items()}
+    for name in GUI_SHARED_SOURCE_FILES:
+        source = ROOT / name
+        destination = workspace / name
+        if destination.exists():
+            raise ValueError('build_file_collision: ' + name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        expected = digest(source)
+        shutil.copyfile(source, destination)
+        if digest(destination) != expected or digest(source) != expected:
+            raise ValueError('source_changed_during_copy')
+        snapshot[name] = expected
     return snapshot
 
 
@@ -481,9 +502,7 @@ def build(args):
     output.mkdir(parents=True)
     app, player = output / 'app', output / 'player'
     workspace = output / 'build-source'
-    copy_tree(ROOT / 'gui', workspace / 'gui')
-    gui_snapshot = {path.relative_to(workspace).as_posix(): digest(path)
-                    for path in workspace.rglob('*') if path.is_file()}
+    gui_snapshot = stage_gui_source(workspace)
     command = [str(dotnet), 'publish', str(workspace / GUI_PROJECT), '-c', 'Release', '-r', 'win-x64',
          '-p:Platform=x64',
          '--self-contained', 'false', '-o', str(app), '-p:AppHostDotNetSearch="AppRelative;Global"',
