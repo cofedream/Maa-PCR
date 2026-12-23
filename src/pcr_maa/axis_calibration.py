@@ -10,14 +10,14 @@ from pathlib import Path, PurePosixPath
 import re
 
 INDEX_PATH = 'assets/resource/axis-calibrations/index.json'
-INDEX_SHA256 = '7a6955355c46161be0f80466010cf853dded0af68c5b82b7f30efbf80620a18a'
+INDEX_SHA256 = '3449d134d84dd7163ada3d0d6cd14b3aface5430af7c4029bc5565d857a48bcd'
 IMAGE_ROOT = 'assets/resource/image'
 HEX = re.compile(r'[0-9a-f]{64}')
 FRAME = (1280, 720)
 PROFILE_KEYS = {'version', 'calibration_id', 'frame_size', 'evidence_kind', 'pages', 'actions',
     'formation', 'samples'}
 PAGE_KEYS = {'boss_detail', 'formation', 'battle', 'paused', 'abandon', 'training_list',
-    'character_detail', 'result'}
+    'training_mode', 'character_detail', 'result'}
 BATTLE_KEYS = {'labels', 'fields', 'auto_on', 'auto_off', 'set_badge', 'team_slots', 'badge_rois',
     'set_borders', 'ub', 'controls'}
 UB_KEYS = {'tp_bars', 'targets', 'ready_fraction', 'idle_fraction'}
@@ -240,7 +240,7 @@ def _validate(profile, root):
     _battle(pages['battle'])
     _paused(pages['paused'])
     _result(pages['result'])
-    for page in ('abandon', 'training_list', 'character_detail'):
+    for page in ('abandon', 'training_list', 'training_mode', 'character_detail'):
         if set(pages[page]) != {'labels'}:
             raise ValueError('axis_calibration_page_invalid')
         _labels(pages[page]['labels'])
@@ -380,5 +380,3 @@ def load_calibration(*, root=None):
 
 def sample_paths(profile):
     return {entry['page']: entry['path'] for entry in profile['samples']}
-
-

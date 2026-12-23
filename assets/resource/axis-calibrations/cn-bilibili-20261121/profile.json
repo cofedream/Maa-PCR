@@ -576,6 +576,30 @@
           "expected": "^大家的训练场$"
         }
       ]
+    },
+    "training_mode": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            550,
+            27,
+            180,
+            52
+          ],
+          "expected": "^训练模式$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            600,
+            617,
+            112,
+            48
+          ],
+          "expected": "^关闭$"
+        }
+      ]
     }
   },
   "actions": {
@@ -870,6 +894,11 @@
       "page": "training_list",
       "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/training-list-return.png",
       "sha256": "d0c139a12f6967d1e6abc4ee8651196ae3391baee06afd8d895e2d2eefb7353a"
+    },
+    {
+      "page": "training_mode",
+      "path": "assets/resource/axis-calibrations/cn-bilibili-20261121/samples/training-mode-return.png",
+      "sha256": "98414f44d176271805fe16787b82683b71e078896596f106abfcf87b851b11ea"
     }
   ]
 }

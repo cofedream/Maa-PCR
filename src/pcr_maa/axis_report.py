@@ -12,6 +12,7 @@ def _page_label(page):
     return {'AXPage_boss_detail': '魔物详情页', 'AXPage_formation': '编队页',
         'AXPage_battle': '战斗页', 'AXPage_paused': '暂停菜单',
         'AXPage_abandon': '放弃确认页', 'AXPage_training_list': '训练场列表',
+        'AXPage_training_mode': '训练模式弹窗',
         'AXPage_clan_lobby': '会战页面', 'AXPage_result': '战斗结果页'}.get(
         page, str(page) if page else '未知页面')
 
@@ -25,6 +26,8 @@ def _return_text(result):
         return '已点击“下一步”并确认返回会战页面。'
     if page == 'AXPage_boss_detail':
         return '已点击“下一步”并确认返回魔物详情页。'
+    if page == 'AXPage_training_mode':
+        return '已点击“下一步”并确认返回训练模式弹窗（本场景的全流程终点）。'
     return '未能确认收到“下一步”的返回列表画面，请核对当前画面。'
 
 
