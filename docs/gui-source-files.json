@@ -285,6 +285,8 @@
     "gui/MFAAvalonia/MFAAvalonia/Helper/PlatformApplicationRestart.cs",
     "gui/MFAAvalonia/MFAAvalonia/Helper/PlatformRunProgress.cs",
     "gui/MFAAvalonia/MFAAvalonia/Helper/PlatformTimerScheduler.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Helper/PlayerCrtManifest.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Helper/player-crt-order.txt",
     "gui/MFAAvalonia/MFAAvalonia/Helper/ServiceRegistry.cs",
     "gui/MFAAvalonia/MFAAvalonia/Helper/SimpleEncryptionHelper.cs",
     "gui/MFAAvalonia/MFAAvalonia/Helper/SystemSleepHelper.cs",

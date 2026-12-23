@@ -864,12 +864,12 @@ public static partial class PcrAlphaOwner
                 if (current.CapturePerformance != null) current.CapturePerformance.ExternalRenderer = current.Capture != null;
             }
             var controller = preparation
-                ? PcrMuMuDisplay.CreatePreparationController(binding, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"), current.MuMuFactory)
+                ? PcrMuMuDisplay.CreatePreparationController(binding, PcrRuntimePaths.ResolveMaaAgentBinaryDirectory(AppContext.BaseDirectory), current.MuMuFactory)
                 : current.Mapping != null
-                ? PcrMuMuDisplay.CreateStandardController(binding, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"), current.Mapping, current.MuMuFactory, current.Capture)
+                ? PcrMuMuDisplay.CreateStandardController(binding, PcrRuntimePaths.ResolveMaaAgentBinaryDirectory(AppContext.BaseDirectory), current.Mapping, current.MuMuFactory, current.Capture)
                 : builder != null
                 ? builder((JObject)binding.DeepClone()) ?? throw new InvalidOperationException("Injected controller returned null")
-                : PcrMuMuDisplay.CreateController(binding, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"));
+                : PcrMuMuDisplay.CreateController(binding, PcrRuntimePaths.ResolveMaaAgentBinaryDirectory(AppContext.BaseDirectory));
             if (builder != null && controller is not MaaCustomController)
             {
                 controller.Dispose();

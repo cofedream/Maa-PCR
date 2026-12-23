@@ -80,7 +80,7 @@ jobs:
           $evidence = [IO.Path]::GetFullPath((Join-Path (Get-Location) '.runtime/ci/labyrinth-checks'))
           $source = [IO.Path]::GetFullPath((Get-Location).Path)
           $core = [IO.Path]::GetFullPath((Join-Path (Get-Location) '.runtime/ci/build/player/libs'))
-          $native = [IO.Path]::GetFullPath((Join-Path (Get-Location) '.runtime/ci/build/player/runtimes/win-x64/native'))
+          $native = [IO.Path]::GetFullPath((Join-Path (Get-Location) '.runtime/ci/build/player/runtime/python/Lib/site-packages/maa/bin'))
           dotnet run --project gui/MFAAvalonia/PcrLabyrinthCredentials.Tests/PcrLabyrinthCredentials.Tests.csproj --configuration Release -p:PcrCoreDirectory=$core -p:PcrNativeDirectory=$native -p:RestorePackagesWithLockFile=true -p:RestoreLockedMode=true -- $evidence $source | Tee-Object -FilePath .runtime/ci/credentials-checks.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $python = (Get-Command python).Source
@@ -105,7 +105,7 @@ jobs:
         run: |
           $source = [IO.Path]::GetFullPath((Get-Location).Path)
           $core = Join-Path $source '.runtime/ci/build/player/libs'
-          $native = Join-Path $source '.runtime/ci/build/player/runtimes/win-x64/native'
+          $native = Join-Path $source '.runtime/ci/build/player/runtime/python/Lib/site-packages/maa/bin'
           $evidence = Join-Path $source '.runtime/ci/parity-gui-checks'
           New-Item -ItemType Directory -Force $evidence | Out-Null
           foreach ($project in @('PcrLabyrinthAccounts.Tests', 'PcrLabyrinthRatings.Tests')) {
@@ -124,7 +124,7 @@ jobs:
         run: |
           $env:PCR_PLAYER_PACKAGE_ROOT = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '.runtime/ci/build/player'))
           $env:PCR_PLAYER_PACKAGE_ALIAS = $env:PCR_PLAYER_PACKAGE_ROOT
-          python -X utf8 -B -m pytest tests/test_player_candidate.py::test_packaged_runtime_ignores_external_python_environment tests/test_player_candidate.py::test_packaged_native_crt_loads_from_python_directory tests/test_player_candidate.py::test_native_entry_uses_bundled_runtime --basetemp .runtime/ci/bundled-runtime-temp --junitxml .runtime/ci/bundled-runtime.xml
+          python -X utf8 -B -m pytest tests/test_player_candidate.py::test_packaged_runtime_ignores_external_python_environment tests/test_player_candidate.py::test_packaged_native_crt_loads_from_python_directory tests/test_player_candidate.py::test_native_entry_uses_bundled_runtime tests/test_player_gui_runtime.py --basetemp .runtime/ci/bundled-runtime-temp --junitxml .runtime/ci/bundled-runtime.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish Build Evidence
         if: always()
