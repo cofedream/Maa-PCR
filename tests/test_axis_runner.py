@@ -3799,12 +3799,31 @@ def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkey
     assert messages == ['打轴器：已确认“下一步”返回训练场列表。']
 
 
-def test_return_to_list_reports_a_boss_detail_page(calibration, tmp_path):
+@pytest.mark.parametrize('clan', [False, True])
+def test_return_to_list_reports_a_boss_detail_page(calibration, tmp_path, clan):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
     hits = iter(['AXPage_boss_detail'])
     runner.choose = lambda names, timeout=4000: next(hits)
-    assert runner.return_to_list(seconds=5) == 'AXPage_boss_detail'
+    assert runner.return_to_list(seconds=5, clan=clan) == 'AXPage_boss_detail'
+
+
+def test_clan_return_rejects_training_list_without_repeating_next(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    events, seen = [], []
+    runner.run = lambda node, **kwargs: events.append(node) or dict(native_ok=True, nodes=[])
+
+    def choose(names, timeout=4000):
+        seen.append(tuple(names))
+        return 'AXPage_training_list'
+
+    runner.choose = choose
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(seconds=.05, clan=True)
+    assert seen and all('AXPage_training_list' not in names for names in seen)
+    assert runner._pending_transition == 'AXResultNext'
+    runner.cleanup(battle_ended=True)
+    assert events == ['AXResultNext']
 
 
 def test_return_to_list_accepts_the_clan_lobby_only_for_the_clan_variant(calibration, tmp_path):

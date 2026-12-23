@@ -2978,21 +2978,16 @@ class NativeAxisRunner:
 
         The training-ground run returns to the training-ground list; team-battle
         training mode returns to its boss-selection dialog; the guild-battle
-        run returns to its lobby or boss page. Any of those identified pages is
-        a confirmed return. The training dialog is not accepted for clan runs.
+        run must return to its lobby or boss page.
         """
         try:
             self._click_transition('AXResultNext')
         except native.NativeInputNotSent:
             raise RuntimeError('axis_runner_return_unverified') from None
-        # Team-battle training mode returns to its boss-selection dialog after
-        # 下一步; that dialog is a legitimate full-flow ending for this variant.
-        # A clan-battle run must still prove the clan page, never this dialog.
-        targets = ['AXPage_training_list', 'AXPage_boss_detail']
         if clan:
-            targets.insert(1, 'AXPage_clan_lobby')
+            targets = ['AXPage_clan_lobby', 'AXPage_boss_detail']
         else:
-            targets.insert(1, 'AXPage_training_mode')
+            targets = ['AXPage_training_list', 'AXPage_training_mode', 'AXPage_boss_detail']
         pages = [*targets, 'AXPage_result']
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
