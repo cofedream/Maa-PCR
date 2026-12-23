@@ -379,6 +379,18 @@ internal static class ClanGuideChecks
         second.LoadBundle(bundlePath);
         var failurePagePicker = (ComboBox)typeof(PcrClanGuideView).GetField("page", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(second)!;
         var sourceDetails = (Expander)typeof(PcrClanGuideView).GetField("sourceDetails", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(second)!;
+        var sourceImage = (Image)typeof(PcrClanGuideView).GetField("image", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(second)!;
+        sourceDetails.IsExpanded = true; CompleteLoading(second);
+        Require(sourceImage.Source != null, "original_visible_before_job_change");
+        _ = second.SelectJobAsync("d-a");
+        Require(sourceImage.Source == null && !second.HasCurrentConfirmation, "previous_image_detached_during_job_change");
+        sourceDetails.IsExpanded = false; CompleteLoading(second);
+        Require(sourceImage.Source == null, "collapsed_during_loading_does_not_retain_picture");
+        _ = second.SelectJobAsync("candidate");
+        sourceDetails.IsExpanded = true; CompleteLoading(second);
+        Require(sourceImage.Source != null && second.Capture().SelectedJobId == "candidate", "expanded_during_loading_shows_new_job");
+        sourceDetails.IsExpanded = false;
+        second.LoadBundle(bundlePath);
         sourceDetails.IsExpanded = true;
         File.WriteAllBytes(imagePath, originalImage.Concat(new byte[] { 0 }).ToArray());
         try
@@ -404,7 +416,7 @@ internal static class ClanGuideChecks
         finally { host.Close(); }
         Require(File.ReadAllBytes(legacy).SequenceEqual(originalLegacy) && File.ReadAllBytes(snapshotPath).SequenceEqual(originalSnapshot), "ui_keeps_shared_private_files");
         var displayOnlyRoot = Path.Combine(root, "display-roster-only"); var displayOnlyConfig = Path.Combine(displayOnlyRoot, "config");
-        var sharedRoster = Path.Combine(displayOnlyRoot, "assets", "labyrinth", "character-pack", "characters.landosolroster.json"); Directory.CreateDirectory(Path.GetDirectoryName(sharedRoster)!);
+        var sharedRoster = Path.Combine(displayOnlyRoot, "assets", "character-pack", "characters.json"); Directory.CreateDirectory(Path.GetDirectoryName(sharedRoster)!);
         File.WriteAllText(sharedRoster, new JObject { ["schemaVersion"] = 1, ["characters"] = new JArray(catalog.Units.Select(u => new JObject { ["id"] = (u.UnitId / 100).ToString(), ["name"] = u.Name, ["officialName"] = u.Name })) }.ToString(), new UTF8Encoding(false));
         var freshView = new PcrClanGuideView(displayOnlyRoot, Path.Combine(displayOnlyConfig, "agent-guide-review.json"), displayOnlyConfig); freshView.LoadBundle(bundlePath);
         Require(freshView.Capture().Job["unit_ids"]!.Values<int>().SequenceEqual(ids) && !freshView.HasCurrentConfirmation, "fresh_profile_shares_roster_for_display_only");

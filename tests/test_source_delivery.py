@@ -302,6 +302,35 @@ class SourceDeliveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'gui_build_input_binding_missing'):
                 source_gate.gate(prepared, expected, player)
 
+    def test_capture_executable_requires_both_matching_build_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, player = Path(folder, 'input'), Path(folder, 'player')
+
+            def make(base, name, payload):
+                path = base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+                return dict(path=name, size=len(payload), sha256=delivery.digest(path))
+
+            gui = make(root, 'gui/App.cs', b'gui')
+            sources = [make(root, name, b'source') for name in delivery.CAPTURE_INPUTS]
+            make(root, 'README.md', b'fixture')
+            exe = make(player, delivery.CAPTURE_WORKER, b'exe')
+            readme = make(player, 'README.md', b'fixture')
+            for attempt, inputs in enumerate([sources, sources[:1], [dict(sources[0], size=8), sources[1]]]):
+                snapshot = make(player, 'build-source-manifest.json', json.dumps(dict(
+                    schema_version=1, files=[gui], capture_inputs=inputs)).encode())
+                manifest = player / 'package-manifest.json'
+                manifest.write_text(json.dumps(dict(update=dict(revision=39), files=[readme, snapshot, exe])), encoding='utf-8')
+                prepared = Path(folder, str(attempt))
+                delivery.prepare(root, prepared, revision=39, player_manifest=manifest)
+                expected = delivery.digest(prepared / 'SOURCE_INVENTORY.json')
+                if attempt == 0:
+                    self.assertEqual(source_gate.gate(prepared, expected, player)['capture_build_input_source_alignment_count'], 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'capture_build_input_'):
+                        source_gate.gate(prepared, expected, player)
+
     def test_generated_launcher_snapshot_preserves_exact_owned_bytes(self):
         with tempfile.TemporaryDirectory() as folder:
             root, player = Path(folder, 'input'), Path(folder, 'player')

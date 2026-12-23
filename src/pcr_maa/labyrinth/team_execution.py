@@ -8,6 +8,7 @@ import json,re
 from maa.custom_recognition import CustomRecognition
 from .. import native
 from .batch import BatchStopped
+from .pipeline_guard import pipeline_guard
 from .roles import Context,load_optimizer
 from .timing import Timings
 
@@ -109,16 +110,8 @@ class MaaTeam:
         desired=sorted(plan.members);selected,receipt=self._read();self.attempted.add(key)
         for role in sorted(set(selected)-set(desired))+sorted(set(desired)-set(selected)):
             before=list(selected);after=sorted(set(before)^{role});fields=dict(enter_id=enter_id,block_id=block_id,role_id=role,selected=role in after)
-            def send(oid,before=before,after=after,role=role,fields=fields):
-                batch.checkpoint();resource=self.tasker.resource;node='LabyDynamicTeamToggleOnce';original=resource.get_node_data(node)
-                if not resource.override_pipeline({node:dict(custom_recognition_param=dict(mode='toggle',role_id=role,expected_selected=before))}):raise BatchStopped('team_guard_failed')
-                try:
-                    with self.timings.measure('page_wait'):result=native.run(self.tasker,node,reset_hits=(node,))
-                    if not result['native_ok'] or not any(n['name']==node and n.get('completed') and n.get('action',{}).get('success') for n in result.get('nodes',())):raise BatchStopped('team_input_unknown')
-                finally:
-                    if not resource.override_pipeline({node:original}):raise BatchStopped('team_guard_restore_failed')
-                return self.stamp(operation_id=oid,**fields,native=result,input_native=result,input_action_verified=True)
-            clicked=batch.transaction('team_toggle',fields,send)
+            clicked=self._legacy_transaction(batch,'team_toggle',fields,'LabyDynamicTeamToggleOnce',
+                dict(mode='toggle',role_id=role,expected_selected=before),'team_input_unknown')
             batch.checkpoint();actual,readback=self._read()
             if actual!=after:raise BatchStopped('team_readback_unknown')
             batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,native=readback,input_native=clicked['input_native'],selection_verified=True),**fields)
@@ -132,28 +125,23 @@ class MaaTeam:
             if actual['selected']!=desired or any(not c['trusted'] for c in actual['members']):raise BatchStopped('team_readback_unknown')
         self.prepared[key]=desired
         return self.stamp(enter_id=enter_id,block_id=block_id,team=desired,native=receipt)
-    def _start_legacy(self,batch,enter_id,block_id,read_result):
-        key=(enter_id,block_id);desired=self.prepared.get(key)
-        if desired is None:raise BatchStopped('team_not_prepared')
-        if key in self.started:raise BatchStopped('battle_already_attempted')
-        self.started.add(key);fields=dict(enter_id=enter_id,block_id=block_id,team=desired)
-        def send(oid):
-            batch.checkpoint();resource=self.tasker.resource;node='LabyDynamicBattleStartOnce';original=resource.get_node_data(node)
-            if not resource.override_pipeline({node:dict(custom_recognition_param=dict(mode='start',expected_selected=desired))}):raise BatchStopped('team_guard_failed')
-            try:
-                with self.timings.measure('page_wait'):receipt=native.run(self.tasker,node,reset_hits=(node,))
-                if not receipt['native_ok'] or not any(n['name']==node and n.get('completed') and n.get('action',{}).get('success') for n in receipt.get('nodes',())):raise BatchStopped('battle_input_unknown')
-            finally:
-                if not resource.override_pipeline({node:original}):raise BatchStopped('team_guard_restore_failed')
-            return self.stamp(operation_id=oid,**fields,native=receipt,input_native=receipt,input_action_verified=True)
-        clicked=batch.transaction('battle_start',fields,send)
-        if getattr(self,'combat_kind',None)=='NORMAL':
-            from .special_equipment import applies,equipment_runtime
-            if applies(getattr(getattr(batch,'settings',None),'strategy',None),'NORMAL'):equipment_runtime(self.tasker).last_normal_team=tuple(sorted(desired))
-        batch.checkpoint();result=read_result(enter_id,block_id)
-        if not isinstance(result,dict) or result.get('verified') is not True or result.get('outcome') not in ('won','defeated','revived') or result.get('enter_id')!=enter_id or result.get('block_id')!=block_id:raise BatchStopped('battle_result_unknown')
-        return batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,battle_finished=True,outcome=result['outcome'],native=result,input_native=clicked['input_native']),**fields)
 
+    def _legacy_transaction(self,batch,operation,fields,node,params,reason):
+        """Keep setup outside the intent and settle an ACK before restoring its guard."""
+        def send(oid):
+            batch.checkpoint()
+            with self.timings.measure('page_wait'):
+                receipt=native.run(self.tasker,node,reset_hits=(node,))
+            if not receipt['native_ok'] or not any(
+                    n['name']==node and n.get('completed') and n.get('action',{}).get('success')
+                    for n in receipt.get('nodes',())):
+                raise BatchStopped(reason)
+            return self.stamp(operation_id=oid,**fields,native=receipt,input_native=receipt,input_action_verified=True)
+
+        batch.checkpoint()
+        overrides={node:dict(custom_recognition_param=params)}
+        with pipeline_guard(self.tasker.resource,overrides,'team'):
+            return batch.transaction(operation,fields,send)
 
     @property
     def characters(self):
@@ -304,7 +292,7 @@ class MaaTeam:
         from .special_equipment import applies,equipment_runtime
         kind=getattr(self,'combat_kind',None)
         if not applies(getattr(getattr(batch,'settings',None),'strategy',None),kind) or not desired:return False
-        self.characters
+        _ = self.characters  # Initialize the character runtime before using equipment readers.
         return equipment_runtime(self.tasker).equip(batch,self.stamp,enter_id,block_id,kind,desired,
             page=page,roster=self.roster,boss_tab=boss_tab)
 
@@ -318,13 +306,9 @@ class MaaTeam:
         if key not in self.started or key not in self.prepared:raise BatchStopped('battle_without_owned_start')
         return tuple(sorted(self.prepared[key]))
 
-    def start_once(self,batch,enter_id,block_id,read_result):
+    def _start_parameters(self,batch,enter_id,block_id,desired):
         key=(enter_id,block_id)
-        if key not in self.pages:return self._start_legacy(batch,enter_id,block_id,read_result)
-        desired=self.prepared.get(key)
-        if desired is None:raise BatchStopped('team_not_prepared')
-        if key in self.started:raise BatchStopped('battle_already_attempted')
-        self.started.add(key);page=self.pages[key];fields=dict(enter_id=enter_id,block_id=block_id,team=desired)
+        page=self.pages[key]
         batch.checkpoint();observation,_=self.characters.read(batch,page,roster=self.roster)
         expected=desired;params=dict(mode='start',page=page,roster=list(self.roster))
         if page=='boss':
@@ -337,11 +321,25 @@ class MaaTeam:
                         or any(not c['trusted'] for c in observation['members'])):raise BatchStopped('team_readback_unknown')
             expected=all_teams[2];params['expected_teams']=all_teams
         params.update(expected_selected=expected,expected_size=len(expected))
-        def send(oid):
-            batch.checkpoint()
-            _,receipt=self.characters.run('StartOnce',params,input=True)
-            return self.stamp(operation_id=oid,**fields,native=receipt,input_native=receipt,input_action_verified=True)
-        clicked=batch.transaction('battle_start',fields,send)
+        return params
+
+    def start_once(self,batch,enter_id,block_id,read_result):
+        key=(enter_id,block_id)
+        desired=self.prepared.get(key)
+        if desired is None:raise BatchStopped('team_not_prepared')
+        if key in self.started:raise BatchStopped('battle_already_attempted')
+        self.started.add(key)
+        fields=dict(enter_id=enter_id,block_id=block_id,team=desired)
+        if key in self.pages:
+            params=self._start_parameters(batch,enter_id,block_id,desired)
+            def send(oid):
+                batch.checkpoint()
+                _,receipt=self.characters.run('StartOnce',params,input=True)
+                return self.stamp(operation_id=oid,**fields,native=receipt,input_native=receipt,input_action_verified=True)
+            clicked=batch.transaction('battle_start',fields,send)
+        else:
+            clicked=self._legacy_transaction(batch,'battle_start',fields,'LabyDynamicBattleStartOnce',
+                dict(mode='start',expected_selected=desired),'battle_input_unknown')
         if getattr(self,'combat_kind',None)=='NORMAL':
             from .special_equipment import applies,equipment_runtime
             if applies(getattr(getattr(batch,'settings',None),'strategy',None),'NORMAL'):equipment_runtime(self.tasker).last_normal_team=tuple(sorted(desired))

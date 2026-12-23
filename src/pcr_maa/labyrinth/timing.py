@@ -8,21 +8,27 @@ no collector observed a category; an observed zero-event category has count 0.
 """
 import asyncio
 import hashlib
+import json
 import math
 import os
 import re
+import statistics
 from collections import defaultdict,deque
 from contextlib import contextmanager
 from threading import RLock
-from time import perf_counter
+from time import perf_counter, sleep
 
 class Timings:
+    # RunRecord persists this exact key set. Additional monitoring belongs
+    # only in the independent, optional performance summary.
     categories=frozenset(('screenshot','recognition','strategy','input','swipe','page_wait','protocol_request','business_phase'))
+    _all_categories=categories | {'screen_poll_wait', 'capture_transfer', 'requested_node_delay',
+                                      'client_display_binding', 'poll_wait', 'human_verification'}
     labels={
         'protocol_request':frozenset(('authentication','sdk_login','labyrinth/top','labyrinth/enter','labyrinth/resume','labyrinth/retire')),
         'business_phase':frozenset(('dependencies','ledger','adapters','token_probe','animation_probe','animation_apply','local_cache',
             'resources','connecting','ocr_warmup','ocr_ready','authenticating','ready','opening','handoff','playing',
-            'cleared','moving','battle','shop','reward','team','recovering','retiring')),
+            'cleared','moving','battle','shop','reward','team','recovering','retiring','retrying')),
     }
     def __init__(self):
         self.samples=defaultdict(lambda:deque(maxlen=256));self.stats={};self.lock=RLock()
@@ -35,7 +41,7 @@ class Timings:
         with self.lock:
             self.stats.setdefault(category,(0,0,0))
     def record(self,category,elapsed_ms,*,label=None,outcome=None):
-        if category not in self.categories:raise ValueError('unknown_timing_category')
+        if category not in self._all_categories:raise ValueError('unknown_timing_category')
         if type(elapsed_ms) not in (int,float) or not math.isfinite(elapsed_ms) or elapsed_ms<0:raise ValueError('invalid_elapsed_time')
         if label is not None and label not in self.labels.get(category,()):raise ValueError('unknown_timing_label')
         if outcome not in (None,'succeeded','failed','unknown'):raise ValueError('unknown_timing_outcome')
@@ -54,7 +60,7 @@ class Timings:
             except Exception:pass
     @contextmanager
     def measure(self,category,*,label=None):
-        if category not in self.categories:raise ValueError('unknown_timing_category')
+        if category not in self._all_categories:raise ValueError('unknown_timing_category')
         if label is not None and label not in self.labels.get(category,()):raise ValueError('unknown_timing_label')
         start=perf_counter();sample={}
         try:
@@ -72,13 +78,19 @@ class Timings:
                 previous,start=self.phase
                 self.record('business_phase',(now-start)*1000,label=previous)
             self.phase=(phase,now) if phase is not None else None
-    def payload(self):
+    def screen_wait(self, seconds):
+        """Measure the existing polling sleep separately from guarded task time."""
+        with self.measure('screen_poll_wait'):
+            sleep(seconds)
+
+    def payload(self, *, diagnostics=False):
         def summary(values):
             n,t,m=values
             return dict(count=n,total_ms=t,max_ms=m,mean_ms=t/n if n else 0)
         with self.lock:
-            result={k:summary(self.stats[k]) if k in self.stats else None for k in sorted(self.categories)}
-            for category in self.categories:
+            fields = self._all_categories if diagnostics else self.categories
+            result={k:summary(self.stats[k]) if k in self.stats else None for k in sorted(fields)}
+            for category in result:
                 if result[category] is not None and (category,None) in self.outcomes:
                     result[category]['outcomes']=dict(self.outcomes[(category,None)])
             for category in self.labels:
@@ -98,17 +110,26 @@ class FrameCache:
 class NativeTimingTrace:
     """Read only scalar samples appended to the current run's native logs."""
     capture_pattern = re.compile(r'ControlUnitMgr::screencap\]\s*\|\s*leave,\s*(\d+)ms(?:\s|$)')
+    delay_pattern = re.compile(r'\[MaaNS::TaskNS::TaskBase::sleep\]\s+(\d{1,9})ms\s*$')
     recognition_pattern = re.compile(r'VisionNS::(?:OCRer|TemplateMatcher|ColorMatcher|FeatureMatcher|NeuralNetworkClassifier|NeuralNetworkDetector)::analyze\].*\[cost=(\d+)ms\]')
 
     def __init__(self, timings, trace_path):
+        from ..capture_performance import CaptureTransfer
+        self.capture_transfer = CaptureTransfer()
         self.timings = timings
         self.lock = RLock()
         self.ocr_count = self.ocr_ms = 0
         self.trace_path=trace_path
         self.trace_positions={};self.trace_issues=set();self.trace_read=set();self.trace_collected=False
+        self._active_prefix = None
         self._snapshot_native_trace()
 
     def _record_trace_line(self, line):
+        if 'TaskBase::sleep]' in line and (delay := self.delay_pattern.search(line)):
+            self.timings.record('requested_node_delay', int(delay[1]))
+        transfer = self.capture_transfer.read(line)
+        if transfer is not None:
+            self.timings.record('capture_transfer', transfer)
         capture = self.capture_pattern.search(line)
         if capture:
             self.timings.record("screenshot", int(capture[1]))
@@ -126,7 +147,12 @@ class NativeTimingTrace:
         if not self.trace_path:return
         with self.lock:
             present=set()
-            for path in self._native_trace_files():
+            paths = self._native_trace_files()
+            try:
+                self._follow_copied_trace(paths)
+            except OSError:
+                self.trace_issues.add('trace_read_failed')
+            for path in paths:
                 try:
                     with path.open('rb') as handle:
                         identity=self._native_trace_identity(handle)
@@ -142,18 +168,69 @@ class NativeTimingTrace:
                             self.trace_positions[identity]=self._native_trace_position(handle,size)
                             continue
                         handle.seek(offset)
-                        while handle.tell() < size:
-                            line=handle.readline()
-                            if not line or handle.tell() > size or not line.endswith(b'\n'):break
-                            decoded=line.decode('utf-8',errors='replace')
-                            self._record_trace_line(decoded)
-                            self.trace_positions[identity]=(handle.tell(),min(len(line),64),hashlib.sha256(line[-64:]).digest())
-                        self.trace_positions.setdefault(identity,(offset,length,fingerprint))
+                        # Binary reads give us an exact byte offset. Fingerprint only
+                        # the last consumed line, even if the next read fails.
+                        tail = None
+                        try:
+                            while offset < size:
+                                line = handle.readline()
+                                if offset + len(line) > size or not line.endswith(b'\n'):
+                                    break
+                                self._record_trace_line(line.decode('utf-8', errors='replace'))
+                                offset += len(line)
+                                tail = line
+                        finally:
+                            if tail is not None:
+                                length = min(len(tail), 64)
+                                fingerprint = hashlib.sha256(tail[-length:]).digest()
+                            self.trace_positions[identity] = (offset, length, fingerprint)
+                            if path == self.trace_path:
+                                self._active_prefix = identity, self._prefix_digest(handle, offset)
                         self.trace_read.add(identity)
                 except OSError:self.trace_issues.add('trace_read_failed')
             if self.trace_positions.keys()-present:self.trace_issues.add('trace_file_missing')
             self.trace_collected=True
             if self.trace_issues:raise RuntimeError('native_trace_incomplete')
+
+    @staticmethod
+    def _prefix_digest(handle, size):
+        handle.seek(0)
+        digest = hashlib.sha256()
+        while size:
+            chunk = handle.read(min(256 * 1024, size))
+            if not chunk:
+                return None
+            digest.update(chunk)
+            size -= len(chunk)
+        return digest.digest()
+
+    def _follow_copied_trace(self, paths):
+        # Some Maa loggers copy to a timestamped backup and truncate the
+        # existing file. Its identity stays the same but the cursor belongs to
+        # the copy. A rename is already handled by trace_positions.
+        if not self._active_prefix or self.trace_path not in paths:
+            return
+        active, digest = self._active_prefix
+        offset = self.trace_positions[active][0]
+        if not offset or digest is None:
+            return
+        with self.trace_path.open('rb') as handle:
+            if self._native_trace_identity(handle) != active or self._prefix_digest(handle, offset) == digest:
+                return
+        copies = set()
+        for path in paths:
+            if path == self.trace_path:
+                continue
+            with path.open('rb') as handle:
+                ident = self._native_trace_identity(handle)
+                if ident and ident not in self.trace_positions and self._prefix_digest(handle, offset) == digest:
+                    copies.add(ident)
+        if len(copies) == 1:
+            self.trace_positions[copies.pop()] = self.trace_positions.pop(active)
+            self._active_prefix = None
+        else:
+            self.trace_issues.add('trace_truncated_or_rewritten')
+
     def _native_trace_files(self):
         if not self.trace_path:return []
         backup=re.compile(re.escape(self.trace_path.stem)+r'\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{1,3}'+re.escape(self.trace_path.suffix))
@@ -180,6 +257,8 @@ class NativeTimingTrace:
                     identity=self._native_trace_identity(handle)
                     if identity is not None:
                         self.trace_positions[identity]=self._native_trace_position(handle,os.fstat(handle.fileno()).st_size)
+                        if path == self.trace_path:
+                            self._active_prefix = identity, self._prefix_digest(handle, self.trace_positions[identity][0])
             except OSError:self.trace_issues.add('trace_read_failed')
     def trace_diagnostics(self):
         """Scalar completeness for a performance sidecar, never ledger authority."""
@@ -187,6 +266,39 @@ class NativeTimingTrace:
             return dict(status=('not_configured' if not self.trace_path else 'incomplete' if self.trace_issues
                 else 'collected' if self.trace_collected else 'not_collected'),
                 issues=sorted(self.trace_issues),files_seen=len(self.trace_positions),files_read=len(self.trace_read))
+
+    def performance_summary(self, *, from_log=False):
+        with self.timings.lock:
+            metrics = self.timings.payload(diagnostics=True)
+            recent = {}
+            for key, samples in self.timings.samples.items():
+                if samples:
+                    values = sorted(samples)
+                    recent[key] = dict(count=len(values), median_ms=statistics.median(values),
+                                       p95_ms=values[math.ceil(len(values) * .95) - 1])
+        metrics['ocr'] = dict(count=self.ocr_count, total_ms=self.ocr_ms) if self.ocr_count else None
+        return dict(version=1, scope='native_logs' if from_log else 'labyrinth_screen',
+                    categories_overlap=True, trace=self.trace_diagnostics(), metrics=metrics, recent=recent,
+                    unpaired_capture_commands=len(self.capture_transfer.pending))
+
+    def save_screen_summary(self):
+        return self.save_performance_summary('screen')
+
+    def save_performance_summary(self, mode):
+        """Write scalar diagnostics only. A report is never evidence of an input."""
+        if self.trace_path is None or mode not in ('protocol', 'screen'):
+            return False
+        try:
+            report = self.performance_summary()
+            report['scope'] = 'labyrinth_' + mode
+            target = self.trace_path.parent.parent / 'performance-summary.json'
+            temporary = target.with_suffix('.tmp')
+            with temporary.open('x', encoding='utf-8') as stream:
+                json.dump(report, stream, allow_nan=False, indent=2)
+            temporary.replace(target)
+            return True
+        except (OSError, TypeError, ValueError):
+            return False
 
 class NativeTimings(NativeTimingTrace):
     """Attach to the Owner's actual Tasker/controller, including child Contexts.
@@ -278,6 +390,29 @@ class NativeTimings(NativeTimingTrace):
             if status is not None:
                 try:diagnostics.record_native(kind,status)
                 except Exception:pass
+    def rebind_controller(self, resource, controller):
+        """Transfer the capture sink only at an idle, stop-serialized handoff."""
+        if self.closed or self.tasker.running or self.tasker.stopping:
+            raise RuntimeError('controller_not_idle')
+        if controller is self.controller:
+            return
+        previous = self.controller
+        previous_id = self.controller_id
+        new_id = controller.add_sink(self.controller_sink)
+        if new_id is None:
+            raise RuntimeError('native_timing_sink_unavailable')
+        try:
+            if not self.tasker.bind(resource, controller) or not self.tasker.inited:
+                raise RuntimeError('controller_connection_failed')
+        except BaseException:
+            # The Python SDK sets its holder before the C++ bind result. Keep
+            # either possible native target alive until this tasker is released.
+            self.tasker._failed_binding = (previous, controller)
+            controller.remove_sink(new_id)
+            raise
+        self.controller, self.controller_id = controller, new_id
+        previous.remove_sink(previous_id)
+
     def event(self,key,category,notification,types):
         with self.lock:
             if self.closed:return

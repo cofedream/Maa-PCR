@@ -6,9 +6,10 @@ recorded separately.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
-import re,unicodedata
+import re
 from .. import native, player_log
 from .batch import BatchStopped
+from .pipeline_guard import pipeline_guard
 from .roles import Context,load_optimizer,configured_optimizer,strategy_value
 from .timing import Timings
 
@@ -83,16 +84,13 @@ def portrait_offers(observation,optimizer):
 @contextmanager
 def portrait_selection(tasker,characters,offers,slot):
     # Current-frame business identities replace nine old OCR word-box guards.
-    node=characters.namespace+'Read';resource=tasker.resource
+    node = characters.namespace + 'Read'
     selected=next(o for o in offers if o.slot==slot)
     override={node:dict(custom_recognition_param=dict(mode='read',page='reward',expected_slot=slot,expected_role=selected.character_id)),
         'LabyRoleRewardSelectOnce':dict(recognition='And',all_of=[f'LabyRoleRewardButton{slot}',node],
             action='Click',target=True,max_hit=1,next=[],timeout=3000,rate_limit=250)}
-    original={k:resource.get_node_data(k) for k in override}
-    if any(not v for v in original.values()) or not resource.override_pipeline(override):raise BatchStopped('role_reward_guard_failed')
-    try:yield
-    finally:
-        if not resource.override_pipeline(original):raise BatchStopped('role_reward_guard_restore_failed')
+    with pipeline_guard(tasker.resource, override, 'role_reward'):
+        yield
 
 @contextmanager
 def joined_guard(tasker,selected):
@@ -101,11 +99,8 @@ def joined_guard(tasker,selected):
     overrides={
         'LabyRoleRewardJoinedMessage':dict(expected=r'^.*成为了同伴[。.]?$',only_rec=False),
         'LabyRoleRewardJoinedItem':dict(expected=r'^\s*'+pattern+r'\s*$')}
-    resource=tasker.resource;original={k:resource.get_node_data(k) for k in overrides}
-    if any(not v for v in original.values()) or not resource.override_pipeline(overrides):raise BatchStopped('role_reward_guard_failed')
-    try:yield
-    finally:
-        if not resource.override_pipeline(original):raise BatchStopped('role_reward_guard_restore_failed')
+    with pipeline_guard(tasker.resource, overrides, 'role_reward'):
+        yield
 
 def _adjacent_picker_cards(left, right):
     from .character_recognition import VIEWPORTS
@@ -244,10 +239,12 @@ class MaaRoleReward:
         nav=CharacterNavigation(chars,self.stamp)
         while len(selected)<required:
             views=nav.scroll_views(batch,enter_id,'opening',current,'down',limit=24-scrolls,reason='character_not_visible')
-            for scrolls,current in enumerate(views,start=scrolls):
+            excluded = set(acquired) | set(selected)
+            for position, current in enumerate(views, start=scrolls):
+                scrolls = position
                 batch.checkpoint()
                 cards=[c for c in current['cards'] if c['trusted'] and not c['selected']
-                    and c['character_id'] not in set(acquired)|set(selected)
+                    and c['character_id'] not in excluded
                     and c['character_id'] in optimizer.profiles and optimizer.profiles[c['character_id']].rating is not None]
                 if cards:break
             else:raise BatchStopped('character_not_visible')

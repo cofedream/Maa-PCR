@@ -142,8 +142,12 @@ def test_safe_pipeline_and_fixed_swipe():
 def test_native_scroll_cap_with_progress_but_no_bottom():
     import cv2
     pages = []
+    # Use the longer list's rail. The original slot 4 rail advertises five
+    # rows, so a sixth row must stop the scan before the general swipe cap.
+    rail = frame('16-slot1-reset-toggle2.png')[237:498, 1216:1231]
     for page in range(9):
         im = frame('12-slot4-list-view-toggle.png')
+        im[237:498, 1216:1231] = rail
         for row in range(3):
             y = 244 + row * 86
             im[y-2:y+26,75:520] = 255
@@ -152,8 +156,9 @@ def test_native_scroll_cap_with_progress_but_no_bottom():
         pages.append(im)
     r, c = replay(pages, label='synthetic-scroll-cap')
     assert not r['list_complete'] and r['all_selected_exhausted'] is None
-    assert len(c.swipes) == 8
+    assert c.swipes == [[567, 440, 567, 360, 1000]] * 8
     assert len(r['pages']) == 9
+    assert r['incomplete_reason'] == 'scroll_limit_or_bottom_unverified'
 
 
 def test_visible_remaining_cannot_complete_partial_list():
@@ -329,11 +334,26 @@ def test_native_identical_pages_then_new_rows():
 
 
 def test_native_same_rows_true_bottom():
-    # Synthetic rail-only tail: real OCR rows unchanged, native rail evidence
-    # changes to bottom. This is not a physical scroll/real tail claim.
+    # Show all five ordered rows before the rail reaches the bottom. Only
+    # the rail changes on the final frame, never the observed row values.
+    top = frame('12-slot4-list-view-toggle.png')
+    bottom = frame('13-slot4-checked-bottom.png')
+    middle = bottom.copy()
+    middle[237:498, 1216:1231] = frame('17-slot1-short-scroll1.png')[237:498, 1216:1231]
+    r, c = replay([top, middle, bottom], label='synthetic-five-row-tail')
+    assert r['list_complete'] and len(r['rows']) == 5
+    assert [p['kind'] for p in r['pages']] == ['top', 'page', 'bottom']
+    assert c.swipes == [[567, 440, 567, 280, 1000], [567, 440, 567, 360, 1000]]
+    assert not c.clicks
+
+
+def test_native_five_row_rail_rejects_three_rows_at_bottom():
+    # Moving only the rail after seeing three rows cannot prove completion.
     top = frame('12-slot4-list-view-toggle.png')
     bottom = top.copy()
     bottom[237:498, 1216:1231] = frame('13-slot4-checked-bottom.png')[237:498, 1216:1231]
     r, c = replay([top, bottom], label='synthetic-same-rows-tail')
-    assert r['list_complete'] and len(r['rows']) == 3
+    assert not r['list_complete'] and r['all_selected_exhausted'] is None
+    assert len(r['rows']) == 3 and r['incomplete_reason'] == 'incomplete_five_row_scan'
     assert len(c.swipes) == 1 and r['pages'][-1]['kind'] == 'bottom'
+    assert not c.clicks

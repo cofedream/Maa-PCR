@@ -1,8 +1,9 @@
 """Known adventure entry absence is a normal, non-consuming route."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 import re
 import traceback
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from . import native
 
 
@@ -16,6 +17,7 @@ class ActivityEventEntry(CustomRecognition):
 
     def analyze(self, context, argv):
         try:
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             guard = context.run_recognition('ActivityAdventureGuard', argv.image)
             if not guard or not guard.hit:
                 return None
@@ -48,55 +50,75 @@ class ActivityEventEntry(CustomRecognition):
             return None
 
 
+class ConsecutiveAbsence:
+    """One entry search only. Unknown frames break the sequence."""
+    def __init__(self):
+        self.last = None
+        self.count = 0
+
+    def observe(self, evidence):
+        self.count = self.count + 1 if evidence and evidence == self.last else int(bool(evidence))
+        self.last = evidence
+        return self.count >= 3
+
+
+def _missing_adventure_entry(context, image, target):
+    screen = context.run_recognition('ScreenOCR', image)
+    words = (screen.raw_detail or {}).get('all', []) if screen and screen.hit else []
+    anchors = {'主线关卡', '深域关卡', '公主竞技场', '探险', '团队战', '追忆的战场', '竞技场'}
+    if len({w['text'] for w in words if .9 <= w['score'] <= 1} & anchors) < 3:
+        return None
+    # Read the whole strip separately: full-screen OCR can split or lose a tile.
+    tiles = []
+    for roi in ([0, 550, 615, 68], [350, 557, 260, 55]):
+        strip = context.run_recognition('ScreenOCR', image, {'ScreenOCR': {'roi': roi}})
+        if not strip or not strip.hit:
+            return None
+        tiles.extend(strip.raw_detail['all'])
+    cue = {'current': r'活动|情活', 'revival': r'复刻|^复$|^刻$', 'abyss': r'深渊|讨伐|深淵'}[target]
+    for word in [*words, *tiles]:
+        text = re.sub(r'\s+', '', word['text'])
+        if (re.search(cue, text) or re.search('确认|确定|取消|关闭|网络错误|通信错误|重试|连接中', text)
+                or target == 'current' and '剧情' in text and word['box'][1] < 655):
+            return None
+    # Require a readable strip without prescribing which tile occupies each slot.
+    labels = set()
+    for word in tiles:
+        x, y, width, height = word['box']
+        if (0 <= x < x + width <= 615 and 550 <= y < y + height <= 618
+                and .9 <= word['score'] <= 1 and re.fullmatch(r'[一-龥]{2,}', word['text'])):
+            labels.add(word['text'])
+    return tuple(sorted(labels)) or None
+
+
 class ActivityEntryAbsent(CustomRecognition):
     def __init__(self, module, target=None):
         super().__init__()
         self.module = module
         self.target = target
+        self.absence = ConsecutiveAbsence()
 
     def analyze(self, context, argv):
         try:
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             guard = context.run_recognition('ActivityAdventureGuard', argv.image)
             if not guard or not guard.hit:
+                self.absence.observe(None)
                 return None
-            if self.module == 'event':
+            if self.module == 'event' and self.target is None:
                 closed = context.run_recognition('ClosedAdventurePageGuard', argv.image)
                 if not closed or not closed.hit:
-                    if not self.target:
-                        return None
-                    other = 'EventRevivalLabel' if self.target == 'current' else 'EventStoryActivityLabel'
-                    label = context.run_recognition(other, argv.image, {other: {'roi': [490, 557, 120, 55]}})
-                    if not (label and label.hit):
-                        return None
-                    car = context.run_recognition('EventSingleAdventureCar', argv.image)
-                    if not (car and car.hit):
-                        # The abyss tile can occupy this slot and shift 驾车游 one slot left.
-                        abyss = context.run_recognition('AbyssAdventureEntryLabel', argv.image)
-                        if abyss and abyss.hit:
-                            car = context.run_recognition('EventSingleAdventureCar', argv.image,
-                                {'EventSingleAdventureCar': {'roi': [253, 572, 106, 47]}})
-                    if not (car and car.hit):
-                        return None
-                    screen = context.run_recognition('ScreenOCR', argv.image)
-                    words = (screen.raw_detail or {}).get('all', []) if screen and screen.hit else []
-                    if not words or any(EVENT_LABELS[self.target] in re.sub(r'\s+', '', w['text']) for w in words):
-                        return None
-                    return self.AnalyzeResult(guard.box, dict(module='event', target=self.target,
-                        availability='closed', closed_verified=True, layout='single_other_event'))
+                    return None
                 return self.AnalyzeResult(guard.box, dict(module=self.module,
                     availability='closed', closed_verified=True, layout='ordinary_adventure'))
-            screen = context.run_recognition('ScreenOCR', argv.image)
-            words = (screen.raw_detail or {}).get('all', []) if screen and screen.hit else []
-            if not words:
+            evidence = _missing_adventure_entry(context, argv.image, self.target or self.module)
+            if not self.absence.observe(evidence):
                 return None
-            # Presence at any confidence prevents an absence claim. Available entry
-            # routes run first; an unreadable entry remains unknown, never clicked.
-            for word in words:
-                if re.search('深渊|讨伐', word.get('text', '')):
-                    return None
-            return self.AnalyzeResult(guard.box, dict(module=self.module,
-                availability='closed', closed_verified=True, layout='ordinary_adventure'))
+            return self.AnalyzeResult(guard.box, dict(module=self.module, target=self.target,
+                availability='closed', closed_verified=True, layout='verified_adventure',
+                observations=self.absence.count))
         except Exception:
+            self.absence.observe(None)
             traceback.print_exc()
             return None
 
@@ -105,6 +127,7 @@ class ActivityHomePage(CustomRecognition):
     def analyze(self, context, argv):
         try:
             # Keep the existing home OCR isolated from adventure's overlapping ROIs.
+            context = same_frame_context(context, argv.image, request_debug_images=True)
             result = context.run_recognition('ObserveHome', argv.image)
             if result and result.hit:
                 return self.AnalyzeResult(result.box, dict(page='home'))
@@ -115,30 +138,20 @@ class ActivityHomePage(CustomRecognition):
 
 
 @contextmanager
-def _reader(tasker, name, callback):
-    resource = tasker.resource
-    if not resource.register_custom_recognition(name, callback):
-        raise RuntimeError('Cannot register activity availability reader')
-    try:
-        yield
-    finally:
-        resource.unregister_custom_recognition(name)
-
-
-@contextmanager
 def absent_entry(tasker, module, target=None):
-    with ExitStack() as readers:
-        readers.enter_context(_reader(tasker, 'ActivityEntryAbsent', ActivityEntryAbsent(module, target)))
+    with native.callback_scope(tasker) as callbacks:
+        callbacks.register_custom_recognition('ActivityEntryAbsent', ActivityEntryAbsent(module, target))
         if module == 'event':
             from .event_native import ClosedAdventurePage, StoryEventNavigation
-            readers.enter_context(_reader(tasker, 'ClosedAdventurePage', ClosedAdventurePage()))
-            readers.enter_context(_reader(tasker, 'ActivityEventEntry', ActivityEventEntry(target)))
-            readers.enter_context(_reader(tasker, 'StoryEventNavigation', StoryEventNavigation()))
+            callbacks.register_custom_recognition('ClosedAdventurePage', ClosedAdventurePage())
+            callbacks.register_custom_recognition('ActivityEventEntry', ActivityEventEntry(target))
+            callbacks.register_custom_recognition('StoryEventNavigation', StoryEventNavigation())
         yield
 
 
 def prepare_home(tasker):
-    with _reader(tasker, 'ActivityHomePage', ActivityHomePage()):
+    with native.callback_scope(tasker) as callbacks:
+        callbacks.register_custom_recognition('ActivityHomePage', ActivityHomePage())
         return native.run(tasker, 'ActivityPrepareHome', reset_hits=('ActivityAdventureHome',))
 
 

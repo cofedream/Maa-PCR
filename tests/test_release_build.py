@@ -21,6 +21,70 @@ import release_ci
 from test_player_patch_builder import case, save_manifest
 
 
+def test_capture_worker_is_optional_and_built_from_a_fresh_snapshot(tmp_path, monkeypatch):
+    workspace = tmp_path / 'source'
+    player = tmp_path / 'player'
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: None)
+    assert builder.build_capture_worker(workspace, player, tmp_path) == []
+    assert not player.exists()
+
+    def compile_fixture(command, *, cwd, log):
+        assert cwd == workspace and Path(command[1]) == workspace / builder.CAPTURE_INPUTS[1]
+        assert log == tmp_path / 'capture-build.log'
+        binary = tmp_path / 'capture/bin/PcrMuMuFrame.exe'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'test')
+
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: tmp_path)
+    monkeypatch.setattr(builder, 'run', compile_fixture)
+    rows = builder.build_capture_worker(workspace, player, tmp_path)
+    assert (player / builder.CAPTURE_WORKER).read_bytes() == b'test'
+    assert {row['path']: row['sha256'] for row in rows} == {
+        name: builder.digest(ROOT / name) for name in builder.CAPTURE_INPUTS}
+
+    def changed(command, *, cwd, log):
+        (cwd / builder.CAPTURE_INPUTS[0]).write_bytes(b'changed')
+
+    monkeypatch.setattr(builder, 'run', changed)
+    with pytest.raises(ValueError, match='capture_source_changed_during_build'):
+        builder.build_capture_worker(workspace, player, tmp_path)
+
+
+@pytest.mark.parametrize(('installed', 'expected'), [
+    (('17',), 'v143'),
+    (('18',), 'v145'),
+    (('17', '18'), 'v143'),
+])
+def test_capture_worker_selects_toolset_matching_the_installed_vs(tmp_path, monkeypatch, installed, expected):
+    def locate(flag, versions):
+        assert flag == '-version'
+        major = {'[17.0,18.0)': '17', '[18.0,19.0)': '18'}[versions]
+        return tmp_path / major if major in installed else None
+
+    def compile_worker(command, *, cwd, log):
+        major = '17' if expected == 'v143' else '18'
+        assert Path(command[0]).is_relative_to(tmp_path / major)
+        assert [arg for arg in command if arg.startswith('-p:PlatformToolset=')] == [
+            '-p:PlatformToolset=' + expected]
+        binary = tmp_path / 'capture/bin' / Path(builder.CAPTURE_WORKER).name
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(expected.encode())
+
+    monkeypatch.setattr(builder, 'vc_installation', locate)
+    monkeypatch.setattr(builder, 'run', compile_worker)
+    player = tmp_path / 'player'
+    rows = builder.build_capture_worker(tmp_path / 'source', player, tmp_path, required=True)
+    assert [r['path'] for r in rows] == list(builder.CAPTURE_INPUTS)
+    assert (player / builder.CAPTURE_WORKER).read_bytes() == expected.encode()
+
+
+def test_required_capture_worker_fails_closed_without_msbuild(tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, 'vc_installation', lambda *args: None)
+    with pytest.raises(ValueError, match='capture_worker_toolchain_required'):
+        builder.build_capture_worker(tmp_path / 'source', tmp_path / 'player', tmp_path, required=True)
+    assert not (tmp_path / 'player').exists()
+
+
 def test_packaged_player_guide_links_resolve_from_the_package_root():
     guide = (ROOT / 'docs/PLAYER_GUIDE.md').read_bytes()
     packaged = builder.player_guide_at_root(guide)
@@ -126,6 +190,17 @@ def test_runtime_copy_excludes_only_the_local_guide_handoff(tmp_path, monkeypatc
     assert private.read_bytes() == original
 
 
+def test_release_copy_ignores_character_pack_scratch(tmp_path):
+    assets = tmp_path / 'assets'
+    (assets / 'character-pack.old-123').mkdir(parents=True)
+    (assets / 'character-pack.old-123' / 'old').write_bytes(b'old')
+    (assets / '.character-pack-crash').mkdir()
+    (assets / '.character-pack-crash' / 'partial').write_bytes(b'partial')
+    (assets / 'keep.txt').write_bytes(b'keep')
+    copied = builder.copy_tree(assets, tmp_path / 'target')
+    assert set(copied) == {'keep.txt'}
+
+
 @pytest.mark.parametrize('name', ['../outside', '/outside', 'A\\B', 'CON.txt', '.runtime/secret'])
 def test_dependency_zip_rejects_unsafe_paths(tmp_path, name):
     archive = tmp_path / 'bad.zip'
@@ -229,6 +304,8 @@ def test_release_checks_offline_bridge_before_sealing(case, monkeypatch, tag, in
     _, player, patch, _, _ = case
     manifest = builder.maintenance._read_json(player / builder.maintenance.MANIFEST)
     manifest['update']['version'] = tag
+    if tag == 'v0.3.0':
+        manifest['update']['revision'] = builder.maintenance.compatibility_revision(tag)
     save_manifest(player, manifest)
     check = player.parent / 'acceptance.json'
     builder.save(check, dict(accepted(), revision=manifest['update']['revision'],
@@ -236,6 +313,9 @@ def test_release_checks_offline_bridge_before_sealing(case, monkeypatch, tag, in
     output = player.parent / 'release-output'
     argv = ['release_ci.py', '--player', str(player), '--acceptance', str(check),
             '--tag', tag, '--output', str(output)]
+    if tag == 'v0.3.0':
+        # Use the exact supported base so this case reaches the historical bridge check.
+        argv.extend(['--base-manifest', str(ROOT / 'delivery/baselines/r111-package-manifest.json')])
     if include_patch:
         patch.write_bytes(b'wrong historical patch')
         argv.extend(['--v027-bridge-patch', str(patch)])
@@ -478,7 +558,9 @@ def test_build_defaults_to_current_release_identity_without_running_build(tmp_pa
     captured = []
     monkeypatch.setattr(builder, 'build', lambda args: captured.append(args) or {'status': 'not_executed'})
     assert builder.main(['--output', str(tmp_path / 'unused-output')]) == 0
-    assert captured[0].revision == 111 and captured[0].version == 'v0.2.23'
+    from scripts import release_baselines as baselines
+    assert captured[0].version == baselines.RELEASE_VERSION
+    assert captured[0].revision == builder.maintenance.compatibility_revision(captured[0].version)
     assert not (tmp_path / 'unused-output').exists()
 
 
@@ -538,3 +620,24 @@ def test_public_manifest_is_exact_pinned_release_baseline(revision, version):
     assert manifest['update']['revision'] == revision
     assert manifest['update']['version'] == version
     assert manifest['distribution_ready'] is True
+
+
+def test_offline_wheelhouse_accepts_direct_url_wheel_lock(tmp_path):
+    wheel = tmp_path / 'pcr_data-0.2.0-py3-none-any.whl'
+    wheel.write_bytes(b'wheel fixture')
+    lock = tmp_path / 'requirements.lock'
+    lock.write_text(
+        'pcr-data @ https://example.invalid/pcr_data-0.2.0-py3-none-any.whl --hash=sha256:'
+        + hashlib.sha256(wheel.read_bytes()).hexdigest() + '\n', encoding='utf-8')
+    output = tmp_path / 'output'
+    builder.copy_locked_wheels(tmp_path, lock, output)
+    assert (output / wheel.name).read_bytes() == wheel.read_bytes()
+
+
+def test_runtime_lock_pins_pcr_data_release_wheel():
+    lock = (ROOT / 'requirements-runtime.lock').read_text(encoding='utf-8')
+    assert (
+        'pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.2.0/'
+        'pcr_data-0.2.0-py3-none-any.whl --hash=sha256:'
+        'fa940c563a72d044262ad7127f0dd9a91ee35cb23141a4644c186ca36f622945'
+    ) in lock

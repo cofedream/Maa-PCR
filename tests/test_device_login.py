@@ -429,10 +429,14 @@ def test_owner_uses_tencent_exchange_for_tencent_device_request(tmp_path, monkey
     assert owned.run() == dict(outcome='stopped', batch_complete=False)
     assert seen == [('synthetic-adb.exe', '127.0.0.1:65530', 'com.tencent.tmgp.bilibili.priconne', True)]
     assert calls.index('tencent_token') < calls.index('controller') < calls.index('client')
-    assert clients == [('', '', holder)]
+    assert len(clients) == 1 and clients[0][:2] == ('', '')
+    issued = clients[0][2]
+    assert issued is not None and issued is not holder
+    assert (issued.uid, issued.access_key, issued.expires) == ('2026121522324301000000', KEY, FUTURE)
+    assert holder.uid == holder.access_key == '' and holder.expires == 0
     assert 'device_token' not in calls
     logs = ' '.join(str(value) for value in events)
-    assert KEY not in logs and holder.uid not in logs
+    assert KEY not in logs and '2026121522324301000000' not in logs
 
 
 @pytest.mark.parametrize('code', sorted(tencent_token.REASONS - {tencent_token.STOPPED}))
@@ -476,9 +480,13 @@ def test_owner_uses_oppo_exchange_for_oppo_device_request(tmp_path, monkeypatch)
     assert seen == [('synthetic-adb.exe', '127.0.0.1:65530',
                      'com.bilibili.priconne.nearme.gamecenter', True)]
     assert calls.index('oppo_token') < calls.index('controller') < calls.index('client')
-    assert clients == [('', '', holder)]
+    assert len(clients) == 1 and clients[0][:2] == ('', '')
+    issued = clients[0][2]
+    assert issued is not None and issued is not holder
+    assert (issued.uid, issued.access_key, issued.expires) == ('2026121522324301000000', KEY, FUTURE)
+    assert holder.uid == holder.access_key == '' and holder.expires == 0
     logs = ' '.join(str(value) for value in events)
-    assert KEY not in logs and holder.uid not in logs
+    assert KEY not in logs and '2026121522324301000000' not in logs
 
 
 @pytest.mark.parametrize('code', sorted(oppo_token.REASONS - {oppo_token.STOPPED}))
@@ -578,3 +586,59 @@ def test_owner_log_never_contains_the_token_values(tmp_path, monkeypatch):
     owned.run()
     logs = ' '.join(str(value) for value in events)
     assert KEY not in logs and UID not in logs
+
+
+def test_owner_keeps_device_token_for_pre_action_retries(tmp_path, monkeypatch):
+    from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
+
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    make_device(owned)
+    monkeypatch.setattr(OwnedRuntime, '_RETRY_WAIT_SECONDS', 0)
+    holder = token()
+    reads = []
+
+    def read(*args, **kwargs):
+        reads.append(1)
+        return holder
+
+    monkeypatch.setattr(bilibili_token, 'read_sdk_token', read)
+    issued = []
+
+    class Client:
+        def __init__(self, username, password, **kwargs):
+            calls.append('client')
+            sdk_token = kwargs.get('sdk_token')
+            issued.append((username, password, sdk_token.uid, sdk_token.access_key, sdk_token.expires))
+            # A real login or close consumes only the per-attempt copy.
+            sdk_token.clear()
+
+        def close(self):
+            calls.append('client_close')
+
+    monkeypatch.setattr(protocol, 'LabyrinthClient', Client)
+    batches = []
+
+    def batch(*args):
+        batches.append(1)
+        owned._progress(dict(stage='opening'))
+        if len(batches) < 3:
+            return dict(outcome='network_failed', batch_complete=False)
+        return dict(outcome='stopped', batch_complete=False)
+
+    owned._run_batch = batch
+    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert reads == [1]
+    assert issued == [('', '', UID, KEY, FUTURE)] * 3
+    assert [value['stage'] for value in events if 'stage' in value].count('retrying') == 2
+    assert holder.uid == holder.access_key == '' and holder.expires == 0
+    assert owned.device_token is None
+
+
+def test_token_probe_is_not_an_action_stage(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    owned.device_token = token()
+    owned._progress(dict(stage='token_probe'))
+    assert owned._action_started is False
+    assert owned.request.username == 'synthetic-user'
+    assert owned.request.password == 'synthetic-password'
+    assert owned.device_token is not None

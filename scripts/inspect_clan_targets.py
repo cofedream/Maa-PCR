@@ -10,7 +10,7 @@ import sys
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from pcr_maa.clan_calculator_master import cached_master_identity, read_boss
+from pcr_maa.clan_calculator_master import cached_master_identity as cached_master_identity, read_boss
 
 
 def _one(rows, label):

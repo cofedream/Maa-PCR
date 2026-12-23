@@ -76,6 +76,9 @@ class Planner:
         from functools import lru_cache
         from .roles import Profile
         optimizer=deepcopy(self.optimizer)
+        # Each forced candidate is outside the owned pool. No team reappears
+        # in another candidate's search, so don't evict reusable battle teams.
+        optimizer.cache_teams = False
         # Reuse facts only inside this immutable search; live profiles remain uncached.
         for p in optimizer.profiles.values():
             if isinstance(p,Profile):

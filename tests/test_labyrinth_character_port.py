@@ -24,6 +24,42 @@ from pcr_maa.labyrinth.teams import boss_plan
 BASE=Path(__file__).resolve().parents[2]
 PRIVATE=BASE/'evidence/opening-sample'
 
+
+@pytest.mark.parametrize('fault', [None, 'partial', 'overlap', 'weak', 'conflict', 'duplicate', 'bad_id'])
+def test_opening_filters_share_only_a_complete_native_header(fault):
+    from pcr_maa.labyrinth import character_recognition as module
+    words = [dict(text=text, box=[85 + index * 140, 133, 30, 20], score=.98)
+             for index, text in enumerate(('全部', '火', '水', '风', '光', '暗'))]
+    row = copy.deepcopy(words)
+    if fault == 'partial':
+        row.pop()
+    elif fault == 'overlap':
+        row[2]['box'] = row[1]['box']
+    elif fault == 'weak':
+        row[-1]['score'] = .79
+    elif fault == 'conflict':
+        row[0]['box'] = [100, 130, 40, 21]
+    elif fault == 'duplicate':
+        row[-1]['text'] = row[-2]['text']
+    calls = []
+    image = np.zeros((720, 1280, 3), np.uint8)
+    def read(name, frame):
+        assert frame is image
+        key = name.removeprefix('openingFilter')
+        calls.append(key)
+        word = words[module.FILTERS.index(key)]
+        return SimpleNamespace(reco_id=0 if fault == 'bad_id' else len(calls), algorithm='OCR',
+                               hit=True, raw_detail=dict(all=row, filtered=[word], best=word))
+    context = SimpleNamespace(run_recognition=read)
+    for index in (1, 5):
+        calls.clear()
+        image.fill(0)
+        x = words[index]['box'][0]
+        image[118:168, x - 30:x + 60] = (240, 160, 25)
+        assert module._opening_filter(context, image, '') == module.FILTERS[index]
+        assert calls == (['ALL'] if fault is None else list(module.FILTERS[:-1]))
+
+
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
     def deny(*a,**k):raise AssertionError('network/device prohibited in offline character tests')

@@ -62,7 +62,7 @@ def test_announcement_is_reported_by_the_startup_wait_and_guarded_by_title():
     assert any_of[:4] == ['LabyDateChangedObserved', 'LabyDisconnect6002Observed',
                           'LabyClientNoticeObserved', 'LabyClientAnnouncementObserved']
     assert any_of[4:] == ['LabyClientAfterTitleHomeObserved', 'LabyClientDownloadErrorObserved',
-                          'LabyClientDataDownloadObserved']
+                          'LabyClientDataDownloadObserved', 'LabyClientStampObserved']
     shared = json.loads((native.RESOURCE / 'pipeline/presets.json').read_text(encoding='utf-8'))
     assert '活动结束预告' in shared['HomeModalTitle']['expected']
     assert shared['HomeKnownLargePanel']['all_of'] == ['HomePaleCenter', 'HomeModalTitle']
@@ -128,6 +128,62 @@ def snapshot():
     return OpeningSnapshot(BINDING['account_id'], 169, 1, 1, ())
 
 
+def test_stamp_skip_is_guarded_on_both_frames_and_limited_to_bilibili():
+    from pcr_maa.labyrinth.restart import _CLIENT_NAVIGATION
+    assert 'client_stamp_skip' in _OPERATIONS and 'client_stamp_skip' in _CLIENT_NAVIGATION
+    nodes = game_session_pipeline(123)
+    seen = nodes['LabyClientStampObserved']
+    skip = nodes['LabyClientStampSkipOnce']
+    assert seen['recognition'] == skip['recognition'] == 'And'
+    assert seen['action'] == 'DoNothing' and seen['next'] == []
+    assert skip['action'] == 'Click' and skip['target'] is True
+    assert skip['max_hit'] == 1 and skip['next'] == [] and not skip.get('on_error')
+    assert skip['all_of'] == seen['all_of'] == ['LabyClientStamp'+field for field in
+        ('Arrow', 'Button', 'Number', 'Speaker', 'Greeting', 'Player', 'Start')]
+    assert nodes[skip['all_of'][0]]['roi'] == [1199, 38, 35, 21]
+    assert all(nodes[name]['recognition'] == 'ColorMatch' for name in skip['all_of'][:2])
+    assert all(nodes[name]['recognition'] == 'OCR' and nodes[name]['threshold'] >= .85
+               and nodes[name]['only_rec'] is True for name in skip['all_of'][2:])
+    assert nodes['LabyClientStampStart']['roi'] == [432, 177, 80, 52]
+    channel = game_session_pipeline(123, server='cn-xiaomi')
+    assert not any(name.startswith('LabyClientStamp') for name in channel)
+    pages = 'LabyGameSessionAfterTitleObserved'
+    assert channel[pages]['any_of'] == nodes[pages]['any_of'][:-1] + ['LabyClientTitleObserved']
+
+
+def test_first_login_stamp_then_notice_then_announcement_keep_separate_receipts():
+    batch = FakeBatch()
+    adapter, queue = session(batch, ['stamp', 'notice', 'announcement', 'client_home'])
+    inputs = []
+    adapter._input = lambda batch, node: inputs.append(node) or dict(native_ok=True, node=node)
+    facts = adapter._from_title(batch, snapshot(), 'title')
+    assert facts.page == 'labyrinth_home' and not queue
+    assert inputs.count('LabyClientStampSkipOnce') == 1
+    assert batch.operations == ['client_title_start', 'client_stamp_skip', 'client_notice_close',
+                                'client_announcement_close', 'client_open_adventure',
+                                'client_open_labyrinth']
+    rows = [r for r in batch.observations if r.get('input_node') == 'LabyClientStampSkipOnce']
+    assert [r['client_page_verified'] for r in rows] == [False, True]
+    assert rows[-1]['session_page'] == 'notice'
+    assert all(r['title_player_id'] == BINDING['account_id'] for r in rows)
+
+
+@pytest.mark.parametrize('pages,expected', [
+    (['stamp', 'stamp'], ['client_title_start', 'client_stamp_skip']),
+    (['notice', 'stamp'], ['client_title_start', 'client_notice_close']),
+    (['stamp', 'unknown'], ['client_title_start', 'client_stamp_skip']),
+    (['stamp', 'notice', 'announcement', 'notice'],
+     ['client_title_start', 'client_stamp_skip', 'client_notice_close', 'client_announcement_close']),
+])
+def test_late_repeated_or_unexpected_stamp_never_replays_an_input(pages, expected):
+    batch = FakeBatch()
+    adapter, _ = session(batch, pages)
+    adapter._input = lambda batch, node: dict(native_ok=True)
+    with pytest.raises(BatchStopped, match='game_session_readback_unknown'):
+        adapter._from_title(batch, snapshot(), 'title')
+    assert batch.operations == expected
+
+
 def test_startup_closes_notice_then_announcement_before_accepting_home():
     batch = FakeBatch()
     adapter, _ = session(batch, ['notice', 'announcement', 'client_home'])
@@ -163,6 +219,46 @@ def test_unsent_home_click_retries_once_after_closing_a_sampled_popup():
     # The first HOME click produced no observation; only the retry settled it.
     assert [row['session_page'] for row in batch.observations if 'session_page' in row] == [
         'title', 'client_home', 'client_home', 'adventure', 'labyrinth_home']
+
+
+def test_unsent_home_recovery_never_opens_the_stamp_branch():
+    batch = FakeBatch()
+    adapter, _ = session(batch, ['client_home', 'stamp'])
+    def send(batch, node):
+        if node == 'LabyClientHomeToAdventure':
+            raise native.NativeInputNotSent(dict(input_execution='not_sent', action_started=False))
+        return dict(native_ok=True, node=node)
+    adapter._input = send
+    with pytest.raises(BatchStopped, match='game_session_readback_unknown'):
+        adapter._from_title(batch, snapshot(), 'title')
+    assert batch.operations == ['client_title_start', 'client_open_adventure']
+
+
+@pytest.mark.private_replay
+def test_saved_stamp_combined_startup_wait_and_skip(monkeypatch):
+    source = os.environ.get('PCR_LABYRINTH_STAMP_FRAME')
+    if not source: pytest.skip('private stamp frame is not distributed')
+    import socket
+    def deny(*args, **kwargs): raise AssertionError('saved-frame replay only')
+    monkeypatch.setattr(socket.socket, 'connect', deny)
+    monkeypatch.setattr(socket, 'create_connection', deny)
+    image = native.read_image(Path(source))
+    controller = SavedImages([[image]])
+    resource = native.load_resource()
+    tasker = native.bind(resource, controller)
+    try:
+        assert resource.override_pipeline(game_session_pipeline(BINDING['account_id']))
+        adapter = MaaGameSession(tasker, lambda **fields: fields)
+        page, receipt = adapter._after_title(FakeBatch())
+        assert page == 'stamp' and not controller.clicks
+        assert receipt['title_stability']['consecutive_frames'] == 2
+        assert receipt['title_stability']['minimum_interval_ms'] == 500
+        assert native.run(tasker, 'LabyClientStampSkipOnce')['native_ok']
+        assert len(controller.clicks) == 1 and not controller.swipes
+        x, y = controller.clicks[0]
+        assert 1199 <= x <= 1233 and 38 <= y <= 58
+    finally:
+        assert native.stop_tasker(tasker)['idle']
 
 
 def test_repeated_popups_stop_after_the_capped_closings():

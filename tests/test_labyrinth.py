@@ -1,3 +1,5 @@
+import os
+import time
 import unittest
 from dataclasses import replace
 from tempfile import TemporaryDirectory
@@ -202,9 +204,28 @@ class Port:
         return self.observe(enter_id=route.enter_id,guild_id=self.guild,difficulty=self.difficulty,
             outcome='defeated' if self.defeated else 'cleared',clear_verified=not self.defeated)
 
+class _LedgerDirectory(TemporaryDirectory):
+    """Retry only the final empty-directory removal after Windows deferred a deletion."""
+    def cleanup(self):
+        try:
+            super().cleanup()
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 145 or error.filename != self.name:
+                raise
+            for delay in (.01, .02, .04, .08, .16):
+                time.sleep(delay)
+                try:
+                    os.rmdir(self.name)
+                    return
+                except OSError as retry:
+                    if getattr(retry, 'winerror', None) != 145:
+                        raise
+            raise
+
+
 class BatchTests(unittest.TestCase):
     def run_batch(self,port,settings=None,**kw):
-        with TemporaryDirectory() as tmp:
+        with _LedgerDirectory() as tmp:
             journal=Journal(tmp)
             result=Batch(settings or Settings((Goal(1,2),)),port,journal,port.binding,**kw).run()
             return result,journal.events()
@@ -229,7 +250,7 @@ class BatchTests(unittest.TestCase):
         result,_=self.run_batch(port,clock=lambda:next(ticks))
         self.assertEqual(result['outcome'],'reroll_time_limit');self.assertEqual(port.enters,0)
     def test_unknown_intent_survives_and_blocks_reentry(self):
-        with TemporaryDirectory() as tmp:
+        with _LedgerDirectory() as tmp:
             port=Port(unknown_enter=True);journal=Journal(tmp);settings=Settings((Goal(1,1),))
             result=Batch(settings,port,journal,port.binding).run()
             self.assertEqual(result['outcome'],'adapter_failed');self.assertEqual(journal.events()[-1]['state'],'in_flight')

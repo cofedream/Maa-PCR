@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
+from .. import player_log
 from .config import GUILD_IDS, Settings, valid_guild_id
 
 
@@ -70,6 +71,11 @@ class OwnedRequest:
     # no password at all.  Bilibili reads its SDK database; 应用宝 exchanges
     # the emulator's WeChat/YSDK state for the channel token.
     token_source: str = 'password'
+    # Controller-level screenshot scheme owned by the GUI profile setting. Other
+    # profiles that offer the same option save their own value; the request is
+    # validated here before any controller is allocated.
+    capture_backend: str = 'raw-gzip'
+    capture_extras: dict | None = field(default=None, repr=False)
 
     def clear(self):
         self.username = self.password = ''
@@ -79,7 +85,7 @@ def parse_request(value):
     has_credentials = type(value) is dict and 'credentials' in value
     credentials = value.pop('credentials', None) if type(value) is dict else None
     try:
-        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'token_source'}
+        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'token_source', 'capture_backend', 'capture_extras'}
                 or not {'version', 'settings', 'connection'} <= set(value)
                 or type(value['version']) is not int or value['version'] != 1):
             raise ConfigurationError('invalid_configuration')
@@ -105,19 +111,25 @@ def parse_request(value):
         from ..device import validate_connection
         from ..device_token import allowed_modes
         connection = validate_connection(value['connection'])
+        from .. import capture_backend as capture_scheme
+        capture_backend = capture_scheme.validate(value.get('capture_backend', capture_scheme.DEFAULT))
+        capture_extras = capture_scheme.validate_extras(capture_backend, value.get('capture_extras'),
+                                                        package=get_server(server).package)
         if access_mode == 'screen':
             if (has_credentials or token_source != 'password' or settings.reroll or not keep_old_run
                     or settings.policy.area3_bosses or settings.policy.area5_bosses):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen')
+                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen',
+                                capture_backend=capture_backend, capture_extras=capture_extras)
         if token_source == 'device':
             # Every non-Bilibili channel uses the device-token path, and a
             # device request must never carry a password.
             if has_credentials or 'device_token' not in allowed_modes(server):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                skip_join_animation_setup=skip_join_animation_setup, token_source='device')
+                                skip_join_animation_setup=skip_join_animation_setup, token_source='device',
+                                capture_backend=capture_backend, capture_extras=capture_extras)
         if 'account_password' not in allowed_modes(server):
             # Only channels configured for account/password login accept it.
             raise ConfigurationError('invalid_configuration')
@@ -129,7 +141,8 @@ def parse_request(value):
             raise ConfigurationError('invalid_configuration')
         return OwnedRequest(settings, value['account_id'], connection,
                             credentials['username'], credentials['password'], keep_old_run, server, cpu_only, webgpu,
-                            skip_join_animation_setup=skip_join_animation_setup)
+                            skip_join_animation_setup=skip_join_animation_setup,
+                            capture_backend=capture_backend, capture_extras=capture_extras)
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError('invalid_configuration') from None
     finally:
@@ -142,6 +155,9 @@ class Discard(io.TextIOBase):
         return len(value)
     def flush(self):
         pass
+
+
+_HISTORY_INTERVAL = 32
 
 
 class StopSignal:
@@ -162,6 +178,8 @@ class StopSignal:
         self.pause_started = None
         self.paused_seconds = 0.0
         self.last_observation = -float('inf')
+        self.history_owner = None
+        self.history_reads = 0
         self.diagnostics = None
         self.thread = threading.Thread(target=self._read, daemon=True,
                                        name='labyrinth-owner-stop')
@@ -234,7 +252,23 @@ class StopSignal:
         if node.get('rate_limit')!=self.response_interval_ms:
             if not tasker.resource.override_pipeline({entry:dict(rate_limit=self.response_interval_ms)}):
                 raise RuntimeError('response_interval_configuration_failed')
+        if tasker is self.history_owner and threading.get_ident() == self.owner_thread:
+            self._trim_history(tasker)
         self.last_observation = self.now()
+
+    def _trim_history(self, tasker):
+        # Previous run() detached its receipt and failure images. Never clear
+        # inside an input transaction or from a nested recognition callback.
+        with self.lock:
+            if self.transaction_depth or self.event.is_set() or self.finished:
+                return
+            self.history_reads += 1
+            if self.history_reads >= _HISTORY_INTERVAL:
+                from ..native import idle_history_clearer
+                clear = idle_history_clearer(tasker)
+                if clear is not None:
+                    self.history_reads = 0
+                    clear()
 
     @contextlib.contextmanager
     def defer(self):
@@ -298,6 +332,7 @@ class StopSignal:
             self.pause_requested = False
             self.condition.notify_all()
             self.callbacks.clear()
+            self.history_owner = None
 
 
 def _valid_guild_counts(completed):
@@ -326,7 +361,10 @@ class OwnedRuntime:
         self.root = Path(root or Path(__file__).resolve().parents[3])
         self.client = self.port = self.tasker = self.controller = self.native_timings = None
         self.ocr_diagnostics = None
+        self.exclusive_process = False
         self.ocr_success = False
+        self._binding_lock = threading.RLock()
+        self._client_plan = self._startup_controller = None
         # animation_setting.ensure_animation_off() result: when the local pref /
         # root path cannot confirm "不播放" the in-run UI fallback is armed later.
         self.animation_setting_status = None
@@ -336,6 +374,16 @@ class OwnedRuntime:
         self.timings = Timings()
         self.diagnostics = self.database = None
         self.database_token = None
+        # Last business phase reported. The retry loop uses it to keep retries
+        # out of any attempt that may already have produced a game operation.
+        self.last_stage = None
+        self._action_started = False
+        self._retry_target = None
+
+    def _enable_protocol_history_limit(self):
+        if (self.exclusive_process and isinstance(self.stop, StopSignal)
+                and getattr(self.tasker, '_own', False)):
+            self.stop.history_owner = self.tasker
 
     def _database_progress(self, value):
         status=value.get('status')
@@ -354,8 +402,70 @@ class OwnedRuntime:
         # The Runner itself is closed only by its owning main thread in finally.
         if self.client is not None:
             self.client.close()
-        if self.tasker is not None:
-            self.tasker.post_stop()
+        with self._binding_lock:
+            if self.tasker is not None:
+                self.tasker.post_stop()
+
+    def _rebind(self, resource, controller, plan):
+        from .. import native
+        from .batch import BatchStopped
+        with self._binding_lock:
+            if self.stop() or native.tasker_blocked(self.tasker):
+                raise BatchStopped('stopped')
+            try:
+                self.native_timings.rebind_controller(resource, controller)
+            except RuntimeError as error:
+                raise BatchStopped('controller_connection_failed') from error
+            self.controller = controller
+            self._client_plan = plan
+
+    def _before_client_restart(self, resource):
+        # Never ask a display-bound controller to stop the very package it is
+        # checking. The original connection is used only for launch and login.
+        if self._startup_controller is None:
+            return
+        previous = self.controller
+        self._rebind(resource, self._startup_controller, None)
+        self._startup_controller = None
+        previous.close()
+
+    def _bind_launched_client(self, resource):
+        from .. import capture_backend, mumu_capture, player_log
+        from .batch import BatchStopped
+        from .client_capture import capture_plan, connect, launched_display
+
+        connection, server = self.request.connection, self.request.server
+        backend = getattr(self.request, 'capture_backend', capture_backend.DEFAULT)
+        direct = backend == 'emulator-extras'
+        if backend == capture_backend.DEFAULT and (server != 'cn-bilibili' or not mumu_capture.local_adb(connection)):
+            return
+        with self.timings.measure('client_display_binding'):
+            display = launched_display(connection, server, self._checkpoint)
+            self._checkpoint()
+            if not direct and display[0] == 0 and self._client_plan is None:
+                return
+            plan = capture_plan(connection, server, display, self._checkpoint, protocol=True, backend=backend,
+                                extras=getattr(self.request, 'capture_extras', None))
+            self._checkpoint()
+            if self._client_plan == plan:
+                return
+            if self._startup_controller is not None:
+                self._before_client_restart(resource)
+            controller = connect(self.root, self.run_id, self.native_timings.trace_path, connection, plan,
+                                 launch_checkpoint=self._checkpoint)
+            try:
+                self._checkpoint()
+                if not direct and launched_display(connection, server, self._checkpoint) != display:
+                    raise BatchStopped('screen_display_viewport_unknown')
+                previous = self.controller
+                self._rebind(resource, controller, plan)
+                if direct:
+                    self._startup_controller = previous
+            except BaseException:
+                if direct:
+                    controller.close()
+                raise
+            player_log.text(f'协议已交回游戏，输入屏 {display[0]}，截图屏 {display[1]}。')
 
     def _log(self, text):
         """Live owner trace for the GUI log panel; never a result channel.
@@ -375,6 +485,8 @@ class OwnedRuntime:
 
     def _progress(self, value):
         stage = value.get('stage')
+        if type(stage) is str:
+            self.last_stage = stage
         stage = {'map':'moving','move_confirmation':'moving',
             'normal_challenge':'team','ex_challenge':'team','boss_challenge':'team',
             'normal_team':'team','boss_team':'team','battle_win':'reward',
@@ -382,6 +494,14 @@ class OwnedRuntime:
             'free_role_reward':'reward','clear_congratulations':'reward','clear_character_summary':'reward',
             'clear_reward_animation':'reward','clear_chest_animation':'reward','role_reward':'reward','relic_reward':'reward','link_reward':'reward',
             'joined':'reward','event':'playing'}.get(stage,stage)
+        if (type(stage) is str and stage not in self._PRE_ACTION_PROGRESS
+                and stage not in self._PROTOCOL_ACTION_PROGRESS):
+            self._action_started = True
+            # There can be no further protocol login after client handoff.
+            self.request.clear()
+            if self.device_token is not None:
+                self.device_token.clear()
+                self.device_token = None
         if stage in self.timings.labels['business_phase']:
             if self.diagnostics is not None:
                 try:
@@ -406,9 +526,170 @@ class OwnedRuntime:
                      require_fresh_start=not self.request.keep_old_run,
                      animation_setting_off=self.animation_setting_status in ('already_off','fixed')).run()
 
+    # Only a transient failure before the game client takes over can be retried
+    # inside the same Start. Retiring/opening still belong to the exclusive
+    # protocol login session; handoff/playing belong to the game client and
+    # cannot be retried without risking a second operation or discarding play.
+    _PRE_ACTION_STAGES = frozenset(('authenticating','recovering'))
+    _PROTOCOL_ACTION_PROGRESS = frozenset(('retiring','opening'))
+    _PRE_ACTION_PROGRESS = frozenset((
+        'dependencies','ledger','adapters','token_probe','animation_probe','animation_apply','local_cache',
+        'resources','connecting','ocr_warmup','ocr_ready','authenticating','recovering','ready','retrying',
+    ))
+    _RETRY_LIMIT = 5
+    _RETRY_WAIT_SECONDS = 1.0
+    # Only failures already classified as transient network/protocol errors
+    # may trigger another login. Every other outcome stops this Start after
+    # the current attempt.
+    _RETRY_TRANSIENT = frozenset(('network_failed', 'network_or_protocol_failed'))
+
+    def _retryable(self, result, reached):
+        if result.get('batch_complete') is True:
+            return False
+        outcome = result.get('outcome')
+        if type(outcome) is not str or outcome not in self._RETRY_TRANSIENT:
+            return False
+        # A retried attempt starts a fresh batch, so only retry while no goal
+        # count has moved: no clear can be silently repeated or lost.
+        completed = result.get('completed')
+        if type(completed) is dict and any(type(v) is int and v > 0 for v in completed.values()):
+            return False
+        if self._action_started:
+            return False
+        if reached:
+            # Batch has not reported its first opening stage yet: only read-only
+            # server checks happened, so a transient failure is still safe.
+            return (self.last_stage == 'ready'
+                    or self.last_stage in self._PROTOCOL_ACTION_PROGRESS)
+        return (self.last_stage in self._PRE_ACTION_STAGES
+                or self.last_stage in self._PROTOCOL_ACTION_PROGRESS)
+
+    def _wait_retry(self):
+        end = time.monotonic() + self._RETRY_WAIT_SECONDS
+        while time.monotonic() < end:
+            if self.stop():
+                return False
+            time.sleep(.1)
+        return not self.stop()
+
+    def _protocol_attempt(self, server, journal, resource):
+        """One login → reconcile → batch attempt; never raises."""
+        from .batch import BatchStopped, Binding
+        reached = False
+        self.port = None
+        self.client = None
+        try:
+            from .protocol import LabyrinthClient
+            from .acquisition import ProtocolAcquisitionPort
+            from .captcha import HumanCaptcha
+            from .owner_messages import captcha_message
+            from .game_port import MaaGamePort
+            from .app_version import read_installed_version
+            self._progress(dict(stage='authenticating'))
+            app_version=read_installed_version(self.controller,stopped=self.stop,server=server)
+            self._checkpoint()
+            if self.request.token_source == 'device':
+                # Keep the master token in the runtime so a transient pre-action
+                # failure can retry login safely with a fresh DeviceToken copy.
+                source = self.device_token
+                if source is None or not source.uid or not source.access_key:
+                    raise BatchStopped('device_token_unreadable')
+                from ..device_token import DeviceToken
+                sdk_token = DeviceToken(source.uid, source.access_key, source.expires)
+                self.client=LabyrinthClient('','',
+                    cache_root=self.root,app_version=app_version,server=server,timings=self.timings,manual_captcha=HumanCaptcha(
+                        lambda url,stage:self.emit(captcha_message(url,stage))),sdk_token=sdk_token)
+            else:
+                self.client=LabyrinthClient(self.request.username,self.request.password,
+                    cache_root=self.root,app_version=app_version,server=server,timings=self.timings,manual_captcha=HumanCaptcha(
+                        lambda url,stage:self.emit(captcha_message(url,stage))))
+            self._checkpoint()
+            binding=Binding(self.request.account_id,self.request.connection['serial'])
+            self.port=ProtocolAcquisitionPort(self.client,None,binding,stopped=self.stop)
+            self.port.timings=self.timings
+            self.port.finish_timings=self._finish_timings
+            self.port.game=MaaGamePort(self.tasker,self.port.stamp,server=server,stopped=self.stop,
+                animation_setting=self.animation_setting_status)
+            self.port.game.before_client_restart = lambda: self._before_client_restart(resource)
+            self.port.game.on_client_started = lambda: self._bind_launched_client(resource)
+            self.client.before_game_login=self.port.game.prepare_protocol_login
+            self._authenticate(binding)
+            self._checkpoint()
+            self._progress(dict(stage='recovering'))
+            self._prepare_restart(journal)
+            self._checkpoint()
+            self._progress(dict(stage='ready'))
+            reached = True
+            return self._run_batch(binding,journal), True
+        except BatchStopped as error:
+            if self.timings.phase and error.args in (('runtime_ocr_preparation_failed',),('runtime_resources_timeout',)):
+                player_log.text(f'文字识别初始化停止（阶段 {self.timings.phase[0]}）：{error.args[0]}。')
+            return dict(outcome=str(error),batch_complete=False), reached
+        except ImportError:
+            if self.timings.phase:
+                player_log.text(f'黎明界组件导入失败（阶段 {self.timings.phase[0]}）。')
+            return dict(outcome='runtime_components_missing',batch_complete=False), reached
+        except Exception as error:
+            from .protocol import ProtocolFailure
+            if isinstance(error, ProtocolFailure):
+                return dict(outcome=str(error),batch_complete=False), reached
+            kind=type(error).__name__
+            if self.timings.phase and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',kind):
+                player_log.text(f'黎明界组件异常（阶段 {self.timings.phase[0]}，异常类型 {kind}）。')
+            return dict(outcome='adapter_failed',batch_complete=False), reached
+        finally:
+            try:
+                if self.port is not None:self.port.close()
+                elif self.client is not None:self.client.close()
+            except Exception:
+                pass
+
+    def _protocol_retry_loop(self, server, journal, resource):
+        """Retry transient pre-action failures inside this one Start.
+
+        The attempt limit is cumulative for this Start, so alternating failure
+        reasons share one budget. Every new Start gets a fresh budget.
+        """
+        from .restart import RestartTarget
+        settings = self.request.settings
+        started = time.monotonic()
+        attempts = 0
+        self._retry_target = RestartTarget()
+        try:
+            while True:
+                attempts += 1
+                self.last_stage = None
+                self._action_started = False
+                result, reached = self._protocol_attempt(server, journal, resource)
+                if self.stop() or not self._retryable(result, reached):
+                    return result
+                outcome = result.get('outcome')
+                if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
+                        or time.monotonic() - started >= settings.max_seconds):
+                    return result
+                if not self._retry_ledger_reconcilable(journal):
+                    return result
+                player_log.text('开局前准备未完成（' + str(outcome)
+                    + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
+                self._progress(dict(stage='retrying'))
+                if not self._wait_retry():
+                    return result
+                if time.monotonic() - started >= settings.max_seconds:
+                    return result
+        finally:
+            self._retry_target = None
+
     def _prepare_restart(self, journal):
         from .restart import prepare_restart
-        prepare_restart(self.request, self.port, journal, self.stop, self._progress)
+        prepare_restart(self.request, self.port, journal, self.stop, self._progress,
+            retry_target=self._retry_target)
+
+    def _retry_ledger_reconcilable(self, journal):
+        from .batch import Binding
+        from .restart import retry_ledger_reconcilable
+        binding = Binding(self.request.account_id, self.request.connection['serial'])
+        return retry_ledger_reconcilable(journal, binding,
+            reconcile_pending=not self.request.keep_old_run)
 
     def _run_screen(self, server, area):
         from .batch import BatchStopped
@@ -534,6 +815,7 @@ class OwnedRuntime:
                 self._progress(dict(stage='ready'))
                 return run_screen_batch(screen, decision, store, settings, account_id=account,
                     checkpoint=self._checkpoint, clock=self.stop.now, progress=self._progress, log=self._log,
+                    sleep=self.timings.screen_wait,
                     observe_frame=observe_frame, paid_departure_home=paid_home,
                     restored_move_home=move_home, current_binding=binding,
                     restored_joined_home=joined_home, restored_grant_home=grant_home,
@@ -646,24 +928,25 @@ class OwnedRuntime:
     def run(self):
         if self.stop():return dict(outcome='stopped',batch_complete=False)
         self._progress(dict(stage='dependencies'))
-        from .batch import Batch, Binding, BatchStopped
+        from .batch import Binding, BatchStopped
         from ..preset_execution import Journal
         from .timing import NativeTimings
         from .. import native, player_log
-        from maa.controller import AdbController
         from maa.tasker import Tasker
-        from maa.define import MaaAdbScreencapMethodEnum, MaaAdbInputMethodEnum
         self._progress(dict(stage='ledger'))
         area = self.root/'.runtime/labyrinth-work'
         from .servers import get_server
         server=get_server(self.request.server).server_id
         journal = Journal(area/'ledger' if server=='cn-bilibili' else area/'servers'/server/'ledger')
+        # The server-specific record directory exists for every explicit start,
+        # even when a fresh start has nothing to reconcile before authentication.
+        journal.directory.mkdir(parents=True, exist_ok=True)
         # A second explicit owner cannot authenticate or use the controller
         # while this invocation is alive, even before the transaction lock.
         lease = Journal(area/'owner-lock')
         self.stop.on_stop(self._cancel)
         try:
-            with lease.locked():
+            with lease.locked(), contextlib.ExitStack() as options:
                 self._checkpoint()
                 recovery = Journal(journal.directory/'restart')
                 if self.request.access_mode == 'screen':
@@ -677,14 +960,20 @@ class OwnedRuntime:
                     serial = self.request.connection['serial']
                     if screen_in_flight(store_directory(area, server, serial)):
                         raise BatchStopped('screen_pending_readback_unknown')
-                    with journal.locked():
-                        from .restart import pending_intent
-                        target_binding = Binding(self.request.account_id, serial)
-                        pending_intent(journal, target_binding, preflight=True)
-                    with recovery.locked():
-                        retiring = pending_intent(recovery, target_binding, preflight=True)
-                        if retiring is not None and retiring['operation'] != 'restart_retire':
-                            raise BatchStopped('restart_records_invalid')
+                    # Without keep_old_run the player discards the old run, so old
+                    # ledger records cannot veto the start; prepare_restart handles
+                    # them after authentication. Only keep_old_run needs them here.
+                    # The preflight streams the records so this check never keeps
+                    # the decoded ledger for a start that will drop it anyway.
+                    if self.request.keep_old_run:
+                        with journal.locked():
+                            from .restart import pending_intent
+                            target_binding = Binding(self.request.account_id, serial)
+                            pending_intent(journal, target_binding, preflight=True)
+                        with recovery.locked():
+                            retiring = pending_intent(recovery, target_binding, preflight=True)
+                            if retiring is not None and retiring['operation'] != 'restart_retire':
+                                raise BatchStopped('restart_records_invalid')
                 # Import the complete adapter before allocating a device/client.
                 # A partially assembled checkout reports a missing component.
                 self._checkpoint()
@@ -739,44 +1028,9 @@ class OwnedRuntime:
                 self._checkpoint()
                 connection=self.request.connection
                 self._progress(dict(stage='connecting'))
-                from ..capture_performance import begin_capture_report, finish_capture_report
-                # Android 14+ `screencap` prints a multi-display warning to
-                # stderr when no display id is given; adb's non-PTY shell merges
-                # device stderr into the capture stream, corrupting the PNG/gzip
-                # that Maa decodes. Drop that stderr on the device side.
-                capture_config={'command': {
-                    'ScreencapEncode': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap -p 2>/dev/null'],
-                    'ScreencapRawWithGzip': ['{ADB}', '-s', '{ADB_SERIAL}', 'exec-out', 'screencap 2>/dev/null | gzip -1']}}
-                display_binding = dict(basis='default_screen_only', logical=0, physical=None)
-                if self.request.access_mode == 'screen':
-                    from ..device import fixed_config
-                    from .screen_display import discover_display
-                    try:
-                        logical, physical = discover_display(connection, server)
-                    except BatchStopped:
-                        player_log.text('未能核对游戏所在的屏幕。请将所选国服游戏切到前台后重新开始。')
-                        raise
-                    if physical != '0':
-                        capture_config = fixed_config(logical, physical, preset_list=True)
-                    display_binding = dict(basis='foreground_game_display', logical=logical, physical=physical)
-                    player_log.text(f'黎明界游戏画面已绑定：输入屏 {logical}，截图屏 {physical}。')
-                    self._checkpoint()
-                capture_report=begin_capture_report(self.root,self.run_id,trace,
-                    options=capture_config,serial=connection['serial'],display_binding=display_binding)
-                self.controller=AdbController(connection['adb_path'],connection['serial'],
-                    MaaAdbScreencapMethodEnum.Encode | MaaAdbScreencapMethodEnum.RawWithGzip,
-                    MaaAdbInputMethodEnum.AdbShell,config=capture_config)
-                if not self.controller.set_screenshot_target_short_side(720):
-                    raise BatchStopped('controller_configuration_failed')
-                try:connected=native.wait_job(self.controller.post_connection(),seconds=30).succeeded
-                except TimeoutError:raise BatchStopped('controller_connection_timeout') from None
-                finally:
-                    capture=finish_capture_report(capture_report)
-                    method=(capture or {}).get('actual_backend')
-                    if method in ('Encode','RawWithGzip'):
-                        player_log.text(f'ADB 选用的截图方式：{method}。')
-                if not connected:
-                    raise BatchStopped('controller_connection_failed')
+                from .client_capture import initial_plan, connect
+                plan = initial_plan(self.request, self._checkpoint)
+                self.controller = connect(self.root, self.run_id, trace, connection, plan)
                 self._checkpoint()
                 self.tasker=Tasker()
                 if not self.tasker.bind(resource,self.controller) or not self.tasker.inited:
@@ -800,47 +1054,16 @@ class OwnedRuntime:
                         self.run_id, 'labyrinth', fingerprints(native.RESOURCE)).attach(self.tasker)
                 except Exception:
                     pass
+                if self.exclusive_process:
+                    from ..frame_recognition import outer_frame_diagnostics
+                    options.enter_context(outer_frame_diagnostics(self.tasker))
                 if self.request.access_mode == 'screen':
                     result = self._run_screen(server, area)
                     self.ocr_success = result.get('batch_complete') is True
                     self._finish_timings()
                     return result
-                from .protocol import LabyrinthClient
-                from .acquisition import ProtocolAcquisitionPort
-                from .captcha import HumanCaptcha
-                from .owner_messages import captcha_message
-                from .game_port import MaaGamePort
-                self._progress(dict(stage='authenticating'))
-                from .app_version import read_installed_version
-                app_version=read_installed_version(self.controller,stopped=self.stop,server=server)
-                self._checkpoint()
-                if self.request.token_source == 'device':
-                    token=self.device_token
-                    self.device_token=None
-                    if token is None:raise BatchStopped('device_token_unreadable')
-                    self.client=LabyrinthClient('','',
-                        cache_root=self.root,app_version=app_version,server=server,timings=timings,manual_captcha=HumanCaptcha(
-                            lambda url,stage:self.emit(captcha_message(url,stage))),sdk_token=token)
-                else:
-                    self.client=LabyrinthClient(self.request.username,self.request.password,
-                        cache_root=self.root,app_version=app_version,server=server,timings=timings,manual_captcha=HumanCaptcha(
-                            lambda url,stage:self.emit(captcha_message(url,stage))))
-                self.request.clear()
-                self._checkpoint()
-                binding=Binding(self.request.account_id,connection['serial'])
-                self.port=ProtocolAcquisitionPort(self.client,None,binding,stopped=self.stop)
-                self.port.timings=timings
-                self.port.finish_timings=self._finish_timings
-                self.port.game=MaaGamePort(self.tasker,self.port.stamp,server=server,stopped=self.stop,
-                    animation_setting=self.animation_setting_status)
-                self.client.before_game_login=self.port.game.prepare_protocol_login
-                self._authenticate(binding)
-                self._checkpoint()
-                self._progress(dict(stage='recovering'))
-                self._prepare_restart(journal)
-                self._checkpoint()
-                self._progress(dict(stage='ready'))
-                result=self._run_batch(binding,journal)
+                self._enable_protocol_history_limit()
+                result = self._protocol_retry_loop(server, journal, resource)
                 self.ocr_success=result.get('batch_complete') is True
                 self._finish_timings()
                 return result
@@ -889,8 +1112,18 @@ class OwnedRuntime:
                 except Exception:
                     pass
             if self.native_timings is not None:
+                try:
+                    if not self.native_timings.save_performance_summary(self.request.access_mode):
+                        self.timing_collection = 'incomplete'
+                except Exception:
+                    self.timing_collection = 'incomplete'
                 try:self.native_timings.close()
                 except Exception:self.timing_collection = 'incomplete'
+            if (self._startup_controller is not None
+                    or (self.request.access_mode == 'screen'
+                        and getattr(self.request, 'capture_backend', None) == 'emulator-extras')):
+                if self.controller is not None:
+                    self.controller.close()
             try:
                 if self.port is not None:self.port.close()
                 elif self.client is not None:self.client.close()
@@ -909,10 +1142,12 @@ class OwnedRuntime:
                         self.database_token=None
 
 
-def run_owned(request, stream, emit, *, runtime_factory=OwnedRuntime):
+def run_owned(request, stream, emit, *, runtime_factory=OwnedRuntime, exclusive_process=False):
     strategy=getattr(getattr(request,'settings',None),'strategy',None)
     stop=StopSignal(stream,emit,response_interval_ms=getattr(strategy,'response_interval_ms',300))
     runtime=runtime_factory(request,stop,emit)
+    if exclusive_process:
+        runtime.exclusive_process = True
     try:
         with contextlib.redirect_stdout(Discard()),contextlib.redirect_stderr(Discard()):
             if sys.platform == 'win32':

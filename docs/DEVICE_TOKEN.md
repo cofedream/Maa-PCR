@@ -69,7 +69,7 @@ B 服设备令牌模式下的 `expires` 来自 `users.db` 的 `expires`，过期
 - `DEVICE-ID` 在设备模式为 `md5(uid)`，同账号稳定；不再用密码派生。
 - `SdkSessionRejected` → `device_token_rejected`，不回退密码/不重试其它账号；`resume_protocol()` 使用内存中的
   `_sdk_uid/_sdk_access_key`，设备会话被拒同样映射为 `device_token_rejected`。
-- 成功、失败、`close()` 均清理内存中的 `DeviceToken`。B 服不在 `closes_client_before_login` 列表中，协议登录前不要求
+- 成功、失败、`close()` 均清理协议客户端持有的 `DeviceToken` 副本。B 服不在 `closes_client_before_login` 列表中，协议登录前不要求
   先 `am force-stop` 游戏；渠道服的关闭客户端策略见 [DEVICE_TOKEN_CHANNELS.md](DEVICE_TOKEN_CHANNELS.md)。
 
 ### 3.3 Owner 接入（`OwnedRuntime._prepare_device_token`）
@@ -83,6 +83,8 @@ B 服设备令牌模式下的 `expires` 来自 `users.db` 的 `expires`，过期
   标签，GUI 启动阶段等待上限 45 秒（读取器自身预算 30 秒）。
 - 设备请求的 `request.username/password` 为空；`OwnedRequest.clear()` 与 Owner `finally` 清理内存令牌。异常只映射为
   `device_token_unreadable`，不泄露异常文本。
+- 主线会在开局前出现瞬态网络失败时自动重试；Owner 只在尚未产生游戏动作时保留主令牌，每次登录尝试传入新的
+  `DeviceToken` 副本。主令牌在首次实际动作开始时或任何退出路径清空，不写盘、不进入日志或结果。
 
 ## 4. GUI 账号/登录方式界面（B 服）
 
@@ -123,7 +125,8 @@ B 服读取器使用以下固定原因；其中 ADB/root/超时/格式/不可读
 ## 6. 安全边界（B 服）
 
 - 只读：不写设备文件、不启动/停止游戏、不发送点击滑动输入；只把 `users.db` 拉到进程私有临时目录，解析后立即删除。
-- 令牌只在内存中存活到登录成功或停止/关闭；设备模式不写 DPAPI 令牌缓存、不进入日志/异常/原因码/导出物。
+- 令牌只在内存中；协议客户端副本在登录成功/失败/`close()` 时清空，Owner 主令牌在实际动作开始或停止/结束时清空。
+  设备模式不写 DPAPI 令牌缓存、不进入日志/异常/原因码/导出物。
 - B 服不读 WebView Cookie、不读玩家昵称/头像等隐私字段；只取 `uid`、`access_key`、`expires`，多账号时读 `login_time`。
 - 不做 frida/内存扫描/进程注入；设备模式失败停止并提示，不静默回退账密；仅显式选择账密模式才走 `login1/login2`。
 - 设备令牌依赖 root 且需要游戏至少登录过一次；有效期不可延长，客户端更新可能改变表结构或字段格式。

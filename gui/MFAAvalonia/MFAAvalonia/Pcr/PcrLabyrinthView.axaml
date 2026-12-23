@@ -36,6 +36,11 @@
    </StackPanel>
    <Button Name="PauseLabyrinthButton" Content="{Binding LabyrinthSettings.PauseLabel}" Click="PauseClick" IsVisible="{Binding IsRunning}" IsEnabled="{Binding !LabyrinthSettings.PausePending}" HorizontalAlignment="Left" />
    <StackPanel Spacing="12" IsEnabled="{Binding CanEditPcrTarget}">
+    <StackPanel Name="CaptureSchemeSettings" Spacing="6">
+     <TextBlock Text="截图方案（MAA 控制器，下次开始生效）" FontWeight="SemiBold" />
+     <pcr:PcrCaptureSchemeSelector Name="LabyrinthCaptureSchemeSelector"
+                                   Backend="{Binding LabyrinthSettings.CaptureBackend, Mode=TwoWay}" />
+    </StackPanel>
     <StackPanel Spacing="6">
      <TextBlock Text="{Binding LabyrinthSettings.AccountSummary}" TextWrapping="Wrap" />
      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">

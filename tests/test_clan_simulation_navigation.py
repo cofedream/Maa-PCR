@@ -22,6 +22,38 @@ def page_context(calibration_v2, plan):
     return page, frame, nodes, texts, guards, context
 
 
+def test_lobby_validates_one_round_read_per_slot_and_rechecks_on_the_next_frame(calibration_v2, plan):
+    _, texts, _, context = v2_context(calibration_v2, plan)
+    page = module.ClanBattlePage(plan, calibration_v2)
+    calls = []
+    read = context.run_recognition
+
+    def counted(name, image):
+        if name.startswith('CBNavRound'):
+            calls.append(name)
+        return read(name, image)
+
+    context.run_recognition = counted
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    rows = page.read(context, frame, 'lobby')['bosses']
+    assert [row['round'] for row in rows] == [5] * 5
+    assert calls == ['CBNavRound' + str(boss) for boss in range(1, 6)]
+    texts['CBNavRound3'] = '第6轮'
+    assert page.read_boss_slot(context, frame.copy(), 3)['round'] == 6
+    assert calls[5:] == ['CBNavRound3']
+
+
+def test_word_box_cannot_use_an_unverified_second_location(calibration_v2, plan):
+    _, _, _, context = v2_context(calibration_v2, plan)
+    page = module.ClanBattlePage(plan, calibration_v2)
+    field = 'CBNavRound1'
+    seen = context.run_recognition(field, None)
+    seen.box = [1, 2, 3, 4]
+    context.run_recognition = lambda *args: seen
+    with pytest.raises(RuntimeError, match='field_unknown'):
+        page.word_box(context, None, field)
+
+
 @pytest.mark.parametrize('dead,round_present', [(True, True), (False, False)])
 def test_boss_slot_requires_exclusive_live_or_defeated_evidence(calibration_v2, plan, dead, round_present):
     _, texts, guards, context = v2_context(calibration_v2, plan)
@@ -32,6 +64,19 @@ def test_boss_slot_requires_exclusive_live_or_defeated_evidence(calibration_v2, 
     page = module.ClanBattlePage(plan, calibration_v2)
     with pytest.raises(RuntimeError, match='boss_state_unknown'):
         page.read(context, np.zeros((720, 1280, 3), np.uint8), 'lobby')
+
+
+@pytest.mark.parametrize('missing', ['CBNavRound3', 'CBNavDefeated3'])
+@pytest.mark.parametrize('unreadable', [None, NS(hit=None), NS(hit=0)])
+def test_missing_native_evidence_is_not_a_negative_match(calibration_v2, plan, missing, unreadable):
+    _, texts, guards, context = v2_context(calibration_v2, plan)
+    if missing == 'CBNavRound3':
+        guards.add('CBNavDefeated3')
+        texts.pop('CBNavRound3')
+    read = context.run_recognition
+    context.run_recognition = lambda key, image: unreadable if key == missing else read(key, image)
+    with pytest.raises(RuntimeError, match='boss_state_unknown'):
+        module.ClanPageFields().visible_boss_slot(context, None, 3)
 
 
 def test_dead_slot_never_uses_old_open_boss_static_click(calibration_v2, plan):

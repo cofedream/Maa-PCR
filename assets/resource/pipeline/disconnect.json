@@ -1,0 +1,96 @@
+{
+  "LabyDisconnectTitle": {
+    "recognition": "OCR",
+    "expected": "^错误提示$",
+    "roi": [
+      560,
+      172,
+      180,
+      48
+    ],
+    "threshold": 0.8,
+    "action": "DoNothing",
+    "next": [],
+    "timeout": 1000,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyDisconnectCode6002": {
+    "recognition": "OCR",
+    "expected": "^错误代码[:：]\\s*6002$",
+    "roi": [
+      450,
+      302,
+      400,
+      42
+    ],
+    "threshold": 0.8,
+    "action": "DoNothing",
+    "next": [],
+    "timeout": 1000,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyDisconnectMessage": {
+    "recognition": "OCR",
+    "expected": "^连接中断[。.]?$",
+    "roi": [
+      480,
+      337,
+      320,
+      42
+    ],
+    "threshold": 0.8,
+    "action": "DoNothing",
+    "next": [],
+    "timeout": 1000,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyDisconnectReturnMessage": {
+    "recognition": "OCR",
+    "expected": "^回到标题界面[。.]?$",
+    "roi": [
+      440,
+      365,
+      410,
+      42
+    ],
+    "threshold": 0.8,
+    "action": "DoNothing",
+    "next": [],
+    "timeout": 1000,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyDisconnectReturnLabel": {
+    "recognition": "OCR",
+    "expected": "^返回标题$",
+    "roi": [
+      505,
+      467,
+      280,
+      62
+    ],
+    "threshold": 0.8,
+    "action": "DoNothing",
+    "next": [],
+    "timeout": 1000,
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "HomeDisconnect6002Stop": {
+    "recognition": "And",
+    "all_of": [
+      "LabyDisconnectTitle",
+      "LabyDisconnectCode6002",
+      "LabyDisconnectMessage",
+      "LabyDisconnectReturnMessage",
+      "LabyDisconnectReturnLabel"
+    ],
+    "action": "StopTask",
+    "pre_delay": 0,
+    "post_delay": 0,
+    "next": []
+  }
+}

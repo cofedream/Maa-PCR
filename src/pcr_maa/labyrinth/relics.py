@@ -20,6 +20,7 @@ import re
 import cv2
 from maa.custom_recognition import CustomRecognition
 from .batch import BatchStopped
+from .pipeline_guard import pipeline_guard
 from .strategies import ALIASES, MARKS, Relic, choose_relic
 
 TITLE_ROI = (395, 25, 475, 77)
@@ -328,6 +329,16 @@ def attach_offer_identity(offers, facts):
     return _validate_offers(tuple(attached))[0]
 
 
+def require_bright_button(bright, roi, reason):
+    """Both offer dialogs require one bright strip inside the slot's own button."""
+    values = bright.get('filtered') if type(bright) is dict else None
+    if (type(values) is not list or len(values) != 1 or type(values[0]) is not dict
+            or not _inside(values[0].get('box'), roi)
+            or type(values[0].get('count')) is not int
+            or not 800 <= values[0]['count'] <= values[0]['box'][2] * values[0]['box'][3]):
+        raise BatchStopped(reason)
+
+
 def relic_offers(receipt, *, with_icons=False):
     """Parse one completed native And receipt, never partial/best-only OCR."""
     if type(receipt) is not dict or receipt.get('native_ok') is not True:
@@ -357,13 +368,7 @@ def relic_offers(receipt, *, with_icons=False):
     remaining = int(remaining[1])
     offers = []
     for slot in range(3):
-        bright = rows[f'LabyRelicBright{slot}']
-        values = bright.get('filtered') if type(bright) is dict else None
-        if (type(values) is not list or len(values) != 1 or type(values[0]) is not dict
-                or not _inside(values[0].get('box'), BRIGHT_ROIS[slot])
-                or type(values[0].get('count')) is not int
-                or not 800 <= values[0]['count'] <= values[0]['box'][2] * values[0]['box'][3]):
-            raise BatchStopped('relic_button_unknown')
+        require_bright_button(rows[f'LabyRelicBright{slot}'], BRIGHT_ROIS[slot], 'relic_button_unknown')
         name = rows[f'LabyRelicName{slot}']
         if type(name) is dict:
             values=name.get('filtered')
@@ -519,23 +524,8 @@ def selection_guard(tasker, offers, slot, *, icon=False):
     if icon:
         overrides['LabyRelicSelectedIconCapture'] = dict(custom_recognition_param=dict(slot=slot))
         overrides['LabyRelicSelectOnce']['all_of'].append('LabyRelicSelectedIconCapture')
-    resource = tasker.resource
-    original = {name:resource.get_node_data(name) for name in overrides}
-    if any(not value for value in original.values()) or not resource.override_pipeline(overrides):
-        raise BatchStopped('relic_guard_failed')
-    try:
+    with pipeline_guard(tasker.resource, overrides, 'relic'):
         yield
-    except BaseException:
-        # Preserve the original failure if a blocked borrowed Context cannot
-        # restore; that facade already prohibits all further input.
-        try:
-            resource.override_pipeline(original)
-        except Exception:
-            pass
-        raise
-    else:
-        if not resource.override_pipeline(original):
-            raise BatchStopped('relic_guard_restore_failed')
 
 
 RESULT_TITLE_ROI = (540, 33, 205, 43)
@@ -555,26 +545,30 @@ def _result_name(selected):
     return _normalized(value)
 
 
-def result_pipeline(selected=None):
-    """Exact obtained modal and one-shot close; closing has no navigation next."""
-    name = '__qualified_relic_name_required__' if selected is None else _result_name(selected)
+def obtained_pipeline(prefix, item):
+    """One independent dialog read, a qualified close, and no navigation on click."""
+    stem = prefix + 'Obtained'
     nodes = {
-        'LabyRelicObtainedTitle': _ocr('^获得道具$', RESULT_TITLE_ROI),
-        'LabyRelicObtainedMessage': _ocr('^获得了以下道具[。.]?$', RESULT_MESSAGE_ROI),
-        'LabyRelicObtainedItem': _ocr(_pattern(name+'×1'), RESULT_ITEM_ROI),
-        'LabyRelicObtainedClose': _ocr('^关闭$', RESULT_CLOSE_ROI),
-        # One fresh, read-only observation; the caller classifies the next page.
-        # This does not assert that the modal closed, or that a map was reached.
-        'LabyRelicFollowingObserved': _ocr('.+', (0, 0, 1280, 720)),
+        stem+'Title': _ocr('^获得道具$', RESULT_TITLE_ROI),
+        stem+'Message': _ocr('^获得了以下道具[。.]?$', RESULT_MESSAGE_ROI),
+        stem+'Item': _ocr(_pattern(item), RESULT_ITEM_ROI),
+        stem+'Close': _ocr('^关闭$', RESULT_CLOSE_ROI),
+        prefix+'FollowingObserved': _ocr('.+', (0, 0, 1280, 720)),
     }
-    observed = ['LabyRelicObtainedTitle', 'LabyRelicObtainedMessage',
-                'LabyRelicObtainedItem', 'LabyRelicObtainedClose']
-    nodes['LabyRelicObtainedObserved'] = dict(recognition='And', all_of=observed,
+    observed = [stem+field for field in ('Title', 'Message', 'Item', 'Close')]
+    nodes[stem+'Observed'] = dict(recognition='And', all_of=observed,
         action='DoNothing', next=[], timeout=3000, pre_delay=0, post_delay=0)
-    nodes['LabyRelicObtainedCloseOnce'] = dict(recognition='And',
-        all_of=['LabyRelicObtainedClose']+observed[:-1], action='Click', target=True,
-        max_hit=1, next=[], timeout=2500, rate_limit=250, pre_delay=0, post_delay=0)
-    nodes['LabyRelicResultCloseOnce']=dict(recognition='And',all_of=['LabyRelicObtainedClose','LabyRelicObtainedTitle','LabyRelicObtainedMessage'],action='Click',target=True,max_hit=1,next=[],timeout=2500,pre_delay=0,post_delay=0)
+    nodes[stem+'CloseOnce'] = dict(recognition='And', all_of=[stem+'Close']+observed[:-1],
+        action='Click', target=True, max_hit=1, next=[], timeout=2500, rate_limit=250,
+        pre_delay=0, post_delay=0)
+    nodes[prefix+'ResultCloseOnce'] = dict(recognition='And', all_of=[stem+'Close']+observed[:2],
+        action='Click', target=True, max_hit=1, next=[], timeout=2500, pre_delay=0, post_delay=0)
+    return nodes
+
+
+def result_pipeline(selected=None):
+    name = '__qualified_relic_name_required__' if selected is None else _result_name(selected)
+    nodes = obtained_pipeline('LabyRelic', name+'×1')
     # Same-frame catalog identity of the obtained icon; only the guard adds it
     # to the observed And, so older receipts without the pack stay valid.
     nodes['LabyRelicObtainedStaticIdentity'] = dict(recognition='Custom',
@@ -760,37 +754,42 @@ def _static_obtained_id(detail, relic_id, name):
     return relic
 
 
-def relic_obtained(receipt, selected, *, icon=False, static=False, relic_id=None):
-    """Independent same-frame identity and item ×1 proof."""
-    name = _result_name(selected)
+def obtained_item(receipt, prefix, expected, failure):
+    """Read a single completed award dialog and reject duplicate or missing evidence."""
     if type(receipt) is not dict or receipt.get('native_ok') is not True:
-        raise BatchStopped('relic_result_unknown')
+        raise BatchStopped(failure)
     nodes = receipt.get('nodes')
     if type(nodes) is not list or any(type(n) is not dict for n in nodes):
-        raise BatchStopped('relic_result_unknown')
-    found = [n for n in nodes if n.get('name') == 'LabyRelicObtainedObserved']
+        raise BatchStopped(failure)
+    found = [n for n in nodes if n.get('name') == prefix + 'Observed']
     if len(found) != 1 or found[0].get('completed') is not True:
-        raise BatchStopped('relic_result_unknown')
+        raise BatchStopped(failure)
     raw = found[0].get('recognition')
-    expected = set(result_pipeline()['LabyRelicObtainedObserved']['all_of'])
-    if icon:expected.add('LabyRelicObtainedIdentity')
-    if static:expected.add('LabyRelicObtainedStaticIdentity')
     if (type(raw) is not list or any(type(r) is not dict or type(r.get('name')) is not str for r in raw)
             or len(raw) != len(expected) or {r['name'] for r in raw} != expected):
-        raise BatchStopped('relic_result_unknown')
-    rows = {r['name']:r.get('detail') for r in raw}
+        raise BatchStopped(failure)
+    rows = {r['name']: r.get('detail') for r in raw}
     try:
         for label, roi, texts in (
                 ('Title', RESULT_TITLE_ROI, ('获得道具',)),
                 ('Message', RESULT_MESSAGE_ROI, ('获得了以下道具.', '获得了以下道具')),
                 ('Close', RESULT_CLOSE_ROI, ('关闭',))):
-            words = _words(rows['LabyRelicObtained'+label], roi)
+            words = _words(rows[prefix + label], roi)
             if _normalized(words[0].text) not in texts:
-                raise BatchStopped('relic_result_unknown')
-        item = _words(rows['LabyRelicObtainedItem'], RESULT_ITEM_ROI, maximum=2)
+                raise BatchStopped(failure)
+        item = _words(rows[prefix + 'Item'], RESULT_ITEM_ROI, maximum=2)
     except BatchStopped:
-        raise BatchStopped('relic_result_unknown') from None
-    text = _normalized(''.join(w.text for w in item))
+        raise BatchStopped(failure) from None
+    return _normalized(''.join(w.text for w in item)), rows
+
+
+def relic_obtained(receipt, selected, *, icon=False, static=False, relic_id=None):
+    """Independent same-frame identity and item ×1 proof."""
+    name = _result_name(selected)
+    expected = set(result_pipeline()['LabyRelicObtainedObserved']['all_of'])
+    if icon:expected.add('LabyRelicObtainedIdentity')
+    if static:expected.add('LabyRelicObtainedStaticIdentity')
+    text, rows = obtained_item(receipt, 'LabyRelicObtained', expected, 'relic_result_unknown')
     if static:
         static_detail = _custom_detail(rows.get('LabyRelicObtainedStaticIdentity'))
         confirmed = _static_obtained_id(static_detail, relic_id, name)
@@ -848,21 +847,8 @@ def obtained_guard(tasker, selected, *, icon=False, static=False, relic_id=None)
         # decide when no trusted catalog identity was recorded for the choice.
         overrides['LabyRelicObtainedStaticGuard'] = dict(
             custom_recognition_param=dict(mode='obtained_guard', relic_id=relic_id))
-    resource = tasker.resource
-    original = {key:resource.get_node_data(key) for key in overrides}
-    if any(not value for value in original.values()) or not resource.override_pipeline(overrides):
-        raise BatchStopped('relic_result_guard_failed')
-    try:
+    with pipeline_guard(tasker.resource, overrides, 'relic_result'):
         yield
-    except BaseException:
-        try:
-            resource.override_pipeline(original)
-        except Exception:
-            pass
-        raise
-    else:
-        if not resource.override_pipeline(original):
-            raise BatchStopped('relic_result_guard_restore_failed')
 
 
 class MaaRelicReward:
@@ -1006,9 +992,13 @@ MAP_TEMPLATE_DIGIT_ROIS=tuple((round((380+i*88)*2/3),652,21,29) for i in range(5
 BUSINESS_NAME='LabyrinthRelicBusinessRead'
 
 
+def map_digit_pipeline():
+    """All three map readers require this node, even without the reward reader."""
+    return {'LabyRelicMapDigitScaled': _ocr(r'^[0-9]{1,2}$', (0, 0, 128, 128))}
+
+
 def relic_business_pipeline():
-    # Fixed upstream OCR_SCALE=4; native OCR reads the same cropped counter.
-    nodes={'LabyRelicMapDigitScaled':_ocr(r'^[0-9]{1,2}$',(0,0,128,128))}
+    nodes = map_digit_pipeline()
     for suffix,pattern,roi in (('Title','^获得道具$',RESULT_TITLE_ROI),('Message','^获得了以下道具[。.]?$',RESULT_MESSAGE_ROI),('Item','.+',RESULT_ITEM_ROI),('Close','^关闭$',RESULT_CLOSE_ROI)):
         nodes['LabyRelicItemRead'+suffix]=_ocr(pattern,roi)
     for mode in ('map','item'):
@@ -1064,19 +1054,29 @@ def map_small_counter(image,roi,*,single_glyph=False):
     return dict(value=digit if score>=.40 and margin>=.08 else None,score=score,margin=margin)
 
 
-def map_relic_values(image,digits,*,digit_rois=MAP_DIGIT_ROIS,templates=None):
+def _map_digit_text(raw, roi, *, whole=False):
+    try:
+        word, = _words(raw, roi)
+    except BatchStopped:
+        return None
+    if whole and list(word.box) != list(roi):
+        return None
+    text = word.text.strip()
+    return text if re.fullmatch(r'[0-9]{1,2}', text) and int(text) <= 30 else None
+
+
+def map_relic_values(image,digits,*,digit_rois=MAP_DIGIT_ROIS,templates=None,marks=None):
     observed={mark:None for mark in MARKS};conflicts=set();slots=[]
     for i,roi in enumerate(MAP_MARK_ROIS):
-        mark=map_relic_mark(image,roi)
+        mark=map_relic_mark(image,roi) if marks is None else marks[i]
         if mark is None:continue
-        value=None
-        try:
-            words=_words(digits.get(i),digit_rois[i]);text=words[0].text.strip()
-            if re.fullmatch(r'[0-9]{1,2}',text) and 0<=int(text)<=30:value=int(text)
-        except BatchStopped:pass
-        template=(templates or {}).get(i,{}).get('value')
-        if template is not None:
-            value=None if value in (1,2,3) and value!=template else template if value is None else value
+        text = _map_digit_text(digits.get(i), digit_rois[i])
+        value = int(text) if text is not None else None
+        template = (templates or {}).get(i, {})
+        # The compact template can match a single bright stroke in 4, 6 or 11.
+        # It can veto a contradictory small digit, never establish a count alone.
+        if _template_conflict(value, template) and template.get('ocr_agreement') != value:
+            value = None
         slots.append(dict(slot=i,mark=mark,value=value))
         if value is not None:
             if observed[mark] is not None and observed[mark]!=value:conflicts.add(mark)
@@ -1125,18 +1125,76 @@ def _item_body_words(raw):
     return '\n'.join(''.join(word.text for word in _words(dict(filtered=row),RESULT_ITEM_ROI,maximum=8)) for row in rows)
 
 
+def _map_digit_mask(image, slot):
+    """Isolate one or two complete numerals, including a leading digit left of the small template."""
+    import numpy as np
+    x, y, w, h = MAP_TEMPLATE_DIGIT_ROIS[slot]
+    crop = image[y:y+h, x-14:x+w, :3]
+    white = (crop.min(axis=2) >= 165) & (np.ptp(crop, axis=2) < 46)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(white.astype('uint8'), connectivity=4)
+    glyphs = sorted((int(left), int(left + width), i)
+                    for i, (left, top, width, height, _) in enumerate(stats)
+                    if i and 2 <= top <= 6 and 8 <= height <= 16 and 12 <= top + height <= 18)
+    if (len(glyphs) not in (1, 2) or glyphs[0][0] < 2 or glyphs[-1][1] > crop.shape[1]-2
+            or any(not 2 <= end-start <= 12 for start, end, _ in glyphs)
+            or len(glyphs) == 2 and not 0 <= glyphs[1][0] - glyphs[0][1] <= 8):
+        return None
+    band = labels[:19, glyphs[0][0]-2:glyphs[-1][1]+2]
+    mask = np.where(np.isin(band, [g[2] for g in glyphs]), 0, 255).astype('uint8')
+    frame = cv2.resize(mask, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    return cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR), len(glyphs)
+
+
+def _template_conflict(value, template):
+    return value in (1, 2, 3) and template.get('value') not in (None, value)
+
+
+def _read_map_digit(context, image, slot, template):
+    node = 'LabyRelicMapDigitScaled'
+    isolated = _map_digit_mask(image, slot)
+    masked = None
+    if isolated is not None:
+        frame, count = isolated
+        roi = [0, 0, frame.shape[1], frame.shape[0]]
+        result = context.run_recognition(node, frame, {node: dict(only_rec=True, roi=roi)})
+        raw = getattr(result, 'raw_detail', None)
+        masked = _map_digit_text(raw, roi, whole=True)
+        if masked and len(masked) != count:
+            return None, roi
+        if masked and not _template_conflict(int(masked), template):
+            return raw, roi
+    # The original 4x colour crop handles other fonts or inconclusive masks.
+    # A conflicting template needs both full-strength OCR reads to agree.
+    x, y, w, h = MAP_DIGIT_ROIS[slot]
+    frame = cv2.resize(image[y:y+h, x:x+w], (w*4, h*4), interpolation=cv2.INTER_LINEAR)
+    raw = getattr(context.run_recognition(node, frame), 'raw_detail', None)
+    roi = (0, 0, w*4, h*4)
+    color = _map_digit_text(raw, roi)
+    if masked:
+        if color != masked:
+            return None, roi
+        template['ocr_agreement'] = int(masked)
+    if isolated is not None and color and len(color) != count:
+        return None, roi
+    return raw, roi
+
+
 def read_map_marks_frame(context,image,*,only_mark=None):
     """Read the visible counters, optionally limiting numeral OCR to one kind."""
-    digits={i:None for i in range(5)};skipped=[]
-    for i,(x,y,w,h) in enumerate(MAP_DIGIT_ROIS):
-        mark=map_relic_mark(image,MAP_MARK_ROIS[i])
-        if mark is None or (only_mark is not None and mark!=only_mark):
-            skipped.append(i);continue
-        cropped=cv2.resize(image[y:y+h,x:x+w],(w*4,h*4),interpolation=cv2.INTER_LINEAR)
-        digits[i]=getattr(context.run_recognition('LabyRelicMapDigitScaled',cropped),'raw_detail',None)
-    templates={i:map_small_counter(image,roi) for i,roi in enumerate(MAP_TEMPLATE_DIGIT_ROIS)
-               if only_mark is None or i not in skipped}
-    value=map_relic_values(image,digits,digit_rois=((0,0,128,128),)*5,templates=templates)
+    marks = [map_relic_mark(image, roi) for roi in MAP_MARK_ROIS]
+    digits = dict.fromkeys(range(len(marks)))
+    skipped = []
+    rois = [(0, 0, 128, 128)] * len(marks)
+    templates = {}
+    for i, mark in enumerate(marks):
+        skip = mark is None or (only_mark is not None and mark != only_mark)
+        if only_mark is None or not skip:
+            templates[i] = map_small_counter(image, MAP_TEMPLATE_DIGIT_ROIS[i])
+        if skip:
+            skipped.append(i)
+            continue
+        digits[i], rois[i] = _read_map_digit(context, image, i, templates[i])
+    value = map_relic_values(image, digits, digit_rois=rois, templates=templates, marks=marks)
     return dict(value,digit_native=digits,digit_templates=templates,digit_ocr_skipped_slots=skipped)
 
 

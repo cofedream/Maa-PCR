@@ -148,6 +148,8 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
   `business_phase` 标签，GUI 启动阶段等待上限 45 秒（读取器自身预算 30 秒）。
 - 设备请求的 `request.username/password` 为空；`OwnedRequest.clear()` 与 Owner `finally` 清理内存令牌。异常只映射为
   `device_token_unreadable`，不泄露异常文本。
+- 主线会在开局前出现瞬态网络失败时自动重试；Owner 只在尚未产生游戏动作时保留主令牌，每次登录尝试传入新的
+  `DeviceToken` 副本。主令牌在首次实际动作开始时或任何退出路径清空，不写盘、不进入日志或结果。
 
 ## 5. GUI 账号/登录方式界面（渠道相关）
 
@@ -198,7 +200,8 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
 ## 7. 安全边界
 
 - 只读：不写设备文件、不启动/停止游戏、不发送点击滑动输入；只把必要文件拉到进程私有临时目录，解析后立即删除。
-- 令牌只在内存中存活到登录成功或停止/关闭；不写 DPAPI 令牌缓存、不进入日志/异常/原因码/导出物。应用宝、OPPO 的
+- 令牌只在内存中；协议客户端副本在登录成功/失败/`close()` 时清空，Owner 主令牌在实际动作开始或停止/结束时清空。
+  不写 DPAPI 令牌缓存、不进入日志/异常/原因码/导出物。应用宝、OPPO 的
   UO `session_id` 均不做长期缓存；OPPO 本地加密账号文件中的 `ticket` 也只保存在临时目录并在解析后清理。
   小米 `XiaomiAccount` 可能含 `service_token`/`security_key`/`pass_token`，`repr` 固定脱敏、`clear()` 清空字段，
   `read_xiaomi_token` 在返回固定原因码前清空对象；华为读取器只内部校验 `SP_KEY_UID`，不把它返回、记录或发送。

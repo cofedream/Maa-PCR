@@ -2,15 +2,12 @@
 import hashlib
 import json
 import re
-from pathlib import Path
 
 import cv2
-import numpy as np
 from maa.custom_recognition import CustomRecognition
 
 from .guide_trial_characters import GuideTrialCharacters
 from .frame_recognition import same_frame_context
-from .character.catalog import load_character_pack
 
 
 def box_inside_roi(box, roi):
@@ -21,40 +18,40 @@ def box_inside_roi(box, roi):
         and box[0] + box[2] <= roi[0] + roi[2] and box[1] + box[3] <= roi[1] + roi[3])
 
 
+def _switch_target(state, params, *, opening):
+    """Read, or invert exactly the verified switch on the observed layout."""
+    prefix = 'opening_' if opening else 'battle_'
+    mode = params['mode']
+    if mode == prefix + 'read':
+        return [0, 0, 1, 1]
+    previous, desired = params.get('previous'), params.get('desired')
+    if type(previous) is not bool or type(desired) is not bool or previous is desired:
+        return None
+    if mode == prefix + 'auto' and state['auto'] is previous:
+        return [634, 473, 6, 6] if opening else [1190, 528, 55, 55]
+    slot = params.get('slot')
+    if (mode == prefix + 'set' and type(slot) is int and 0 <= slot < 5
+            and state['sets'][slot] is previous):
+        return [403 + 116 * slot, 311, 6, 6] if opening else [280 + 160 * slot, 560, 75, 65]
+    return None
+
+
+def opening_matches(state, params):
+    """Check the paused controls after the caller has bound its own clock and team."""
+    required = ('unit_ids', 'sets', 'auto', 'battle_speed')
+    if params['mode'] != 'opening_read' and not all(key in params for key in required):
+        return False
+    if any(key in params and type(params[key]) is not int for key in ('battle_speed', 'remaining_seconds')):
+        return False
+    return all(key not in params or state[key] == params[key] for key in (*required, 'remaining_seconds'))
+
+
 class ClanBattleCharacters(GuideTrialCharacters):
     def __init__(self, plan, calibration, page):
         # The deep-domain constructor also authorizes a particular source/stage.
         CustomRecognition.__init__(self)
         self.plan, self.team, self.calibration, self.page = plan, plan['unit_ids'], calibration, page
-        entries, images, _ = load_character_pack()
-        self.templates = {uid: [] for uid in self.team}
-        self.carry_templates = {uid: [] for uid in self.team}
-        self.list_hint_templates = {uid: [] for uid in self.team}
-        for entry, rgb in zip(entries, images):
-            uid = int(entry['character_id']) * 100 + 1
-            if uid not in self.templates:
-                continue
-            for size in (124, 126, 128, *range(56, 65)):
-                icon = cv2.resize(rgb[:, :, ::-1], (size, size))
-                x, y, right, bottom = int(size*.12), int(size*.22), int(size*.82), int(size*.68)
-                bank = self.carry_templates if size < 100 else self.templates
-                template = icon[y:bottom, x:right].copy()
-                bank[uid].append((template, x, y, size))
-                if size == 126:
-                    self.list_hint_templates[uid].append(cv2.resize(
-                        template, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA))
-        if any(not values for values in self.templates.values()):
-            raise RuntimeError('clan_battle_character_resources_missing')
-        root = Path(__file__).resolve().parents[2] / 'assets/resource/image/guide-trial'
-        self.controls = {name: cv2.imdecode(np.frombuffer((root / f'battle-{name}.png').read_bytes(), np.uint8), cv2.IMREAD_COLOR)
-                         for name in ('auto-on', 'auto-off', 'set-on', 'set-off', 'set-badge', 'set-border-off')}
-        if any(image is None for image in self.controls.values()):
-            raise RuntimeError('clan_battle_control_resources_missing')
-        self.badge_names = []
-        for width in range(34, 49):
-            name = f'set-badge-{width}'
-            self.controls[name] = cv2.resize(self.controls['set-badge'], (width, width+1))
-            self.badge_names.append(name)
+        self._load_battle_art(clan=True)
 
     def match(self, frame, uid, roi):
         # List-card badge animation lowers portrait contrast; selected slots and HUD remain at .88.
@@ -171,22 +168,8 @@ class ClanBattleCharacters(GuideTrialCharacters):
                 return None
         if 'battle_speed' in params and page.get('battle_speed') != params['battle_speed']:
             return None
-        mode, target = params['mode'], [0, 0, 1, 1]
-        if mode == 'battle_auto':
-            if (type(params.get('previous')) is not bool or type(params.get('desired')) is not bool
-                    or params['previous'] is params['desired'] or state['auto'] is not params['previous']):
-                return None
-            target = [1190, 528, 55, 55]
-        elif mode == 'battle_set':
-            slot = params.get('slot')
-            if (type(slot) is not int or not 0 <= slot < 5 or type(params.get('previous')) is not bool
-                    or type(params.get('desired')) is not bool or params['previous'] is params['desired']
-                    or state['sets'][slot] is not params['previous']):
-                return None
-            target = [280+160*slot, 560, 75, 65]
-        elif mode != 'battle_read':
-            return None
-        if context.tasker.stopping:
+        target = _switch_target(state, params, opening=False)
+        if target is None or context.tasker.stopping:
             return None
         state.update(remaining_seconds=page['remaining_seconds'], same_frame=True, source='maa',
             frame_pixel_sha256=hashlib.sha256(argv.image.tobytes()).hexdigest())
@@ -382,42 +365,22 @@ class ClanBattleCharacters(GuideTrialCharacters):
         state = self.bind_paused_opening(state, mode, image=argv.image)
         if state is None:
             return None
-        if mode != 'opening_read' and not all(key in params for key in ('unit_ids', 'sets', 'auto', 'battle_speed')):
-            return None
-        if ('battle_speed' in params and type(params['battle_speed']) is not int
-                or 'remaining_seconds' in params and type(params['remaining_seconds']) is not int):
-            return None
-        if any(key in params and state[key] != params[key] for key in ('unit_ids', 'sets', 'auto', 'battle_speed', 'remaining_seconds')):
+        if not opening_matches(state, params):
             return None
         # This menu layout is calibrated with the 1280x720 clan HUD; every click is read back while paused.
-        target = [0, 0, 1, 1]
         if mode in ('opening_auto', 'opening_set', 'opening_speed'):
             from .clan_battle import require_first_ub
             slot = params.get('slot')
             affected = ([state['unit_ids'][slot]] if mode == 'opening_set' and type(slot) is int and 0 <= slot < 5
                 else state['unit_ids'])
             require_first_ub(state, affected)
-        if mode == 'opening_auto':
-            if (type(params.get('previous')) is not bool or type(params.get('desired')) is not bool
-                    or params['previous'] is params['desired'] or state['auto'] is not params['previous']):
-                return None
-            target = [634, 473, 6, 6]
-        elif mode == 'opening_set':
-            slot = params.get('slot')
-            if (type(slot) is not int or not 0 <= slot < 5 or type(params.get('previous')) is not bool
-                    or type(params.get('desired')) is not bool or params['previous'] is params['desired']
-                    or state['sets'][slot] is not params['previous']):
-                return None
-            target = [403+116*slot, 311, 6, 6]
-        elif mode == 'opening_speed':
+        if mode == 'opening_speed':
             target = [830, 473, 6, 6]
         elif mode == 'opening_resume':
-            if not all(key in params for key in ('unit_ids', 'sets', 'auto', 'battle_speed')):
-                return None
             target = [442, 574, 6, 6]
-        elif mode != 'opening_read':
-            return None
-        if context.tasker.stopping:
+        else:
+            target = _switch_target(state, params, opening=True)
+        if target is None or context.tasker.stopping:
             return None
         return self.AnalyzeResult(box=target, detail=state)
 

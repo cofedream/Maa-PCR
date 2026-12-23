@@ -121,8 +121,9 @@ def test_weak_digit_requires_a_single_matching_glyph_and_exact_native_box():
     ('7', '7', '7', True, False, None),
     ('7', '7', '7', False, True, None),
 ])
+@pytest.mark.parametrize('weak', [False, True])
 def test_badge_rim_bridge_requires_a_complete_corroborated_digit(candidate, mask_word, colour_word,
-                                                                 other_digit, partial_roi, expected):
+                                                                 other_digit, partial_roi, expected, weak):
     roi = hud._FIELDS['unit_count'][2]
     x, y = roi[:2]
     image = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -151,7 +152,21 @@ def test_badge_rim_bridge_requires_a_complete_corroborated_digit(candidate, mask
 
     context = SimpleNamespace(run_recognition=recognize)
     first_box = [*roi[:2], roi[2] - 1, roi[3]] if partial_roi else roi
-    assert hud._read_badge(context, image, 'unit_count', result(candidate, first_box)) == expected
+    initial = result(candidate, first_box)
+    if weak:
+        initial.hit = False
+        initial.raw_detail['filtered'] = []
+        initial.raw_detail['all'][0]['score'] = .705674
+    assert hud._read_badge(context, image, 'unit_count', initial) == expected
+
+
+@pytest.mark.parametrize('bad', [
+    {'text': '17'}, {'text': '７'}, {'text': None}, {'score': -1}, {'score': True}, {'score': float('nan')},
+    {'box': [80, 654, 25, 22]}])
+def test_split_badge_rejects_malformed_nominal_candidate(bad):
+    roi = hud._FIELDS['unit_count'][2]
+    word = dict(dict(text='7', score=.7, box=roi), **bad)
+    assert hud._single_candidate(SimpleNamespace(raw_detail={'all': [word]}), roi) is None
 
 
 @pytest.mark.parametrize('colour_word,expected', [('12', 12), ('13', None)])

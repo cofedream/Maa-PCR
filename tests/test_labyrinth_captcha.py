@@ -103,6 +103,10 @@ def test_completed_challenge_reaches_both_login_paths(monkeypatch, stage):
         else:
             asyncio.run(client._login_game('1', 'synthetic-key', 123))
             assert calls.count('ToolSdkLoginRequest') == 2
+        assert 'human_verification' not in client.timings.payload()
+        waiting = client.timings.payload(diagnostics=True)['human_verification']
+        assert waiting['count'] == 1 and waiting['total_ms'] >= 0
+        assert waiting['outcomes'] == {'succeeded': 1}
     finally:
         client.close()
 

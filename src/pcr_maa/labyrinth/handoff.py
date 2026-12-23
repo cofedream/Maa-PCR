@@ -70,6 +70,17 @@ def _protocol_columns(protocol_map,area):
     except (ValueError,TypeError,KeyError):raise VisibleBindingFailure('protocol_map_invalid') from None
 
 
+def _edge_endpoints(edge, columns, failure):
+    def checked(endpoint):
+        if (type(endpoint) is not list or len(endpoint) != 2
+                or not _integer(endpoint[0], 0, len(columns) - 1)
+                or not _integer(endpoint[1], 0, len(columns[endpoint[0]]) - 1)):
+            raise VisibleBindingFailure(failure)
+        return tuple(endpoint)
+
+    return checked(edge['from']), checked(edge['to'])
+
+
 def _observation(value):
     keys={'source','complete','area','frame','columns','edges','edges_complete','start_marker'}
     if (type(value) is not dict or set(value)!=keys or value.get('source')!='maa'
@@ -110,15 +121,7 @@ def _observation(value):
     for edge in raw_edges:
         if type(edge) is not dict or set(edge)!={'from','to','confidence'} or not _confidence(edge['confidence']):
             raise VisibleBindingFailure('visible_edge_invalid')
-        endpoints=[]
-        for name in ('from','to'):
-            endpoint=edge[name]
-            if (type(endpoint) is not list or len(endpoint)!=2
-                    or not _integer(endpoint[0],0,len(columns)-1)
-                    or not _integer(endpoint[1],0,len(columns[endpoint[0]])-1)):
-                raise VisibleBindingFailure('visible_edge_invalid')
-            endpoints.append(tuple(endpoint))
-        source,target=endpoints
+        source, target = _edge_endpoints(edge, columns, 'visible_edge_invalid')
         if target[0]!=source[0]+1 or (source,target) in edges:raise VisibleBindingFailure('visible_edge_invalid')
         edges.add((source,target));bands.add(source[0])
     if bands!=set(range(len(columns)-1)):raise VisibleBindingFailure('visible_edges_incomplete')
@@ -221,15 +224,7 @@ def _observed_subgraph(value):
     for edge in raw_edges:
         if type(edge) is not dict or set(edge) != {'from', 'to'}:
             raise VisibleBindingFailure('observed_edge_invalid')
-        endpoints = []
-        for name in ('from', 'to'):
-            endpoint = edge[name]
-            if (type(endpoint) is not list or len(endpoint) != 2
-                    or not _integer(endpoint[0], 0, len(columns) - 1)
-                    or not _integer(endpoint[1], 0, len(columns[endpoint[0]]) - 1)):
-                raise VisibleBindingFailure('observed_edge_invalid')
-            endpoints.append(tuple(endpoint))
-        source, target = endpoints
+        source, target = _edge_endpoints(edge, columns, 'observed_edge_invalid')
         if source[0] >= target[0] or (source, target) in edges:
             raise VisibleBindingFailure('observed_edge_invalid')
         edges.add((source, target))

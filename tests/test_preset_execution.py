@@ -92,7 +92,55 @@ def test_normal_execution_and_no_daily_complete(tmp_path):
     assert port.calls == ['read', 'quote', 'confirm', 'submit', 'read', 'home']
 
 
-@pytest.mark.parametrize('remaining,limit', [(0, 3), (2, 5)])
+def test_very_hard_six_attempts_preserves_daily_target_on_restart(tmp_path):
+    r = reading(6, 6)
+    r['rows'] = [dict(r['rows'][0], title=f'测试1-{i}') for i in range(1, 4)]
+    port = Port(r)
+    result = invoke(tmp_path, port)
+    assert result['outcome'] == 'executed' and result['settlement_verified']
+    assert result['quote']['counts'] == [3, 3, 3]
+    assert result['after_goal']['preset_goal_met']
+    again = Port(port.after)
+    assert invoke(tmp_path, again)['outcome'] == 'skipped_goal_met'
+    assert again.calls == ['read', 'home']
+
+
+def test_same_day_limit_drop_cannot_reopen_completed_stages(tmp_path):
+    assert invoke(tmp_path, Port(reading(6, 6)))['outcome'] == 'executed'
+    port = Port(reading(3, 3))
+    assert invoke(tmp_path, port)['outcome'] == 'counter_reset_or_identity_change'
+    assert port.calls == ['read']
+
+
+def test_changed_limit_at_settlement_keeps_inflight(tmp_path):
+    port = Port(reading(6, 6))
+    port.after['rows'][0]['limit'] = 3
+    assert invoke(tmp_path, port)['outcome'] == 'unknown_post_counts'
+    assert port.journal.events()[-1]['state'] == 'in_flight'
+    assert invoke(tmp_path, Port())['outcome'] == 'blocked_in_flight'
+
+
+@pytest.mark.parametrize('kind,difficulty', [('hard', '困难'), ('very_hard', '高难')])
+def test_main_attempt_limit_changes_across_game_days(tmp_path, monkeypatch, kind, difficulty):
+    from pcr_maa import game_day, preset_execution
+    from test_game_day_policy import freeze
+    preset = dict(PRESET, kind=kind)
+    journal = preset_execution.Journal(tmp_path)
+    for day, limit in [('2026-12-20', 3), ('2026-12-21', 6), ('2026-12-26', 3)]:
+        for module in (game_day, preset_execution):
+            freeze(monkeypatch, module, day + 'T05:10:00+08:00')
+        r = reading(limit, limit)
+        r['rows'][0]['difficulty'] = difficulty
+        port = Port(r)
+        port.journal = journal
+        result = preset_execution.execute_one(port, preset, 'gui-current-state', journal,
+                                              execute=True, game_day=day)
+        assert result['outcome'] == 'executed' and result['settlement_verified']
+        assert result['quote']['counts'] == [3]
+        assert result['after_goal']['preset_goal_met']
+
+
+@pytest.mark.parametrize('remaining,limit', [(0, 3), (2, 5), (3, 6)])
 def test_goal_met_zero_submission_even_side_story(tmp_path, remaining, limit):
     r = reading(remaining, limit)
     if limit == 5:
@@ -134,7 +182,8 @@ def test_unverified_reading_never_quotes(tmp_path, patch):
     assert port.calls == ['read']
 
 
-@pytest.mark.parametrize('patch', [{'title_score': .3}, {'difficulty': '困难'}, {'limit': 5}, {'category': '未知'}])
+@pytest.mark.parametrize('patch', [{'title_score': .3}, {'difficulty': '困难'}, {'limit': 5}, {'category': '未知'},
+                                   {'category': '外传', 'limit': 6}, {'limit': 7}])
 def test_wrong_identity_or_noise_never_quotes(tmp_path, patch):
     port = Port()
     port.before['rows'][0].update(patch)
@@ -149,8 +198,9 @@ def test_without_execute_no_consumption(tmp_path):
     assert port.journal.events() == []
 
 
-def test_partial_usage_does_not_repeat_saved_three(tmp_path):
-    port = Port(reading(2))
+@pytest.mark.parametrize('limit', [3, 6])
+def test_partial_usage_does_not_repeat_saved_three(tmp_path, limit):
+    port = Port(reading(limit - 1, limit))
     assert invoke(tmp_path, port)['outcome'] == 'preset_would_exceed_goal'
     assert 'submit' not in port.calls
 

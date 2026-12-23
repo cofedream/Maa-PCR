@@ -242,6 +242,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty] private bool reroll = true;
     [ObservableProperty] private bool keepOldRun;
     [ObservableProperty] private bool skipJoinAnimationSetup;
+    // Labyrinth's own screenshot scheme. The option list, labels and note come
+    // from the shared PcrCaptureScheme module; other profiles that offer the same
+    // MAA-level option keep their own separately saved value.
+    [ObservableProperty] private string captureBackend = PcrCaptureScheme.Default;
     [ObservableProperty] private string maxAttempts = "100";
     [ObservableProperty] private string maxMinutes = "30";
     [ObservableProperty] private bool buyRelics = true;
@@ -498,6 +502,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         Difficulty=d["difficulty"]?.ToString() ?? "1"; Reroll=(bool?)d["reroll"] ?? true;
         KeepOldRun=(bool?)d["keep_old_run"] ?? false;
         SkipJoinAnimationSetup=(bool?)d["skip_join_animation_setup"] ?? false;
+        var captureBackend=d["capture_backend"];
+        CaptureBackend=PcrCaptureScheme.Normalize(captureBackend?.Type==JTokenType.String
+            ? captureBackend.Value<string>() : null);
         MaxAttempts=d["max_attempts"]?.ToString() ?? "100";
         MaxMinutes=(((int?)d["max_seconds"] ?? 1800)/60).ToString(CultureInfo.InvariantCulture);
         loadedMaxSeconds=(int?)d["max_seconds"];loadedMaxMinutes=MaxMinutes;
@@ -920,15 +927,17 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 ["area3_bosses"]=new JArray(bossCatalog.SelectedIds(3,Area3Bosses)),
                 ["area5_bosses"]=new JArray(bossCatalog.SelectedIds(5,Area5Bosses)) } };
     }
-    public JObject BuildStartRequest(string adbPath,string serial,bool webgpu,bool cpuOnly) {
+    public JObject BuildStartRequest(string adbPath,string serial,bool webgpu,bool cpuOnly,bool deferCapture=false) {
         var snapshot=Snapshot();
         var channel=CurrentChannel;
         if (channel is not { IsEnabled: true })
             throw new InvalidOperationException(!string.IsNullOrWhiteSpace(channel?.Tip) ? channel!.Tip : "当前渠道暂不可用，请重新选择渠道。");
+        var backend=PcrCaptureScheme.Require(CaptureBackend);
         var request=new JObject { ["version"]=1,["settings"]=snapshot,["server"]=Server,
             ["keep_old_run"]=KeepOldRun,["skip_join_animation_setup"]=SkipJoinAnimationSetup,
-            ["webgpu"]=webgpu,["cpu_only"]=cpuOnly,
+            ["webgpu"]=webgpu,["cpu_only"]=cpuOnly,["capture_backend"]=backend,
             ["connection"]=new JObject { ["adb_path"]=adbPath,["serial"]=serial } };
+        if (!deferCapture) PcrCaptureScheme.BindLabExtras(request);
         if (UseScreenRoute) {
             request["access_mode"]="screen";
             request["keep_old_run"]=true;
@@ -961,6 +970,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             data["keep_old_run"]=KeepOldRun;
             data["skip_join_animation_setup"]=SkipJoinAnimationSetup;
             data["token_source"]=UseDeviceToken || !CanUsePasswordLogin ? "device" : "password";
+            data["capture_backend"]=PcrCaptureScheme.Require(CaptureBackend);
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();
             data["draft_goals"]=new JArray(Goals.Select(g=>new JObject { ["guild_id"]=g.GuildId,["enabled"]=g.Enabled,["clears"]=g.Clears,["mode"]=g.Mode }));
             var value=data.ToString(Formatting.None);

@@ -174,6 +174,52 @@ def test_virtual_map_readback_from_inventory_cannot_become_a_planning_frame(monk
     assert screen_run._planning_view(port, dict(real, owned_unit_ids=row['state']['owned_unit_ids']), landed=True) is None
 
 
+def test_verified_move_prompt_goes_straight_to_the_guarded_confirmation(tmp_path, monkeypatch):
+    row = checkpoint()
+    origin = row['state'].pop('move_target')['map']
+    before = dict(scene='map', handler='map', frame=origin['frame_sha256'], map=origin)
+    row['pending'].update(action=dict(type='move', target=1, kind='normal'), before=before)
+    pages = [dict(scene='move_confirmation', handler='map', frame=k * 64, node_kind='normal',
+                  move_target_verified=True) for k in 'ab']
+    port, store, outcome = run_case(tmp_path / 'move', monkeypatch, row, pages)
+    assert outcome == 'inspected_input' and port.clicks == ['confirm_move']
+    assert port.reads == [pages[0]['frame']] and store['pending']['before'] == pages[0]
+
+
+@pytest.mark.parametrize('complete,missing,expected_reads', [(True, True, 1), (False, True, 2), (True, False, 2)])
+def test_only_formation_edits_plan_from_a_settled_complete_team(tmp_path, monkeypatch, complete, missing, expected_reads):
+    row = checkpoint()
+    roles = sorted(str(uid // 100) for uid in row['state']['owned_unit_ids'])
+    target = roles[:2] if missing else roles[:1]
+    before = dict(scene='team', handler='battle', frame='1' * 64, team_mode='battle', page='battle',
+                  roster=roles, roster_complete=complete, tab=None, list_filter='ALL', selected=[], visible=roles)
+    action = dict(type='formation_toggle', step=1, tables=[target], role=roles[0], adding=True,
+                  page='battle', roster=roles)
+    row['state']['battle_started'] = False
+    row['pending'].update(action=action, before=before)
+    pages = [dict(before, frame=k * 64, selected=roles[:1]) for k in 'ab']
+    port, store, outcome = run_case(tmp_path / 'edit', monkeypatch, row, pages)
+    assert outcome == 'inspected_input'
+    assert len(port.reads) == expected_reads
+    assert port.clicks == ['formation_toggle' if missing else 'start_battle']
+    assert store['pending']['before']['frame'] == port.reads[-1]
+
+
+def test_team_edit_still_reads_and_rejects_a_changed_tab_before_input(monkeypatch):
+    from pcr_maa.labyrinth import screen_formation
+    before = dict(scene='team', handler='battle', frame='1' * 64, page='boss', roster_complete=True,
+                  tab=1, roster=['1015'], selected=[], list_filter='ALL')
+    port = PlanningPort(monkeypatch, Settings.parse(checkpoint()['settings']), [before])
+    seen = port.observe()
+    assert screen_run._planning_view(port, seen, settled='formation_tab') is seen
+    assert screen_run._planning_view(port, seen, settled='formation_scroll') is None
+    assert screen_run._planning_view(port, seen, settled='formation_filter') is None
+    monkeypatch.setattr(screen_formation, '_read', lambda *args: dict(seen, tab=2))
+    with pytest.raises(BatchStopped, match='screen_team_changed_before_input'):
+        screen_formation.dispatch(port, dict(page='boss', roster=['1015'], type='formation_tab'), seen)
+    assert not port.clicks
+
+
 @pytest.mark.parametrize('scene', ['shop', 'joined'])
 def test_popups_and_shop_do_not_supply_cached_action_authority(tmp_path, monkeypatch, scene):
     row = checkpoint()

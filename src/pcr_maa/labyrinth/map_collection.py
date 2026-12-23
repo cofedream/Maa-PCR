@@ -176,6 +176,19 @@ def collect_node_inventory(image,roi,templates):
 
 
 
+def candidate_row(raw, hit):
+    """Validate the native wrapper only. Inventory and edge evidence stay distinct."""
+    if (type(hit) is not bool or type(raw) is not dict or set(raw) != {'all', 'filtered', 'best'}
+            or type(raw['all']) is not list or len(raw['all']) != 1):
+        return None
+    row = raw['all'][0]
+    if type(row) is not dict or set(row) != {'box', 'detail'} or type(row['detail']) is not dict:
+        return None
+    if raw['filtered'] != ([row] if hit else []) or raw['best'] != (row if hit else None):
+        return None
+    return row
+
+
 def inventory_readback(raw,*,hit):
     """Consume Maa 5.13 CustomRecognition's all/filtered/best wrapper.
 
@@ -183,11 +196,8 @@ def inventory_readback(raw,*,hit):
     claims are rejected. No caller-provided protocol identity is accepted.
     """
     def unknown():raise MapCollectionFailure('inventory_native_readback_unknown')
-    if (type(hit) is not bool or type(raw) is not dict or set(raw)!={'all','filtered','best'}
-            or type(raw['all']) is not list or len(raw['all'])!=1):unknown()
-    row=raw['all'][0]
-    if type(row) is not dict or set(row)!={'box','detail'} or type(row['detail']) is not dict:unknown()
-    if raw['filtered']!=([row] if hit else []) or raw['best']!=(row if hit else None):unknown()
+    row=candidate_row(raw,hit)
+    if row is None:unknown()
     report=row['detail']
     if (report.get('complete') is not False or report.get('safe_to_navigate') is not False
             or report.get('handoff_qualified') is not False):unknown()

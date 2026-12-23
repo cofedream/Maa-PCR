@@ -43,6 +43,8 @@ def inventory(root=ROOT):
             required = [p for p in inspect.signature(fn).parameters.values() if p.default is p.empty]
             supplied = {'expected_player_id':123, 'namespace':'Inventory', 'roi':(0,80,1280,530),
                         'count':1, 'templates':{str(i):dict(top=['synthetic.png'],bottom=['synthetic.png']) for i in range(1001,1006)}}
+            if path.name == 'relics.py' and function.name == 'obtained_pipeline':
+                supplied.update(prefix='LabyRelic', item='测试物品×1')
             if any(p.name not in supplied for p in required):
                 factories.append(dict(source=path.name, factory=function.name, status='parameterized_unexpanded'))
                 continue

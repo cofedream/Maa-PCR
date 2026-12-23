@@ -66,6 +66,23 @@ def drive(monkeypatch, tmp_path, *, brief=BRIEF, output=STARTED):
     return game, batch, journal, nodes, calls, snapshot
 
 
+def test_display_switch_occurs_only_after_durable_start_before_title(monkeypatch, tmp_path):
+    game, batch, journal, _, calls, snapshot = drive(monkeypatch, tmp_path)
+    def bind_display():
+        last = journal.last_event()
+        assert last['state'] == 'settled' and last['operation'] == 'client_start_after_protocol'
+        calls.append('bind')
+        raise BatchStopped('screen_display_viewport_unknown')
+    game.on_client_started = bind_display
+    game.session._entry = lambda *a, **kw: pytest.fail('unbound title read')
+    with journal.locked():
+        with pytest.raises(BatchStopped, match='viewport_unknown'):
+            game._restart_client(batch, snapshot)
+        with pytest.raises(BatchStopped, match='already_attempted'):
+            game._restart_client(batch, snapshot)
+    assert calls == [STOP_NODE, START_NODE, 'bind']
+
+
 def test_start_launches_the_resolved_component_instead_of_monkey(monkeypatch, tmp_path):
     game, batch, journal, nodes, calls, snapshot = drive(monkeypatch, tmp_path)
     resolved = []

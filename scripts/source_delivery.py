@@ -25,6 +25,8 @@ OLD_GUI_IMAGES = frozenset((
     'gui/MFAAvalonia/docs/images/preview.png',
 ))
 LOCAL_ONLY_FILES = frozenset(('docs/GUIDE_CHECK.md',))
+LOCAL_ONLY_PREFIXES = (
+    'assets/character-pack/', 'assets/.character-pack-', 'assets/character-pack.old-')
 EXCLUDED_PARTS = frozenset((
     '.runtime', '.git', '.vs', '.idea', '.cache', 'bin', 'obj', '__pycache__',
     '.pytest_cache', '.mypy_cache', '.ruff_cache', 'node_modules',
@@ -48,7 +50,10 @@ DELIVERY_FILES = frozenset((
     'delivery/runtime-downloads.json', 'delivery/acceptance.json',
     *(baseline_filename(revision) for revision in BASELINE_HASHES),
 ))
+CAPTURE_WORKER = 'runtime/capture/PcrMuMuFrame.exe'
+CAPTURE_INPUTS = ('scripts/PcrMuMuFrame.cpp', 'scripts/PcrMuMuFrame.vcxproj')
 TEXT_SUFFIXES = frozenset((
+    '.cpp', '.vcxproj',
     '.py', '.cs', '.md', '.txt', '.json', '.toml', '.yml', '.yaml', '.xml',
     '.axaml', '.xaml', '.csproj', '.sln', '.props', '.targets', '.proj',
     '.ps1', '.bat', '.sh', '.config', '.ini', '.rst', '.html', '.css', '.js', '.lock',
@@ -135,7 +140,7 @@ def privacy_scan(path, name):
 
 
 def source_allowed(name):
-    if name in LOCAL_ONLY_FILES:
+    if name in LOCAL_ONLY_FILES or any(name.startswith(prefix) for prefix in LOCAL_ONLY_PREFIXES):
         return False
     parts = PurePosixPath(name).parts
     return ((len(parts) == 1 and name in ROOT_FILES)
@@ -203,8 +208,10 @@ def prepare(source, output, revision=None, player_manifest=None):
     if player_manifest is not None:
         player_manifest = Path(player_manifest)
         manifest = json_read(player_manifest)
-        if revision is not None:
-            require(manifest['update']['revision'] == revision, 'source_revision_mismatch')
+        if revision is None:
+            revision = manifest['update']['revision']
+            require(type(revision) is int and revision > 0, 'invalid_source_revision')
+        require(manifest['update']['revision'] == revision, 'source_revision_mismatch')
         owned = row_index(manifest.get('files', []))
         for name in sorted(GENERATED_LAUNCHERS & owned.keys()):
             launcher = checked_row(player_manifest.parent, owned[name])
@@ -230,6 +237,8 @@ def prepare(source, output, revision=None, player_manifest=None):
                  'files': rows}
     if revision is not None:
         inventory['revision'] = revision
+    if player_manifest is not None and 'version' in manifest['update']:
+        inventory['version'] = manifest['update']['version']
     receipt = output / 'SOURCE_INVENTORY.json'
     receipt.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     verify(output, digest(receipt))
@@ -241,6 +250,8 @@ def refresh_player_snapshot(prepared, inventory_sha256, player_manifest):
     inventory = verify(prepared, inventory_sha256)
     manifest = json_read(player_manifest)
     require(inventory.get('revision') == manifest['update']['revision'], 'source_revision_mismatch')
+    if 'version' in inventory:
+        require(inventory['version'] == manifest['update']['version'], 'source_version_mismatch')
     name = 'delivery/runtime-package-manifest.json'
     rows = row_index(inventory['files'])
     require(name in rows, 'source_runtime_snapshot_missing')
@@ -301,7 +312,7 @@ def main():
     build = commands.add_parser('prepare', allow_abbrev=False)
     build.add_argument('--source', type=Path, required=True)
     build.add_argument('--output', type=Path, required=True)
-    build.add_argument('--revision', type=int)
+    build.add_argument('--revision', type=int, help=argparse.SUPPRESS)
     build.add_argument('--player-manifest', type=Path)
     for command in ('verify', 'pack'):
         child = commands.add_parser(command, allow_abbrev=False)

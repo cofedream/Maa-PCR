@@ -65,6 +65,16 @@ public partial class PerformanceUserControlModel : ViewModelBase
 
     partial void OnUseWebGpuChanged(bool value) => GlobalConfiguration.SetValue(WebGpuKey, value.ToString());
 
+    private const string MuMuCaptureKey = "PcrUseMuMuCapture";
+    [ObservableProperty]
+    private bool useMuMuCapture = ReadMuMuCapturePreference();
+
+    internal static bool ReadMuMuCapturePreference() =>
+        bool.TryParse(GlobalConfiguration.GetValue(MuMuCaptureKey), out var value) && value;
+
+    partial void OnUseMuMuCaptureChanged(bool value) =>
+        GlobalConfiguration.SetValue(MuMuCaptureKey, value.ToString());
+
     protected override void Initialize()
     {
         _gpuInitCompleted = false;

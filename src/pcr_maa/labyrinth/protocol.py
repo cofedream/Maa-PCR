@@ -165,7 +165,8 @@ class LabyrinthClient:
         if self.manual_captcha is None:raise ProtocolFailure('manual_verification_required')
         try:
             challenge=await start_challenge(self.captcha_http)
-            proof=await self.manual_captcha.solve(challenge,stage)
+            with self.timings.measure('human_verification'):
+                proof=await self.manual_captcha.solve(challenge,stage)
             if type(proof) is not Proof:raise CaptchaFailure('captcha_proof_invalid')
             return proof.checked(challenge)
         except CaptchaFailure as error:

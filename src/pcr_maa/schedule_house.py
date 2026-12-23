@@ -6,14 +6,16 @@ import hashlib
 import json
 import math
 import re
+from contextlib import ExitStack
 from datetime import date
 from uuid import uuid4
 
-import cv2
 from maa.custom_recognition import CustomRecognition
+from .frame_recognition import same_frame_context
 from maa.define import AlgorithmEnum
 
 from . import native
+from .schedule import release_readers
 from .game_day import current_game_day
 from .preset_execution import Journal
 
@@ -86,6 +88,7 @@ class HousePage(CustomRecognition):
         if self.require_current_day and self.game_day != current_game_day():
             raise ValueError('game_day_changed_reobserve_required')
 
+        context = same_frame_context(context, image, request_debug_images=True)
         def reco(name, roi=None):
             r = context.run_recognition(name, image, {name: {'roi': roi}} if roi else None)
             if r is None:
@@ -208,8 +211,6 @@ def schedule_house(tasker, *, execute=False, game_day=None, device=None, journal
         journal = journal or Journal(native.ROOT / '.runtime/schedule-house-work/ledger')
     page = HousePage(game_day, require_current_day=execute)
     resource = tasker.resource
-    if not resource.register_custom_recognition('HousePage', page):
-        raise RuntimeError('Cannot register house reader')
 
     def run(entry):
         receipt = native.run(tasker, entry)
@@ -278,7 +279,10 @@ def schedule_house(tasker, *, execute=False, game_day=None, device=None, journal
                             device=device, image_sha256=after['image_sha256']))
         report.update(outcome='claimed', schedule_executed=True)
 
+    readers = ExitStack()
     try:
+        callbacks = readers.enter_context(native.callback_scope(tasker, resource=resource))
+        callbacks.register_custom_recognition('HousePage', page)
         if not execute:
             perform()
         else:
@@ -311,6 +315,5 @@ def schedule_house(tasker, *, execute=False, game_day=None, device=None, journal
     except (Exception, KeyboardInterrupt) as exc:
         report.update(outcome='unknown', reason=str(exc) or 'interrupted_no_retry')
     finally:
-        if not resource.unregister_custom_recognition('HousePage'):
-            report.update(outcome='unknown', reason='reader_release_failed')
+        release_readers(readers, report)
     return report

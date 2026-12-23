@@ -38,10 +38,21 @@ class OpeningSnapshot:
                 or enter_ack["enter_id"]!=enter_id or type(resume) is not dict
                 or canonical_map(enter_ack.get("map_list"))!=canonical_map(resume.get("map_list"))):
             raise ValueError("opening_ack_unknown")
-        return cls._read(account_id,enter_id,top,resume,created=True)
+        return cls._read(account_id,enter_id,top,resume,allow_initial=True)
 
     @classmethod
-    def _read(cls,account_id,enter_id,top,resume,*,created=False):
+    def read_interrupted(cls,account_id,launch,top,resume):
+        """The server may set the first cursor before the invitation is shown."""
+        if (not launch.matches(top) or type(resume) is not dict
+                or resume.get('unit_list') != [] or resume.get('deck_list') != []):
+            raise ValueError('mid_run_not_supported')
+        snapshot=cls._read(account_id,launch.enter_id,top,resume,allow_initial=True)
+        if snapshot.protocol_current_block_id != snapshot.initial_start_block_id:
+            raise ValueError('mid_run_not_supported')
+        return snapshot
+
+    @classmethod
+    def _read(cls,account_id,enter_id,top,resume,*,allow_initial=False):
         if type(account_id) is not int or account_id<=0 or type(enter_id) is not int or enter_id<=0:
             raise ValueError('opening_identity_required')
         if type(top) is not dict or type(resume) is not dict or type(top.get('enter_id')) is not int or top['enter_id']!=enter_id:
@@ -52,11 +63,11 @@ class OpeningSnapshot:
             raise ValueError('opening_identity_unknown')
         block=resume.get('block_id')
         # Absent block_id and explicit null both denote no movement.
-        if block is not None and (type(block) is not int or block<0 or not created and block!=0):
+        if block is not None and (type(block) is not int or block<0 or not allow_initial and block!=0):
             raise ValueError('mid_run_not_supported')
         raw=resume.get('map_list');canonical_map(raw)
         nodes=tuple(Node.parse(v) for v in raw)
-        if created:
+        if allow_initial:
             start=cls(account_id,enter_id,guild,difficulty,nodes).initial_start_block_id
             if block not in (None,0,start):raise ValueError("mid_run_not_supported")
         route=select_route(enter_id,nodes,difficulty,Policy(perfect_start=False,allowance=3,area3_bosses=(),area5_bosses=()),
