@@ -206,7 +206,7 @@ def inherit_damage_layout(result, samples, excluded=()):
 
 
 def prepare(database, manifest, day, root, previous_version, layout_path, requested, *, master_cache=None):
-    if master_cache is None:
+    if database is not None:
         identity = database_identity(database, manifest)
     else:
         database, identity = cached_master_identity(master_cache)
@@ -359,7 +359,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('database', type=Path, nargs='?', help='upstream CN SQLite master, paired with --manifest')
     parser.add_argument('--manifest', type=Path, help='upstream SHA-256, size and content version')
-    parser.add_argument('--master-cache', type=Path, help='installation root with a verified data/master-cn cache')
+    parser.add_argument('--master-cache', type=Path,
+                        help='pcr-data cache directory containing db/ (default: PCR_DATA_DIR or ~/.pcr_data)')
     parser.add_argument('--date', type=date.fromisoformat,
                         default=datetime.now(timezone(timedelta(hours=8))).date(), help='CN date (default: today)')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1], help='baseline installation')
@@ -370,9 +371,9 @@ def main(argv=None):
     parser.add_argument('--replay-report', type=Path, help='attach real replay results for this exact profile')
     parser.add_argument('--output', type=Path, required=True, help='new review directory')
     args = parser.parse_args(argv)
-    if args.master_cache is None and not (args.database and args.manifest):
-        parser.error('Pass --master-cache <installation> or a database and --manifest')
-    if args.master_cache is not None and (args.database or args.manifest):
+    if (args.database is None) != (args.manifest is None):
+        parser.error('Pass both a database and --manifest')
+    if args.master_cache is not None and (args.database is not None or args.manifest is not None):
         parser.error('--master-cache cannot be combined with a database or --manifest')
     try:
         files = prepare(args.database, args.manifest, args.date, args.root.resolve(), args.previous_version,

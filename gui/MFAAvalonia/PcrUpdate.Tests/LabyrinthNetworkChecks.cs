@@ -17,10 +17,10 @@ internal static class LabyrinthNetworkChecks
         "{\"target\":\"sdk\",\"host\":\"line1-sdk-center-login-sh.biligame.net\",\"ok\":true,"
         + "\"dns_ms\":4,\"tcp_ms\":15,\"tls_ms\":170,\"error\":null,\"attempts\":1}";
     private const string DatabaseRow =
-        "{\"target\":\"database\",\"host\":\"github.com\",\"ok\":true,"
+        "{\"target\":\"database\",\"host\":\"line1-sdk-center-login-sh.biligame.net\",\"ok\":true,"
         + "\"dns_ms\":8,\"tcp_ms\":30,\"tls_ms\":260,\"error\":null,\"attempts\":2}";
     private const string Healthy = "{\"kind\":\"network_report\",\"version\":1,\"summary\":\"ok\",\"results\":["
-        + GameRow + "," + SdkRow + "," + DatabaseRow + "]}";
+        + GameRow + "," + SdkRow + "]}";
 
     internal static int Run()
     {
@@ -37,11 +37,11 @@ internal static class LabyrinthNetworkChecks
         var read = type.GetMethod("ReadReport", BindingFlags.Static | BindingFlags.NonPublic)!;
         var describe = type.GetMethod("Describe", BindingFlags.Static | BindingFlags.NonPublic)!;
 
-        Require((string)request.Invoke(null, new object[] { "cn-bilibili", true })!
-                == "{\"version\":1,\"server\":\"cn-bilibili\",\"database\":true}",
+        Require((string)request.Invoke(null, new object[] { "cn-bilibili" })!
+                == "{\"version\":1,\"server\":\"cn-bilibili\"}",
             "labyrinth_network_request_is_fixed");
         var unknownRejected = false;
-        try { request.Invoke(null, new object[] { "cn-not-a-channel", true }); }
+        try { request.Invoke(null, new object[] { "cn-not-a-channel" }); }
         catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException)
         { unknownRejected = true; }
         Require(unknownRejected, "labyrinth_network_request_rejects_unknown_server");
@@ -49,7 +49,7 @@ internal static class LabyrinthNetworkChecks
         var healthyText = Describe(describe, read, Healthy);
         Require(healthyText.StartsWith("网络自检：连接正常。", StringComparison.Ordinal)
                 && healthyText.Contains("游戏服握手 0.2 秒", StringComparison.Ordinal)
-                && healthyText.Contains("GitHub握手 0.3 秒", StringComparison.Ordinal),
+                && healthyText.Contains("登录服握手 0.2 秒", StringComparison.Ordinal),
             "labyrinth_network_describes_handshake_seconds");
         Require(!healthyText.Contains("l3-prod", StringComparison.Ordinal)
                 && !healthyText.Contains("github.com", StringComparison.Ordinal),
@@ -62,17 +62,14 @@ internal static class LabyrinthNetworkChecks
         object Account(string id) => ctor.Invoke(new object[] { id, id, "cn-bilibili", new JObject(), "" })!;
         var accountA = Account("a");
         var accountB = Account("b");
-        bool Current(string server1, object account1, bool database1,
-            string server2, object account2, bool database2) =>
-            (bool)isCurrent.Invoke(null, new[] { server1, account1, database1, server2, account2, database2 })!;
-        Require(Current("cn-bilibili", accountA, true, "cn-bilibili", accountA, true),
+        bool Current(string server1, object account1, string server2, object account2) =>
+            (bool)isCurrent.Invoke(null, new[] { server1, account1, server2, account2 })!;
+        Require(Current("cn-bilibili", accountA, "cn-bilibili", accountA),
             "labyrinth_network_result_stays_current");
-        Require(!Current("cn-bilibili", accountA, true, "cn-mumu", accountA, true),
+        Require(!Current("cn-bilibili", accountA, "cn-mumu", accountA),
             "labyrinth_network_result_discarded_on_channel_switch");
-        Require(!Current("cn-bilibili", accountA, true, "cn-bilibili", accountB, true),
+        Require(!Current("cn-bilibili", accountA, "cn-bilibili", accountB),
             "labyrinth_network_result_discarded_on_account_switch");
-        Require(!Current("cn-bilibili", accountA, true, "cn-bilibili", accountA, false),
-            "labyrinth_network_result_discarded_on_database_toggle");
 
         var slowText = Describe(describe, read, Healthy
             .Replace("\"summary\":\"ok\"", "\"summary\":\"slow\"")
@@ -103,6 +100,8 @@ internal static class LabyrinthNetworkChecks
             "labyrinth_network_rejects_host_target_mismatch");
         Require(Rejected(Healthy.Replace("\"target\":\"sdk\"", "\"target\":\"other\"")),
             "labyrinth_network_rejects_unknown_target");
+        Require(Rejected(Healthy.Replace("]}", "," + DatabaseRow + "]}")),
+            "labyrinth_network_rejects_database_target");
         Require(Rejected(Healthy.Replace("\"version\":1", "\"version\":2")),
             "labyrinth_network_rejects_unknown_version");
         Require(Rejected(Healthy.Replace("\"summary\":\"ok\"", "\"summary\":\"complete\"")),

@@ -1,4 +1,3 @@
-import json
 import sqlite3
 
 import pytest
@@ -71,15 +70,14 @@ def test_equipment_uses_numbered_slots_and_requires_the_exact_rank(master):
 def test_open_only_the_verified_matching_current_master(tmp_path):
     cache, _ = installed(tmp_path)
     root = tmp_path / 'product'
-    with open_master(root, '202610141448') as db:
+    with open_master(root, '202610141448', data_dir=cache.data_dir) as db:
         assert db.execute('SELECT COUNT(*) FROM skill_data').fetchone()[0] > 0
         with pytest.raises(sqlite3.OperationalError):
             db.execute('CREATE TABLE changed(id)')
     with pytest.raises(ValueError, match='不一致'):
-        with open_master(root, '202611131613'):
+        with open_master(root, '202611131613', data_dir=cache.data_dir):
             pass
-    previous = json.loads(cache.metadata.read_bytes())
-    cache.metadata.write_text(json.dumps({'version': '202611131613', 'sha256': '0' * 64, 'previous': previous}))
+    (cache.directory / '202610141448.db').write_bytes(b'broken')
     with pytest.raises(ValueError, match='校验失败'):
-        with open_master(root, '202610141448'):
+        with open_master(root, '202610141448', data_dir=cache.data_dir):
             pass

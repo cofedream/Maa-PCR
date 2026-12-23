@@ -623,11 +623,11 @@ def test_public_manifest_is_exact_pinned_release_baseline(revision, version):
 
 
 def test_offline_wheelhouse_accepts_direct_url_wheel_lock(tmp_path):
-    wheel = tmp_path / 'pcr_data-0.2.0-py3-none-any.whl'
+    wheel = tmp_path / 'pcr_data-0.4.0-py3-none-any.whl'
     wheel.write_bytes(b'wheel fixture')
     lock = tmp_path / 'requirements.lock'
     lock.write_text(
-        'pcr-data @ https://example.invalid/pcr_data-0.2.0-py3-none-any.whl --hash=sha256:'
+        'pcr-data @ https://example.invalid/pcr_data-0.4.0-py3-none-any.whl --hash=sha256:'
         + hashlib.sha256(wheel.read_bytes()).hexdigest() + '\n', encoding='utf-8')
     output = tmp_path / 'output'
     builder.copy_locked_wheels(tmp_path, lock, output)
@@ -637,7 +637,7 @@ def test_offline_wheelhouse_accepts_direct_url_wheel_lock(tmp_path):
 def test_runtime_lock_pins_pcr_data_release_wheel():
     lock = (ROOT / 'requirements-runtime.lock').read_text(encoding='utf-8')
     assert (
-        'pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.2.0/'
-        'pcr_data-0.2.0-py3-none-any.whl --hash=sha256:'
-        'fa940c563a72d044262ad7127f0dd9a91ee35cb23141a4644c186ca36f622945'
+        'pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.4.0/'
+        'pcr_data-0.4.0-py3-none-any.whl --hash=sha256:'
+        'e986b17db95dd7fd5fa4ea9d0144beb349f2ebf5a411029c96832062ba0de7a2'
     ) in lock

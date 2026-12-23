@@ -1,12 +1,9 @@
-"""Database updates commit one pointer; running strategies retain their facts."""
-import hashlib
-import io
+"""pcr-data cache updates, local verification and pinned facts snapshots."""
+import asyncio
 import json
 from pathlib import Path
 import sqlite3
-import threading
-import time
-from types import MappingProxyType
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,132 +13,198 @@ from pcr_maa.database import common_cn as db
 from helpers.master_builder import master
 
 
-class Response(io.BytesIO):
-    def __init__(self, content, url):
-        super().__init__(content)
-        self.url = url
-    def geturl(self):
-        return self.url
+class _Settings:
+    def __init__(self, data_dir):
+        self.data_dir = Path(data_dir)
 
 
-class Source:
-    def __init__(self, content, *, version='202610141448', manifest=None):
+class FakeService:
+    """pcr-data compatible cache service over a temporary data directory."""
+
+    def __init__(self, data_dir, *, latest='202610141448', content=b''):
+        self.settings = _Settings(data_dir)
+        self.db_dir = self.settings.data_dir / 'db'
+        try:
+            self.latest = int(latest)
+        except (TypeError, ValueError):
+            self.latest = latest
         self.content = content
-        self.manifest = manifest or dict(db_version=version,
-            checksum_sha256=hashlib.sha256(content).hexdigest(), size_bytes=len(content))
-        self.calls = []
-        self.cancel = None
-    def __call__(self, request, *, timeout):
-        url = request.full_url
-        self.calls.append(url)
-        assert timeout == 5
-        if url == db.MANIFEST_URL:
-            value = self.manifest if isinstance(self.manifest, bytes) else json.dumps(self.manifest).encode()
-        else:
-            assert url == db.DATABASE_URL.format(version=self.manifest['db_version'])
-            value = self.content
-            if self.cancel:
-                self.cancel()
-        return Response(value, url)
+        self.checks = []
+        self.ensured = []
+        self.closed = False
+        self.check_error = None
+        self.ensure_error = None
+        self.check_hook = None
+        self.ensure_hook = None
+        self.local_override = None
+
+    def _local_version(self):
+        if self.local_override is not None:
+            return self.local_override
+        for version, path in db._cached_databases(self.db_dir):
+            try:
+                connection = db.verify_master(path)
+                connection.close()
+            except (OSError, ValueError):
+                continue
+            return int(version)
+        return None
+
+    async def check_database_update(self, *, required=False):
+        self.checks.append(required)
+        if self.check_hook is not None:
+            await self.check_hook()
+        if self.check_error is not None:
+            raise self.check_error
+        local = self._local_version()
+        return SimpleNamespace(
+            local_version=local, latest_version=self.latest,
+            update_available=local is None or self.latest > local)
+
+    async def ensure_database(self, version=None, *, force_update=False,
+                              load_manifest=True, verify=True):
+        self.ensured.append((version, force_update, load_manifest, verify))
+        if self.ensure_hook is not None:
+            await self.ensure_hook()
+        if self.ensure_error is not None:
+            raise self.ensure_error
+        target_version = self.latest if version is None else int(version)
+        self.db_dir.mkdir(parents=True, exist_ok=True)
+        target = self.db_dir / f'{target_version}.db'
+        target.write_bytes(self.content)
+        return target
+
+    async def close(self):
+        self.closed = True
 
 
-def installed(tmp_path, **kwargs):
-    content = master(tmp_path/'source.db', **kwargs)
-    source = Source(content)
+def installed(tmp_path, *, data_dir=None, latest='202610141448', **kwargs):
+    directory = tmp_path / 'pcr-data' if data_dir is None else Path(data_dir)
+    content = master(tmp_path / 'source.db', **kwargs)
+    service = FakeService(directory, latest=latest, content=content)
     # The verified file is extracted into unit facts, the way an owned run does.
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
+    cache = db.DatabaseCache(tmp_path / 'product', data_dir=directory, service=service,
                              validator=character_facts.validate_unit_facts)
     assert cache.update() == dict(status='updated', version='202610141448')
-    return cache, source
+    return cache, service
 
 
 def test_validated_database_install_and_no_repeat_download(tmp_path):
-    cache, source = installed(tmp_path)
+    cache, service = installed(tmp_path)
     snapshot = cache.snapshot()
     assert snapshot.version == '202610141448'
+    assert snapshot.path == str(cache.directory / '202610141448.db')
+    assert Path(snapshot.path).is_file()
     assert dict(snapshot.facts['1001']) == dict(position=200, damageType='PHYSICAL')
     assert '100199' not in snapshot.facts
-    assert len(source.calls) == 2
-    assert cache.update()['status'] == 'up_to_date'
-    assert len(source.calls) == 3
-    assert not list(cache.directory.glob('*.candidate'))
+    assert service.checks == [True]
+    assert service.ensured == [(202610141448, False, False, True)]
+    assert cache.update() == dict(status='up_to_date', version='202610141448')
+    assert service.checks == [True, True]
+    assert len(service.ensured) == 1
+
+
+def test_update_uses_pcr_data_default_data_directory(tmp_path, monkeypatch):
+    from pcr_data.settings import default_data_dir
+    cache = db.DatabaseCache(tmp_path / 'product')
+    assert cache.directory == Path(default_data_dir()).resolve() / 'db'
+    monkeypatch.setenv('PCR_DATA_DIR', str(tmp_path / 'custom'))
+    custom = db.DatabaseCache(tmp_path / 'product')
+    assert custom.data_dir == (tmp_path / 'custom').resolve()
+    assert custom.directory == (tmp_path / 'custom' / 'db').resolve()
+    assert not (tmp_path / 'custom').exists()
+    assert custom.snapshot().facts == {}
+
+
+def test_old_installation_cache_is_ignored_without_moving_or_deleting(tmp_path, monkeypatch):
+    root = tmp_path / 'product'
+    legacy = root / 'data' / 'master-cn'
+    legacy.mkdir(parents=True)
+    content = master(tmp_path / 'legacy.db')
+    (legacy / ('master_cn.' + 'a' * 64 + '.db')).write_bytes(content)
+    (legacy / 'master_cn.metadata.json').write_text(
+        json.dumps({'version': '202610141448', 'sha256': 'a' * 64}), encoding='utf-8')
+    monkeypatch.setenv('PCR_DATA_DIR', str(tmp_path / 'pcr-data'))
+    cache = db.DatabaseCache(root, validator=character_facts.validate_unit_facts)
+    snapshot = cache.snapshot()
+    assert snapshot.version == '' and snapshot.sha256 == '' and snapshot.path == ''
+    assert snapshot.facts == {}
+    assert (legacy / ('master_cn.' + 'a' * 64 + '.db')).is_file()
+    assert (legacy / 'master_cn.metadata.json').is_file()
 
 
 def test_facts_snapshot_and_nested_facts_are_immutable(tmp_path):
-    cache, _ = installed(tmp_path)
+    cache, service = installed(tmp_path)
     snapshot = cache.snapshot()
     with pytest.raises(TypeError):
         snapshot.facts['1001']['position'] = 10
     with pytest.raises(TypeError):
         snapshot.facts['9999'] = {}
-    newer = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    cache._opener = newer
-    assert cache.update()['status'] == 'updated'
+    service.latest = 202610241448
+    service.content = master(tmp_path / 'newer.db', position=400)
+    assert cache.update() == dict(status='updated', version='202610241448')
     assert snapshot.facts['1001']['position'] == 200
-    assert cache.snapshot().facts['1001']['position'] == 400
-    assert len(list(cache.directory.glob('master_cn.*.db'))) == 2
+    newer = cache.snapshot()
+    assert newer.version == '202610241448'
+    assert newer.facts['1001']['position'] == 400
+    assert len(list(cache.directory.glob('*.db'))) == 2
 
 
-@pytest.mark.parametrize('failure', ['hash', 'size', 'schema', 'header', 'network', 'truncated_network', 'validator'])
-def test_failed_update_keeps_usable_previous_cache_and_metadata(tmp_path, failure):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
+@pytest.mark.parametrize('failure', [
+    'header', 'size', 'schema', 'validator', 'check_error', 'ensure_error'])
+def test_failed_update_keeps_usable_previous_cache(tmp_path, failure):
+    cache, service = installed(tmp_path)
     old = cache.snapshot()
-    content = master(tmp_path/'newer.db', position=400,
-        missing='skill_action' if failure == 'schema' else None)
+    service.latest = 202610241448
+    service.content = master(tmp_path / 'newer.db', position=400,
+                             missing='skill_action' if failure == 'schema' else None)
     if failure == 'header':
-        content = b'X'*len(content)
-    source = Source(content, version='202610241448')
-    if failure == 'hash':
-        source.manifest['checksum_sha256'] = 'f'*64
-    if failure == 'size':
-        source.manifest['size_bytes'] += 1
-    def offline(*args, **kwargs):
-        raise OSError('private network diagnostic must not escape')
-    def truncated(*args, **kwargs):
-        from http.client import IncompleteRead
-        raise IncompleteRead(b'private response content')
-    cache._opener = offline if failure == 'network' else source
-    if failure=='truncated_network':cache._opener=truncated
-    if failure == 'validator':
+        service.content = b'X' * len(service.content)
+    elif failure == 'size':
+        service.content = b'X'
+    elif failure == 'validator':
         def validate(connection, path, *, cancelled):
-            if path.suffix == '.candidate':
+            if path.name == '202610241448.db':
                 raise sqlite3.OperationalError('private diagnostic: interrupted')
             return character_facts.validate_unit_facts(connection, path, cancelled=cancelled)
         cache.validator = validate
+    elif failure == 'check_error':
+        service.check_error = OSError('private network diagnostic must not escape')
+    elif failure == 'ensure_error':
+        service.ensure_error = RuntimeError('private response content')
     result = cache.update()
     assert result['status'] == 'failed'
-    if failure == 'validator':
-        assert result['reason'] == 'database_integrity_invalid'
+    expected = {
+        'header': 'database_header_invalid', 'size': 'database_size_invalid',
+        'schema': 'database_schema_invalid', 'validator': 'database_integrity_invalid',
+        'check_error': 'database_update_failed', 'ensure_error': 'database_update_failed',
+    }[failure]
+    assert result == dict(status='failed', reason=expected)
     assert 'private' not in json.dumps(result)
-    assert cache.metadata.read_bytes() == before
     assert cache.snapshot() == old
-    assert not list(cache.directory.glob('*.candidate'))
-    assert not list(cache.directory.glob('*.metadata'))
 
 
 def test_snapshot_uses_previous_master_after_sqlite_read_failure(tmp_path):
-    cache, _ = installed(tmp_path)
+    cache, service = installed(tmp_path)
     previous = cache.snapshot()
-    cache._opener = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    assert cache.update()['status'] == 'updated'
+    service.latest = 202610241448
+    service.content = master(tmp_path / 'newer.db', position=400)
+    assert cache.update() == dict(status='updated', version='202610241448')
     current = cache.snapshot()
     assert current.facts['1001']['position'] == 400
-    before = cache.metadata.read_bytes()
 
     def validate(connection, path, *, cancelled):
-        if path.name == f'master_cn.{current.sha256}.db':
+        if path.name == '202610241448.db':
             raise sqlite3.OperationalError('interrupted')
         return character_facts.validate_unit_facts(connection, path, cancelled=cancelled)
 
     cache.validator = validate
     assert cache.snapshot() == previous
-    assert cache.metadata.read_bytes() == before
 
 
 @pytest.mark.parametrize('failure', ['integrity_invalid', 'update_cancelled'])
 def test_verify_master_closes_connection_on_rejection(tmp_path, monkeypatch, failure):
-    path = tmp_path/'source.db'
+    path = tmp_path / 'source.db'
     master(path)
     connect = sqlite3.connect
     opened = []
@@ -170,73 +233,52 @@ def test_verify_master_closes_connection_on_rejection(tmp_path, monkeypatch, fai
         opened[0].close()
 
 
-@pytest.mark.parametrize('manifest', [
-    {'db_version':'../../outside', 'checksum_sha256':'f'*64},
-    {'db_version':'202610241448', 'checksum_sha256':'wrong'},
-    {'db_version':'202610241448', 'checksum_sha256':'f'*64, 'size_bytes':True},
-    {'db_version':'202610241448', 'checksum_sha256':'f'*64, 'size_bytes':db.MAX_DATABASE_BYTES+1},
-    b'{"db_version":"202610241448","db_version":"202610251448"}',
-    b'[]',
+@pytest.mark.parametrize('latest,expected', [
+    ('../../outside', 'database_update_failed'),
+    ('not-a-version', 'database_update_failed'),
+    ('123', 'database_manifest_invalid'),
 ])
-def test_untrusted_manifest_never_reaches_download(tmp_path, manifest):
-    source = Source(b'X', manifest=manifest)
-    cache = db.DatabaseCache(tmp_path, opener=source)
-    assert cache.update()['status'] == 'failed'
-    assert source.calls == [db.MANIFEST_URL]
+def test_invalid_latest_version_never_reaches_download(tmp_path, latest, expected):
+    service = FakeService(tmp_path / 'pcr-data', latest=latest,
+                          content=master(tmp_path / 'source.db'))
+    service.local_override = None
+    cache = db.DatabaseCache(data_dir=tmp_path / 'pcr-data', service=service)
+    assert cache.update() == dict(status='failed', reason=expected)
+    assert service.ensured == []
     assert cache.snapshot().facts == {}
 
 
-def test_atomic_pointer_failure_and_missing_file_recovery(tmp_path, monkeypatch):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    cache._opener = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    replace = db.os.replace
-    def failed_commit(source, destination):
-        if Path(destination) == cache.metadata:
-            raise OSError('disk full')
-        return replace(source, destination)
-    monkeypatch.setattr(db.os, 'replace', failed_commit)
-    assert cache.update()['status'] == 'failed'
-    assert cache.metadata.read_bytes() == before
-    assert cache.snapshot().facts['1001']['position'] == 200
-    monkeypatch.setattr(db.os, 'replace', replace)
-    assert cache.update()['status'] == 'updated'
-    metadata = json.loads(cache.metadata.read_text(encoding='utf-8'))
-    current = cache.directory/('master_cn.'+metadata['sha256']+'.db')
-    current.unlink()
-    assert cache.snapshot().facts['1001']['position'] == 200
-    assert cache.update()['status'] == 'updated'
-    assert cache.snapshot().facts['1001']['position'] == 400
-
-
 def test_same_version_corrupt_cache_is_redownloaded(tmp_path):
-    cache, source = installed(tmp_path)
-    metadata = json.loads(cache.metadata.read_text(encoding='utf-8'))
-    (cache.directory/('master_cn.'+metadata['sha256']+'.db')).write_bytes(b'broken')
+    cache, service = installed(tmp_path)
+    (cache.directory / '202610141448.db').write_bytes(b'broken')
     assert cache.snapshot().version == ''
-    assert cache.update()['status'] == 'updated'
-    assert len(source.calls) == 4
+    assert cache.update() == dict(status='updated', version='202610141448')
+    assert len(service.ensured) == 2
     assert cache.snapshot().facts['1001']['position'] == 200
 
 
-def test_old_manifest_cannot_roll_back_good_cache(tmp_path):
-    cache, _ = installed(tmp_path)
-    old = Source(master(tmp_path/'older.db', position=10), version='202509141448')
-    cache._opener = old
+def test_old_version_cannot_roll_back_good_cache(tmp_path):
+    cache, service = installed(tmp_path)
+    service.latest = 202509141448
+    service.content = master(tmp_path / 'older.db', position=10)
     assert cache.update() == dict(status='failed', reason='database_version_rollback')
-    assert old.calls == [db.MANIFEST_URL]
+    assert service.ensured == [(202610141448, False, False, True)]
     assert cache.snapshot().facts['1001']['position'] == 200
 
 
-def test_cancelled_download_never_commits_or_emits_after_close(tmp_path):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    source = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    cache._opener = source
-    source.cancel = lambda: cache._cancelled.set()
-    result = cache.update()
-    assert result == dict(status='failed', reason='database_update_cancelled')
-    assert cache.metadata.read_bytes() == before
+def test_cancelled_update_never_commits_or_emits_after_close(tmp_path):
+    cache, service = installed(tmp_path)
+    before = cache.snapshot()
+    service.latest = 202610241448
+    service.content = master(tmp_path / 'newer.db', position=400)
+
+    async def cancel_during_check():
+        cache._cancelled.set()
+
+    service.check_hook = cancel_during_check
+    assert cache.update() == dict(status='failed', reason='database_update_cancelled')
+    assert len(service.ensured) == 1
+    assert cache.snapshot() == before
     assert cache.close() is True
     emitted = []
     thread = cache.start_update(emitted.append)
@@ -245,22 +287,31 @@ def test_cancelled_download_never_commits_or_emits_after_close(tmp_path):
     assert emitted == []
 
 
-def test_concurrent_updater_has_one_file_owner(tmp_path):
+def test_update_times_out_without_committing(tmp_path, monkeypatch):
+    cache, service = installed(tmp_path)
+    before = cache.snapshot()
+    service.latest = 202610241448
+    service.content = master(tmp_path / 'newer.db', position=400)
+
+    async def slow():
+        await asyncio.sleep(5)
+
+    service.check_hook = slow
+    monkeypatch.setattr(db, 'UPDATE_TIMEOUT_SECONDS', .05)
+    assert cache.update() == dict(status='failed', reason='database_update_timeout')
+    assert cache.snapshot() == before
+
+
+def test_concurrent_updater_has_one_file_owner(tmp_path, monkeypatch):
     cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    with db._update_lock(cache.directory/'.update.lock'):
-        other = db.DatabaseCache(tmp_path/'product', opener=lambda *args, **kwargs: pytest.fail('must not fetch'))
+    monkeypatch.setattr(db, 'CACHE_LOCK_WAIT_SECONDS', 0)
+    with db._update_lock(cache.data_dir / db.UPDATE_LOCK):
+        other_service = FakeService(cache.data_dir)
+        other_service.check_error = AssertionError('must not fetch')
+        other = db.DatabaseCache(tmp_path / 'product', data_dir=cache.data_dir,
+                                 service=other_service)
         assert other.update() == dict(status='failed', reason='database_update_busy')
-    assert cache.metadata.read_bytes() == before
-    assert cache.update()['status'] == 'up_to_date'
-
-
-@pytest.mark.parametrize('url', ['http://github.com/file', 'https://evil.example/db',
-    'https://github.com@evil.example/db', 'https://user:pass@github.com/db',
-    'https://github.com:444/db', 'file:///tmp/db'])
-def test_download_redirects_cannot_escape_https_release_hosts(url):
-    with pytest.raises(db.DatabaseError):
-        db._safe_url(url)
+    assert cache.update() == dict(status='up_to_date', version='202610141448')
 
 
 def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):
@@ -292,10 +343,10 @@ def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):
 
 
 def test_background_update_is_one_owned_worker_and_emits_safe_status(tmp_path):
-    content = master(tmp_path/'source.db')
-    source = Source(content)
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
+    content = master(tmp_path / 'source.db')
+    service = FakeService(tmp_path / 'pcr-data', content=content)
+    cache = db.DatabaseCache(tmp_path / 'product', data_dir=tmp_path / 'pcr-data',
+                             service=service, validator=character_facts.validate_unit_facts)
     events = []
     thread = cache.start_update(events.append)
     assert cache.start_update(events.append) is thread
@@ -306,214 +357,31 @@ def test_background_update_is_one_owned_worker_and_emits_safe_status(tmp_path):
     assert cache.snapshot().version == '202610141448'
 
 
-@pytest.fixture
-def legacy_layout(tmp_path, monkeypatch):
-    """A player installed before the cache directory moved.
-
-    ``installed`` writes through the current directory name, so point the
-    current name aside first: the verified files then land exactly where the
-    previous release put them, data/labyrinth/master-cn.
-    """
-    monkeypatch.setattr(db, 'CACHE_DIRECTORY', db.LEGACY_CACHE_DIRECTORY)
-    legacy, source = installed(tmp_path)
-    assert legacy.directory == tmp_path/'product/data/labyrinth/master-cn'
-    legacy.snapshot()          # the pointer is valid before any move happens
-    monkeypatch.undo()
-    source.calls.clear()
-    return legacy.directory, source
+def test_check_database_update_uses_required_manifest_version(tmp_path):
+    cache, service = installed(tmp_path)
+    service.latest = 202610241448
+    service.content = master(tmp_path / 'newer.db', position=400)
+    assert cache.update()['status'] == 'updated'
+    assert service.checks == [True, True]
 
 
-def test_concurrent_first_starts_keep_one_verified_master(tmp_path, legacy_layout, monkeypatch):
-    """Two first starts must not delete the tree the other one just migrated.
+def test_default_data_directory_matches_pcr_data_settings():
+    from pcr_data.settings import default_data_dir
+    assert db._default_data_dir() == default_data_dir()
 
-    Both used to observe "no neutral master" before either moved the legacy tree;
-    the second then removed the directory the first had renamed there and the only
-    verified master was gone.  The two observations are ordered here so the stale
-    interleaving is deterministic: without the cache lock this loses the master,
-    with it the move is serialized.
-    """
-    path, source = legacy_layout
-    product = tmp_path/'product'
-    neutral = product/'data/master-cn'
-    original = db._has_master
-    observed = threading.Event()
-    def controlled(directory):
-        if Path(directory) != neutral:
-            return original(directory)
-        if threading.current_thread().name == 'second':
-            value = original(directory)
-            observed.set()
-            # Let the first instance complete the move it started from the same
-            # stale answer; the second used to delete that moved tree next.
-            time.sleep(.05)
-            return value
-        # Only move after the other instance has observed the same old tree.
-        observed.wait(1)
-        return original(directory)
-    monkeypatch.setattr(db, '_has_master', controlled)
 
-    instances, errors = [], []
-    start = threading.Barrier(2)
-    def construct():
-        start.wait()
+def test_owned_pcr_data_service_checks_cancellation_before_download(tmp_path):
+    from pcr_data import AssetError, DataService
+    cache = db.DatabaseCache(data_dir=tmp_path / 'pcr-data')
+    service, own = cache._make_service()
+    assert own is True and isinstance(service, DataService)
+    cache._cancelled.set()
+
+    async def run():
         try:
-            instances.append(db.DatabaseCache(product, opener=source,
-                                              validator=character_facts.validate_unit_facts))
-        except BaseException as error:
-            errors.append(error)
-    threads = [threading.Thread(target=construct, name=name) for name in ('first', 'second')]
-    for thread in threads: thread.start()
-    for thread in threads: thread.join(10)
+            with pytest.raises(AssetError, match='cancelled'):
+                await service.assets.extract_database()
+        finally:
+            await service.close()
 
-    assert errors == [] and len(instances) == 2
-    assert db._has_master(neutral)
-    assert not path.exists()
-    assert all(cache.directory == neutral for cache in instances)
-    assert all(cache.snapshot().version == '202610141448' for cache in instances)
-    assert source.calls == []
-
-
-def test_busy_migration_keeps_the_verified_tree_and_never_moves_it(tmp_path, legacy_layout, monkeypatch):
-    """A first start that cannot take the migration lock only reads a verified tree."""
-    path, source = legacy_layout
-    product = tmp_path/'product'
-    monkeypatch.setattr(db, 'CACHE_LOCK_WAIT_SECONDS', 0.)
-    with db._cache_lock(product, timeout=0):
-        cache = db.DatabaseCache(product, opener=source,
-                                 validator=character_facts.validate_unit_facts)
-        assert cache.directory == path
-        assert cache.snapshot().version == '202610141448'
-        assert path.is_dir() and db._has_master(path)
-    assert source.calls == []
-
-
-def test_fresh_install_uses_the_neutral_cache_directory(tmp_path):
-    cache = db.DatabaseCache(tmp_path/'product')
-    assert cache.directory == tmp_path/'product/data/master-cn'
-    assert cache.metadata == tmp_path/'product/data/master-cn/master_cn.metadata.json'
-    assert cache.snapshot().version == ''
-
-
-def test_legacy_labyrinth_cache_moves_without_a_new_download(tmp_path, legacy_layout):
-    """An installed player keeps the verified master across the directory move."""
-    path, source = legacy_layout
-    assert path.is_dir()
-
-    moved = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert moved.directory == tmp_path/'product/data/master-cn'
-    # The renamed directory leaves an empty parent behind; the cache itself is gone.
-    assert not (tmp_path/'product/data/labyrinth/master-cn').exists()
-    assert not any((tmp_path/'product/data/labyrinth').glob('master_cn.*'))
-    assert source.calls == []
-    snapshot = moved.snapshot()
-    assert snapshot.version == '202610141448'
-    assert dict(snapshot.facts['1001']) == dict(position=200, damageType='PHYSICAL')
-
-
-def test_blocked_move_keeps_using_the_legacy_tree(tmp_path, legacy_layout, monkeypatch):
-    path, source = legacy_layout
-    def blocked(*args, **kwargs):
-        raise OSError('read-only install')
-    monkeypatch.setattr(Path, 'rename', blocked)
-    monkeypatch.setattr(db.shutil, 'copytree', blocked)
-
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == path
-    assert cache.metadata.is_file()
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-def test_partial_copy_is_discarded_and_the_legacy_master_is_kept(tmp_path, legacy_layout, monkeypatch):
-    """A copy that dies halfway must not shadow the already-verified master."""
-    path, source = legacy_layout
-    target = tmp_path/'product/data/master-cn'
-    def half_copy(source_dir, destination, **kwargs):
-        # Copy the pointer but die before the database: a readable pointer whose
-        # database file is absent must not count as a usable cache.
-        Path(destination).mkdir(parents=True)
-        (Path(destination)/'master_cn.metadata.json').write_text(
-            (Path(source_dir)/'master_cn.metadata.json').read_text(encoding='utf-8'), encoding='utf-8')
-        # A real interruption raises after the partial write has landed.
-        raise OSError('copy interrupted')
-    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(db.shutil, 'copytree', half_copy)
-
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == path
-    assert not target.exists()
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-def test_empty_neutral_directory_does_not_strand_a_good_legacy_master(tmp_path, legacy_layout):
-    """An interrupted copy leaves an empty neutral tree; retry the move."""
-    path, source = legacy_layout
-    neutral = tmp_path/'product/data/master-cn'
-    neutral.mkdir(parents=True)
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == neutral
-    assert not path.exists()
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-
-def test_cache_without_a_validator_still_rejects_a_corrupt_master(tmp_path):
-    """A consumer that only needs the path must not accept a broken database.
-
-    ``snapshot()`` has always degraded a bad copy to an empty snapshot rather
-    than raising, so the guarantee under test is that corruption is never
-    reported as good facts.
-    """
-    cache, _ = installed(tmp_path)
-    plain = db.DatabaseCache(tmp_path/'product', opener=lambda *a, **k: pytest.fail('must not fetch'))
-    assert dict(plain.snapshot().facts) == {}          # no extraction requested
-    assert plain.snapshot().version == '202610141448'
-
-    victim = next(cache.directory.glob('master_cn.*.db'))
-    block = bytearray(victim.read_bytes())
-    block[100:200] = b'\x00' * 100                    # corrupt inside the first page
-    victim.write_bytes(bytes(block))
-    damaged = db.DatabaseCache(tmp_path/'product', opener=lambda *a, **k: pytest.fail('must not fetch'))
-    # The digest check or the SQLite check rejects it; either way no facts leak.
-    assert dict(damaged.snapshot().facts) == {}
-
-
-def test_truncated_copy_is_rejected_and_the_legacy_master_kept(tmp_path, legacy_layout, monkeypatch):
-    """A copytree that returns cleanly can still leave a truncated database.
-
-    Trusting it would strand the good legacy master and force the re-download
-    the migration exists to prevent.
-    """
-    path, source = legacy_layout
-    target = tmp_path/'product/data/master-cn'
-    def truncated_copy(source_dir, destination, **kwargs):
-        Path(destination).mkdir(parents=True)
-        (Path(destination)/'master_cn.metadata.json').write_text(
-            (Path(source_dir)/'master_cn.metadata.json').read_text(encoding='utf-8'), encoding='utf-8')
-        body = next(Path(source_dir).glob('master_cn.*.db')).read_bytes()
-        (Path(destination)/next(Path(source_dir).glob('master_cn.*.db')).name).write_bytes(body[:1000])
-    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(db.shutil, 'copytree', truncated_copy)
-
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == path          # the verified legacy master wins
-    assert not target.exists()              # the truncated tree is discarded
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-def test_faithful_cross_volume_copy_migrates(tmp_path, legacy_layout, monkeypatch):
-    path, source = legacy_layout
-    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError('xdev')))
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == tmp_path/'product/data/master-cn'
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
+    asyncio.run(run())

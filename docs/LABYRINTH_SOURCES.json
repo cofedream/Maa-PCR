@@ -744,7 +744,7 @@
       "license": "CC-BY-NC-SA-4.0",
       "author": "wbero and project contributors; MAA PCR adaptation contributors",
       "upstream": [],
-      "local_sha256": "318df11e5251b2d55a5a68f7a110d3dc031c63d786b245601f55089120c81b24",
+      "local_sha256": "0bd7c08c85a92fe0e9d47d8be2e252161aa681100fe5d6cc7a377d9a10528cc5",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -910,7 +910,7 @@
   },
   "character_pack_current": {
     "distributed_with_release": false,
-    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.2.0 release wheel (sha256:fa940c563a72d044262ad7127f0dd9a91ee35cb23141a4644c186ca36f622945)",
+    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.4.0 release wheel (sha256:e986b17db95dd7fd5fa4ea9d0144beb349f2ebf5a411029c96832062ba0de7a2)",
     "curated_overrides": "src/pcr_maa/character/overrides.json (aliases and element attribute retained from the previous reviewed LandosolRoster-derived catalog; identities absent from the CN unlock table kept as extraCharacters)"
   },
   "release_status": "r38_user_approved_reused_clear_delivery",
@@ -2394,7 +2394,7 @@
     },
     {
       "local": "src/pcr_maa/database/common_cn.py",
-      "local_sha256": "318df11e5251b2d55a5a68f7a110d3dc031c63d786b245601f55089120c81b24",
+      "local_sha256": "0bd7c08c85a92fe0e9d47d8be2e252161aa681100fe5d6cc7a377d9a10528cc5",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3282,7 +3282,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthSettings.cs",
-      "local_sha256": "55fc3df0eef4c8cf864f5b2d4ae1a629d69c9fe8d39b12e4ef1b5847b1fed120",
+      "local_sha256": "993306a4b356f83b9e25ba3d5a18993c68738054b72d01ab6af0f43a4ce60dec",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3300,7 +3300,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthView.axaml",
-      "local_sha256": "e3035c6910d650115ba5a4bfa4c52892fb1671351206c450ac142f5801f42222",
+      "local_sha256": "f79ea3d465ac98c53781dff6e21e83de3d6ea1498c297345fec1ec38f28800a8",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },

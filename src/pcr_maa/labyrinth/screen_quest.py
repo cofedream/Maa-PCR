@@ -6,7 +6,7 @@ import re
 import sqlite3
 import unicodedata
 
-from ..database.common_cn import DATABASE_SNAPSHOT, _json
+from ..database.common_cn import DATABASE_SNAPSHOT
 
 
 _EX_ENEMIES = """
@@ -25,17 +25,17 @@ def _name(text):
     return unicodedata.normalize('NFKC', text).strip() if isinstance(text, str) else ''
 
 
-def _index(directory, snapshot):
-    # The owner has already validated the content hash. Reject the fallback to
-    # a previous download when the primary pointer failed validation.
-    if (snapshot is None or not re.fullmatch(r'[0-9]{12}', snapshot.version)
-            or not re.fullmatch(r'[0-9a-f]{64}', snapshot.sha256)):
+def _index(snapshot):
+    # The owner already validated the content hash and pinned this exact file.
+    if (snapshot is None or not re.fullmatch(r'[0-9]{12}', snapshot.version or '')
+            or not re.fullmatch(r'[0-9a-f]{64}', snapshot.sha256 or '')):
         return {}
-    with (directory / 'master_cn.metadata.json').open('rb') as stream:
-        pointer = _json(stream.read(65537))
-    if pointer.get('version') != snapshot.version or pointer.get('sha256') != snapshot.sha256:
+    path_text = getattr(snapshot, 'path', '') or ''
+    if not path_text:
         return {}
-    path = directory / ('master_cn.' + snapshot.sha256 + '.db')
+    path = Path(path_text)
+    if path.name != snapshot.version + '.db' or not path.is_file():
+        return {}
     result, multi = {}, set()
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
@@ -88,12 +88,9 @@ def observe_quest_id(port, scene, region):
     if (scene.kind != 'ex_challenge' or type(region) is not int or not 1 <= region <= 5
             or scene.payload.get('same_frame') is not True):
         return None
-    directory = getattr(port, 'master_directory', None)
-    if directory is None:
-        return None
     if not hasattr(port, '_single_ex_quests'):
         try:
-            port._single_ex_quests = _index(Path(directory), DATABASE_SNAPSHOT.get())
+            port._single_ex_quests = _index(DATABASE_SNAPSHOT.get())
         except (OSError, ValueError, sqlite3.Error):
             port._single_ex_quests = {}
     if not port._single_ex_quests:

@@ -4,29 +4,26 @@ from pathlib import Path
 import re
 import sqlite3
 
-from .database.common_cn import DatabaseCache, _json
+from .database.common_cn import DatabaseCache
 
 
-def cached_master_identity(root):
-    """Verify the current pointer; a recovered older database may describe different enemies."""
-    cache = DatabaseCache(Path(root).resolve())
-    try:
-        with cache.metadata.open('rb') as stream:
-            pointer = _json(stream.read(65537))
-        snapshot = cache._load(pointer)
-    except (KeyError, OSError, ValueError) as exc:
-        raise ValueError(f'Cannot verify the current CN master cache at {cache.metadata}: {exc}') from exc
-    return cache.directory / f'master_cn.{snapshot.sha256}.db', {
+def cached_master_identity(data_dir=None):
+    """Verify the currently selected pcr-data master and return its path and identity."""
+    cache = DatabaseCache(data_dir=data_dir)
+    snapshot = cache.snapshot()
+    if not snapshot.version or not snapshot.sha256 or not snapshot.path:
+        raise ValueError(f'Cannot verify the current CN master cache at {cache.directory}')
+    return Path(snapshot.path), {
         'sha256': snapshot.sha256, 'content_version': snapshot.version,
     }
 
 
 @contextmanager
-def open_master(product_root: Path, version: str):
+def open_master(product_root: Path, version: str, *, data_dir=None):
     if not isinstance(version, str) or not re.fullmatch(r'[0-9]{12}', version):
         raise ValueError('账号资料缺少有效的国服主库版本号。')
     try:
-        path, identity = cached_master_identity(product_root)
+        path, identity = cached_master_identity(data_dir)
     except ValueError as exc:
         raise ValueError('本机国服主库缺失或校验失败，请先在黎明界更新游戏数据库。') from exc
     if identity['content_version'] != version:

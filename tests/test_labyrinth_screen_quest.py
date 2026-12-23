@@ -1,6 +1,5 @@
 from contextlib import closing
 from hashlib import sha256
-import json
 import sqlite3
 from types import SimpleNamespace as NS
 
@@ -27,21 +26,24 @@ def catalog(tmp_path):
               (770220101,2,101),(770320101,2,103),(770320201,2,101),
               (770110101,1,101),(770330101,3,101);
         """)
-    snapshot = DatabaseSnapshot(version='202611131613', sha256=sha256(path.read_bytes()).hexdigest())
-    path.rename(tmp_path / ('master_cn.' + snapshot.sha256 + '.db'))
-    (tmp_path / 'master_cn.metadata.json').write_text(
-        json.dumps({'version': snapshot.version, 'sha256': snapshot.sha256}), encoding='utf-8')
+    master = tmp_path / '202611131613.db'
+    path.rename(master)
+    snapshot = DatabaseSnapshot(version='202611131613',
+                                sha256=sha256(master.read_bytes()).hexdigest(),
+                                path=str(master))
     return tmp_path, snapshot
 
 
 def test_single_enemy_index_scopes_region_and_kind_and_keeps_ambiguity(catalog):
     directory, snapshot = catalog
-    assert quest._index(directory, snapshot) == {
+    assert quest._index(snapshot) == {
         (1, '幽灵领主'): {770120101}, (1, '好朋友X'): {770120201, 770120301},
         (2, '幽灵领主'): {770220101},
     }
-    assert quest._index(directory, DatabaseSnapshot(version='202610010000', sha256=snapshot.sha256)) == {}
-    port = NS(_single_ex_quests=quest._index(directory, snapshot))
+    assert quest._index(DatabaseSnapshot(version='202610010000', sha256=snapshot.sha256,
+                                         path=snapshot.path)) == {}
+    assert quest._index(DatabaseSnapshot(version=snapshot.version, sha256=snapshot.sha256)) == {}
+    port = NS(_single_ex_quests=quest._index(snapshot))
     assert quest.single_ex_guide(port, 1, 770120101).id == 'ghost_lord'
     assert quest.single_ex_guide(port, 1, 770120201) is None  # ambiguous name
     assert quest.single_ex_guide(port, 3, 770320201) is None  # also in a multi-enemy quest
