@@ -33,11 +33,14 @@ dependencies = [
 [project.scripts]
 pcr-maa = "pcr_maa.cli:main"
 
+[tool.setuptools.package-data]
+"pcr_maa.device_token" = ["channels.json"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
-markers = ["private_replay: optional private evidence, excluded from mandatory public CI"]
-
-[tool.setuptools.package-data]
-"pcr_maa.device_token" = ["channels.json"]
+markers = [
+    "private_replay: optional private evidence, excluded from mandatory public CI",
+    "requires_character_pack: test consumes the initialized runtime character data pack",
+]
