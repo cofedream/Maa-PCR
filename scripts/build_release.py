@@ -176,9 +176,15 @@ def copy_tree(source, target, *, ignore=IGNORED):
 
 
 def stage_gui_source(workspace):
-    """Copy the GUI tree plus the reviewed shared files embedded by its project."""
+    """Copy the GUI tree plus the reviewed shared files embedded by its project.
+
+    Return separate snapshots: only ``gui/`` inputs belong to the GUI source
+    manifest checked by source_gate; shared ``src/`` files are verified as
+    normal owned program source and must not be added to that GUI-only scope.
+    """
     snapshot = {'gui/' + name: sha for name, sha in
                 copy_tree(ROOT / 'gui', workspace / 'gui').items()}
+    shared_snapshot = {}
     for name in GUI_SHARED_SOURCE_FILES:
         source = ROOT / name
         destination = workspace / name
@@ -189,8 +195,8 @@ def stage_gui_source(workspace):
         shutil.copyfile(source, destination)
         if digest(destination) != expected or digest(source) != expected:
             raise ValueError('source_changed_during_copy')
-        snapshot[name] = expected
-    return snapshot
+        shared_snapshot[name] = expected
+    return snapshot, shared_snapshot
 
 
 def run(command, *, cwd, log, extra_env=None):
@@ -502,7 +508,7 @@ def build(args):
     output.mkdir(parents=True)
     app, player = output / 'app', output / 'player'
     workspace = output / 'build-source'
-    gui_snapshot = stage_gui_source(workspace)
+    gui_snapshot, shared_snapshot = stage_gui_source(workspace)
     command = [str(dotnet), 'publish', str(workspace / GUI_PROJECT), '-c', 'Release', '-r', 'win-x64',
          '-p:Platform=x64',
          '--self-contained', 'false', '-o', str(app), '-p:AppHostDotNetSearch="AppRelative;Global"',
@@ -567,6 +573,10 @@ def build(args):
     if any(not (ROOT / name).is_file() or digest(ROOT / name) != expected
            for name, expected in gui_snapshot.items()):
         raise ValueError('gui_source_changed_during_build')
+    if any(not (ROOT / name).is_file() or digest(ROOT / name) != expected
+           or not (workspace / name).is_file() or digest(workspace / name) != expected
+           for name, expected in shared_snapshot.items()):
+        raise ValueError('gui_shared_source_changed_during_build')
     if any(not (ROOT / name).is_file() or digest(ROOT / name) != expected
            or digest(player / name) != expected for name, expected in source_snapshot.items()):
         raise ValueError('payload_source_changed_during_build')
