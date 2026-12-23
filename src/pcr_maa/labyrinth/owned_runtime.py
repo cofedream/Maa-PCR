@@ -376,8 +376,10 @@ class OwnedRuntime:
         self.database_cancel = cancel
         def run():
             from ..database import update_database_sync
-            result = update_database_sync(cancelled=cancel.is_set)
-            if not cancel.is_set():
+            def cancelled():
+                return cancel.is_set() or self.stop()
+            result = update_database_sync(cancelled=cancelled)
+            if not cancelled():
                 with contextlib.suppress(Exception):
                     self._database_progress(dict(kind='database', **result))
         self.database_thread = threading.Thread(target=run, name='labyrinth-database-update', daemon=True)
@@ -1029,6 +1031,7 @@ class OwnedRuntime:
                 player_log.text(f'黎明界组件异常（阶段 {self.timings.phase[0]}，异常类型 {kind}）。')
             return dict(outcome='adapter_failed',batch_complete=False)
         finally:
+            if self.database_cancel is not None:self.database_cancel.set()
             try:self.timings.transition(None)
             except Exception:self.timing_collection = 'incomplete'
             if self.tasker is not None:
@@ -1075,7 +1078,6 @@ class OwnedRuntime:
                         self.diagnostics.close()
                     except Exception:pass
                 try:
-                    if self.database_cancel is not None:self.database_cancel.set()
                     if self.database_thread is not None:self.database_thread.join(timeout=1)
                 finally:
                     if self.database_token is not None:

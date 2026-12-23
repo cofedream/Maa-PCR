@@ -1024,6 +1024,30 @@ def test_owner_binds_server_and_separates_channel_records(tmp_path,monkeypatch,s
     if server!='cn-bilibili':assert not (base/'ledger').exists()
 
 
+def test_database_worker_sees_owner_stop_before_teardown(tmp_path, monkeypatch):
+    owned, events, calls = runtime(tmp_path, monkeypatch)
+    started, release = threading.Event(), threading.Event()
+
+    def background(*, cancelled):
+        started.set()
+        release.wait(5)
+        calls.append(('worker_cancelled', cancelled()))
+        return dict(status='updated')
+
+    monkeypatch.setattr('pcr_maa.database.update_database_sync', background)
+    worker = owned._start_database_update()
+    try:
+        assert started.wait(5)
+        assert owned._start_database_update() is worker
+        owned.stop.request()
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert ('worker_cancelled', True) in calls
+    assert not events
+
+
 def test_owner_freezes_database_before_background_and_restores_context(tmp_path,monkeypatch):
     from pcr_maa.database import DatabaseSnapshot
     from pcr_maa.database import DATABASE_SNAPSHOT

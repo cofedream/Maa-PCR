@@ -1,5 +1,4 @@
 """CN clan battle master queries through pcr-data plus business selection."""
-from datetime import date
 import sqlite3
 
 import pytest
@@ -96,15 +95,35 @@ def test_equipment_uses_numbered_slots_and_requires_the_exact_rank(master):
         equipment_slots(master, 100101, 39)
 
 
-def test_open_only_the_verified_matching_current_master(tmp_path):
+def test_account_can_use_either_verified_version_in_the_shared_cache(tmp_path):
     data_dir = installed(tmp_path)
+    installed(tmp_path, version='202611131613', position=400)
     root = tmp_path / 'product'
-    with open_master(root, '202610141448', data_dir=data_dir) as path:
-        assert path == data_dir / 'db' / '202610141448.db'
-    with pytest.raises(ValueError, match='不一致'):
-        with open_master(root, '202611131613', data_dir=data_dir):
-            pass
-    (data_dir / 'db' / '202610141448.db').write_bytes(b'broken')
-    with pytest.raises(ValueError, match='校验失败'):
-        with open_master(root, '202610141448', data_dir=data_dir):
-            pass
+    for version in ('202610141448', '202611131613'):
+        with open_master(root, version, data_dir=data_dir) as info:
+            assert info.path == data_dir / 'db' / f'{version}.db'
+            assert str(info.version) == version
+
+
+@pytest.mark.parametrize('version', [None, 202611131613, '000000000000', '202611131613.db'])
+def test_invalid_account_version_does_not_select_the_newest_database(tmp_path, version):
+    data_dir = installed(tmp_path)
+    with pytest.raises(ValueError, match='有效的国服主库版本号'):
+        with open_master(tmp_path / 'product', version, data_dir=data_dir):
+            pytest.fail('invalid version selected a master')
+
+
+@pytest.mark.parametrize('damaged', [False, True])
+def test_unavailable_account_master_never_substitutes_another_valid_version(tmp_path, damaged):
+    data_dir = installed(tmp_path)
+    installed(tmp_path, version='202612111840', position=400)
+    requested = '202611131613'
+    target = data_dir / 'db' / f'{requested}.db'
+    if damaged:
+        target.write_bytes(b'broken')
+    with pytest.raises(ValueError, match=f'{requested}.*缺失或校验失败'):
+        with open_master(tmp_path / 'product', requested, data_dir=data_dir):
+            pytest.fail('unverified account master was opened')
+    assert target.exists() == damaged
+    if damaged:
+        assert target.read_bytes() == b'broken'

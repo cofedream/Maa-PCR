@@ -26,15 +26,16 @@ def cached_master_identity(data_dir=None):
 
 @contextmanager
 def open_master(product_root: Path, version: str, *, data_dir=None):
-    if not isinstance(version, str) or not re.fullmatch(r'[0-9]{12}', version):
+    """Only the snapshot's exact version can describe this account's battle."""
+    if not isinstance(version, str) or not re.fullmatch(r'[1-9][0-9]{11}', version):
         raise ValueError('账号资料缺少有效的国服主库版本号。')
     try:
-        path, identity = cached_master_identity(data_dir)
-    except (ValueError, DataError) as exc:
-        raise ValueError('本机国服主库缺失或校验失败，请先在黎明界更新游戏数据库。') from exc
-    if identity['content_version'] != version:
-        raise ValueError(f'账号资料版本 {version} 与本机国服主库 {identity["content_version"]} 不一致，请刷新资料。')
-    yield path
+        info = verified_database(data_dir, version=version)
+    except (OSError, ValueError, DataError) as exc:
+        raise ValueError(f'无法读取国服主库 {version}，请检查缓存目录。') from exc
+    if info is None or str(info.version) != version:
+        raise ValueError(f'账号资料所需的国服主库 {version} 缺失或校验失败，请在黎明界更新游戏数据库后刷新资料。')
+    yield info
 
 
 def resolve_target(db_path, job: dict) -> int:

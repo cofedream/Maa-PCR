@@ -1,5 +1,7 @@
 from contextlib import closing
+from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 import sqlite3
 from types import SimpleNamespace as NS
 
@@ -49,6 +51,65 @@ def test_single_enemy_index_scopes_region_and_kind_and_keeps_ambiguity(catalog):
     assert quest.single_ex_guide(port, 3, 770320201) is None  # also in a multi-enemy quest
 
 
+def test_changed_same_version_database_is_rejected_before_ex_query(catalog, monkeypatch):
+    _, snapshot = catalog
+    with closing(sqlite3.connect(snapshot.path)) as db:
+        db.execute("UPDATE labyrinth_enemy_parameter SET name='替换角色' WHERE enemy_id=1")
+        db.commit()
+
+    def unexpected_query(*args, **kwargs):
+        pytest.fail('a different database was passed to the EX query')
+
+    monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', unexpected_query)
+    assert quest._index(snapshot) == {}
+
+
+def test_ex_query_discards_rows_if_same_version_file_changes_during_read(catalog, monkeypatch):
+    directory, snapshot = catalog
+    master = Path(snapshot.path)
+    replacement = directory / 'other.db'
+    replacement.write_bytes(master.read_bytes())
+    with closing(sqlite3.connect(replacement)) as db:
+        db.execute('UPDATE labyrinth_quest_data SET quest_id=770120999 WHERE quest_id=770120101')
+        db.commit()
+    read = quest.read_labyrinth_ex_quest_enemies
+
+    def swap_while_reading(path, **kwargs):
+        # Windows may prevent replacement while the reader holds the file.
+        replacement.replace(master)
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', swap_while_reading)
+    assert quest._index(snapshot) == {}
+
+
+def test_ex_query_discards_in_place_change_during_read(catalog, monkeypatch):
+    _, snapshot = catalog
+    read = quest.read_labyrinth_ex_quest_enemies
+
+    def edit_while_reading(path, **kwargs):
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('UPDATE labyrinth_quest_data SET quest_id=770120999 WHERE quest_id=770120101')
+            db.commit()
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', edit_while_reading)
+    assert quest._index(snapshot) == {}
+
+
+def test_ex_query_rejects_unhashed_wal_rows(catalog):
+    _, snapshot = catalog
+    path = Path(snapshot.path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+        snapshot = replace(snapshot, sha256=sha256(path.read_bytes()).hexdigest())
+        db.execute('UPDATE labyrinth_quest_data SET quest_id=770120999 WHERE quest_id=770120101')
+        db.commit()
+        assert sha256(path.read_bytes()).hexdigest() == snapshot.sha256
+        assert any(row.quest_id == 770120999 for row in quest.read_labyrinth_ex_quest_enemies(path))
+        assert quest._index(snapshot) == {}
+
+
 def test_single_enemy_observation_uses_same_frame_and_exact_complete_name(catalog, monkeypatch):
     directory, snapshot = catalog
     image = np.zeros((720,1280,3), dtype=np.uint8)
@@ -73,6 +134,7 @@ def test_single_enemy_observation_uses_same_frame_and_exact_complete_name(catalo
             return next(names)
         monkeypatch.setattr(quest, '_read_name', read)
         assert quest.observe_quest_id(port, scene, 1) == 770120101
+        monkeypatch.setattr(quest, '_index', lambda *_: pytest.fail('EX index should be cached'))
         assert quest.observe_quest_id(port, scene, 1) == 770120101
         assert len(calls) == 1
         # First pixel of the established SingleName ROI. The new image has to

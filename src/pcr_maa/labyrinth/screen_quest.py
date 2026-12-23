@@ -1,5 +1,6 @@
 """Resolve a visible single-enemy EX challenge against the run's verified CN master."""
-from hashlib import sha256
+from hashlib import file_digest, sha256
+import os
 from pathlib import Path
 import re
 import unicodedata
@@ -13,8 +14,12 @@ def _name(text):
     return unicodedata.normalize('NFKC', text).strip() if isinstance(text, str) else ''
 
 
+def _same_master(path, opened):
+    # The query also sees any WAL rows, which the main file's digest excludes.
+    return os.path.samestat(opened, path.stat()) and not path.with_suffix('.db-wal').exists()
+
+
 def _index(snapshot):
-    # The owner already validated the content hash and pinned this exact file.
     if (snapshot is None or not re.fullmatch(r'[0-9]{12}', snapshot.version or '')
             or not re.fullmatch(r'[0-9a-f]{64}', snapshot.sha256 or '')):
         return {}
@@ -25,8 +30,19 @@ def _index(snapshot):
     if path.name != snapshot.version + '.db' or not path.is_file():
         return {}
     try:
-        rows = read_labyrinth_ex_quest_enemies(path, regions=range(1, 6))
-    except DataError:
+        # pcr-data opens by versioned path. Keep the hashed file open and
+        # reject a replacement or an in-place edit before caching any rows.
+        with path.open('rb') as stream:
+            before = os.fstat(stream.fileno())
+            if file_digest(stream, 'sha256').hexdigest() != snapshot.sha256 or not _same_master(path, before):
+                return {}
+            rows = read_labyrinth_ex_quest_enemies(path, regions=range(1, 6))
+            after = os.fstat(stream.fileno())
+            if (not _same_master(path, before)
+                    or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                    or before.st_ctime_ns != after.st_ctime_ns):
+                return {}
+    except (OSError, ValueError, DataError):
         return {}
     result, multi = {}, set()
     for row in rows:

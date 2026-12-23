@@ -74,13 +74,13 @@ CP 字段接受明确的 `N / 900` 或同帧的“已达今天的上限”，满
 
 ## 从国服主库准备新一期
 
-在源码根运行以下命令。`--master-cache` 接受 pcr-data 数据目录（其下含 `db/{版本}.db`），可省略；省略时按 `PCR_DATA_DIR` 或 `~/.pcr_data` 解析。工具通过 pcr-data 的主库查询 API 读取黎明界已校验的国服主库缓存，复核快照、SQLite 文件摘要和表结构。主库由固定版本的 `pcr-data` 从官方国服数据下载并还原表名，不再依赖 `wbero/autopcr-db-builder`。也可以直接给同一发布的 DB 和 `manifest.json`。两种输入产生相同的候选。
+在源码根运行以下命令。`--master-cache` 接受 pcr-data 数据目录（其下含 `db/{版本}.db`），可省略；省略时按 `PCR_DATA_DIR` 或 `~/.pcr_data` 解析。工具通过 pcr-data 校验文件完整性和表结构，选取本地通过校验的最新版本，记录版本号与 SHA-256。若需指定历史版本，请同时提供 DB 和对应的清单。主库由固定版本的 `pcr-data` 从官方国服数据下载并还原表名，不再依赖 `wbero/autopcr-db-builder`。也可以直接给同一发布的 DB 和 `manifest.json`。两种输入产生相同的候选。
 
 ```powershell
 # 从默认 pcr-data 缓存读取（PCR_DATA_DIR 或 ~/.pcr_data），当天按中国标准时间取日期
 python scripts/prepare_clan_season.py --output .runtime/clan-new/auto
 # 指定另一个 pcr-data 数据目录（其下含 db/）
-python scripts/prepare_clan_season.py --master-cache C:/Users/me/.pcr_data --output .runtime/clan-new/auto
+python scripts/prepare_clan_season.py --master-cache D:/PCRData --output .runtime/clan-new/auto
 # 重验历史日期，指定上期登记版和拟试跑目标
 python scripts/prepare_clan_season.py 202611131613.db --manifest manifest.json --date 2026-11-26 --previous-version 202610141448 --target C1 --output .runtime/clan-nov/auto
 ```

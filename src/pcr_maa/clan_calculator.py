@@ -110,17 +110,15 @@ def _estimate(executable, cache_dir, root, snapshot, jobs):
     verify_install(executable)
     directory = cache_dir / "estimates"
     output, pending = {}, {}
-    with open_master(root, version) as database:
-        # The pcr-data cache names each database by its content version.
-        master = Path(database).name
+    with open_master(root, version) as master:
         for name, job in jobs.items():
             if time.monotonic() >= deadline:
                 output[name] = _no_score("本次估算超时，请缩小候选范围后重试。")
                 continue
             try:
-                enemy = resolve_target(database, job)
-                request, limitations = battle_request(database, snapshot, job, enemy)
-                key = _stamp([ESTIMATE_FORMAT, version, master, request])
+                enemy = resolve_target(master.path, job)
+                request, limitations = battle_request(master.path, snapshot, job, enemy)
+                key = _stamp([ESTIMATE_FORMAT, version, master.sha256, request])
                 hit = _cached(directory, key)
                 if hit is not None:
                     output[name] = _score(hit, limitations)

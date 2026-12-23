@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from pcr_data import DatabaseError as PcrDatabaseError, verify_database
+from pcr_data import AssetClient, DatabaseError as PcrDatabaseError
 
 from pcr_maa.database import (
     current_snapshot,
@@ -15,58 +15,32 @@ from pcr_maa.database import (
 from helpers.master_builder import master
 
 
-class FakeService:
-    """pcr-data compatible service over a temporary data directory."""
+@pytest.fixture
+def official(tmp_path, monkeypatch):
+    """Fake only the network. The locked pcr-data wheel validates and writes real test databases."""
+    state = SimpleNamespace(required=202610141448, manifest=202610141448,
+                            content=master(tmp_path / 'source.db'), checks=[], downloads=[],
+                            on_check=None, on_download=None)
 
-    def __init__(self, data_dir, *, latest=202610141448, content=b''):
-        self.data_dir = data_dir
-        self.db_dir = data_dir / 'db'
-        self.latest = latest
-        self.content = content
-        self.checks = []
-        self.ensured = []
-        self.closed = False
-        self.check_error = None
-        self.ensure_error = None
-        self.check_hook = None
+    async def version(self, *, required=False):
+        state.checks.append(required)
+        if state.on_check:
+            await state.on_check()
+        return state.required if required else state.manifest
 
-    def _local_version(self):
-        if not self.db_dir.is_dir():
-            return None
-        versions = sorted((int(path.stem) for path in self.db_dir.glob('*.db')
-                           if path.stem.isdigit() and len(path.stem) == 12), reverse=True)
-        for version in versions:
-            try:
-                verify_database(self.db_dir / f'{version}.db', version=version)
-            except PcrDatabaseError:
-                continue
-            return version
-        return None
+    async def load(self, ver=None):
+        pass
 
-    async def check_database_update(self, *, required=False):
-        self.checks.append(required)
-        if self.check_hook is not None:
-            await self.check_hook()
-        if self.check_error is not None:
-            raise self.check_error
-        local = self._local_version()
-        return SimpleNamespace(
-            local_version=local, latest_version=self.latest,
-            update_available=local is None or self.latest > local)
+    async def extract(self):
+        state.downloads.append(self.ver)
+        if state.on_download:
+            await state.on_download()
+        return state.content
 
-    async def ensure_database(self, version=None, *, force_update=False,
-                              load_manifest=True, verify=True):
-        self.ensured.append((version, force_update, load_manifest, verify))
-        if self.ensure_error is not None:
-            raise self.ensure_error
-        target_version = self.latest if version is None else int(version)
-        self.db_dir.mkdir(parents=True, exist_ok=True)
-        target = self.db_dir / f'{target_version}.db'
-        target.write_bytes(self.content)
-        return target
-
-    async def close(self):
-        self.closed = True
+    monkeypatch.setattr(AssetClient, 'latest_manifest_version', version)
+    monkeypatch.setattr(AssetClient, 'ensure_loaded', load)
+    monkeypatch.setattr(AssetClient, 'extract_database', extract)
+    return state
 
 
 def installed(tmp_path, *, data_dir=None, version='202610141448', **kwargs):
@@ -126,55 +100,134 @@ def test_read_facts_rejects_unknown_database(tmp_path):
         read_facts(tmp_path / 'missing.db')
 
 
-def test_update_install_then_up_to_date_through_pcr_data_service(tmp_path):
-    data_dir = tmp_path / 'pcr-data'
-    service = FakeService(data_dir, content=master(tmp_path / 'source.db'))
-    assert update_database_sync(data_dir, service=service) == dict(
-        status='updated', version='202610141448')
-    assert service.checks == [True]
-    assert service.ensured == [(202610141448, False, False, True)]
-    assert current_snapshot(data_dir).version == '202610141448'
-    assert update_database_sync(data_dir, service=service) == dict(
-        status='up_to_date', version='202610141448')
-    assert len(service.ensured) == 1
+def test_update_install_then_up_to_date_through_pcr_data_service(tmp_path, official):
+    directory = tmp_path / 'pcr-data'
+    assert update_database_sync(directory) == dict(status='updated', version='202610141448')
+    assert official.checks == [True]
+    assert current_snapshot(directory).version == '202610141448'
+    assert update_database_sync(directory) == dict(status='up_to_date', version='202610141448')
+    assert official.downloads == [official.required]
 
 
-def test_update_rejects_rollback_invalid_version_and_errors(tmp_path):
-    data_dir = tmp_path / 'pcr-data'
-    content = master(tmp_path / 'source.db')
-    service = FakeService(data_dir, content=content)
-    assert update_database_sync(data_dir, service=service)['status'] == 'updated'
-    service.latest = 202509141448
-    assert update_database_sync(data_dir, service=service) == dict(
-        status='failed', reason='database_version_rollback')
-    service.latest = 123
-    assert update_database_sync(data_dir, service=service) == dict(
-        status='failed', reason='database_manifest_invalid')
-    service.latest = 202610241448
-    service.check_error = PcrDatabaseError('private network diagnostic')
-    assert update_database_sync(data_dir, service=service) == dict(
-        status='failed', reason='database_update_failed')
-    service.check_error = None
-    service.ensure_error = PcrDatabaseError('private response content')
-    assert update_database_sync(data_dir, service=service) == dict(
-        status='failed', reason='database_update_failed')
-    assert current_snapshot(data_dir).version == '202610141448'
+def test_required_version_can_lag_icon_manifest_without_rolling_back(tmp_path, official):
+    official.manifest = 202610241448
+    directory = installed(tmp_path, version=str(official.manifest), position=400)
+    newer = current_snapshot(directory)
+    assert update_database_sync(directory) == dict(status='updated', version=str(official.required))
+    assert verified_database(directory, version=str(official.required)) is not None
+    assert current_snapshot(directory) == newer
+    assert update_database_sync(directory) == dict(status='up_to_date', version=str(official.required))
+    assert official.downloads == [official.required]
 
 
-def test_update_honours_cancellation_and_timeout(tmp_path):
-    data_dir = tmp_path / 'pcr-data'
-    service = FakeService(data_dir, content=master(tmp_path / 'source.db'))
-    assert update_database_sync(data_dir, service=service, cancelled=lambda: True) == dict(
+def test_update_rejects_real_rollback_invalid_version_and_errors(tmp_path, official):
+    directory = installed(tmp_path)
+    before = current_snapshot(directory)
+    official.required = official.manifest = 202509141448
+    assert update_database_sync(directory) == dict(status='failed', reason='database_version_rollback')
+    official.required = 123
+    assert update_database_sync(directory) == dict(status='failed', reason='database_manifest_invalid')
+    assert not official.downloads
+
+    async def fail():
+        raise PcrDatabaseError('private network diagnostic')
+
+    official.required = 202610241448
+    official.on_check = fail
+    assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    official.on_check = None
+    official.on_download = fail
+    assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    official.on_download = None
+    official.content = b'broken'
+    assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    assert current_snapshot(directory) == before
+    assert not (directory / 'db' / '202610241448.db').exists()
+
+
+def test_update_honours_cancellation_and_timeout(tmp_path, official):
+    directory = tmp_path / 'pcr-data'
+    assert update_database_sync(directory, cancelled=lambda: True) == dict(
         status='failed', reason='database_update_cancelled')
-    assert service.checks == []
+    assert not official.checks
 
     async def slow():
         await asyncio.sleep(5)
 
-    service.check_hook = slow
-    assert update_database_sync(data_dir, service=service, timeout=.05) == dict(
-        status='failed', reason='database_update_timeout')
-    assert service.ensured == []
+    official.on_check = slow
+    assert update_database_sync(directory, timeout=.05) == dict(status='failed', reason='database_update_timeout')
+    assert not official.downloads
+
+
+def test_download_timeout_and_stop_clean_up_before_return(tmp_path, official):
+    directory = installed(tmp_path)
+    official.required = 202610241448
+    downloading = False
+    closed = False
+
+    async def stall():
+        nonlocal downloading, closed
+        downloading = True
+        try:
+            await asyncio.sleep(10)
+        finally:
+            closed = True
+
+    official.on_download = stall
+    for stop in (True, False):
+        downloading = closed = False
+        result = update_database_sync(directory, cancelled=lambda: stop and downloading, timeout=2)
+        reason = 'database_update_cancelled' if stop else 'database_update_timeout'
+        assert result == dict(status='failed', reason=reason)
+        assert closed
+        assert current_snapshot(directory).version == '202610141448'
+        assert not list(directory.glob('.maa-update-*'))
+
+
+def test_cancel_during_download_never_publishes_or_replaces_a_database(tmp_path, official):
+    directory = installed(tmp_path)
+    before = current_snapshot(directory)
+    official.required = 202610241448
+    target = directory / 'db' / '202610241448.db'
+    target.write_bytes(b'broken')
+    cancelled = False
+
+    async def cancel():
+        nonlocal cancelled
+        cancelled = True
+
+    official.on_download = cancel
+    assert update_database_sync(directory, cancelled=lambda: cancelled) == dict(
+        status='failed', reason='database_update_cancelled')
+    assert target.read_bytes() == b'broken'
+    assert current_snapshot(directory) == before
+    assert not list(directory.glob('.maa-update-*'))
+    official.on_download = None
+    assert update_database_sync(directory)['status'] == 'updated'
+    assert current_snapshot(directory).version == str(official.required)
+
+
+def test_only_one_background_writer_per_shared_cache(tmp_path, official):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    directory = tmp_path / 'pcr-data'
+    started, release = threading.Event(), threading.Event()
+
+    async def hold():
+        started.set()
+        assert release.wait(10)
+
+    official.on_download = hold
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(update_database_sync, directory)
+        try:
+            assert started.wait(10)
+            official.on_download = None
+            assert update_database_sync(directory) == dict(status='failed', reason='database_update_busy')
+        finally:
+            release.set()
+        assert first.result(timeout=10)['status'] == 'updated'
+    assert official.downloads == [official.required]
 
 
 def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):

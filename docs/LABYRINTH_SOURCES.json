@@ -861,7 +861,7 @@
       "license": "CC-BY-NC-SA-4.0",
       "author": "wbero and project contributors; MAA PCR adaptation contributors",
       "upstream": [],
-      "local_sha256": "45ee5386e9a78771fb72d8f82ce05e7b950745eb33b54af9d1d80b54b76678a3",
+      "local_sha256": "6471675f9df49ab0f04832953d34c58fbaf2bbd2322a4b18156908a765fc4573",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -2295,7 +2295,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/owned_runtime.py",
-      "local_sha256": "45ee5386e9a78771fb72d8f82ce05e7b950745eb33b54af9d1d80b54b76678a3",
+      "local_sha256": "6471675f9df49ab0f04832953d34c58fbaf2bbd2322a4b18156908a765fc4573",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2367,7 +2367,7 @@
     },
     {
       "local": "src/pcr_maa/database/__init__.py",
-      "local_sha256": "4109a7a81be344367d6d21ba53dd2d25bab929008f7abebbf06ac681a83273db",
+      "local_sha256": "35a98bfafd64a143894e931b0768c7c69e983d2f9bb9bd4d71660761a0be10b5",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
