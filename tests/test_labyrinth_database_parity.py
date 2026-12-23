@@ -1,5 +1,7 @@
 """pcr-data cache snapshots, verification and update statuses."""
 import asyncio
+import os
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +10,7 @@ from pcr_data import AssetClient, DatabaseError as PcrDatabaseError
 from pcr_maa.database import (
     GAME_DATABASE_VERSION_FILE,
     UPDATE_LOCK_FILE,
+    UPDATE_STAGE_OWNER,
     current_snapshot,
     read_facts,
     update_database_sync,
@@ -151,20 +154,156 @@ def test_up_to_date_check_records_an_existing_required_version(tmp_path, officia
     assert current_snapshot(directory).version == str(official.required)
 
 
-def test_successful_checks_remove_abandoned_staging_not_the_lock(tmp_path, official):
+def test_successful_checks_preserve_unowned_directories_and_the_lock(tmp_path, official):
     directory = installed(tmp_path, version=str(official.required))
-    stale = directory / '.maa-update-abandoned'
-    (stale / 'db').mkdir(parents=True)
-    (stale / 'db' / 'partial.db').write_bytes(b'partial')
+    backup = directory / '.maa-update-backup' / 'db' / '202610141448.db'
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b'personal backup')
+    unknown = directory / '.maa-update-abcdefgh'
+    unknown.mkdir()
     official.required = 202610241448
     assert update_database_sync(directory)['status'] == 'updated'
-    assert not stale.exists()
+    assert backup.read_bytes() == b'personal backup' and unknown.is_dir()
+    assert update_database_sync(directory)['status'] == 'up_to_date'
+    assert backup.read_bytes() == b'personal backup' and unknown.is_dir()
     assert (directory / UPDATE_LOCK_FILE).exists()
 
-    stale = directory / '.maa-update-second'
-    stale.mkdir()
+
+@pytest.mark.parametrize('extra', ['none', 'file', 'link', 'renamed', 'wrong-version', 'pointer', 'wrong-pointer'])
+def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra):
+    directory = tmp_path / 'pcr-data'
+    # Recreate the on-disk state of a process interrupted during download.
+    saved = tmp_path / 'saved'
+
+    async def capture():
+        stage, = directory.glob('.maa-update-*')
+        shutil.copytree(stage, saved / stage.name)
+
+    official.on_download = capture
+    assert update_database_sync(directory)['status'] == 'updated'
+    copy, = saved.iterdir()
+    stale = copy.rename(directory / (copy.name if extra != 'renamed' else '.maa-update-abcdefgh'))
+    partial = stale / 'db' / f'{official.required}.db.{os.getpid()}.tmp'
+    partial.write_bytes(b'partial')
+    if extra == 'file':
+        (stale / 'manifest' / 'notes.txt').write_text('keep')
+    elif extra == 'link':
+        (tmp_path / 'linked').hardlink_to(partial)
+    elif extra == 'wrong-version':
+        (stale / 'db' / '202609051448.db').write_bytes(b'other')
+    elif extra in ('pointer', 'wrong-pointer'):
+        version = official.required if extra == 'pointer' else 202609051448
+        (stale / GAME_DATABASE_VERSION_FILE).write_bytes(f'{version}\n'.encode())
+    assert update_database_sync(directory)['status'] == 'up_to_date'
+    if extra in ('none', 'pointer'):
+        assert not stale.exists()
+    else:
+        assert partial.read_bytes() == b'partial'
+        if extra == 'file':
+            assert (stale / 'manifest' / 'notes.txt').read_text() == 'keep'
+
+
+@pytest.mark.parametrize('download', [False, True])
+@pytest.mark.parametrize('reason', ['cancelled', 'timeout'])
+def test_stop_while_closing_service_preserves_version_and_cache(tmp_path, official, monkeypatch, download, reason):
+    directory = installed(tmp_path)
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610051448\n')
+    if download:
+        official.required = 202610241448
+    stopped = False
+    close = AssetClient.close
+    # Only advance the updater's clock, not asyncio's event loop clock.
+    monkeypatch.setattr('pcr_maa.database.time', SimpleNamespace(monotonic=lambda: 121 if stopped else 0))
+
+    async def stop_on_close(self):
+        nonlocal stopped
+        await close(self)
+        stopped = True
+
+    monkeypatch.setattr(AssetClient, 'close', stop_on_close)
+    assert update_database_sync(directory, cancelled=lambda: stopped and reason == 'cancelled') == dict(
+        status='failed', reason='database_update_' + reason)
+    assert stopped and pointer.read_bytes() == b'202610051448\n'
+    assert not (directory / 'db' / '202610241448.db').exists()
+    assert not list(directory.glob('.maa-update-*'))
+
+
+@pytest.mark.parametrize('download', [False, True])
+def test_stop_during_pointer_flush_cannot_publish(tmp_path, official, monkeypatch, download):
+    directory = installed(tmp_path)
+    if download:
+        official.required = 202610241448
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610051448\n')
+    stopped = False
+    flush = os.fsync
+
+    def stop_on_flush(fd):
+        nonlocal stopped
+        flush(fd)
+        if any(directory.glob('.maa-update-*/' + GAME_DATABASE_VERSION_FILE)):
+            stopped = True
+
+    monkeypatch.setattr(os, 'fsync', stop_on_flush)
+    assert update_database_sync(directory, cancelled=lambda: stopped) == dict(
+        status='failed', reason='database_update_cancelled')
+    assert pointer.read_bytes() == b'202610051448\n'
+    assert not (directory / 'db' / '202610241448.db').exists()
+    assert not list(directory.glob('.maa-update-*'))
+    assert not list(directory.glob('*.tmp'))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows open handles prevent deletion')
+@pytest.mark.parametrize('stop', [False, True])
+def test_busy_stage_preserves_outcome_until_next_check(tmp_path, official, stop):
+    directory = tmp_path / 'pcr-data'
+    handles = []
+
+    async def hold_marker():
+        stage, = directory.glob('.maa-update-*')
+        handles.append((stage / UPDATE_STAGE_OWNER).open('rb'))
+
+    official.on_download = hold_marker
+    try:
+        result = update_database_sync(directory, cancelled=lambda: stop and bool(handles))
+        assert handles
+        if stop:
+            assert result == dict(status='failed', reason='database_update_cancelled')
+            assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
+            assert current_snapshot(directory).version == ''
+        else:
+            assert result == dict(status='updated', version=str(official.required))
+            assert current_snapshot(directory).version == str(official.required)
+        assert list(directory.glob('.maa-update-*'))
+    finally:
+        for handle in handles:
+            handle.close()
+    official.on_download = None
+    assert update_database_sync(directory)['status'] == ('updated' if stop else 'up_to_date')
+    assert not list(directory.glob('.maa-update-*'))
+
+
+def test_locked_pointer_is_repaired_without_downloading_again(tmp_path, official, monkeypatch):
+    directory = installed(tmp_path)
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610141448\n')
+    before = current_snapshot(directory)
+    official.required = 202610241448
+    replace = os.replace
+
+    def locked(source, target):
+        if target == pointer:
+            raise PermissionError
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', locked)
+        assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    assert current_snapshot(directory) == before
     assert update_database_sync(directory) == dict(status='up_to_date', version=str(official.required))
-    assert not stale.exists()
+    assert current_snapshot(directory).version == str(official.required)
+    assert official.downloads == [official.required]
 
 
 def test_update_rejects_real_rollback_invalid_version_and_errors(tmp_path, official):

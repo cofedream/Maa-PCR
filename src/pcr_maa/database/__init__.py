@@ -5,13 +5,14 @@ masterdata queries.  This package only pins one verified snapshot for a run and
 keeps a thin sync facade for the background update and unit facts.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import re
-import shutil
-from tempfile import TemporaryDirectory
+import stat
+from tempfile import mkdtemp
 import time
 from types import MappingProxyType
 
@@ -29,6 +30,7 @@ from pcr_data import (
 DATABASE_SNAPSHOT = ContextVar('database_snapshot', default=None)
 UPDATE_LOCK_FILE = '.maa-update.lock'
 UPDATE_STAGE_PREFIX = '.maa-update-'
+UPDATE_STAGE_OWNER = '.maa-stage-v1'
 GAME_DATABASE_VERSION_FILE = '.maa-game-db-version'
 
 
@@ -84,24 +86,75 @@ def _remembered_game_version(settings):
     return int(raw) if re.fullmatch(r'[1-9][0-9]{11}', raw) else None
 
 
-def _remember_game_version(settings, version):
-    """Atomically record which verified database the game server currently requires."""
-    text = str(version)
-    if not re.fullmatch(r'[1-9][0-9]{11}', text):
-        raise ValueError('invalid required database version')
-    target = settings.data_dir / GAME_DATABASE_VERSION_FILE
-    temporary = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
+def _stage_identity(path, *, directory=False):
+    info = path.lstat()
+    regular = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    if not regular or not info.st_ino or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OSError('unrecognized staging entry')
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _discard_stage(stage, stopped=lambda: False):
+    """Recognize our download and validate the entire layout before unlinking anything."""
+    owner = stage / UPDATE_STAGE_OWNER
+    folders = {stage: _stage_identity(stage, directory=True)}
+    files = {owner: _stage_identity(owner)}
+    with owner.open('rb') as stream:
+        marker = stream.read(256)
+    match = re.fullmatch(rb'([^\n]+)\n([1-9][0-9]{11})\n([1-9][0-9]{0,19})\n', marker)
+    if not match or match[1] != os.fsencode(stage.name):
+        return
+    version, pid = match[2].decode(), match[3].decode()
+    # Only pcr-data's files for this version and writer are disposable.
+    expected = {'db': f'{version}.db', 'manifest': f'{version}.compact.msgpack', 'image': None}
+    for entry in stage.iterdir():
+        if entry == owner:
+            continue
+        if entry.name == GAME_DATABASE_VERSION_FILE:
+            files[entry] = _stage_identity(entry)
+            with entry.open('rb') as stream:
+                if stream.read(14) != match[2] + b'\n':
+                    return
+            continue
+        if entry.name not in expected:
+            return
+        folders[entry] = _stage_identity(entry, directory=True)
+        name = expected[entry.name]
+        for path in entry.iterdir():
+            if not name or path.name not in (name, f'{name}.{pid}.tmp'):
+                return
+            files[path] = _stage_identity(path)
+    if any(_stage_identity(p, directory=True) != key for p, key in folders.items()):
+        return
+    if any(_stage_identity(p) != key for p, key in files.items()) or stopped():
+        return
+    # Keep the marker until the download files and subdirectories are gone.
+    for path in files:
+        if path != owner:
+            path.unlink()
+    for folder in reversed(folders):
+        if folder != stage:
+            folder.rmdir()
+    owner.unlink()
+    stage.rmdir()
+
+
+@contextmanager
+def _update_stage(settings):
+    stage = Path(mkdtemp(dir=settings.data_dir, prefix=UPDATE_STAGE_PREFIX))
     try:
-        with temporary.open('w', encoding='ascii', newline='\n') as stream:
-            stream.write(text + '\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, target)
+        yield DataSettings.load(stage, rainbow_path=settings.rainbow_path)
     finally:
-        temporary.unlink(missing_ok=True)
+        # A busy Windows file must not mask a completed update or cancellation.
+        # Before the version check the directory may still be empty and unmarked.
+        with suppress(OSError):
+            if (stage / UPDATE_STAGE_OWNER).exists():
+                _discard_stage(stage)
+            else:
+                stage.rmdir()
 
 
-def _discard_stale_staging(settings):
+def _discard_stale_staging(settings, stopped):
     """Remove abandoned updater staging after a successful locked check."""
     try:
         entries = list(settings.data_dir.iterdir())
@@ -110,11 +163,10 @@ def _discard_stale_staging(settings):
     for entry in entries:
         if not entry.name.startswith(UPDATE_STAGE_PREFIX):
             continue
+        if stopped():
+            return
         try:
-            if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
-                continue
-            if entry.is_dir():
-                shutil.rmtree(entry)
+            _discard_stage(entry, stopped)
         except OSError:
             continue
 
@@ -191,9 +243,9 @@ async def _update(settings, cancelled, deadline):
 
     # pcr-data commits inside ensure_database. Keep that write private until
     # cancellation, timeout and verification have all been checked.
-    with TemporaryDirectory(dir=settings.data_dir, prefix='.maa-update-') as stage:
-        staging = DataSettings.load(stage, rainbow_path=settings.rainbow_path)
+    with _update_stage(settings) as staging:
         service = DataService(staging)
+        candidate = None
         try:
             required = await service.latest_required_manifest_version()
             checkpoint()
@@ -210,21 +262,33 @@ async def _update(settings, cancelled, deadline):
                     return dict(status='failed', reason='database_version_rollback')
                 local = verified_database(settings.data_dir, version=str(required))
             checkpoint()
-            if local is not None and local.version == required:
-                return dict(status='up_to_date', version=str(required))
-            candidate = await service.ensure_database(version=required, load_manifest=False, verify=True)
+            root = staging.data_dir
+            with (root / UPDATE_STAGE_OWNER).open('x', encoding='ascii', newline='\n') as owner:
+                owner.write(f'{root.name}\n{required}\n{os.getpid()}\n')
+            if local is None or local.version != required:
+                candidate = await service.ensure_database(version=required, load_manifest=False, verify=True)
         finally:
             await service.close()
 
         checkpoint()
-        settings.db_dir.mkdir(parents=True, exist_ok=True)
         target = database_path(settings.db_dir, required)
-        # The character initializer may have completed the same version meanwhile.
-        if target.is_file() and verified_database(settings.data_dir, version=str(required)):
-            return dict(status='up_to_date', version=str(required))
+        if candidate is not None:
+            settings.db_dir.mkdir(parents=True, exist_ok=True)
+            if target.is_file() and verified_database(settings.data_dir, version=str(required)):
+                candidate = None
+
+        # Close and flush can both outlive a stop request. Prepare both files
+        # privately, then make one final decision before publishing either.
+        pointer = staging.data_dir / GAME_DATABASE_VERSION_FILE
+        with pointer.open('x', encoding='ascii', newline='\n') as stream:
+            stream.write(f'{required}\n')
+            stream.flush()
+            os.fsync(stream.fileno())
         checkpoint()
-        os.replace(candidate, target)
-        return dict(status='updated', version=str(required))
+        if candidate is not None:
+            os.replace(candidate, target)
+        os.replace(pointer, settings.data_dir / GAME_DATABASE_VERSION_FILE)
+        return dict(status='updated' if candidate is not None else 'up_to_date', version=str(required))
 
 
 def update_database_sync(data_dir=None, *, cancelled=lambda: False, timeout=120):
@@ -253,8 +317,7 @@ def update_database_sync(data_dir=None, *, cancelled=lambda: False, timeout=120)
         with database_write_lock(data_dir) as settings:
             result = asyncio.run(run(settings))
             if result.get('status') in ('updated', 'up_to_date'):
-                _remember_game_version(settings, result.get('version'))
-                _discard_stale_staging(settings)
+                _discard_stale_staging(settings, lambda: cancelled() or time.monotonic() >= deadline)
             return result
     except DatabaseWriteBusy:
         # msvcrt.locking reports EACCES on contention.
