@@ -389,6 +389,8 @@
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrPreviewConnection.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrProfileRunGate.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrRuntimePaths.cs",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrSharedAccountView.axaml",
+    "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrSharedAccountView.axaml.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrSoftwareUpdateService.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrStartConsent.cs",
     "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrStartupActions.cs",

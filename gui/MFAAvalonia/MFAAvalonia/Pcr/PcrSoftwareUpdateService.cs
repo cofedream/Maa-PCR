@@ -52,7 +52,8 @@ public static class PcrSoftwareUpdateService
             var update = manifest["update"];
             if (!ValidIdentity(update?["revision"], update?["version"]))
                 return "Maa-PCR（版本清单无效）";
-            return (string)update!["version"]!;
+            var version = (string)update!["version"]!;
+            return (string?)manifest["status"] == "local_ui_preview" ? version + "-ui-preview" : version;
         }
         catch { return "Maa-PCR（开发模式）"; }
     }
@@ -60,7 +61,7 @@ public static class PcrSoftwareUpdateService
     public static void CheckOnStartup()
     {
         RefreshRecoveryState();
-        if (ViewModel.PcrRecoveryRequired) return;
+        if (ViewModel.PcrRecoveryRequired || InstalledVersion(Player).EndsWith("-ui-preview", StringComparison.Ordinal)) return;
         if (ConfigurationManager.Current.GetValue(CheckSetting, true)) _ = CheckAsync(false);
     }
 

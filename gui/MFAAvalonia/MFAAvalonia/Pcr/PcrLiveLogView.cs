@@ -57,6 +57,14 @@ public sealed class PcrLiveLogView : UserControl
 {
     private readonly ScrollViewer scroll;
     private readonly Border body;
+    internal void FitWorkspace(double height)
+    {
+        // Keep the log scrollable, without displacing the module list in small windows.
+        var available = Math.Clamp(height - 420, 54, 170);
+        scroll.Height = available;
+        body.Height = available + 8;
+        MaxHeight = available + 48;
+    }
     public PcrLiveLogView()
     {
         var root = new StackPanel { Spacing = 6 };
@@ -81,7 +89,7 @@ public sealed class PcrLiveLogView : UserControl
         {
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 6, Margin = new Thickness(0,2) };
             grid.Children.Add(new SelectableTextBlock { Text = row?.Time, FontSize = 12, MinWidth = 58 });
-            var text = new SelectableTextBlock { Text = row?.Content, FontSize = 12, TextWrapping = Avalonia.Media.TextWrapping.WrapWithOverflow };
+            var text = new SelectableTextBlock { Text = row?.Content, FontSize = 12, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
             Grid.SetColumn(text, 1); grid.Children.Add(text); return grid;
         });
         scroll = new ScrollViewer { Name = "PlayerLogScroll", Height = 170, Content = rows,
