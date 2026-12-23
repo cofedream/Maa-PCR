@@ -27,3 +27,50 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^vendor[/\\]autopcr_sync[/\\]autopcr_sync[/\\]core[/\\]readonly\.py$''']
 regexes = ['''^ab00a0a6dd915a052a2ef7fd649083e5$''']
+
+# Public BILIGAME_APPKEY compiled into the Bilibili UO client resources. It is
+# shared by all players and used only as the fixed MD5 signing suffix, never as
+# a player session or credential. Keep the exception limited to its exact value
+# and the source/test paths that carry the constant (including its pre-rename
+# path already present in this branch's history).
+[[rules.allowlists]]
+description = "Public Bilibili UO client appkey, not a player credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^src[/\\]pcr_maa[/\\]device_token[/\\]huawei\.py$''']
+regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']
+
+[[rules.allowlists]]
+description = "Public Bilibili UO client appkey, not a player credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^src[/\\]pcr_maa[/\\]device_token[/\\]mumu\.py$''']
+regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']
+
+[[rules.allowlists]]
+description = "Public Bilibili UO client appkey, not a player credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^src[/\\]pcr_maa[/\\]device_token[/\\]oppo\.py$''']
+regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']
+
+[[rules.allowlists]]
+description = "Public Bilibili UO client appkey, not a player credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^src[/\\]pcr_maa[/\\]device_token[/\\]tencent\.py$''']
+regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']
+
+[[rules.allowlists]]
+description = "Public Bilibili UO client appkey, not a player credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^src[/\\]pcr_maa[/\\]labyrinth[/\\]tencent_token\.py$''']
+regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']
+
+[[rules.allowlists]]
+description = "Public Bilibili UO client appkey, not a player credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tests[/\\]test_device_token_huawei\.py$''']
+regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']

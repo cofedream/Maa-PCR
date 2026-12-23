@@ -19,6 +19,27 @@ BENIGN_PATHS = (
     'vendor/autopcr_sync/SOURCE_MANIFEST.json',
     'vendor/autopcr_sync/autopcr_sync/core/readonly.py',
 )
+def _public_uo_appkey():
+    tree = ast.parse((ROOT / 'src/pcr_maa/device_token/tencent.py').read_text(encoding='utf-8'))
+    values = [ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and len(node.targets) == 1
+              and isinstance(node.targets[0], ast.Name) and node.targets[0].id == 'APP_KEY'
+              and isinstance(node.value, ast.Constant)]
+    assert len(values) == 1 and re.fullmatch('[0-9a-f]{32}', values[0])
+    return values[0]
+
+
+PUBLIC_UO_APPKEY = _public_uo_appkey()
+HISTORICAL_PUBLIC_UO_PATH = 'src/pcr_maa/labyrinth/tencent_token.py'
+PUBLIC_UO_PATHS = (
+    'src/pcr_maa/device_token/huawei.py',
+    'src/pcr_maa/device_token/mumu.py',
+    'src/pcr_maa/device_token/oppo.py',
+    'src/pcr_maa/device_token/tencent.py',
+    HISTORICAL_PUBLIC_UO_PATH,
+    'tests/test_device_token_huawei.py',
+)
+ALL_BENIGN_PATHS = BENIGN_PATHS + PUBLIC_UO_PATHS
 
 
 @pytest.fixture
@@ -45,7 +66,9 @@ def benign_values():
                 for key, value in zip(node.keys, node.values)
                 if isinstance(key, ast.Constant) and key.value == 'RES-KEY']
     assert len(protocol) == 1
-    return dict(zip(BENIGN_PATHS, (baseline['schedule_onekey.json'], source[0], protocol[0])))
+    values = dict(zip(BENIGN_PATHS, (baseline['schedule_onekey.json'], source[0], protocol[0])))
+    values.update({path: PUBLIC_UO_APPKEY for path in PUBLIC_UO_PATHS})
+    return values
 
 
 def test_only_exact_rule_specific_value_and_path_exceptions(benign_values):
@@ -56,8 +79,9 @@ def test_only_exact_rule_specific_value_and_path_exceptions(benign_values):
     rule = config['rules'][0]
     assert set(rule) == {'id', 'allowlists'}
     assert rule['id'] == 'generic-api-key'
-    assert len(rule['allowlists']) == len(BENIGN_PATHS)
-    for exception, (path, value) in zip(rule['allowlists'], benign_values.items()):
+    assert len(rule['allowlists']) == len(ALL_BENIGN_PATHS)
+    for exception, path in zip(rule['allowlists'], ALL_BENIGN_PATHS):
+        value = benign_values[path]
         assert set(exception) == {'description', 'condition', 'regexTarget', 'paths', 'regexes'}
         assert exception['condition'] == 'AND'
         assert exception['regexTarget'] == 'secret'
@@ -68,7 +92,7 @@ def test_only_exact_rule_specific_value_and_path_exceptions(benign_values):
     assert 'GITLEAKS_VERSION: 8.24.3' in workflow
 
 
-@pytest.mark.parametrize('path', BENIGN_PATHS)
+@pytest.mark.parametrize('path', ALL_BENIGN_PATHS)
 @pytest.mark.parametrize('case', ('known', 'different_value', 'different_path', 'provider_token'))
 def test_actual_scanner_requires_both_exact_value_and_path(tmp_path, benign_values, path, case):
     executable = os.environ.get('PCR_GITLEAKS_EXE')
@@ -86,8 +110,11 @@ def test_actual_scanner_requires_both_exact_value_and_path(tmp_path, benign_valu
     workspace = tmp_path / 'tree'
     sample = workspace / relative
     sample.parent.mkdir(parents=True)
-    content = ((ROOT / path).read_text(encoding='utf-8') if case == 'known'
-               else 'token = ' + json.dumps(value) + '\n')
+    if case == 'known':
+        content = ("APP_KEY = '" + PUBLIC_UO_APPKEY + "'\n" if path == HISTORICAL_PUBLIC_UO_PATH
+                   else (ROOT / path).read_text(encoding='utf-8'))
+    else:
+        content = 'token = ' + json.dumps(value) + '\n'
     sample.write_text(content, encoding='utf-8')
     report = tmp_path / 'findings.json'
     result = subprocess.run([executable, 'dir', '.', '--config', str(CONFIG),
