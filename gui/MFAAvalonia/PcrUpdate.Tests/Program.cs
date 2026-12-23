@@ -81,6 +81,22 @@ void Rejected(string json)
     catch (InvalidOperationException) { count++; return; }
     throw new InvalidOperationException("invalid_update_response_accepted");
 }
+void CreateJunction(string link, string target)
+{
+    var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+        "/d /c mklink /J \"" + link + "\" \"" + target + "\"")
+    {
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    };
+    using var process = Process.Start(start) ?? throw new InvalidOperationException("junction_fixture_not_started");
+    process.WaitForExit();
+    var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+    if (process.ExitCode != 0 || (File.GetAttributes(link) & FileAttributes.ReparsePoint) == 0)
+        throw new InvalidOperationException("junction_fixture_failed: " + output);
+}
 Require(!PcrSoftwareUpdateService.InstallConfirmed(null), "closed_confirmation_cancels_without_null_reference");
 Require(PcrSoftwareUpdateService.InstallConfirmed(SukiMessageBoxResult.Yes), "explicit_yes_confirms_install");
 Require(!PcrSoftwareUpdateService.InstallConfirmed(SukiMessageBoxResult.No), "no_cancels_install");
@@ -237,6 +253,98 @@ PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 Require(!Directory.Exists(oldDataMetadata) && File.ReadAllText(dataMetadata).Contains("Version: 0.4.0"),
     "empty_pcr_data_metadata_pruned_independently_of_maafw");
+var lowerDataMetadata = Path.Combine(sitePackages, "pcr_data-0.1.0.dist-info");
+Directory.CreateDirectory(lowerDataMetadata);
+var nestedDataMetadata = Path.Combine(sitePackages, "pcr_data-0.3.0.dist-info");
+Directory.CreateDirectory(Path.Combine(nestedDataMetadata, "licenses", "nested", "deeper"));
+Directory.CreateDirectory(Path.Combine(nestedDataMetadata, "share", "empty"));
+var lowerMaaMetadata = Path.Combine(sitePackages, "maafw-5.9.0.dist-info");
+Directory.CreateDirectory(Path.Combine(lowerMaaMetadata, "licenses", "nested", "deeper"));
+var newerDataMetadata = Path.Combine(sitePackages, "pcr_data-0.5.0.dist-info");
+Directory.CreateDirectory(Path.Combine(newerDataMetadata, "licenses", "deep"));
+var newerMaaMetadata = Path.Combine(sitePackages, "maafw-5.17.0.dist-info");
+Directory.CreateDirectory(Path.Combine(newerMaaMetadata, "licenses"));
+var unparsedDataMetadata = Path.Combine(sitePackages, "pcr_data-0.3.0rc1.dist-info");
+Directory.CreateDirectory(Path.Combine(unparsedDataMetadata, "licenses"));
+var shortDataMetadata = Path.Combine(sitePackages, "pcr_data-0.3.dist-info");
+Directory.CreateDirectory(Path.Combine(shortDataMetadata, "licenses"));
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(!Directory.Exists(lowerDataMetadata) && !Directory.Exists(nestedDataMetadata) && !Directory.Exists(lowerMaaMetadata),
+    "lower_version_metadata_globs_pruned_with_arbitrary_empty_depth");
+Require(Directory.Exists(newerDataMetadata) && Directory.Exists(Path.Combine(newerDataMetadata, "licenses", "deep"))
+    && Directory.Exists(newerMaaMetadata) && Directory.Exists(Path.Combine(newerMaaMetadata, "licenses"))
+    && Directory.Exists(newMaaMetadata) && Directory.Exists(newDataMetadata),
+    "equal_or_newer_metadata_preserved");
+Require(Directory.Exists(Path.Combine(unparsedDataMetadata, "licenses")) && Directory.Exists(Path.Combine(shortDataMetadata, "licenses")),
+    "unparseable_version_metadata_preserved");
+var gatedMetadata = Path.Combine(sitePackages, "pcr_data-0.3.1.dist-info");
+Directory.CreateDirectory(Path.Combine(gatedMetadata, "licenses", "nested"));
+var otherRepository = Path.Combine(testRoot, "other-repository");
+Directory.CreateDirectory(otherRepository);
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, otherRepository);
+Require(Directory.Exists(Path.Combine(gatedMetadata, "licenses", "nested")),
+    "legacy_metadata_preserved_when_repository_differs");
+var testManifest = Path.Combine(testRoot, "package-manifest.json");
+var savedTestManifest = File.ReadAllBytes(testManifest);
+File.Delete(testManifest);
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(Directory.Exists(Path.Combine(gatedMetadata, "licenses", "nested")),
+    "legacy_metadata_preserved_without_package_manifest");
+File.WriteAllBytes(testManifest, savedTestManifest);
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(!Directory.Exists(gatedMetadata), "nested_legacy_metadata_pruned_once_gates_pass");
+var fileRootMetadata = Path.Combine(sitePackages, "pcr_data-0.2.1.dist-info");
+Directory.CreateDirectory(Path.Combine(fileRootMetadata, "licenses", "nested"));
+File.WriteAllText(Path.Combine(fileRootMetadata, "RECORD"), "keep");
+var deepFileMetadata = Path.Combine(sitePackages, "pcr_data-0.2.2.dist-info");
+Directory.CreateDirectory(Path.Combine(deepFileMetadata, "licenses", "deep"));
+Directory.CreateDirectory(Path.Combine(deepFileMetadata, "licenses", "empty-sibling", "deeper"));
+File.WriteAllText(Path.Combine(deepFileMetadata, "licenses", "deep", "NOTICE"), "keep");
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(File.Exists(Path.Combine(fileRootMetadata, "RECORD"))
+    && Directory.Exists(Path.Combine(fileRootMetadata, "licenses", "nested")),
+    "legacy_metadata_with_root_file_preserved_with_empty_subdirectories");
+Require(File.Exists(Path.Combine(deepFileMetadata, "licenses", "deep", "NOTICE"))
+    && Directory.Exists(Path.Combine(deepFileMetadata, "licenses", "empty-sibling", "deeper")),
+    "legacy_metadata_with_nested_file_preserved_with_empty_subdirectories");
+var junctionTarget = Path.Combine(testRoot, "legacy-junction-target");
+Directory.CreateDirectory(Path.Combine(junctionTarget, "licenses", "nested"));
+var junctionMetadata = Path.Combine(sitePackages, "pcr_data-0.2.3.dist-info");
+CreateJunction(junctionMetadata, junctionTarget);
+var nestedJunctionTarget = Path.Combine(testRoot, "nested-junction-target");
+Directory.CreateDirectory(Path.Combine(nestedJunctionTarget, "empty", "deeper"));
+var nestedJunctionMetadata = Path.Combine(sitePackages, "pcr_data-0.2.4.dist-info");
+Directory.CreateDirectory(Path.Combine(nestedJunctionMetadata, "licenses", "empty-sibling", "deeper"));
+CreateJunction(Path.Combine(nestedJunctionMetadata, "licenses", "linked"), nestedJunctionTarget);
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require((File.GetAttributes(junctionMetadata) & FileAttributes.ReparsePoint) != 0
+    && Directory.Exists(Path.Combine(junctionTarget, "licenses", "nested")),
+    "legacy_junction_metadata_preserved_with_target");
+Require((File.GetAttributes(Path.Combine(nestedJunctionMetadata, "licenses", "linked")) & FileAttributes.ReparsePoint) != 0
+    && Directory.Exists(Path.Combine(nestedJunctionMetadata, "licenses", "empty-sibling", "deeper"))
+    && Directory.Exists(Path.Combine(nestedJunctionTarget, "empty", "deeper")),
+    "nested_junction_preserves_entire_legacy_metadata_tree");
+var maaCurrentMetadata = Path.Combine(newMaaMetadata, "METADATA");
+var savedMaaCurrentMetadata = File.ReadAllBytes(maaCurrentMetadata);
+File.Delete(maaCurrentMetadata);
+var independentOldMaa = Path.Combine(sitePackages, "maafw-5.15.0.dist-info");
+var independentOldData = Path.Combine(sitePackages, "pcr_data-0.3.2.dist-info");
+Directory.CreateDirectory(Path.Combine(independentOldMaa, "licenses", "deep"));
+Directory.CreateDirectory(Path.Combine(independentOldData, "licenses", "deep"));
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(Directory.Exists(independentOldMaa) && !Directory.Exists(independentOldData),
+    "pcr_data_cleanup_independent_of_missing_maafw_replacement");
+File.WriteAllBytes(maaCurrentMetadata, savedMaaCurrentMetadata);
+File.Delete(dataMetadata);
+var dependentOldData = Path.Combine(sitePackages, "pcr_data-0.3.3.dist-info");
+Directory.CreateDirectory(Path.Combine(dependentOldData, "licenses", "deep"));
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(!Directory.Exists(independentOldMaa) && Directory.Exists(dependentOldData),
+    "maafw_cleanup_independent_of_missing_pcr_data_replacement");
+File.WriteAllText(dataMetadata, "Name: pcr-data\nVersion: 0.4.0\n");
+PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
+Require(!Directory.Exists(dependentOldData) && File.Exists(dataMetadata) && File.Exists(maaCurrentMetadata),
+    "replacement_metadata_restored_and_remaining_legacy_pruned");
 var displayManifest = Path.Combine(AppContext.BaseDirectory, "package-manifest.json");
 if (Directory.Exists(displayManifest)) throw new InvalidOperationException("display_manifest_fixture_is_directory");
 var savedDisplayManifest = File.Exists(displayManifest) ? File.ReadAllBytes(displayManifest) : null;

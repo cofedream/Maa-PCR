@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace MFAAvalonia.Pcr;
@@ -65,32 +66,121 @@ public static class PcrRuntimePaths
         var sitePackages = Path.Combine(root, "runtime", "python", "Lib", "site-packages");
         // Old updaters remove the files but leave empty dist-info directories.
         // Python can discover those before the new package and report no version.
-        RemoveEmptyMetadata(root, sitePackages, "maafw-5.13.0.dist-info", "maafw-5.16.1.dist-info");
-        RemoveEmptyMetadata(root, sitePackages, "pcr_data-0.2.0.dist-info", "pcr_data-0.4.0.dist-info");
+        RemoveEmptyMetadata(root, sitePackages, "maafw", "5.16.1");
+        RemoveEmptyMetadata(root, sitePackages, "pcr_data", "0.4.0");
     }
 
-    private static void RemoveEmptyMetadata(string root, string sitePackages, string oldName, string newName)
+    private static void RemoveEmptyMetadata(string root, string sitePackages, string package, string currentVersion)
     {
-        var current = Path.Combine(sitePackages, newName, "METADATA");
-        var legacy = Path.Combine(sitePackages, oldName);
-        if (!File.Exists(current) || !Directory.Exists(legacy)) return;
+        var current = Path.Combine(sitePackages, package + "-" + currentVersion + ".dist-info", "METADATA");
+        if (!File.Exists(current)) return;
+        var currentParts = ParseMetadataVersion(currentVersion);
+        if (currentParts == null) return;
 
+        var prefix = package + "-";
+        const string suffix = ".dist-info";
         try
         {
             RequireUpdateComplete(root, root);
             var volume = Path.GetPathRoot(root)!;
-            if (!PcrLogFiles.IsRegularPath(volume, current) || !PcrLogFiles.IsRegularPath(volume, legacy)) return;
-            var licenses = Path.Combine(legacy, "licenses");
-            var entries = Directory.GetFileSystemEntries(legacy);
-            if (entries.Length == 1 && string.Equals(entries[0], licenses, StringComparison.OrdinalIgnoreCase)
-                && Directory.Exists(licenses) && PcrLogFiles.IsRegularPath(volume, licenses))
-                Directory.Delete(licenses);
-            Directory.Delete(legacy);
+            // Refuse linked ancestors before enumerating or touching any legacy metadata.
+            if (!PcrLogFiles.IsRegularPath(volume, current)
+                || !Directory.Exists(sitePackages) || !PcrLogFiles.IsRegularPath(volume, sitePackages)) return;
+            var candidates = new List<string>(Directory.EnumerateDirectories(sitePackages));
+            foreach (var legacy in candidates)
+            {
+                var name = Path.GetFileName(legacy);
+                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    || !name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    || name.Length <= prefix.Length + suffix.Length) continue;
+                var version = ParseMetadataVersion(name.Substring(prefix.Length, name.Length - prefix.Length - suffix.Length));
+                if (version == null || !IsOlderVersion(version, currentParts)) continue;
+                try
+                {
+                    RemoveEmptyDirectoryTree(volume, legacy);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    // A busy or changed tree is preserved instead of being partially removed.
+                }
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            // Non-recursive deletion leaves file-bearing or busy folders in place.
+            // Marker, replacement or discovery checks fail closed before anything is deleted.
         }
+    }
+
+    // Only the repository's plain three-part numeric versions are recognized.
+    private static int[]? ParseMetadataVersion(string text)
+    {
+        var parts = text.Split('.');
+        if (parts.Length != 3) return null;
+        var version = new int[3];
+        for (var index = 0; index < parts.Length; index++)
+        {
+            var part = parts[index];
+            if (part.Length == 0 || part.Length > 1 && part[0] == '0') return null;
+            foreach (var character in part)
+                if (character < '0' || character > '9') return null;
+            if (!int.TryParse(part, out version[index])) return null;
+        }
+        return version;
+    }
+
+    private static bool IsOlderVersion(int[] candidate, int[] current)
+    {
+        for (var index = 0; index < candidate.Length; index++)
+            if (candidate[index] != current[index]) return candidate[index] < current[index];
+        return false;
+    }
+
+    private static void RemoveEmptyDirectoryTree(string volume, string legacy)
+    {
+        if (!PcrLogFiles.IsRegularPath(volume, legacy)) return;
+        var pending = new Stack<string>();
+        var directories = new List<string>();
+        pending.Push(legacy);
+        while (pending.Count != 0)
+        {
+            var directory = pending.Pop();
+            if (!PcrLogFiles.IsRegularPath(volume, directory)) return;
+            if (!IsRealDirectory(directory)) return;
+            directories.Add(directory);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                if (!IsRealDirectory(entry)) return;
+                pending.Push(entry);
+            }
+        }
+
+        var removed = new List<string>();
+        try
+        {
+            for (var index = directories.Count - 1; index >= 0; index--)
+            {
+                Directory.Delete(directories[index]);
+                removed.Add(directories[index]);
+            }
+        }
+        catch
+        {
+            // Recreate empty directories if a concurrent change interrupts the walk.
+            for (var index = removed.Count - 1; index >= 0; index--)
+            {
+                try { Directory.CreateDirectory(removed[index]); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                }
+            }
+            throw;
+        }
+    }
+
+    private static bool IsRealDirectory(string path)
+    {
+        var attributes = File.GetAttributes(path);
+        return (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
     }
 
     public static string ResolvePython(string repository)
