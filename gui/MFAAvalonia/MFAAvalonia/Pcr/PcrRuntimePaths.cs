@@ -63,8 +63,16 @@ public static class PcrRuntimePaths
             || !File.Exists(Path.Combine(root, "package-manifest.json"))) return;
 
         var sitePackages = Path.Combine(root, "runtime", "python", "Lib", "site-packages");
-        var current = Path.Combine(sitePackages, "maafw-5.16.1.dist-info", "METADATA");
-        var legacy = Path.Combine(sitePackages, "maafw-5.13.0.dist-info");
+        // Old updaters remove the files but leave empty dist-info directories.
+        // Python can discover those before the new package and report no version.
+        RemoveEmptyMetadata(root, sitePackages, "maafw-5.13.0.dist-info", "maafw-5.16.1.dist-info");
+        RemoveEmptyMetadata(root, sitePackages, "pcr_data-0.2.0.dist-info", "pcr_data-0.4.0.dist-info");
+    }
+
+    private static void RemoveEmptyMetadata(string root, string sitePackages, string oldName, string newName)
+    {
+        var current = Path.Combine(sitePackages, newName, "METADATA");
+        var legacy = Path.Combine(sitePackages, oldName);
         if (!File.Exists(current) || !Directory.Exists(legacy)) return;
 
         try
