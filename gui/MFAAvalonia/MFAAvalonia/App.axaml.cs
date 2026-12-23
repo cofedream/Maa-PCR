@@ -1082,7 +1082,7 @@ public partial class App : Application
     private static string GetExpectedMaaNativeRuntimeDirectory()
     {
         var bundled = GetBundledMaaNativeRuntimeDirectory();
-        if (File.Exists(Path.Combine(bundled, "MaaFramework.dll")))
+        if (Directory.Exists(bundled) || File.Exists(Path.Combine(AppContext.BaseDirectory, "runtime", "python", "python.exe")))
         {
             return bundled;
         }

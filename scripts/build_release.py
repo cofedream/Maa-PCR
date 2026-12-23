@@ -302,8 +302,8 @@ def require_payload(player, metadata):
         'assets/resource/model/ocr/rec.onnx', 'assets/resource/model/ocr/keys.txt',
         *(('scripts/' + name) for name in PAYLOAD_SCRIPTS),
         *(('runtime/python/Lib/site-packages/maa/bin/' + name) for name in ('MaaFramework.dll', 'MaaToolkit.dll',
-            'MaaAgentClient.dll', 'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
-            'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
+            'MaaAgentClient.dll', 'MaaAgentServer.dll', 'MaaAdbControlUnit.dll', 'MaaUtils.dll',
+            'onnxruntime_maa.dll', 'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
         'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch',
         'runtime/python/Lib/site-packages/MaaAgentBinary/minicap/arm64-v8a/bin/minicap',
         *CRT_FILES,
@@ -524,9 +524,8 @@ def build(args):
     version_digits = ''.join(metadata['python']['version'].split('.')[:2])
     (player / ('runtime/python/python' + version_digits + '._pth')).write_text(
         'python' + version_digits + '.zip\n.\nLib/site-packages\n', encoding='utf-8')
-    # Keep one GUI CRT beside the executable (always searched by the Windows
-    # loader) and one beside the Python interpreter; Maa itself lives in the
-    # Python wheel and must not receive added files under runtime/python.
+    # The GUI explicitly loads its CRT beside the executable before loading Maa.
+    # Keep Python's separate CRT unchanged for in-place updates.
     for path in crt_paths:
         shutil.copyfile(path, player / path.name)
         shutil.copyfile(path, player / 'runtime/python' / path.name)

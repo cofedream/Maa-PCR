@@ -201,7 +201,7 @@ def crt_build_inputs(tmp_path, monkeypatch):
         path.write_bytes(b'# synthetic Python payload; never import')
     maa_bin = python/'Lib/site-packages/maa/bin'
     maa_bin.mkdir(parents=True)
-    for name in ('MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll',
+    for name in ('MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll', 'MaaAgentServer.dll',
                  'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
                  'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll'):
         (maa_bin/name).write_bytes(b'synthetic Maa native payload; never load')
@@ -251,6 +251,7 @@ def crt_build_inputs(tmp_path, monkeypatch):
     ('root', 'assets/resource/model/ocr/det.onnx'),
     ('python', 'Lib'),
     ('python', 'Lib/site-packages/maa/bin/MaaFramework.dll'),
+    ('python', 'Lib/site-packages/maa/bin/MaaAgentServer.dll'),
     ('python', 'Lib/site-packages/maa/bin/fastdeploy_ppocr_maa.dll'),
     ('sdk', 'host/fxr/10.0.1'),
     ('sdk', 'shared/Microsoft.NETCore.App/10.0.1'),

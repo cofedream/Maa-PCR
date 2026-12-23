@@ -124,7 +124,7 @@ jobs:
         run: |
           $env:PCR_PLAYER_PACKAGE_ROOT = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '.runtime/ci/build/player'))
           $env:PCR_PLAYER_PACKAGE_ALIAS = $env:PCR_PLAYER_PACKAGE_ROOT
-          python -X utf8 -B -m pytest tests/test_player_candidate.py::test_packaged_runtime_ignores_external_python_environment tests/test_player_candidate.py::test_packaged_native_crt_loads_from_python_directory tests/test_player_candidate.py::test_native_entry_uses_bundled_runtime --basetemp .runtime/ci/bundled-runtime-temp --junitxml .runtime/ci/bundled-runtime.xml
+          python -X utf8 -B -m pytest tests/test_player_candidate.py::test_packaged_runtime_ignores_external_python_environment tests/test_player_candidate.py::test_packaged_native_crt_loads_from_python_directory tests/test_player_candidate.py::test_native_entry_uses_bundled_runtime tests/test_player_gui_runtime.py --basetemp .runtime/ci/bundled-runtime-temp --junitxml .runtime/ci/bundled-runtime.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish Build Evidence
         if: always()

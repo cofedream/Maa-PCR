@@ -132,6 +132,10 @@ sealed class Program
                 baseDirectory, "runtime", "python", "Lib", "site-packages", "maa", "bin");
             if (File.Exists(Path.Combine(bundledMaaDirectory, "MaaFramework.dll")))
             {
+                if (OperatingSystem.IsWindows())
+                {
+                    LoadBundledVisualCppRuntime(baseDirectory);
+                }
                 AddMaaNativeDirectory(bundledMaaDirectory, requireArchitectureMatch: false);
             }
 
@@ -206,6 +210,24 @@ sealed class Program
 
             // 使用 App类的统一错误处理方法（确保只显示一次）
             App.ShowStartupErrorAndExit(e, "程序启动");
+        }
+    }
+
+    private static void LoadBundledVisualCppRuntime(string baseDirectory)
+    {
+        // Loading Maa by full path starts dependency lookup in the wheel, not beside the EXE.
+        // Load the packaged CRT in dependency order and retain it for the process lifetime.
+        string[] libraries =
+        [
+            "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll",
+            "msvcp140_1.dll", "msvcp140_atomic_wait.dll", "concrt140.dll"
+        ];
+        foreach (var library in libraries)
+        {
+            var path = Path.Combine(baseDirectory, library);
+            if (!File.Exists(path))
+                throw new FileNotFoundException($"Maa PCR 缺少随包运行库 {library}，请重新解压完整程序包。", path);
+            _ = System.Runtime.InteropServices.NativeLibrary.Load(path);
         }
     }
 

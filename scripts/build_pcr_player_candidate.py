@@ -50,7 +50,7 @@ REQUIRED_PLAYER_FILES = frozenset({
     *(f'runtime/dotnet/shared/Microsoft.NETCore.App/{RUNTIME_VERSION}/'+name
       for name in ('coreclr.dll', 'hostpolicy.dll', 'System.Private.CoreLib.dll')),
     *('runtime/python/Lib/site-packages/maa/bin/'+name for name in (
-        'MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll',
+        'MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll', 'MaaAgentServer.dll',
         'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
         'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
     'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch',
