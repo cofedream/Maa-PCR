@@ -14,10 +14,10 @@ from pcr_maa.character import catalog, dataset
 def _official_database(path):
     db = sqlite3.connect(path)
     db.executescript('''
-        CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, unit_name TEXT);
+        CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, unit_name TEXT, atk_type INTEGER, search_area_width INTEGER);
         CREATE TABLE unlock_unit_condition (unit_id INTEGER);
     ''')
-    db.executemany('INSERT INTO unit_data VALUES (?, ?)', [
+    db.executemany('INSERT INTO unit_data VALUES (?, ?, 1, 200)', [
         (100101, '日和莉'), (100201, '优衣'), (100301, '怜'),
         (100401, '未奏希'), (100501, '茉莉'), (106001, '未解锁角色')])
     db.executemany('INSERT INTO unlock_unit_condition VALUES (?)',

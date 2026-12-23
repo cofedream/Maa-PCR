@@ -1,24 +1,12 @@
 """Resolve a visible single-enemy EX challenge against the run's verified CN master."""
-from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 import re
-import sqlite3
 import unicodedata
 
-from ..database.common_cn import DATABASE_SNAPSHOT
+from pcr_data import DataError, read_labyrinth_ex_quest_enemies
 
-
-_EX_ENEMIES = """
-    SELECT q.quest_id, e.name,
-           w.enemy_id_1 > 0 AND w.enemy_id_2 = 0 AND w.enemy_id_3 = 0
-           AND w.enemy_id_4 = 0 AND w.enemy_id_5 = 0 AS single
-    FROM labyrinth_quest_data AS q
-    JOIN labyrinth_wave_group_data AS w ON q.wave_group_id = w.wave_group_id
-    JOIN labyrinth_enemy_parameter AS e
-      ON e.enemy_id IN (w.enemy_id_1, w.enemy_id_2, w.enemy_id_3, w.enemy_id_4, w.enemy_id_5)
-    WHERE q.quest_type = 2 AND e.enemy_id > 0
-"""
+from ..database import DATABASE_SNAPSHOT
 
 
 def _name(text):
@@ -36,19 +24,19 @@ def _index(snapshot):
     path = Path(path_text)
     if path.name != snapshot.version + '.db' or not path.is_file():
         return {}
+    try:
+        rows = read_labyrinth_ex_quest_enemies(path, regions=range(1, 6))
+    except DataError:
+        return {}
     result, multi = {}, set()
-    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-        db.execute('PRAGMA trusted_schema=OFF')
-        for quest_id, name, single in db.execute(_EX_ENEMIES):
-            if type(quest_id) is not int or not _name(name):
-                return {}
-            region = quest_id // 100000 - 7700
-            if 1 <= region <= 5:
-                key = (region, _name(name))
-                if single:
-                    result.setdefault(key, set()).add(quest_id)
-                else:
-                    multi.add(key)
+    for row in rows:
+        if type(row.quest_id) is not int or not _name(row.enemy_name):
+            return {}
+        key = (row.region, _name(row.enemy_name))
+        if row.single_enemy:
+            result.setdefault(key, set()).add(row.quest_id)
+        else:
+            multi.add(key)
     # ex_layout identifies the single layout by absence of other formations'
     # info circles. A name also present in a multi-enemy fight cannot prove it.
     for key in multi:
@@ -91,7 +79,7 @@ def observe_quest_id(port, scene, region):
     if not hasattr(port, '_single_ex_quests'):
         try:
             port._single_ex_quests = _index(DATABASE_SNAPSHOT.get())
-        except (OSError, ValueError, sqlite3.Error):
+        except (OSError, ValueError, DataError):
             port._single_ex_quests = {}
     if not port._single_ex_quests:
         return None

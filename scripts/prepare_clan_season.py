@@ -4,14 +4,12 @@ This offline command writes a new review directory. Its index entry grants no ca
 Use replay_clan_season.py to check the candidate against current game frames.
 """
 import argparse
-from contextlib import closing
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
-import sqlite3
 import sys
 import tempfile
 
@@ -39,23 +37,22 @@ def sha(data):
 
 
 def season_maps(database, day):
-    with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-        first = inspect(db, day, 1, include_levels=True)
-        event = first['period']
-        maps = []
-        next_lap = 1
-        for segment in first['lap_ranges']:
-            start, end = segment['first'], segment['last']
-            if next_lap != start or (end is not None and end < start):
-                raise ValueError('Clan battle lap ranges overlap or have a gap')
-            item = first if start == 1 else inspect(db, day, start, include_levels=True)
-            bosses = item['bosses']
-            if len({boss['name'] for boss in bosses}) != 5:
-                raise ValueError('The layout requires five distinct boss names')
-            if any(type(boss['level']) is not int or not 1 <= boss['level'] <= 9999 for boss in bosses):
-                raise ValueError('Invalid boss nameplate level')
-            maps.append(dict(phase=PHASES.get(item['phase']), phase_number=item['phase'], first=start, last=end, bosses=bosses))
-            next_lap = None if end is None else end + 1
+    first = inspect(database, day, 1, include_levels=True)
+    event = first['period']
+    maps = []
+    next_lap = 1
+    for segment in first['lap_ranges']:
+        start, end = segment['first'], segment['last']
+        if next_lap != start or (end is not None and end < start):
+            raise ValueError('Clan battle lap ranges overlap or have a gap')
+        item = first if start == 1 else inspect(database, day, start, include_levels=True)
+        bosses = item['bosses']
+        if len({boss['name'] for boss in bosses}) != 5:
+            raise ValueError('The layout requires five distinct boss names')
+        if any(type(boss['level']) is not int or not 1 <= boss['level'] <= 9999 for boss in bosses):
+            raise ValueError('Invalid boss nameplate level')
+        maps.append(dict(phase=PHASES.get(item['phase']), phase_number=item['phase'], first=start, last=end, bosses=bosses))
+        next_lap = None if end is None else end + 1
     return dict(period=datetime.strptime(event['start_time'].split()[0], '%Y/%m/%d').strftime('%Y-%m'),
                 event=event, maps=maps)
 
@@ -383,7 +380,7 @@ def main(argv=None):
         if args.frames:
             attach_replay(files, args.frames, args.replay_report)
         save_output(args.output, files)
-    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error) as exc:
+    except (KeyError, TypeError, ValueError, OSError) as exc:
         parser.exit(1, f'{exc}\n')
     print(args.output / 'turnover.json')
     if json.loads(files['turnover.json'])['candidate']['unavailable_targets']:

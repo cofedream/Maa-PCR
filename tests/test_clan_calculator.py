@@ -43,8 +43,7 @@ def test_cache_deduplicates_equal_inputs_and_preserves_each_jobs_explanation(tmp
 
     @contextlib.contextmanager
     def open_db(root, version):
-        with contextlib.closing(sqlite3.connect(":memory:")) as db:
-            yield db
+        yield tmp_path / "master.db"
 
     batches = []
 
@@ -80,8 +79,7 @@ def test_install_check_does_not_need_account_and_errors_do_not_prevent_unscored_
 def test_first_download_watchdog_retries_only_unsuccessful_simulation(tmp_path):
     @contextlib.contextmanager
     def open_db(root, version):
-        with contextlib.closing(sqlite3.connect(":memory:")) as db:
-            yield db
+        yield tmp_path / "master.db"
 
     battle = request()
     with (patch.object(calc, "verify_install"), patch.object(calc, "open_master", open_db),

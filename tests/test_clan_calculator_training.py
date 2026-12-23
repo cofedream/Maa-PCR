@@ -6,12 +6,14 @@ from pcr_maa.clan_calculator_training import team_training
 
 
 @pytest.fixture
-def db():
-    conn = sqlite3.connect(':memory:')
+def db(tmp_path):
+    path = tmp_path / 'training.db'
+    conn = sqlite3.connect(path)
     levels = ','.join(f'enhance_level_id_{n} INTEGER' for n in range(1, 6))
     conn.executescript(f'''
-        CREATE TABLE experience_talent_level(talent_level INTEGER, total_point INTEGER);
-        INSERT INTO experience_talent_level VALUES (1,0),(2,10),(3,30);
+        CREATE TABLE experience_talent_level(talent_level INTEGER, total_point INTEGER,
+            total_enhance_value INTEGER);
+        INSERT INTO experience_talent_level VALUES (1,0,0),(2,10,0),(3,30,0);
         CREATE TABLE talent_skill_node(node_id INTEGER, page_num INTEGER,{levels});
         INSERT INTO talent_skill_node VALUES(1,1,101,102,103,0,0),(2,2,201,0,0,0,0);
         CREATE TABLE team_skill_node(node_id INTEGER,pre_node_id INTEGER,{levels});
@@ -21,8 +23,9 @@ def db():
         CREATE TABLE unit_role_mastery_enhance_data(mastery_id INTEGER,slot_level INTEGER,enhance_level INTEGER);
         INSERT INTO unit_role_mastery_enhance_data VALUES(31415,2,4);
     ''')
-    yield conn
+    conn.commit()
     conn.close()
+    return path
 
 
 def test_old_summary_preserves_observed_and_marks_unknown(db):
@@ -46,8 +49,9 @@ def test_exact_data_uses_official_keys_and_only_last_observed_page(db):
         'attribute_nodes': {'2': 1}, 'master_node': {'id': 8, 'level': 2},
         'role_slots': [{'role_id': 7, 'slots': [{'slot': 3, 'slot_level': 2, 'enhance_level': 4}]}],
     }})
-    assert row == {'TalentSkillLevels': {str(i): 2 for i in range(1, 6)}, 'TalentSkillNodeLevels': {'2': 1},
-                   'MasterSkillNodeLevels': {'8': 2}, 'RoleMastery': {'31415': [2, 4]}}
+    assert row == {'TalentSkillLevels': {str(i): 2 for i in range(1, 6)},
+                   'TalentSkillNodeLevels': {'2': 1}, 'MasterSkillNodeLevels': {'8': 2},
+                   'RoleMastery': {'31415': [2, 4]}}
     assert len(notes) == 1 and '职能' in notes[0]
 
 

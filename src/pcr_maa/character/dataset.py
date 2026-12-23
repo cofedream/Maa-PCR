@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import sys
 import tempfile
 from contextlib import asynccontextmanager
@@ -215,10 +214,10 @@ def load_overrides():
 
 
 def build_catalog(db_path, overrides=None):
-    """Derive the character catalog from the readable official CN master.
+    """Derive the character catalog from the official CN master.
 
-    Playable identities come from ``unit_data`` joined with
-    ``unlock_unit_condition``.  Aliases and the element attribute come from the
+    Playable identities come from pcr-data's ``read_unlock_unit_ids`` joined with
+    ``read_unit_facts``.  Aliases and the element attribute come from the
     curated overrides; identities missing from the current unlock table are
     appended from ``extraCharacters`` so saved configurations keep resolving.
     """
@@ -227,19 +226,13 @@ def build_catalog(db_path, overrides=None):
     if not path.is_file():
         raise CharacterDataError('character_data_database_missing', str(path))
     try:
-        db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
-    except sqlite3.Error as error:
+        from pcr_data import read_unit_facts, read_unlock_unit_ids
+        unlocked = set(read_unlock_unit_ids(path))
+        rows = [(row.unit_id, row.unit_name) for row in read_unit_facts(path, base_form_only=True)
+                if row.unit_id in unlocked]
+    except Exception as error:
         raise CharacterDataError('character_data_database_invalid', str(error)) from error
-    try:
-        rows = db.execute(
-            'SELECT DISTINCT u.unit_id, u.unit_name FROM unit_data AS u '
-            'JOIN unlock_unit_condition AS c ON c.unit_id = u.unit_id '
-            'WHERE u.unit_id % 100 = 1 ORDER BY u.unit_id').fetchall()
-        version = path.stem if path.stem.isdecimal() else None
-    except sqlite3.Error as error:
-        raise CharacterDataError('character_data_database_invalid', str(error)) from error
-    finally:
-        db.close()
+    version = path.stem if path.stem.isdecimal() else None
     if not rows:
         raise CharacterDataError('character_data_database_invalid', 'no unlockable units')
     characters = []
