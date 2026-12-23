@@ -218,7 +218,8 @@ try
     var rosterSettings = new PcrLabyrinthSettings(rosterOwner);
     var catalog = rosterSettings.CharacterCatalog;
     Require(catalog.Guilds.Count == 10, "opening_catalog_has_ten_guilds");
-    Require(catalog.Guilds.Select(guild => guild.Characters.Count).SequenceEqual(new[] { 18, 15, 15, 12, 9, 13, 17, 11, 14, 17 }),
+    var expectedGuildSizes = new[] { 18, 16, 15, 12, 9, 13, 17, 11, 14, 17 };
+    Require(catalog.Guilds.Select(guild => guild.Characters.Count).SequenceEqual(expectedGuildSizes),
         "opening_catalog_guild_sizes: " + string.Join(",", catalog.Guilds.Select(guild => guild.Characters.Count)));
     Require(catalog.Guilds.Select(guild => guild.Name).SequenceEqual(new[] {
             "美食殿堂", "破晓之星", "咲恋救济院", "王宫骑士团", "拉比林斯",
@@ -258,13 +259,13 @@ try
         "guild_units_snapshot_keys_are_guild_ids");
     var snapshotGuildArrays = snapshotGuildUnits.Properties().Select(property => property.Value as JArray).ToArray();
     Require(snapshotGuildArrays.All(array => array is not null)
-        && snapshotGuildArrays.Select(array => array!.Count).SequenceEqual(new[] { 18, 15, 15, 12, 9, 13, 17, 11, 14, 17 }),
+        && snapshotGuildArrays.Select(array => array!.Count).SequenceEqual(expectedGuildSizes),
         "guild_units_snapshot_guild_sizes: " + string.Join(",", snapshotGuildArrays.Select(array => array?.Count)));
     Require(snapshotGuildArrays.Select((array, index) => array!.Values<string>()
             .SequenceEqual(catalog.Guilds[index].Characters.Select(character => character.Id))).All(matches => matches),
         "guild_units_snapshot_matches_catalog");
     var snapshotGuildIds = snapshotGuildArrays.SelectMany(array => array!.Values<string>()).ToArray();
-    Require(snapshotGuildIds.Length == 141 && snapshotGuildIds.Distinct().Count() == snapshotGuildIds.Length,
+    Require(snapshotGuildIds.Length == expectedGuildSizes.Sum() && snapshotGuildIds.Distinct().Count() == snapshotGuildIds.Length,
         "guild_units_snapshot_ids_unique_across_guilds: " + snapshotGuildIds.Length);
     // 1–10 号公会三个槽位留空都等于沿用上游默认（6–10 号默认候选于 2026-11-13 从上游同步）。
     var newGuildConfig = new InstanceConfiguration("pcr-labyrinth-new-guild-roster");
@@ -356,8 +357,16 @@ try
             ((string?)node.Attribute("Text"))?.Contains("逐槽显示默认角色") == true),
         "opening_default_roster_hint_in_view");
     Require(rosterSettings.Goals.Sum(goal => goal.Slots.Count) == 30, "opening_goals_have_three_slots_each");
-    Require(rosterSettings.Goals.Select(goal => goal.Pool.Count).SequenceEqual(new[] { 18, 15, 15, 12, 9, 13, 17, 11, 14, 17 }),
+    Require(rosterSettings.Goals.Select(goal => goal.Pool.Count).SequenceEqual(expectedGuildSizes),
         "opening_goal_pools_match_guild_sizes");
+    var dawn = rosterSettings.Goals.Single(goal => goal.GuildId == 2);
+    var christmasYui = dawn.Pool.Single(character => character.Id == "1364");
+    Require(christmasYui.Name.Contains("优衣") && snapshotGuildArrays[1]!.Values<string>().Contains("1364"),
+        "opening_christmas_yui_in_picker_and_snapshot");
+    christmasYui.ToggleCommand!.Execute(null);
+    Require(dawn.Slots[0].Candidates.Single().Id == "1364", "opening_christmas_yui_selectable");
+    christmasYui.ToggleCommand!.Execute(null);
+    Require(dawn.UsingBuiltInPlan, "opening_christmas_yui_removed_restores_defaults");
     var rosterGoal = rosterSettings.Goals[0];
     PcrLabyrinthCharacter Pick(string id) => rosterGoal.Pool.First(character => character.Id == id);
     Require(rosterGoal.Slots.All(slot => slot.IsEmpty) && rosterGoal.Slots.All(slot => slot.HeaderText == "未选"),

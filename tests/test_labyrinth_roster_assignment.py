@@ -92,6 +92,28 @@ def test_recognize_expected_roster_assigns_one_identity_per_card(monkeypatch):
     assert observation['selected'] == [] and observation['filter'] is None
 
 
+@pytest.mark.parametrize('variant', ['11', '31'])
+def test_dawn_opening_distinguishes_christmas_yui_from_existing_forms(monkeypatch, variant):
+    path = ROOT / 'gui/MFAAvalonia/MFAAvalonia/Pcr/labyrinth-guilds.json'
+    guild = next(g for g in json.loads(path.read_text(encoding='utf-8'))['guilds'] if g['id'] == 2)
+    units = [unit for person in guild['persons'] for unit in person['units']]
+    settings = Settings.parse({'version': 1, 'goals': [{'guild_id': 2, 'clears': 1}],
+                               'strategy': {'guild_units': {'2': units}}})
+    frame = _frame_with_icons((('1002', '11'), ('1364', variant), ('1088', '31')))
+    # Bare portraits lack the in-game badges. The base portrait's red corner
+    # would otherwise be read as fire instead of light.
+    light, fire = (0, 160, 255), (0, 32, 255)
+    for (x, y, w, h), color in zip(BOXES, (light, fire, light)):
+        frame[y + int(h * .76):y + h, x + int(w * .78):x + w] = color
+    monkeypatch.setattr(m, 'detect_grid', lambda *args, **kwargs: BOXES)
+    observed = m.CharacterRecognizer().recognize(
+        frame, 'opening', expected_roster=list(_guild_units(settings, 2)), observed_count=0)
+    cards = sorted(observed['cards'], key=lambda card: card['box'][0])
+    assert [card['attribute'] for card in cards] == ['LIGHT', 'FIRE', 'LIGHT']
+    assert [card['character_id'] for card in cards] == ['1002', '1364', '1088']
+    assert all(card['trusted'] for card in cards)
+
+
 def test_recognize_expected_roster_rejects_invalid_lists(monkeypatch):
     frame = _frame_with_icons((('1049', '61'),))
     monkeypatch.setattr(m, 'detect_grid', lambda *args, **kwargs: BOXES[:1])
