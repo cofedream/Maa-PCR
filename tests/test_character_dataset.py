@@ -3,7 +3,9 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -103,11 +105,12 @@ def test_overrides_validation_rejects_bad_rows(tmp_path, monkeypatch):
 
 
 class _FakeService:
-    def __init__(self, db_path, *, images=(), fail=(), version=202612111840):
+    def __init__(self, db_path, *, images=(), fail=(), version=202612111840, data_dir=None):
         self.db_path = db_path
         self.images = set(images)
         self.fail = set(fail)
         self.db_version = version
+        self.settings = SimpleNamespace(data_dir=data_dir) if data_dir is not None else None
         self.force_updates = []
         self.load_manifest = []
         self.closed = False
@@ -183,6 +186,56 @@ def test_initialize_pack_writes_verified_pack_and_is_idempotent(tmp_path, monkey
     assert dataset.pack_status(root) == {
         'initialized': True, 'path': str(pack), 'databaseVersion': '202612111840',
         'characters': 6, 'icons': 4}
+
+
+def test_initialize_pack_waits_for_a_shared_database_writer(tmp_path, monkeypatch):
+    from pcr_maa import database
+
+    db = tmp_path / '202612111840.db'
+    _official_database(db)
+    monkeypatch.setattr(dataset, 'load_overrides', lambda: _overrides())
+    data_dir = tmp_path / 'pcr-data'
+    data_dir.mkdir()
+    service = _FakeService(db, images={'100111'}, data_dir=data_dir)
+    entered, release = threading.Event(), threading.Event()
+
+    def hold_database_write():
+        with database.database_write_lock(data_dir):
+            entered.set()
+            assert release.wait(10)
+
+    holder = threading.Thread(target=hold_database_write)
+    holder.start()
+    assert entered.wait(5)
+    ensure_started = threading.Event()
+    original = service.ensure_database
+
+    async def ensure_database(*args, **kwargs):
+        ensure_started.set()
+        return await original(*args, **kwargs)
+
+    service.ensure_database = ensure_database
+    result = {}
+
+    def initialize():
+        try:
+            result['value'] = _run(dataset.initialize_pack(tmp_path / 'player', service=service))
+        except BaseException as error:
+            result['error'] = error
+
+    worker = threading.Thread(target=initialize)
+    worker.start()
+    try:
+        assert not ensure_started.wait(.4)
+    finally:
+        release.set()
+        holder.join(5)
+    worker.join(10)
+    assert not worker.is_alive()
+    if 'error' in result:
+        raise result['error']
+    assert result['value']['status'] == 'updated'
+    assert ensure_started.is_set()
 
 
 def test_loaded_character_views_follow_runtime_pack_update_without_manual_cache_clear(tmp_path, monkeypatch):

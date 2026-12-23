@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+from pcr_data import DataError
 
 from pcr_maa.labyrinth import screen_quest as quest
 from pcr_maa.database import DatabaseSnapshot
@@ -61,7 +62,7 @@ def test_changed_same_version_database_is_rejected_before_ex_query(catalog, monk
         pytest.fail('a different database was passed to the EX query')
 
     monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', unexpected_query)
-    assert quest._index(snapshot) == {}
+    assert quest._index(snapshot) is None
 
 
 def test_ex_query_discards_rows_if_same_version_file_changes_during_read(catalog, monkeypatch):
@@ -80,7 +81,7 @@ def test_ex_query_discards_rows_if_same_version_file_changes_during_read(catalog
         return read(path, **kwargs)
 
     monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', swap_while_reading)
-    assert quest._index(snapshot) == {}
+    assert quest._index(snapshot) is None
 
 
 def test_ex_query_discards_in_place_change_during_read(catalog, monkeypatch):
@@ -94,7 +95,7 @@ def test_ex_query_discards_in_place_change_during_read(catalog, monkeypatch):
         return read(path, **kwargs)
 
     monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', edit_while_reading)
-    assert quest._index(snapshot) == {}
+    assert quest._index(snapshot) is None
 
 
 def test_ex_query_rejects_unhashed_wal_rows(catalog):
@@ -107,7 +108,50 @@ def test_ex_query_rejects_unhashed_wal_rows(catalog):
         db.commit()
         assert sha256(path.read_bytes()).hexdigest() == snapshot.sha256
         assert any(row.quest_id == 770120999 for row in quest.read_labyrinth_ex_quest_enemies(path))
-        assert quest._index(snapshot) == {}
+        assert quest._index(snapshot) is None
+
+
+def test_empty_wal_from_an_open_reader_does_not_hide_the_index(catalog):
+    _, snapshot = catalog
+    path = Path(snapshot.path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+    snapshot = replace(snapshot, sha256=sha256(path.read_bytes()).hexdigest())
+    reader = sqlite3.connect(path)
+    try:
+        reader.execute('SELECT count(*) FROM labyrinth_quest_data').fetchone()
+        wal = path.with_suffix('.db-wal')
+        assert wal.is_file() and wal.stat().st_size == 0
+        assert quest._index(snapshot)[(1, '幽灵领主')] == {770120101}
+    finally:
+        reader.close()
+
+
+def test_transient_index_failure_is_not_cached_for_the_run(catalog, monkeypatch):
+    directory, snapshot = catalog
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    port = NS(tasker=NS(controller=NS(cached_image=image)))
+    scene = NS(kind='ex_challenge', payload={
+        'same_frame': True, 'frame_pixel_sha256': sha256(image.tobytes()).hexdigest()})
+    read = quest.read_labyrinth_ex_quest_enemies
+    failed = False
+
+    def unavailable_once(path, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise DataError('temporary read failure')
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(quest, 'read_labyrinth_ex_quest_enemies', unavailable_once)
+    monkeypatch.setattr(quest, '_read_name', lambda *args: '幽灵领主')
+    token = quest.DATABASE_SNAPSHOT.set(snapshot)
+    try:
+        assert quest.observe_quest_id(port, scene, 1) is None
+        assert not hasattr(port, '_single_ex_quests')
+        assert quest.observe_quest_id(port, scene, 1) == 770120101
+    finally:
+        quest.DATABASE_SNAPSHOT.reset(token)
 
 
 def test_single_enemy_observation_uses_same_frame_and_exact_complete_name(catalog, monkeypatch):

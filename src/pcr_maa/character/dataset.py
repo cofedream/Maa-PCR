@@ -45,6 +45,7 @@ ICON_SIZE = (128, 128)
 ICON_CONCURRENCY = 6
 LOCK_RETRIES = 120
 LOCK_INTERVAL = 0.5
+DATABASE_WRITE_RETRIES = 260
 
 _CHARACTER_ID = re.compile(r'[0-9]{4,6}')
 
@@ -409,6 +410,26 @@ def _commit_directory(candidate, target):
             pass
 
 
+async def _ensure_shared_database(service, *, cancelled=None, **kwargs):
+    """Coordinate project writers without changing pcr-data's cache ownership."""
+    settings = getattr(service, 'settings', None)
+    data_dir = getattr(settings, 'data_dir', None)
+    if data_dir is None:
+        return await service.ensure_database(**kwargs)
+    from ..database import DatabaseWriteBusy, database_write_lock
+    for attempt in range(DATABASE_WRITE_RETRIES):
+        if cancelled is not None and cancelled():
+            raise CharacterDataError('character_data_cancelled')
+        try:
+            with database_write_lock(data_dir):
+                return await service.ensure_database(**kwargs)
+        except DatabaseWriteBusy:
+            if attempt + 1 == DATABASE_WRITE_RETRIES:
+                raise CharacterDataError(
+                    'character_data_download_failed', '等待共享主库写入超时') from None
+            await asyncio.sleep(LOCK_INTERVAL)
+
+
 async def _initialize_locked(target, service, *, update, force, overrides, progress, cancelled):
     _recover_pack(target)
     previous_version = _manifest_version(target)
@@ -424,12 +445,18 @@ async def _initialize_locked(target, service, *, update, force, overrides, progr
         if progress is not None:
             progress('start', 0, 1)
         try:
-            db_path = await service.ensure_database(version=int(version), load_manifest=False)
+            db_path = await _ensure_shared_database(
+                service, cancelled=cancelled, version=int(version), load_manifest=False)
+        except CharacterDataError:
+            raise
         except Exception as error:
             raise CharacterDataError('character_data_download_failed', str(error)) from error
     else:
         try:
-            db_path = await service.ensure_database(force_update=False, load_manifest=False)
+            db_path = await _ensure_shared_database(
+                service, cancelled=cancelled, force_update=False, load_manifest=False)
+        except CharacterDataError:
+            raise
         except Exception as error:
             raise CharacterDataError('character_data_download_failed', str(error)) from error
         version = str(getattr(service, 'db_version', None) or Path(db_path).stem)

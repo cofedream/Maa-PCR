@@ -6,6 +6,8 @@ import pytest
 from pcr_data import AssetClient, DatabaseError as PcrDatabaseError
 
 from pcr_maa.database import (
+    GAME_DATABASE_VERSION_FILE,
+    UPDATE_LOCK_FILE,
     current_snapshot,
     read_facts,
     update_database_sync,
@@ -109,15 +111,60 @@ def test_update_install_then_up_to_date_through_pcr_data_service(tmp_path, offic
     assert official.downloads == [official.required]
 
 
-def test_required_version_can_lag_icon_manifest_without_rolling_back(tmp_path, official):
+def test_required_version_can_lag_icon_manifest_and_gameplay_uses_required(tmp_path, official):
     official.manifest = 202610241448
     directory = installed(tmp_path, version=str(official.manifest), position=400)
     newer = current_snapshot(directory)
+    assert newer.version == str(official.manifest)
+    assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
     assert update_database_sync(directory) == dict(status='updated', version=str(official.required))
     assert verified_database(directory, version=str(official.required)) is not None
-    assert current_snapshot(directory) == newer
+    gameplay = current_snapshot(directory)
+    assert gameplay.version == str(official.required)
+    assert gameplay.facts['1001']['position'] == 200
     assert update_database_sync(directory) == dict(status='up_to_date', version=str(official.required))
+    assert current_snapshot(directory) == gameplay
     assert official.downloads == [official.required]
+
+
+def test_required_pointer_falls_back_only_to_older_verified_database(tmp_path, official):
+    official.manifest = 202610241448
+    directory = installed(tmp_path, version=str(official.manifest), position=400)
+    assert update_database_sync(directory)['status'] == 'updated'
+    required = directory / 'db' / f'{official.required}.db'
+    required.write_bytes(b'broken')
+    assert current_snapshot(directory).version == ''
+    older = installed(tmp_path, data_dir=directory, version='202610051448', position=50)
+    fallback = current_snapshot(older)
+    assert fallback.version == '202610051448'
+    assert fallback.facts['1001']['position'] == 50
+
+
+def test_up_to_date_check_records_an_existing_required_version(tmp_path, official):
+    official.manifest = 202610241448
+    directory = installed(tmp_path, version='202610141448')
+    installed(tmp_path, data_dir=directory, version=str(official.manifest), position=400)
+    assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
+    assert update_database_sync(directory) == dict(
+        status='up_to_date', version=str(official.required))
+    assert official.downloads == []
+    assert current_snapshot(directory).version == str(official.required)
+
+
+def test_successful_checks_remove_abandoned_staging_not_the_lock(tmp_path, official):
+    directory = installed(tmp_path, version=str(official.required))
+    stale = directory / '.maa-update-abandoned'
+    (stale / 'db').mkdir(parents=True)
+    (stale / 'db' / 'partial.db').write_bytes(b'partial')
+    official.required = 202610241448
+    assert update_database_sync(directory)['status'] == 'updated'
+    assert not stale.exists()
+    assert (directory / UPDATE_LOCK_FILE).exists()
+
+    stale = directory / '.maa-update-second'
+    stale.mkdir()
+    assert update_database_sync(directory) == dict(status='up_to_date', version=str(official.required))
+    assert not stale.exists()
 
 
 def test_update_rejects_real_rollback_invalid_version_and_errors(tmp_path, official):
@@ -143,6 +190,7 @@ def test_update_rejects_real_rollback_invalid_version_and_errors(tmp_path, offic
     assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
     assert current_snapshot(directory) == before
     assert not (directory / 'db' / '202610241448.db').exists()
+    assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
 
 
 def test_update_honours_cancellation_and_timeout(tmp_path, official):
