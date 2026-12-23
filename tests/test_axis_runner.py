@@ -552,6 +552,44 @@ def test_choose_returns_unknown_instead_of_raising(calibration, tmp_path):
     assert runner.choose(['AXPage_paused']) == 'AXUnknown'
 
 
+def test_choose_rejected_pipeline_never_dispatches_old_selector(calibration, axis_request, tmp_path):
+    runner = axis_runner(calibration, axis_request, tmp_path)
+    runner.tasker.resource.override_pipeline = lambda nodes: False
+    runner.run = lambda *args, **kwargs: pytest.fail('rejected AXChoose must not run')
+    assert runner.choose(['AXPage_paused']) == 'AXUnknown'
+
+
+@pytest.mark.parametrize('nodes', [
+    [], [dict(name='AXPage_battle', completed=True)], [dict(name='AXPage_paused', completed=False)],
+])
+def test_choose_rejects_stale_or_incomplete_page_receipts(calibration, axis_request, tmp_path, nodes):
+    runner = axis_runner(calibration, axis_request, tmp_path)
+    runner.run = lambda *args, **kwargs: dict(native_ok=True, nodes=nodes)
+    assert runner.choose(['AXPage_paused']) == 'AXUnknown'
+
+
+def test_choose_rejects_a_matching_but_expired_page(calibration, axis_request, tmp_path, monkeypatch):
+    runner = axis_runner(calibration, axis_request, tmp_path)
+    now = [0.]
+    monkeypatch.setattr(module, 'time', NS(monotonic=lambda: now[0]))
+
+    def late(*args, **kwargs):
+        now[0] += 4
+        return dict(native_ok=True, nodes=[dict(name='AXPage_paused', completed=True)])
+
+    runner.run = late
+    assert runner.choose(['AXPage_paused'], timeout=3000) == 'AXUnknown'
+
+
+def test_wait_only_accepts_a_page_in_the_current_request(calibration, axis_request, tmp_path,
+        monkeypatch):
+    runner = axis_runner(calibration, axis_request, tmp_path)
+    hits = iter(['AXPage_battle', 'AXPage_paused'])
+    runner.choose = lambda names: next(hits)
+    monkeypatch.setattr(module, 'time', NS(monotonic=lambda: 0., sleep=lambda seconds: None))
+    assert runner.wait(['AXPage_paused']) == 'AXPage_paused'
+
+
 def test_paused_read_reports_exact_opening_state(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     context = FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'})
@@ -674,8 +712,25 @@ def test_real_clan_simulation_formation_shows_the_markers(maa_axis):
     assert node_on(maa_axis, image, 'AXPage_formation')['native_ok'] is True
     assert node_on(maa_axis, image, 'AXSimulationMarker')['native_ok'] is True
     assert node_on(maa_axis, image, 'AXSimulationStart')['native_ok'] is True
+    assert node_on(maa_axis, image, 'AXTrainingStart')['native_ok'] is False
     # The start label accepts the guild-battle 模拟战开始 text in the same ROI.
     assert node_on(maa_axis, image, 'AXActionLabel_start')['native_ok'] is True
+
+
+@pytest.mark.parametrize('name', ['formation.png', 'formation-five.png'])
+def test_training_start_visible_before_editing_partial_and_full_teams(maa_axis, calibration, name):
+    image = sample(calibration, 'formation', name)
+    assert node_on(maa_axis, image, 'AXTrainingStart')['native_ok'] is True
+
+
+def test_choose_accepts_a_current_saved_frame(maa_axis, calibration, axis_request, tmp_path):
+    image = sample(calibration, 'formation', 'formation-five.png')
+    tasker = native.bind(maa_axis, SavedImages([[image]]))
+    try:
+        runner = module.NativeAxisRunner(tasker, tmp_path, axis_request, calibration)
+        assert runner.choose(['AXTrainingStart']) == 'AXTrainingStart'
+    finally:
+        tasker.post_stop().wait()
 
 
 def test_real_clan_simulation_result_page_matches_the_result_reader(maa_axis):
@@ -1050,6 +1105,7 @@ def runner_for(calibration, axis_request, tmp_path):
 def startup_prelude_runner(calibration, request, tmp_path):
     """A runner whose startup prelude (through the opening) is stubbed out."""
     runner = runner_for(calibration, request, tmp_path)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart')
     events = []
     runner.configure = lambda: events.append('configure')
 
@@ -1076,6 +1132,134 @@ def startup_prelude_runner(calibration, request, tmp_path):
 def result_page_detail():
     return dict(page='result', title='RESULT', victory=None, damage=100, score=200,
         ratio='1.00%', unconfirmed=[])
+
+
+@pytest.mark.parametrize('stage', ['opening', 'axis', 'pause_01'])
+@pytest.mark.parametrize('unknown', [False, True])
+@pytest.mark.parametrize('final_page', ['AXPage_battle', 'AXPage_paused'])
+def test_startup_does_not_send_a_second_unconfirmed_pause(
+        calibration, tmp_path, stage, unknown, final_page):
+    request = axis_request_for([row(55, UNITS[0], auto=False)],
+        end_mode='pause_01' if stage == 'pause_01' else 'full')
+    runner, events = startup_prelude_runner(calibration, request, tmp_path)
+    if stage == 'axis':
+        # Exercise the real step error wrapping as well as the outer handler.
+        del runner.run_axis
+        runner._monitor_row = lambda row, display: None
+    runner._poll_tick = lambda: ready_tick(1, damage=5)
+    prelude_run, prelude_wait = runner.run, runner.wait
+    expected = 1 if stage == 'opening' else 2
+
+    def run(node, *, click=False, **kwargs):
+        receipt = prelude_run(node, click=click)
+        if node == 'AXOpenMenu' and events.count(node) == expected and unknown:
+            raise RuntimeError('axis_runner_input_outcome_unknown:AXOpenMenu')
+        return receipt
+
+    def wait(names, *, seconds):
+        if events.count('AXOpenMenu') == expected:
+            raise RuntimeError('axis_runner_page_timeout:AXPage_paused')
+        return prelude_wait(names, seconds=seconds)
+
+    def choose(names, *, timeout=10000):
+        if 'AXTrainingStart' in names:
+            return 'AXTrainingStart'
+        if 'AXPage_result' in names:
+            return final_page
+        return 'AXPage_battle' if 'AXPage_battle' in names else 'AXUnknown'
+
+    runner.run, runner.wait, runner.choose = run, wait, choose
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    if stage == 'axis':
+        assert result['error'] == 'axis_runner_state_apply_failed:0:axis_runner_pause_unverified'
+    elif stage == 'pause_01':
+        assert result['error'] == 'axis_runner_pause_unverified'
+    assert result['paused_for_user'] is (final_page == 'AXPage_paused')
+    assert events == ['configure', 'AXChallenge', 'AXStartBattle'] + ['AXOpenMenu'] * expected
+
+
+@pytest.mark.parametrize('accepted', [False, True])
+def test_startup_stale_battle_read_cannot_confirm_pause_or_trigger_second_click(
+        calibration, axis_request, tmp_path, monkeypatch, accepted):
+    runner, events = startup_prelude_runner(calibration, axis_request, tmp_path)
+    prelude_run = runner.run
+    runner.tasker.resource.override_pipeline = lambda nodes: accepted
+    now = [0.]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(module, 'time', NS(monotonic=lambda: now[0], sleep=sleep))
+
+    def run(node, *, click=False, **kwargs):
+        if node == 'AXChoose':
+            return dict(native_ok=True, nodes=[dict(name='AXPage_battle', completed=True)])
+        if node == 'AXOpenMenu':
+            # Restore real page classification for the confirmation and recovery.
+            runner.choose = module.NativeAxisRunner.choose.__get__(runner)
+            runner.wait = module.NativeAxisRunner.wait.__get__(runner)
+        return prelude_run(node, click=click)
+
+    runner.run = run
+    runner._read_opening = lambda: pytest.fail('stale HUD must not confirm a paused menu')
+    result = runner.run_startup()
+    assert result['error'] == 'axis_runner_page_timeout:AXPage_paused'
+    assert not result['paused_for_user']
+    assert events.count('AXOpenMenu') == 1
+
+
+def test_startup_can_pause_for_user_if_first_menu_click_was_proven_not_sent(
+        calibration, axis_request, tmp_path):
+    runner, events = startup_prelude_runner(calibration, axis_request, tmp_path)
+    prelude_run = runner.run
+
+    def run(node, *, click=False, **kwargs):
+        receipt = prelude_run(node, click=click)
+        if node == 'AXOpenMenu' and events.count(node) == 1:
+            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return receipt
+
+    runner.run = run
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart', AXPage_battle='AXPage_battle')
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped' and result['paused_for_user']
+    assert events.count('AXOpenMenu') == 2
+
+
+@pytest.mark.parametrize('outcome', ['unknown', 'sent', 'not_sent'])
+@pytest.mark.parametrize('final_page', ['AXPage_result', 'AXPage_paused', 'AXPage_training_list'])
+def test_early_end_never_repeats_an_unverified_next_or_abandons(
+        calibration, axis_request, tmp_path, outcome, final_page):
+    runner, events = startup_prelude_runner(calibration, axis_request, tmp_path)
+    prelude_run, prelude_wait = runner.run, runner.wait
+    read_return = runner.return_to_list
+
+    def early(resumed):
+        raise module.AxisBattleFinished(dict(result=True), step=dict(index=1, target=55))
+
+    def run(node, *, click=False, **kwargs):
+        receipt = prelude_run(node, click=click)
+        if node == 'AXResultNext' and events.count(node) == 1:
+            if outcome == 'not_sent':
+                raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+            if outcome == 'unknown':
+                raise RuntimeError('axis_runner_input_outcome_unknown:AXResultNext')
+        return receipt
+
+    def wait(names, *, seconds):
+        if 'AXResultNext' in events:
+            return 'AXPage_training_list'
+        return prelude_wait(names, seconds=seconds)
+
+    runner.run_axis, runner.run, runner.wait = early, run, wait
+    runner.wait_result = lambda **kwargs: result_page_detail()
+    runner.return_to_list = lambda **kwargs: read_return(seconds=0, **kwargs)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart', AXPage_boss_detail=final_page)
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped' and result['exit_error']
+    retries = int(outcome == 'not_sent' and final_page == 'AXPage_result')
+    assert events[4:] == ['AXResultNext'] * (1 + retries)
 
 
 def test_startup_full_mode_still_reads_the_result_and_returns(calibration, axis_request,
@@ -1192,6 +1376,7 @@ def test_startup_pause_01_mode_early_end_reports_the_missed_damage(calibration, 
 
 def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkeypatch):
     runner = runner_for(calibration, axis_request, tmp_path)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart')
     events = []
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
@@ -1363,7 +1548,7 @@ def test_startup_boss_detail_training_scenes_confirm_their_page(calibration, tmp
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), start_scene=scene)
     runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXUnknown'))
+        pages=BOSS_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
     assert result['start_page'] == 'AXPage_boss_detail'
@@ -1372,8 +1557,8 @@ def test_startup_boss_detail_training_scenes_confirm_their_page(calibration, tmp
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
     assert any('已确认起始页（' + page_word + '）。' in message for message in messages)
     assert not any('公会战模拟战编队' in message for message in messages)
-    # Only the boss-detail scene read is used; no simulation gate is touched.
-    assert all(names[0] == 'AXClanMode' for names in calls)
+    assert calls[-1] == ('AXTrainingStart',)
+    assert all(names[0] == 'AXClanMode' for names in calls[:-1])
 
 
 @pytest.mark.parametrize('scene,expected', [
@@ -1457,7 +1642,7 @@ def test_startup_formation_start_does_not_click_challenge_or_wait_formation(cali
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), start_page='formation', start_scene='training')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown'))
+        pages=FORMATION_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
     assert result['start_page'] == 'AXPage_formation'
@@ -1486,11 +1671,11 @@ def test_startup_formation_auto_detects_the_simulation(calibration, tmp_path, mo
         for message in messages)
 
 
-def test_startup_formation_auto_falls_back_to_training(calibration, tmp_path, monkeypatch):
+def test_startup_formation_auto_confirms_training(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module.player_log, 'text', lambda message: None)
     request = request_from_document(document(), start_page='formation')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown'))
+        pages=FORMATION_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     returns = []
     runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_training_list'
     result = runner.run_startup()
@@ -1557,6 +1742,30 @@ def test_startup_formation_clan_formal_scene_needs_formal_formation_evidence(
     # start label is read (read-only) before any party input.
     assert any('AXSimulationMarker' in names for names in calls)
     assert any(names[0] == 'AXActionLabel_start' for names in calls)
+
+
+@pytest.mark.parametrize(('start_page', 'pages', 'navigation'), [
+    ('formation', FORMATION_PAGES, []),
+    ('boss_detail', BOSS_PAGES, ['AXChallenge']),
+])
+@pytest.mark.parametrize('scene', ['auto', 'training', 'training_ground'])
+@pytest.mark.parametrize('start_label', ['', '挑战', '实战', '消耗挑战次数', '模拟战开始'])
+def test_startup_requires_positive_training_evidence_before_any_formation_edit(
+        calibration, tmp_path, start_page, pages, navigation, scene, start_label):
+    request = request_from_document(document(), start_page=start_page, start_scene=scene)
+    node = configure_nodes(calibration, request, tmp_path)['AXTrainingStart']
+    assert node['action'] == 'DoNothing'
+    assert re.fullmatch(node['expected'], '战斗开始')
+    # Simulate a missed simulation marker and test the actual training OCR rule.
+    hit = 'AXTrainingStart' if re.fullmatch(node['expected'], start_label) else 'AXUnknown'
+    runner, events, _ = start_script_runner(calibration, request, tmp_path, pages=pages,
+        choose=scene_choose(AXTrainingStart=hit))
+    runner.form_team = lambda: pytest.fail('Unverified training formation must not be edited')
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_training_formation_unverified'
+    assert result['battle_start'] == 'not_sent'
+    assert events == ['configure', *navigation]
 
 
 @pytest.mark.parametrize(('start_page', 'pages', 'navigation'), [
@@ -1701,7 +1910,7 @@ def test_startup_non_formal_start_button_unrecognised_keeps_the_raw_error(calibr
     monkeypatch.setattr(module.player_log, 'text', lambda message: None)
     request = request_from_document(document(), start_scene='training')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXUnknown'))
+        pages=BOSS_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
 
     def run(node, *, click=False, record=True, tolerate_failure=False):
         events.append(node)
@@ -1812,6 +2021,7 @@ def test_startup_keeps_unrelated_probe_errors(calibration, axis_request, tmp_pat
 
 def test_startup_stops_on_missed_opening_window(calibration, axis_request, tmp_path):
     runner = runner_for(calibration, axis_request, tmp_path)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart')
     runner.configure = lambda: None
     runner.form_team = lambda: dict(member_count=5)
     calls = []
@@ -1968,7 +2178,7 @@ def test_startup_answers_the_extension_time_dialog(calibration, axis_request, tm
         return next(pages)
 
     runner.wait = wait
-    runner.choose = lambda names, *, timeout=10000: 'AXPage_extension'
+    runner.choose = scene_choose(AXPage_extension='AXPage_extension', AXTrainingStart='AXTrainingStart')
     runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
     runner.read_clock = lambda: 89
     opening = dict(unit_ids=axis_contract.slots_of(axis_request), sets=[True] * 5, auto=True,
@@ -2124,7 +2334,7 @@ def test_stop_after_state_apply_failure_uses_the_paused_readback(calibration, tm
 
     runner._apply_step_state = apply_step
     # The failure handler reads the paused page; it must keep it and not click.
-    runner.choose = lambda names, *, timeout=4000: 'AXPage_paused'
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart', AXPage_battle='AXPage_paused')
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'].startswith('axis_runner_state_apply_failed:0:')
@@ -3431,6 +3641,7 @@ def test_pause_for_user_opens_the_menu_from_a_live_battle(calibration, tmp_path)
 def test_stop_pauses_the_battle_and_emits_a_notice(calibration, axis_request, tmp_path,
         monkeypatch):
     runner = runner_for(calibration, axis_request, tmp_path)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart')
     runner.configure = lambda: None
     runner.wait = lambda names, *, seconds=30: 'AXPage_boss_detail'
     def run(node, *, click=False, record=True, tolerate_failure=False):
@@ -3616,13 +3827,12 @@ def test_cleanup_abandons_a_paused_battle(calibration, axis_request, tmp_path):
 def test_cleanup_presses_next_step_on_the_result_page(calibration, axis_request, tmp_path):
     runner = runner_for(calibration, axis_request, tmp_path)
     events = []
-    pages = iter(['AXPage_result', 'AXPage_training_list'])
-    runner.choose = lambda names, timeout=4000: events.append(('choose', tuple(names))) or next(pages)
+    runner.choose = lambda names, timeout=4000: events.append(('choose', tuple(names))) or 'AXPage_result'
     runner.run = lambda node, *, click=False: events.append(('run', node)) or dict(native_ok=True, nodes=[])
     runner.wait = lambda names, *, seconds=30: names[0]
     evidence = runner.cleanup()
     assert evidence == dict(attempted=True, page='AXPage_training_list')
-    assert events[1] == ('run', 'AXResultNext')
+    assert events[1:] == [('run', 'AXResultNext')]
 
 
 def test_cleanup_leaves_the_result_page_for_the_result_endings(calibration, axis_request, tmp_path):
@@ -3693,6 +3903,7 @@ def test_resume_returns_first_readable_tick_without_waiting_for_auto(calibration
 
 def test_startup_reports_a_battle_that_ended_before_the_axis(calibration, axis_request, tmp_path):
     runner = runner_for(calibration, axis_request, tmp_path)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart')
     runner.configure = lambda: None
     runner.run = lambda node, *, click=False: (
         setattr(runner, 'battle_start', 'sent') if node == 'AXStartBattle' else None
@@ -3790,6 +4001,7 @@ def test_opening_readback_names_the_mismatched_field(calibration, axis_request, 
 
 def test_startup_stop_report_keeps_the_readback_detail(calibration, axis_request, tmp_path):
     runner = runner_for(calibration, axis_request, tmp_path)
+    runner.choose = scene_choose(AXTrainingStart='AXTrainingStart')
     runner.configure = lambda: None
     runner.run = lambda node, *, click=False: (
         setattr(runner, 'battle_start', 'sent') if node == 'AXStartBattle' else None

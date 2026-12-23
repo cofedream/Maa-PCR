@@ -12,6 +12,8 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Newtonsoft.Json.Linq;
 using MFAAvalonia.Helper;
 
 namespace MFAAvalonia.Pcr;
@@ -213,11 +215,14 @@ public sealed partial class PcrAxisView : UserControl
     public string StatusText => status.Text ?? "";
     internal PcrAxisCatalog? Catalog => catalog;
     internal PcrAxisLibrarySession? Library => library;
+    private bool HasVisibleTeam => catalog != null && document.Units is { Count: 5 }
+        && unitCards.Reverse().Select(card => card.Selected?.UnitId ?? 0).SequenceEqual(document.Units);
+
     internal bool HasConfirmedPlan
     {
         get
         {
-            if (!loaded) return false;
+            if (!loaded || !HasVisibleTeam) return false;
             var confirmed = document.ConfirmedFor;
             if (confirmed == null) return false;
             try { return confirmed == PcrAxisRunner.Fingerprint(document); }
@@ -225,11 +230,8 @@ public sealed partial class PcrAxisView : UserControl
         }
     }
 
-    // Start lives on the task-queue page, but the axis request is rebuilt from the
-    // library on disk. Before any device work this proves the page still shows exactly
-    // that reviewed config: no unsaved edits, the saved document is confirmed, and the
-    // library's active config and document are unchanged since this page loaded them.
-    // Every failure names the concrete next step (核对保存 / 还原) for the player.
+    // Start must bind the visible team, saved axis and all three page settings.
+    // The page settings live in the index, outside the document fingerprint.
     internal PcrAxisStartGuard RequireStartGuard()
     {
         if (!loaded || library?.ActiveId is not { } activeId)
@@ -240,6 +242,9 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器页面上的配置“" + name + "”有未保存的修改，开始会运行上次保存的轴，因此拒绝开始。"
                 + "请先点“核对保存”；如果要放弃修改，请点“还原”后再开始任务。");
+        if (catalog == null || document.ConfirmedFor != null && !HasVisibleTeam)
+            throw new InvalidOperationException(
+                "打轴器角色目录不可用或页面未显示完整五人。请更新角色图鉴，点“还原”并核对队伍后再开始。");
         if (!HasConfirmedPlan)
             throw new InvalidOperationException(
                 "打轴器页面上的配置“" + name + "”尚未核对保存，不能开始任务。请核对五人和轴后点“核对保存”。");
@@ -250,10 +255,15 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器配置列表载入失败，任务尚未开始：" + ex.Message + " 请在打轴器页点“还原”后重试。", ex);
         }
-        if (current.ActiveId != activeId)
+        if (current.ActiveId != activeId || (configSelector.SelectedItem as Choice)?.Value != activeId)
             throw new InvalidOperationException(
                 "打轴器配置已在其他窗口切换：页面显示“" + name + "”，配置列表当前启用的是“"
                 + (current.ActiveName ?? "另一个配置") + "”。请在打轴器页点“还原”刷新后再开始任务。");
+        if ((startPageSelector.SelectedItem as Choice)?.Value != current.StartPage
+            || (startSceneSelector.SelectedItem as Choice)?.Value != current.StartScene
+            || (endModeSelector.SelectedItem as Choice)?.Value != current.EndMode)
+            throw new InvalidOperationException(
+                "打轴器的开始页面、开始场景或结束设置已变化。请点“还原”，核对开始和结束设置后再开始。");
         string stamp;
         try { (_, stamp) = current.Read(activeId); }
         catch (Exception ex)
@@ -266,7 +276,8 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器配置“" + name + "”已在其他窗口修改，页面还是旧内容，因此拒绝开始。"
                 + "请在打轴器页点“还原”重新载入并核对后再开始任务。");
-        return new PcrAxisStartGuard(activeId, name);
+        return new PcrAxisStartGuard(activeId, name, PcrAxisRunner.CreateRequest(
+            document, catalog, current.EndMode, current.StartPage, current.StartScene));
     }
 
     public PcrAxisView() : this(null) { }
@@ -279,7 +290,7 @@ public sealed partial class PcrAxisView : UserControl
             ? PcrAxisRunner.StatePath(this.configDirectory) : statePath);
         Content = BuildPage();
         AttachedToVisualTree += (_, _) => StartCandidateLoading();
-        LoadInitial();
+        LoadSavedState();
     }
 
     private static string DefaultRepository()
@@ -424,12 +435,27 @@ public sealed partial class PcrAxisView : UserControl
         return card.Root;
     }
 
-    private void LoadInitial()
+    private void LoadSavedState()
     {
         saveButton.IsEnabled = false;
         string? catalogError = null;
+        var previousCatalog = catalog;
         try { catalog = PcrAxisCatalog.Load(repository); }
-        catch (Exception ex) { catalog = null; catalogError = "角色目录不可用，不能保存：" + ex.Message; }
+        catch (Exception ex) { catalog = null; catalogError = "角色目录不可用，请更新角色图鉴后点“还原”：" + ex.Message; }
+        if (previousCatalog != null && previousCatalog.SourceSha256 != catalog?.SourceSha256)
+        {
+            // Candidate buttons capture unit objects. Rebuild them together with
+            // the five cards when a pack was replaced or became unreadable.
+            candidatePanel.Children.Clear();
+            candidateButtons.Clear();
+            candidateBuildIndex = 0;
+            candidatesStarted = false;
+            attributeTabs.Children.Clear();
+            attributeButtons.Clear();
+            attributeTabsBuilt = false;
+            attributeFilter = 0;
+            icons.Clear();
+        }
         try { library = PcrAxisLibrarySession.Load(configDirectory, statePath); }
         catch (Exception ex)
         {
@@ -461,23 +487,8 @@ public sealed partial class PcrAxisView : UserControl
         saveButton.IsEnabled = false;
         renamePanel.IsVisible = false;
         deletePanel.IsVisible = false;
-        try { library = PcrAxisLibrarySession.Load(configDirectory, statePath); }
-        catch (Exception ex)
-        {
-            library = null;
-            Display(new PcrAxisDocument());
-            RefreshConfigBar();
-            status.Text = "载入失败，原文件未改：" + ex.Message;
-            return;
-        }
-        if (!TryLoadActiveFromLibrary(out var activeError))
-        {
-            status.Text = activeError!;
-            return;
-        }
-        UpdateEditorEnablement();
-        RefreshConfigBar();
-        status.Text = catalog == null ? "角色目录不可用，不能保存；原配置未改。" : LoadedStatus();
+        LoadSavedState();
+        if (this.IsAttachedToVisualTree()) StartCandidateLoading();
     }
 
     // Keeps the library list usable when the active document alone is damaged, so
@@ -1858,4 +1869,4 @@ public sealed partial class PcrAxisView : UserControl
 // Snapshot handed from the axis page to the task-queue Start entry: the config the
 // page currently shows and whose saved document it verified as clean and confirmed.
 // The Start entry refuses to run when the page cannot produce this snapshot.
-public sealed record PcrAxisStartGuard(string ConfigId, string ConfigName);
+public sealed record PcrAxisStartGuard(string ConfigId, string ConfigName, JObject Request);

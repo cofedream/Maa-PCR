@@ -445,7 +445,10 @@ public static partial class PcrAlphaOwner
         return identity;
     }
 
-    private static async Task<PcrMuMuDisplay.Mapping> ReadMappingAsync(Session s)
+    private static Task<PcrMuMuDisplay.Mapping> ReadMappingAsync(Session s)
+        => ReadMappingWithRetryAsync(s, maxAttempts: 1);
+
+    private static async Task<PcrMuMuDisplay.Mapping> ReadMappingWithRetryAsync(Session s, int maxAttempts = 3)
     {
         async Task<string> Read(PcrDisplayRead command)
         {
@@ -490,11 +493,39 @@ public static partial class PcrAlphaOwner
                 throw new InvalidOperationException("Mapping read failed");
             return await output.WaitAsync(timeout.Token).ConfigureAwait(false);
         }
-        var activity = await Read(PcrDisplayRead.Activity).ConfigureAwait(false);
-        var input = await Read(PcrDisplayRead.Input).ConfigureAwait(false);
+        // A busy ADB server can time out during battle loading. Retry only the
+        // read pair, never a completed observation that failed validation.
+        async Task<string?> TryRead(PcrDisplayRead command, int attempt)
+        {
+            try
+            {
+                return await Read(command).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("Mapping read returned no data");
+            }
+            catch (Exception read) when (attempt + 1 < maxAttempts && !s.Cancel.IsCancellationRequested
+                && read is InvalidOperationException or OperationCanceledException)
+            {
+                lock (Gate) if (current != s || s.Revoked) throw;
+                await Task.Delay(150 + 250 * attempt, s.Cancel.Token).ConfigureAwait(false);
+                return null;
+            }
+        }
+        var axis = (string?)s.Selection["kind"] == PcrAxisRunner.Kind;
+        string? activity, input;
+        for (var attempt = 0; ; attempt++)
+        {
+            activity = await TryRead(PcrDisplayRead.Activity, attempt).ConfigureAwait(false);
+            if (activity == null) continue;
+            // A subsequent input timeout must not hide a switch already seen
+            // in the resumed activity. Only the complete pair can bind or renew.
+            if (axis && s.ForegroundPackage != null
+                && PcrMuMuDisplay.TryForegroundComponent(activity, string.Empty) is { } resumed)
+                RequireBoundForeground(s, resumed.Package, resumed.Activity);
+            input = await TryRead(PcrDisplayRead.Input, attempt).ConfigureAwait(false);
+            if (input != null) break;
+        }
         s.Cancel.Token.ThrowIfCancellationRequested();
         var target = s.Config.Binding();
-        var axis = (string?)s.Selection["kind"] == PcrAxisRunner.Kind;
         string package;
         string appActivity;
         if (axis)
@@ -528,8 +559,10 @@ public static partial class PcrAlphaOwner
                 s.ForegroundActivity = activity;
                 return;
             }
+            // Android can abbreviate the same Activity in one of the two reports.
+            string? FullName(string? name) => name?.StartsWith('.') == true ? package + name : name;
             if (string.Equals(s.ForegroundPackage, package, StringComparison.Ordinal)
-                && string.Equals(s.ForegroundActivity, activity, StringComparison.Ordinal))
+                && string.Equals(FullName(s.ForegroundActivity), FullName(activity), StringComparison.Ordinal))
                 return;
             throw new InvalidOperationException(
                 "PCR 前台应用在运行中已变化（已核对 " + s.ForegroundPackage + "/" + s.ForegroundActivity
@@ -538,45 +571,38 @@ public static partial class PcrAlphaOwner
         }
     }
 
-    private static async Task<PcrMuMuDisplay.Mapping> ReadMappingWithRetryAsync(Session s)
-    {
-        // Two adb `dumpsys` reads run every second while the run is live. A long
-        // input action or a battle-load stall can occupy the adb server past the
-        // 5 s read budget (2026-11-29 02:26: "PCR mapping stopped: A task was
-        // canceled." 13 s into the run). A failed read is provisional: re-read a
-        // few times instead of revoking the session. A real mapping/foreground
-        // change still fails every attempt and is stopped by the caller.
-        Exception? error = null;
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            try { return await ReadMappingAsync(s).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (s.Cancel.IsCancellationRequested) { throw; }
-            catch (Exception read) when (read is InvalidOperationException or OperationCanceledException)
-            {
-                error = read;
-                await Task.Delay(150 + 250 * attempt, s.Cancel.Token).ConfigureAwait(false);
-            }
-        }
-        throw error!;
-    }
-
     private static async Task CheckMappingAsync(Session s)
     {
-        lock (Gate)
-            // Fail closed if a live axis session somehow has a display mapping but no
-            // verified foreground: the per-round app comparison would otherwise be
-            // skipped. Non-axis sessions keep their configured package semantics.
-            if ((string?)s.Selection["kind"] == PcrAxisRunner.Kind && s.Mapping != null && s.ForegroundPackage == null)
-                throw new InvalidOperationException(
-                    "PCR 前台应用未在映射前绑定；无法确认游戏仍在前台，已停止且不会自动重连。请重新开始任务。");
-        var observed = await ReadMappingWithRetryAsync(s).ConfigureAwait(false);
-        RequireConfigFile(s);
-        if (s.Target != null) RequireSelectedTarget(s.Processor.ViewModel!, s.Target, s.Config);
-        lock (Gate)
+        try
         {
-            if (current != s || s.Revoked || s.Controller?.IsConnected != true || observed != s.Mapping)
-                throw new InvalidOperationException("Mapping changed, disconnected or revoked; no reconnect");
-            s.MappingChecked = s.Watch.Elapsed;
+            lock (Gate)
+                // Fail closed if a live axis session somehow has a display mapping but no
+                // verified foreground: the per-round app comparison would otherwise be
+                // skipped. Non-axis sessions keep their configured package semantics.
+                if ((string?)s.Selection["kind"] == PcrAxisRunner.Kind && s.Mapping != null && s.ForegroundPackage == null)
+                    throw new InvalidOperationException(
+                        "PCR 前台应用未在映射前绑定；无法确认游戏仍在前台，已停止且不会自动重连。请重新开始任务。");
+            var observed = await ReadMappingWithRetryAsync(s).ConfigureAwait(false);
+            RequireConfigFile(s);
+            if (s.Target != null) RequireSelectedTarget(s.Processor.ViewModel!, s.Target, s.Config);
+            lock (Gate)
+            {
+                if (current != s || s.Revoked || s.Controller?.IsConnected != true || observed != s.Mapping)
+                    throw new InvalidOperationException("Mapping changed, disconnected or revoked; no reconnect");
+                s.MappingChecked = s.Watch.Elapsed;
+            }
+        }
+        catch (Exception error) when (!s.Cancel.IsCancellationRequested)
+        {
+            // VerifyRaw also checks the binding before the watcher starts. Do
+            // not leave the old grant valid until the next poll or UI callback.
+            lock (Gate)
+                if (current == s) Revoke(s.Processor);
+            // Our own revocation cancels s.Cancel. Preserve an exhausted read
+            // timeout as a fault instead of reporting it as a user Stop.
+            if (error is OperationCanceledException)
+                throw new TimeoutException("PCR 显示屏映射读取超时，已停止且不会自动重连。", error);
+            throw;
         }
     }
 
@@ -600,11 +626,7 @@ public static partial class PcrAlphaOwner
         catch (OperationCanceledException) when (s.Cancel.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            lock (Gate)
-            {
-                if (current != s) return;
-                Revoke(s.Processor);
-            }
+            lock (Gate) if (current != s) return;
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => {
                 lock (Gate) if (current != s) return;
                 s.Processor.AddLog("PCR mapping stopped: " + ex.Message, (Avalonia.Media.IBrush?)null);
@@ -830,6 +852,22 @@ public static partial class PcrAlphaOwner
                 throw new InvalidOperationException("Session disconnected; no reconnect");
         }
     }
+
+    // The worker must use the exact request reviewed on the UI thread, even if
+    // the library changes while the task queue is being prepared.
+    internal static JObject AxisSelectionForRun(MaaProcessor processor)
+    {
+        lock (Gate)
+        {
+            Require(processor);
+            var session = current!;
+            if (!session.Started || processor.InstanceId != PcrAxisRunner.ProfileId
+                || (string?)session.Selection["kind"] != PcrAxisRunner.Kind)
+                throw new InvalidOperationException("打轴器当前没有已确认的启动请求。");
+            return (JObject)session.Selection.DeepClone();
+        }
+    }
+
     public static bool ClaimStart(MaaProcessor processor)
     {
         lock (PcrProfileRunGate.StartGate)

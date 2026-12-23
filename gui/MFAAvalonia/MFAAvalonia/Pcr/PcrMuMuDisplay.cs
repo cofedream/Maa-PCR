@@ -137,12 +137,16 @@ internal static class PcrMuMuDisplay
     // 只要读回里有一个明确的输入焦点目标，就按该目标反推前台组件，再交给
     // ParseMapping 完成同一套严格的前台/输入焦点/物理显示屏校验。
     internal static (string Package, string Activity) ForegroundComponent(string activity, string input)
+        => TryForegroundComponent(activity, input)
+            ?? throw new InvalidOperationException("PCR foreground application missing or ambiguous");
+
+    internal static (string Package, string Activity)? TryForegroundComponent(string activity, string input)
     {
         try { return ForegroundComponentOnce(activity, input); }
         catch (RegexMatchTimeoutException) { return ForegroundComponentOnce(activity, input); }
     }
 
-    private static (string Package, string Activity) ForegroundComponentOnce(string activity, string input)
+    private static (string Package, string Activity)? ForegroundComponentOnce(string activity, string input)
     {
         if (activity.Length > 2_000_000 || input.Length > 2_000_000)
             throw new InvalidOperationException("Display readback too large");
@@ -169,8 +173,7 @@ internal static class PcrMuMuDisplay
             @"^\s*FocusedApplication: name='AppWindowToken\{\S+ token=Token\{\S+ ActivityRecord\{\S+ u0 (\S+/\S+) t\d+\}\}\}', dispatchingTimeout=\S+\s*$");
         component ??= Single(activity, @"^\s*topResumedActivity=ActivityRecord\{\S+ u\d+ (\S+/\S+) t\d+\}");
         component ??= Single(activity, @"^\s*mResumedActivity: ActivityRecord\{\S+ u0 (\S+/\S+) t\d+\}");
-        if (component == null)
-            throw new InvalidOperationException("PCR foreground application missing or ambiguous");
+        if (component == null) return null;
         var split = component.IndexOf('/');
         if (split <= 0 || split == component.Length - 1)
             throw new InvalidOperationException("PCR foreground application invalid");

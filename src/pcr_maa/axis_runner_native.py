@@ -335,6 +335,9 @@ def build_pipeline(calibration):
     # ground and the guild-battle simulation page share both markers, while the
     # phase badge only exists on the training ground page.
     nodes['AXPage_boss_detail'] = _group(['AXLabel_boss_detail_0', 'AXActionLabel_challenge'])
+    # The normal start action also accepts simulation buttons. Only the narrower
+    # training label proves that a training formation may be edited.
+    nodes['AXTrainingStart'] = _node(actions['start']['label'])
     nodes['AXActionLabel_start']['expected'] = START_LABEL
     # Read-only markers for the guild-battle simulation variant: 行会模式 tells
     # the two boss-detail variants apart; 设定为模拟战 must be present before any
@@ -1096,8 +1099,8 @@ def _stop_notice(reason, readback=None):
         return '编队选人时无法识别角色，已停止，请手动核对游戏画面后处理。'
     if reason.startswith('axis_runner_miss:ub_release:'):
         parts = reason.split(':')
-        return ('第 ' + (parts[2] if len(parts) > 2 else '?')
-            + ' 秒的 UB 没有按轴释放（请检查 AUTO／SET 与 TP 状态）后手动处理。')
+        return ('未确认第 ' + (parts[2] if len(parts) > 2 else '?')
+            + ' 秒的 UB 发动，请检查 AUTO／SET 与 TP 状态后手动处理。')
     if reason.startswith('axis_runner_miss:passed_second'):
         return '错过了目标秒，请核对轴后手动处理。'
     if reason.startswith('axis_runner_opening_readback_mismatch'):
@@ -1107,7 +1110,7 @@ def _stop_notice(reason, readback=None):
     if reason.startswith('axis_runner_battle_speed_unsupported'):
         return '战斗内倍速超出了可逐秒执行的范围，请手动核对后处理。'
     if reason.startswith('axis_runner_pause_unverified'):
-        return '战斗仍在运行，但无法打开暂停菜单，请手动暂停并核对画面。'
+        return '未能及时确认暂停，请核对当前画面，必要时手动暂停。'
     if reason.startswith('axis_runner_tick_'):
         return '战斗画面读取不明，请手动暂停并核对画面。'
     return '执行过程中停止，请手动核对并处理。'
@@ -1152,6 +1155,9 @@ class NativeAxisRunner:
         self.sequence = 0
         self.inputs = []
         self.battle_start = 'not_sent'
+        # A sent or unknown transition stays pending across wrapped exceptions.
+        # Error handlers may observe the page but must not send another input.
+        self._pending_transition = None
         # Stage 2: executing the saved axis inside the battle.
         self.current_auto = None
         self.current_sets = {}
@@ -1327,6 +1333,15 @@ class NativeAxisRunner:
             raise RuntimeError('axis_runner_page_unknown:' + node)
         return result
 
+    def _click_transition(self, node, **kwargs):
+        """Only a proven pre-dispatch miss allows another click before readback."""
+        self._pending_transition = node
+        try:
+            self.run(node, click=True, **kwargs)
+        except native.NativeInputNotSent:
+            self._pending_transition = None
+            raise
+
     def save_receipt(self, node, result):
         self.sequence += 1
         stem = self.directory / f'{self.sequence:03d}-{node}'
@@ -1350,21 +1365,27 @@ class NativeAxisRunner:
         return stem
 
     def choose(self, names, *, timeout=10000):
+        deadline = min(time.monotonic() + timeout / 1000, native.RUN_DEADLINE.get())
         nodes = {'AXChoose': dict(recognition='DirectHit', action='DoNothing', next=names + ['AXUnknown'],
             timeout=timeout, pre_delay=0, post_delay=0),
             'AXUnknown': dict(recognition='DirectHit', action='DoNothing', next=[], pre_delay=0, post_delay=0)}
-        self.tasker.resource.override_pipeline(nodes)
         try:
-            # Page classification sends no input; a late or missed read is a
-            # provisional miss, not a scope-blocking failure (2026-11-29 06:10:
-            # the wait loop's last read returned just past its deadline and
-            # blocked the whole run).
+            # A rejected override can leave the previous candidate list active.
+            if self.tasker.resource.override_pipeline(nodes) is False:
+                return 'AXUnknown'
             result = self.run('AXChoose', tolerate_failure=True)
         except AxisBattleFinished:
             raise
         except RuntimeError:
             return 'AXUnknown'
-        return result['nodes'][-1]['name']
+        receipts = result.get('nodes')
+        if not receipts or time.monotonic() >= deadline:
+            return 'AXUnknown'
+        page = receipts[-1]
+        if not isinstance(page, dict) or page.get('completed') is not True:
+            return 'AXUnknown'
+        hit = page.get('name')
+        return hit if hit in names else 'AXUnknown'
 
     def wait(self, names, *, seconds=30):
         end = min(time.monotonic() + seconds, native.RUN_DEADLINE.get())
@@ -1374,7 +1395,7 @@ class NativeAxisRunner:
                 hit = self.choose(names)
                 if time.monotonic() >= end:
                     break
-                if hit != 'AXUnknown':
+                if hit in names:
                     return hit
                 time.sleep(max(0, min(.3, end - time.monotonic())))
             raise RuntimeError('axis_runner_page_timeout:' + ','.join(names))
@@ -1386,8 +1407,8 @@ class NativeAxisRunner:
 
         The guild-battle page shows 行会模式; the training-ground page does not.
         Two reads absorb a transient OCR miss (still read-only), and a read
-        failure stays on the training-ground path: the formation button text
-        still guards the start, so a formal battle is never started.
+        failure stays on the training-ground path. That path must still prove
+        the training button before editing the party.
         """
         for _ in range(2):
             try:
@@ -1404,6 +1425,13 @@ class NativeAxisRunner:
                 'AXSimulationMarker', 'AXSimulationStart')
         except Exception:
             return False
+
+    def _require_training_formation(self):
+        """A missing simulation marker alone cannot rule out a formal formation."""
+        if self.choose(['AXTrainingStart'], timeout=3000) != 'AXTrainingStart':
+            player_log.text('打轴器：未读到训练编队的“战斗开始”按钮，无法确认训练场景。'
+                '本次未修改编队或开战，请核对编队页和开始设置。')
+            raise RuntimeError('axis_runner_training_formation_unverified')
 
     def _formal_formation_state(self):
         """Read-only classification of the formation page for the formal scene.
@@ -1493,11 +1521,11 @@ class NativeAxisRunner:
             # unreadable/generic formation page stops as unverified.
             self._require_formal_formation()
             return True, 'clan_formal'
-        simulation = self._simulation_marker()
-        if scene == START_SCENE_AUTO:
-            return simulation, ('clan_simulation' if simulation else 'training')
-        if simulation:
+        if self._simulation_marker():
+            if scene == START_SCENE_AUTO:
+                return True, 'clan_simulation'
             self._scene_mismatch('clan_simulation')
+        self._require_training_formation()
         return False, 'training'
 
     def _boss_detail_start_words(self, clan):
@@ -2606,7 +2634,7 @@ class NativeAxisRunner:
             if attempt:
                 self._countdown_moving()
             try:
-                self.run('AXOpenMenu', click=True, tolerate_failure=True)
+                self._click_transition('AXOpenMenu', tolerate_failure=True)
             except native.NativeInputNotSent:
                 # Proven before the click: the guarded recognition missed, so no
                 # input started and the same attempt may be repeated.
@@ -2620,6 +2648,7 @@ class NativeAxisRunner:
                 page = self.choose(['AXPage_paused', 'AXPage_battle'], timeout=4000)
                 if page != 'AXPage_paused':
                     raise RuntimeError('axis_runner_pause_unverified') from None
+                self._pending_transition = None
                 try:
                     return self._read_opening()
                 except RuntimeError:
@@ -2631,6 +2660,7 @@ class NativeAxisRunner:
                 # outcome is unconfirmed, so pressing 菜单 a second time could
                 # double-send input. Fail closed instead.
                 raise RuntimeError('axis_runner_pause_unverified') from None
+            self._pending_transition = None
             try:
                 return self._read_opening()
             except RuntimeError:
@@ -2767,7 +2797,7 @@ class NativeAxisRunner:
                         # Keep the confirmed paused state: _open_pause only raises
                         # after it either proved the menu open or could not confirm
                         # it. The run's failure handler (pause_for_user) re-reads
-                        # the page and only clicks 菜单 from a live battle HUD, so
+                        # the page and never repeats an unconfirmed menu click, so
                         # resuming here would add a 返回 click and force a second
                         # pause (and could leave the battle running unpaused).
                         raise RuntimeError('axis_runner_state_apply_failed:'
@@ -2896,7 +2926,7 @@ class NativeAxisRunner:
         for attempt in range(3):
             self.checkpoint()
             try:
-                self.run('AXOpenMenu', click=True, tolerate_failure=True)
+                self._click_transition('AXOpenMenu', tolerate_failure=True)
             except native.NativeInputNotSent:
                 if attempt == 2:
                     raise RuntimeError('axis_runner_pause_unverified') from None
@@ -2911,6 +2941,7 @@ class NativeAxisRunner:
             hit = None
         if hit != 'AXPage_paused':
             raise RuntimeError('axis_runner_pause_unverified')
+        self._pending_transition = None
         player_log.text('打轴器：已按结束设置“01暂停”暂停战斗（倒计时 '
             + str(remaining) + ' 秒，伤害合计 '
             + (str(damage) if type(damage) is int else '读不到') + '）。')
@@ -2949,7 +2980,7 @@ class NativeAxisRunner:
         page. Any of those identified pages is a confirmed return.
         """
         try:
-            self.run('AXResultNext', click=True)
+            self._click_transition('AXResultNext')
         except native.NativeInputNotSent:
             raise RuntimeError('axis_runner_return_unverified') from None
         pages = ['AXPage_training_list', 'AXPage_boss_detail', 'AXPage_result']
@@ -2960,6 +2991,7 @@ class NativeAxisRunner:
             self.checkpoint()
             hit = self.choose(pages, timeout=4000)
             if hit in ('AXPage_training_list', 'AXPage_boss_detail', 'AXPage_clan_lobby'):
+                self._pending_transition = None
                 player_log.text('打轴器：已确认“下一步”返回'
                     + {'AXPage_training_list': '训练场列表',
                        'AXPage_boss_detail': '魔物详情页',
@@ -2969,7 +3001,7 @@ class NativeAxisRunner:
         player_log.text('打轴器：未能确认“下一步”后的返回页面。')
         raise RuntimeError('axis_runner_return_unverified')
 
-    def cleanup(self, *, next_step=True):
+    def cleanup(self, *, next_step=True, battle_ended=False):
         """Best-effort return to the training-ground list; never retries a failed input.
 
         ``next_step=False`` is used by the 结算页 / 01暂停 endings: a result page
@@ -2983,6 +3015,10 @@ class NativeAxisRunner:
                     'AXPage_battle', 'AXPage_paused', 'AXPage_abandon', 'AXPage_character_detail',
                     'AXPage_result', 'AXPage_extension'], timeout=4000)
                 evidence['page'] = hit
+                # An early end already proved the battle was over. A stale HUD
+                # or menu must never trigger a new pause or an abandon sequence.
+                if self._pending_transition or (battle_ended and hit != 'AXPage_result'):
+                    return evidence
                 if hit in ('AXPage_boss_detail', 'AXPage_training_list'):
                     return evidence
                 if hit == 'AXPage_extension':
@@ -3007,8 +3043,9 @@ class NativeAxisRunner:
                         self.run('AXResultNext', click=True)
                     except native.NativeInputNotSent:
                         break
-                    self.wait(['AXPage_training_list', 'AXPage_boss_detail'], seconds=RETURN_SECONDS)
-                    continue
+                    evidence['page'] = self.wait(['AXPage_training_list', 'AXPage_boss_detail'],
+                        seconds=RETURN_SECONDS)
+                    return evidence
                 if hit == 'AXPage_formation':
                     self.run('AXCancel', click=True)
                     self.wait(['AXPage_boss_detail'], seconds=8)
@@ -3041,6 +3078,8 @@ class NativeAxisRunner:
                 evidence['page'] = hit
                 if hit == 'AXPage_paused':
                     evidence['paused'] = True
+                    return evidence
+                if self._pending_transition:
                     return evidence
                 if hit == 'AXPage_battle':
                     try:
@@ -3141,6 +3180,8 @@ class NativeAxisRunner:
                     else:
                         self.require_clan_simulation()
                         player_log.text('打轴器：已确认是公会战模拟战编队。')
+                else:
+                    self._require_training_formation()
             result['team'] = self.form_team()
             player_log.text('打轴器：五人编队已就绪，正在点击“战斗开始”。')
             try:
@@ -3162,8 +3203,9 @@ class NativeAxisRunner:
             result['battle_start'] = self.battle_start
             player_log.text('打轴器：已开战（剩余 ' + str(remaining)
                 + ' 秒），正在暂停并设置开局。')
-            self.run('AXOpenMenu', click=True)
+            self._click_transition('AXOpenMenu')
             self.wait(['AXPage_paused'], seconds=10)
+            self._pending_transition = None
             opening = self._read_opening()
             result['opening_before'] = opening
             player_log.text('打轴器：开局暂停读到 '
@@ -3222,7 +3264,8 @@ class NativeAxisRunner:
                 result['error'] = reason
                 result['exit_error'] = str(inner) or type(inner).__name__
                 if self.battle_start == 'sent' or self.inputs:
-                    result['cleanup'] = self.cleanup(next_step=(mode == END_MODE_FULL))
+                    result['cleanup'] = self.cleanup(next_step=(mode == END_MODE_FULL),
+                        battle_ended=True)
                 if result['cleanup'] is None:
                     result['result_page'] = None
             else:
