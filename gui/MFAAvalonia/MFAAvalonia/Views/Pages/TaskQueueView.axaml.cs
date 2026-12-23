@@ -65,6 +65,12 @@ public partial class TaskQueueView : UserControl
         var review = new MFAAvalonia.Pcr.PcrGuideReviewView(System.IO.Path.Combine(AppPaths.ConfigDirectory, "guide-review.json"),
             (input, token) => MFAAvalonia.Pcr.PcrGuideSyncOwner.ReadAsync(vm, input, token),
             MFAAvalonia.Pcr.PcrGuideSyncOwner.ConfiguredAccountId, MFAAvalonia.Pcr.PcrAlphaOwner.Repository);
+        review.AccountRefreshHint = MFAAvalonia.Pcr.PcrGuideSyncOwner.RefreshHint;
+        review.RefreshConfiguredAccount();
+        review.ManageAccountRequested += async (_, _) =>
+        {
+            if (guideReviewWindow is { } owner) await ManageSharedAccountAsync(owner, review);
+        };
         if (accountPage) review.ShowAccountPage();
         review.AccountAccepted += async snapshot =>
         {
@@ -105,17 +111,127 @@ public partial class TaskQueueView : UserControl
         NavigateToConnectSettings();
     }
 
+    private void PcrWorkspace_SizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        // Grid caches the Auto row during its own arrange. Apply the new budget after that pass.
+        Dispatcher.UIThread.Post(() =>
+        {
+            var size = PcrWorkspace.Bounds;
+            if (size.Width <= 0 || size.Height <= 0) return;
+            PcrLiveLogs.FitWorkspace(size.Height);
+            PcrWorkspace.RowDefinitions[3].MaxHeight = Math.Clamp(size.Height - 420, 54, 170) + 56;
+            PcrWorkspace.InvalidateMeasure();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void PcrResult_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not TaskQueueViewModel vm || !vm.PcrHasDetails || TopLevel.GetTopLevel(this) is not Window parent) return;
+        var error = vm.PcrStartError;
+        var summary = vm.PcrRunSummary;
+        var full = string.IsNullOrEmpty(error) ? summary :
+            string.IsNullOrEmpty(summary) || summary == error ? error : $"{error}\n\n本次结果\n{summary}";
+        var text = new SelectableTextBlock { Text = full, TextWrapping = TextWrapping.Wrap };
+        var scroll = new ScrollViewer { Content = text, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var dialog = new SukiWindow { Title = vm.PcrDetailsLabel, Width = Math.Min(720, parent.Bounds.Width - 32),
+            Height = Math.Min(510, parent.Bounds.Height - 32), MinWidth = 350, MinHeight = 240,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var copy = new Button { Content = "复制全文", Padding = new Thickness(14, 6) };
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                if (dialog.Clipboard == null) return;
+                await dialog.Clipboard.SetTextAsync(full);
+                copy.Content = "已复制";
+            }
+            catch { copy.Content = "复制失败，请选中文字复制"; }
+        };
+        var close = new Button { Content = "返回", Padding = new Thickness(18, 6) };
+        close.Click += (_, _) => dialog.Close();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8, Children = { copy, close } };
+        Grid.SetRow(actions, 1);
+        dialog.Content = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 12, Margin = new Thickness(18),
+            Children = { scroll, actions } };
+        dialog.KeyDown += (_, key) => { if (key.Key == Key.Escape) dialog.Close(); };
+        _ = dialog.ShowDialog(parent);
+    }
+
+    private void PcrManageAccount_OnClick(object? sender, RoutedEventArgs e) => OpenAccountManager();
+    private async void OpenAccountManager()
+    {
+        if (DataContext is not TaskQueueViewModel { CanEditPcrTarget: true } vm) return;
+        if (vm.IsLabyrinthProfile) { PcrLabyrinthSettingsView.RevealAccountSettings(); return; }
+        if (TopLevel.GetTopLevel(this) is Window owner) await ManageSharedAccountAsync(owner, null);
+    }
+
+    private async Task ManageSharedAccountAsync(Window owner, MFAAvalonia.Pcr.PcrGuideReviewView? review)
+    {
+        if (DataContext is not TaskQueueViewModel { CanEditPcrTarget: true } current) return;
+        if (!MaaProcessorManager.Instance.TryGetInstance("pcr-labyrinth-v1", out var processor)
+            || processor.ViewModel is not { } accountVm || !accountVm.CanEditPcrTarget)
+        {
+            current.PcrStartError = "共用账号暂不可编辑，请等任务结束后再打开黎明界的账号与服务器。";
+            return;
+        }
+        var settings = accountVm.LabyrinthSettings;
+        settings.HideCredentials();
+        var editor = new MFAAvalonia.Pcr.PcrSharedAccountView { DataContext = accountVm };
+        var window = new SukiWindow { Title = "账号管理", Width = 610, Height = Math.Min(605, owner.Bounds.Height - 16),
+            MinWidth = 480, MinHeight = 360, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = editor };
+        window.KeyDown += (_, key) => { if (key.Key == Key.Escape) window.Close(); };
+        try { await window.ShowDialog(owner); }
+        finally { settings.HideCredentials(); editor.DataContext = null; }
+        review?.RefreshConfiguredAccount();
+        if (review == null && guideReviewWindow?.Content is MFAAvalonia.Pcr.PcrGuideReviewView openReview)
+            openReview.RefreshConfiguredAccount();
+    }
+
     private void PcrLocateSettings_OnClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not TaskQueueViewModel vm || !vm.CanEditPcrTarget) return;
-        if (vm.PcrStartError.Contains("ADB", StringComparison.Ordinal)
-            || vm.PcrStartError.Contains("设备", StringComparison.Ordinal))
+        var error = vm.PcrStartError.Split('\n')[0];
+        bool Has(params string[] words) => words.Any(word => error.Contains(word, StringComparison.OrdinalIgnoreCase));
+        if (vm.IsAgentProfile && Has("渠道", "包名")) { PcrAgentChannelSelector.Focus(); PcrAgentChannelSelector.IsDropDownOpen = true; return; }
+        if (vm.IsAgentProfile && Has("显示屏", "映射")) { PcrAgentDisplayMappingCheckBox.Focus(); return; }
+        if (vm.IsDailyProfile && Has("渠道", "包名")) { PcrDailyChannel.Focus(); PcrDailyChannel.IsDropDownOpen = true; return; }
+        if (vm.IsDailyProfile && Has("显示屏", "映射"))
         {
-            PcrDeviceComboBox.BringIntoView();
-            PcrDeviceComboBox.Focus();
+            PcrAdvancedSettings.IsExpanded = true;
+            Dispatcher.UIThread.Post(() => { PcrDisplayMappingCheckBox.BringIntoView(); PcrDisplayMappingCheckBox.Focus(); }, DispatcherPriority.Loaded);
+            return;
         }
-        else if (vm.IsLabyrinthProfile)
-            PcrLabyrinthSettingsView.RevealValidationField(vm.PcrStartError);
+        if (vm.IsDailyProfile && PcrModuleListHost.Content is MFAAvalonia.Pcr.PcrModuleOrderList list)
+        {
+            var id = Has("高难", "very_hard") ? "very_hard" : Has("困难", "外传") ? "hard" :
+                Has("普通") ? "normal" : Has("深域") ? "deep" : Has("日程") ? "schedule_onekey" :
+                Has("圣迹") ? "sanctum_survey" : Has("神殿") ? "temple_survey" : Has("活动") ? "event" : null;
+            if (id != null && list.OrderedModules.FirstOrDefault(row => row.Name == id) is { } module)
+            {
+                list.SelectedItem = module;
+                list.ScrollIntoView(module);
+                PcrSettingsScroll.Offset = default;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var field = PcrPlayerSettingsPanel.GetVisualDescendants().OfType<Control>().FirstOrDefault(c =>
+                        c.IsEffectivelyVisible && (Has("槽位") ? c is ComboBox : c is NumericUpDown or CheckBox or ComboBox));
+                    field?.BringIntoView(); field?.Focus();
+                }, DispatcherPriority.Loaded);
+                return;
+            }
+        }
+        if (vm.IsAgentProfile && Has("账号", "登录", "凭据"))
+        {
+            if (Has("资料", "缓存", "快照")) OpenGuideReview(true);
+            else OpenAccountManager();
+        }
+        else if (Has("ADB", "设备", "模拟器"))
+        {
+            PcrDeviceComboBox.BringIntoView(); PcrDeviceComboBox.Focus();
+        }
+        else if (vm.IsLabyrinthProfile) PcrLabyrinthSettingsView.RevealValidationField(vm.PcrStartError);
         else if (vm.IsAgentProfile)
         {
             if (_pcrClanGuide?.Content is ScrollViewer scroll) scroll.Offset = default;
@@ -171,6 +287,7 @@ public partial class TaskQueueView : UserControl
         _pcrClanGuide = new MFAAvalonia.Pcr.PcrClanGuideView();
         _pcrClanGuide.ExecutionModeChanged += OnPcrExecutionModeChanged;
         _pcrClanGuide.AccountRefreshRequested += (_, _) => OpenGuideReview(true);
+        _pcrClanGuide.ManageAccountRequested += (_, _) => OpenAccountManager();
         PcrAgentGuideHost.Content = _pcrClanGuide;
     }
 
@@ -1975,7 +2092,7 @@ public partial class TaskQueueView : UserControl
         {
             try
             {
-                var input = Regex.Unescape(string.Join("\\n", document));
+                var input = Regex.Unescape(string.Join("\n", document));
                 return LanguageHelper.GetLocalizedString(input);
             }
             catch

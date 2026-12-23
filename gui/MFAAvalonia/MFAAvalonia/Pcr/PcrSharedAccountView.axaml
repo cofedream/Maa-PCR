@@ -1,0 +1,51 @@
+<UserControl x:Class="MFAAvalonia.Pcr.PcrSharedAccountView"
+             xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:pcr="clr-namespace:MFAAvalonia.Pcr" xmlns:pages="clr-namespace:MFAAvalonia.ViewModels.Pages"
+             x:DataType="pages:TaskQueueViewModel">
+    <Grid RowDefinitions="*,Auto" Margin="20,12,20,16" RowSpacing="12">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="10" Margin="0,0,12,0" IsEnabled="{Binding CanEditPcrTarget}">
+                <TextBlock Text="黎明界与公会战共用账号" FontSize="19" FontWeight="SemiBold" />
+                <TextBlock Text="切换账号会载入对应的黎明界策略，不会登录游戏。日常任务使用模拟器内的账号。" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <ComboBox Name="SharedAccountSelector" ItemsSource="{Binding LabyrinthSettings.Accounts}" HorizontalAlignment="Stretch"
+                              SelectedItem="{Binding LabyrinthSettings.SelectedAccount, Mode=TwoWay}" AutomationProperties.Name="当前共用账号">
+                        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthAccount"><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" /></DataTemplate></ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Grid.Column="1" Content="新增账号" Command="{Binding LabyrinthSettings.AddAccountCommand}" Padding="14,6" />
+                </Grid>
+                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" RowSpacing="5" ColumnSpacing="12">
+                    <TextBlock Text="账号名称" /><TextBlock Grid.Column="1" Text="服务器" />
+                    <TextBox Grid.Row="1" MaxLength="40" Text="{Binding LabyrinthSettings.AccountName, Mode=TwoWay}" AutomationProperties.Name="账号名称" />
+                    <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding LabyrinthSettings.Servers}" HorizontalAlignment="Stretch"
+                              SelectedItem="{Binding LabyrinthSettings.SelectedServer, Mode=TwoWay}" AutomationProperties.Name="服务器">
+                        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthServer"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
+                    </ComboBox>
+                </Grid>
+                <TextBlock Text="{Binding LabyrinthSettings.LoginHint}" TextWrapping="Wrap" FontSize="13" />
+                <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SukiControlBorderBrush}" Padding="0,10,0,0">
+                    <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+                        <TextBlock Text="游戏玩家 ID" VerticalAlignment="Center" />
+                        <TextBox Grid.Column="1" MaxLength="19" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" AutomationProperties.Name="游戏玩家 ID"
+                                 Watermark="游戏个人简介里的数字，非 B 站 UID" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.ExpectedPlayerId, Mode=TwoWay}" />
+                        <Button Grid.Column="2" Content="{Binding LabyrinthSettings.CredentialsVisibilityText}" Command="{Binding LabyrinthSettings.ToggleCredentialsCommand}" Padding="10,6" ToolTip.Tip="查看或隐藏本页玩家 ID 及登录信息" />
+                        <TextBlock Grid.Row="1" Text="{Binding LabyrinthSettings.LoginLabel}" VerticalAlignment="Center" />
+                        <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" AutomationProperties.Name="{Binding LabyrinthSettings.LoginLabel}" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}"
+                                 PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Username, Mode=TwoWay}" />
+                        <TextBlock Grid.Row="2" Text="{Binding LabyrinthSettings.PasswordLabel}" VerticalAlignment="Center" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" AutomationProperties.Name="{Binding LabyrinthSettings.PasswordLabel}" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}"
+                                 PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Password, Mode=TwoWay}" />
+                    </Grid>
+                </Border>
+                <TextBlock Text="{Binding LabyrinthSettings.Status}" FontSize="13" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding LabyrinthSettings.CredentialsStatus}" FontSize="13" TextWrapping="Wrap" />
+                <TextBlock Text="公会战支持国服 B 站。返回公会战后点「账号资料与刷新」读取角色，登录时游戏可能断线。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
+            </StackPanel>
+        </ScrollViewer>
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+            <Button Command="{Binding LabyrinthSettings.DeleteAccountCommand}" Content="{Binding LabyrinthSettings.DeleteAccountText}" IsEnabled="{Binding CanEditPcrTarget}" Padding="10,6" />
+            <Button Grid.Column="2" Command="{Binding LabyrinthSettings.SaveCommand}" Content="{Binding LabyrinthSettings.SaveButtonText}" IsEnabled="{Binding CanEditPcrTarget}" Padding="12,6" />
+            <Button Grid.Column="3" Click="CloseClick" Content="返回" Classes="Flat Rounded" Background="{DynamicResource SukiPrimaryColor}" Foreground="White" Padding="22,7" />
+        </Grid>
+    </Grid>
+</UserControl>

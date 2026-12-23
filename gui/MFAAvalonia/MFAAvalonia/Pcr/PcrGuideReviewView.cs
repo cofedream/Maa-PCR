@@ -37,6 +37,12 @@ public sealed class PcrGuideReviewView : UserControl
     private readonly Grid body = new();
     private readonly TextBlock heading = Note("攻略检查 · 不执行培养或战斗；只有点击协议读取时才会登录账号。");
     private readonly TextBlock accountOverview = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock loginOverview = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold };
+    private readonly Button manageAccount;
+    private bool accountMismatch;
+    private bool accountMissing;
+    internal Func<string?>? AccountRefreshHint { get; set; }
+    private bool accountExpired;
     private readonly StackPanel guideActions = new() { Spacing = 6 };
     private ScrollViewer accountScroll = null!;
     private TabItem accountTab = null!;
@@ -72,9 +78,10 @@ public sealed class PcrGuideReviewView : UserControl
     public string MinimumText => minimum.Text ?? "";
     public string StatusText => status.Text ?? "";
     public event Action<PcrGuideSnapshot>? AccountAccepted;
+    public event EventHandler? ManageAccountRequested;
     public void ShowAccountPage()
     {
-        if (accountOnly) return;
+        if (accountOnly) { RefreshConfiguredAccount(); return; }
         accountOnly = true;
         tabs.SelectedIndex = 1;
         accountTab.Content = null;
@@ -83,7 +90,7 @@ public sealed class PcrGuideReviewView : UserControl
         heading.Text = "账号资料";
         heading.FontSize = 22; heading.FontWeight = FontWeight.SemiBold;
         try { Display(Reuse(Capture()), currentReport); status.Text = ""; }
-        catch (Exception ex) { status.Text = "本机资料未复用：" + ex.Message; }
+        catch (Exception ex) { RefreshConfiguredAccount(); status.Text = "本机资料未复用：" + ex.Message; }
     }
     public void ShowGuidePage()
     {
@@ -168,12 +175,15 @@ public sealed class PcrGuideReviewView : UserControl
         guide.Children.Add(new Expander { Header = "来源与练度明细（可选）", Content = details });
 
         var account = new StackPanel { Spacing = 12 };
+        account.Children.Add(loginOverview);
         account.Children.Add(accountOverview);
+        manageAccount = Button("管理账号", () => ManageAccountRequested?.Invoke(this, EventArgs.Empty));
+        manageAccount.Name = "GuideManageAccount";
         refreshAccount = Button("刷新资料", ReadSnapshot);
         stopAccount = Button("停止读取", () => syncCancel?.Cancel()); stopAccount.IsVisible = false;
         acceptAccount = Button("使用资料并返回", UseAccountAndReturn);
-        account.Children.Add(Buttons(refreshAccount, acceptAccount, stopAccount));
-        account.Children.Add(Note("刷新会登录已配置账号，可能使游戏断线。请在游戏空闲时刷新；资料保留原采集时间，有效期 24 小时。"));
+        account.Children.Add(Buttons(manageAccount, refreshAccount, acceptAccount, stopAccount));
+        account.Children.Add(Note("刷新资料会登录与黎明界共用的 B 服账号，可能使模拟器中的游戏断线。请在游戏空闲时操作。已有资料可在采集后 24 小时内直接使用。"));
         var accountDetails = new StackPanel { Spacing = 8 };
         accountDetails.Children.Add(Buttons(Button("导入账号快照", () => PickData(true)), Button("清空账号资料", ClearAccount),
             Button("复用本机账号资料", ReuseAccount)));
@@ -458,8 +468,9 @@ public sealed class PcrGuideReviewView : UserControl
     }
     private void ShowAccountSummary(PcrGuideInput input)
     {
+        accountExpired = false;
         if (input.Snapshot is not { } saved)
-            accountOverview.Text = "账号：" + (configuredAccount?.Invoke() ?? "未配置") + " · 国服 B 站\n尚无可复用资料，请先刷新或在高级资料中导入快照。";
+            accountOverview.Text = "尚无角色资料。配置好账号后点“刷新资料”，也可以在高级资料中导入快照。";
         else
         {
             var count = "未核验";
@@ -475,16 +486,35 @@ public sealed class PcrGuideReviewView : UserControl
             }
             catch (Exception) { /* The detailed status retains the reason an unmatched cache cannot be reused. */ }
             var observed = PcrGuideData.Observation(saved.ObservedAt);
-            accountOverview.Text = $"账号 {saved.AccountId} · 国服 B 站 · 角色 {count}\n采集于 {observed.ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm} · 内容版本 {saved.ContentVersion}"
-                + (DateTimeOffset.Now - observed > TimeSpan.FromHours(24) ? "\n资料已过期，请刷新后使用。" : "");
+            accountExpired = DateTimeOffset.Now - observed > TimeSpan.FromHours(24);
+            accountOverview.Text = $"角色资料 · 玩家 {saved.AccountId} · {count}\n采集于 {observed.ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm} · 内容版本 {saved.ContentVersion}"
+                + (accountExpired ? "\n资料已过期，请刷新后使用。" : "");
         }
+        RefreshConfiguredAccount();
+    }
+    // Account management is shared with Labyrinth. Returning from it must not log in,
+    // replace the snapshot, clear hand-entered facts or confirm the current team.
+    public void RefreshConfiguredAccount()
+    {
+        string? id = null;
+        string? hint = null;
+        try { id = configuredAccount?.Invoke(); hint = AccountRefreshHint?.Invoke(); }
+        catch (Exception ex) { status.Text = "无法读取共用账号，请打开管理账号核对。" + ex.Message; }
+        accountMissing = hint != null || string.IsNullOrWhiteSpace(id);
+        accountMismatch = !string.IsNullOrWhiteSpace(id) && snapshot != null && snapshot.AccountId != id;
+        loginOverview.Text = accountMissing
+            ? hint ?? "未设置登录账号。请点“管理账号”，填写游戏玩家 ID、B 站账号和密码。"
+            : $"刷新将使用 B 服账号 · 玩家 {id}";
+        if (accountMismatch)
+            loginOverview.Text += $"\n当前资料属于玩家 {snapshot!.AccountId}。请切回对应账号，或在“高级资料”中清空本面板资料后再刷新。清空也会移除手填资料。";
         SetAccountBusy();
     }
     private void SetAccountBusy()
     {
-        refreshAccount.IsEnabled = syncCancel == null;
+        manageAccount.IsEnabled = syncCancel == null;
+        refreshAccount.IsEnabled = syncCancel == null && !accountMismatch && (!accountMissing || configuredAccount == null);
         stopAccount.IsVisible = syncCancel != null;
-        acceptAccount.IsEnabled = syncCancel == null && snapshot != null;
+        acceptAccount.IsEnabled = syncCancel == null && snapshot != null && !accountExpired && !accountMismatch;
     }
     public void UseAccountAndReturn()
     {
