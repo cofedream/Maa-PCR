@@ -341,6 +341,7 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
         '起始页与打轴器页“开始设置”里的场景不一致'),
     ('axis_runner_formal_start_unverified', '未能识别公会战正式战的开始按钮'),
     ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队'),
+    ('axis_runner_training_formation_unverified', '未读到训练编队的“战斗开始”按钮'),
     ('axis_runner_team_mismatch:formation', '编队无法核对'),
     ('axis_runner_character_not_found:100101', '编队无法核对'),
     ('axis_runner_formation_ambiguous', '编队无法核对'),

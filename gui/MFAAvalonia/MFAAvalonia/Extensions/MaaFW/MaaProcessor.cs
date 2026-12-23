@@ -4038,9 +4038,9 @@ public class MaaProcessor
     }
 
     public NodeAndParam PreviewPcrTask()
-        {
-            return CreateNodeAndParam(PcrTaskItem(), 0, 0);
-        }
+    {
+        return CreateNodeAndParam(PcrTaskItem(), 0, 0, preview: true);
+    }
 
     private DragItemViewModel PcrTaskItem()
     {
@@ -4053,7 +4053,7 @@ public class MaaProcessor
         return task;
     }
 
-        private NodeAndParam CreateNodeAndParam(DragItemViewModel task, int index, long runId)
+    private NodeAndParam CreateNodeAndParam(DragItemViewModel task, int index, long runId, bool preview = false)
     {
         var taskModels = JsonConvert.DeserializeObject<Dictionary<string, JToken>>(JsonConvert.SerializeObject(task.InterfaceItem?.PipelineOverride ?? new Dictionary<string, JToken>(), new JsonSerializerSettings()
         {
@@ -4080,11 +4080,14 @@ public class MaaProcessor
         {
             if (InstanceId == MFAAvalonia.Pcr.PcrAxisRunner.ProfileId)
             {
-                // The axis profile always runs the one confirmed five-unit plan. The
-                // Agent receives the canonical request as this node's custom action
-                // parameter; no daily module/order selection applies.
+                // Preview is on the UI thread. The queued worker uses the owner-bound
+                // copy, never the current page or a fresh selection from disk.
+                var axisRequest = preview
+                    ? ViewModel?.PcrAxisStartGuardForStart().Request
+                        ?? throw new InvalidOperationException("打轴器页面尚未载入，请打开打轴器页后再开始。")
+                    : MFAAvalonia.Pcr.PcrAlphaOwner.AxisSelectionForRun(this);
                 var request = new JObject { ["PCRAlphaEntry"] = new JObject {
-                    ["custom_action_param"] = MFAAvalonia.Pcr.PcrAxisRunner.CreateStartRequest(MFAAvalonia.Helper.AppPaths.ConfigDirectory) } };
+                    ["custom_action_param"] = axisRequest } };
                 var original = JToken.Parse(taskParams);
                 var layers = original as JArray ?? new JArray(original);
                 layers.Add(request);

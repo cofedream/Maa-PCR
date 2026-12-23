@@ -938,6 +938,34 @@ internal static class AxisViewChecks
         RejectGuard("未保存的修改", "dirty_axis_page");
         reload.Invoke(guardView, null);
         Check(Guard().ConfigId == guardId, "guard_allows_after_revert");
+        // The page-level settings are independent of the document fingerprint.
+        // A second window must not silently turn a simulation into a formal run,
+        // change the game page, or replace the requested 01 pause with a full run.
+        var settingsWriter = PcrAxisLibrarySession.Load(guardConfig);
+        settingsWriter.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanSimulation);
+        settingsWriter.SetEndMode(PcrAxisRunner.EndModePause01);
+        reload.Invoke(guardView, null);
+        var reviewed = Guard();
+        settingsWriter.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal);
+        RejectGuard("设置已变化", "refuses_external_scene_change");
+        reload.Invoke(guardView, null);
+        Check((string?)Guard().Request["start_scene"] == PcrAxisRunner.StartSceneClanFormal,
+            "reloaded_scene_matches_reviewed_choice");
+        settingsWriter.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
+        RejectGuard("设置已变化", "refuses_external_start_page_change");
+        reload.Invoke(guardView, null);
+        settingsWriter.SetEndMode(PcrAxisRunner.EndModeFull);
+        RejectGuard("设置已变化", "refuses_external_end_mode_change");
+        reload.Invoke(guardView, null);
+        var changedSettings = Guard();
+        Check(reviewed.ConfigId == guardId && changedSettings.ConfigId == guardId
+            && (string?)reviewed.Request["confirmed_for"] == (string?)changedSettings.Request["confirmed_for"]
+            && (string?)reviewed.Request["start_page"] == PcrAxisRunner.StartPageBossDetail
+            && (string?)reviewed.Request["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
+            && (string?)reviewed.Request["end_mode"] == PcrAxisRunner.EndModePause01
+            && (string?)changedSettings.Request["start_page"] == PcrAxisRunner.StartPageFormation
+            && (string?)changedSettings.Request["end_mode"] == PcrAxisRunner.EndModeFull,
+            "guard_preserves_the_reviewed_request_across_library_changes");
         // Another window switches the library's active config: the page still shows the
         // old one, so the request built from disk would run a different axis.
         var externalLibrary = PcrAxisLibrarySession.Load(guardConfig, PcrAxisRunner.StatePath(guardConfig));
@@ -962,6 +990,63 @@ internal static class AxisViewChecks
         reload.Invoke(guardView, null);
         Check(Guard().ConfigId == externalId, "guard_allows_after_reloading_the_external_document");
 
+        // A saved confirmation cannot stand in for five cards the player cannot
+        // see. Restoring the pack alone is insufficient until the page reloads it.
+        var missingRoster = Path.Combine(guardRoot, "missing-roster");
+        guardView = constructor.Invoke(new object?[] { missingRoster, PcrAxisRunner.StatePath(guardConfig), guardConfig });
+        var recoveredSave = (Button)viewType.GetField("saveButton",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guardView)!;
+        bool ShowsConfirmedTeam() => (bool)viewType.GetProperty("HasConfirmedPlan",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guardView)!;
+        Check(!recoveredSave.IsEnabled && !ShowsConfirmedTeam(), "missing_catalog_hides_confirmation");
+        RejectGuard("角色目录", "start_without_visible_team");
+        var recoveredPack = Path.Combine(missingRoster, "assets", "character-pack");
+        Directory.CreateDirectory(recoveredPack);
+        File.Copy(Path.Combine(repository, "assets", "character-pack", "characters.json"),
+            Path.Combine(recoveredPack, "characters.json"));
+        RejectGuard("角色目录", "disk_recovery_does_not_bypass_blank_page");
+        reload.Invoke(guardView, null);
+        Check(recoveredSave.IsEnabled && ShowsConfirmedTeam() && Guard().ConfigId == externalId
+            && Guard().Request["units"] is JArray { Count: 5 },
+            "reload_recovers_catalog_team_and_start_guard");
+
+        // Owner validation re-reads the roster before accepting the page snapshot.
+        // A replacement must not silently rename a selected unit or leave 还原
+        // permanently stuck on the old cached roster.
+        var rosterPath = Path.Combine(recoveredPack, "characters.json");
+        var rosterBefore = Guard().Request;
+        var replacedRoster = JObject.Parse(File.ReadAllText(rosterPath));
+        var firstId = (int)rosterBefore["units"]![0]!["unit_id"]! / 100;
+        var renamedUnit = replacedRoster["characters"]!.OfType<JObject>()
+            .Single(entry => (string?)entry["id"] == firstId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        renamedUnit["officialName"] = "图鉴更新测试角色";
+        try
+        {
+            repositoryField.SetValue(null, missingRoster);
+            File.WriteAllText(rosterPath, replacedRoster.ToString());
+            try
+            {
+                PcrAxisRunner.RequireRequest(rosterBefore);
+                throw new InvalidOperationException("axis_view_expected_stale_roster_rejection");
+            }
+            catch (InvalidDataException) { count++; }
+            reload.Invoke(guardView, null);
+            var refreshedRequest = PcrAxisRunner.RequireRequest(Guard().Request);
+            Check((string?)refreshedRequest["units"]![0]!["name"] == "图鉴更新测试角色",
+                "reload_updates_previously_loaded_roster");
+            File.WriteAllText(rosterPath, "{}");
+            try
+            {
+                PcrAxisRunner.RequireRequest(refreshedRequest);
+                throw new InvalidOperationException("axis_view_expected_damaged_roster_rejection");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains(PcrAxisRunner.CatalogUnavailable,
+                StringComparison.Ordinal)) { count++; }
+            reload.Invoke(guardView, null);
+            RejectGuard("角色目录", "damaged_catalog_does_not_restore_cached_team");
+        }
+        finally { repositoryField.SetValue(null, previousRepository); }
+
         // The task-queue Start entry calls the view guard: no page guard blocks Start,
         // the page's own rejection reaches the caller, and a present guard passes on.
         var guardVm = (TaskQueueViewModel)RuntimeHelpers.GetUninitializedObject(typeof(TaskQueueViewModel));
@@ -983,9 +1068,9 @@ internal static class AxisViewChecks
         guardProperty.SetValue(guardVm, new Func<PcrAxisStartGuard?>(() =>
             throw new InvalidOperationException("打轴器页面有未保存的修改，拒绝开始。")));
         RejectVmGuard("未保存的修改", "start_propagates_page_rejection");
-        guardProperty.SetValue(guardVm, new Func<PcrAxisStartGuard?>(() => new PcrAxisStartGuard(guardId, "页内配置")));
+        guardProperty.SetValue(guardVm, new Func<PcrAxisStartGuard?>(() => reviewed));
         var passedGuard = (PcrAxisStartGuard?)vmGuardMethod.Invoke(guardVm, null);
-        Check(passedGuard != null && passedGuard.ConfigId == guardId && passedGuard.ConfigName == "页内配置",
+        Check(ReferenceEquals(passedGuard, reviewed),
             "start_uses_the_page_guard_result");
 
         // P2: the emulator manager read is bounded even when the child keeps its pipes
