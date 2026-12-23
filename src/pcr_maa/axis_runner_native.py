@@ -271,7 +271,8 @@ def build_pipeline(calibration):
     """Build every guarded node used by the startup flow."""
     nodes = {}
     pages = calibration['pages']
-    for page in ('boss_detail', 'formation', 'abandon', 'training_list', 'character_detail'):
+    for page in ('boss_detail', 'formation', 'abandon', 'training_list', 'training_mode',
+                 'character_detail'):
         for index, label in enumerate(pages[page]['labels']):
             nodes[f'AXLabel_{page}_{index}'] = _node(label)
         nodes['AXPage_' + page] = _group(f'AXLabel_{page}_{index}'
@@ -2975,27 +2976,35 @@ class NativeAxisRunner:
     def return_to_list(self, *, seconds=RETURN_SECONDS, clan=False):
         """Press 下一步 on the result page and confirm the page it returned to.
 
-        The training-ground run returns to the training-ground list; the
-        guild-battle simulation run returns to the guild-battle lobby or boss
-        page. Any of those identified pages is a confirmed return.
+        The training-ground run returns to the training-ground list; team-battle
+        training mode returns to its boss-selection dialog; the guild-battle
+        run returns to its lobby or boss page. Any of those identified pages is
+        a confirmed return. The training dialog is not accepted for clan runs.
         """
         try:
             self._click_transition('AXResultNext')
         except native.NativeInputNotSent:
             raise RuntimeError('axis_runner_return_unverified') from None
-        pages = ['AXPage_training_list', 'AXPage_boss_detail', 'AXPage_result']
+        # Team-battle training mode returns to its boss-selection dialog after
+        # 下一步; that dialog is a legitimate full-flow ending for this variant.
+        # A clan-battle run must still prove the clan page, never this dialog.
+        targets = ['AXPage_training_list', 'AXPage_boss_detail']
         if clan:
-            pages.insert(1, 'AXPage_clan_lobby')
+            targets.insert(1, 'AXPage_clan_lobby')
+        else:
+            targets.insert(1, 'AXPage_training_mode')
+        pages = [*targets, 'AXPage_result']
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.checkpoint()
             hit = self.choose(pages, timeout=4000)
-            if hit in ('AXPage_training_list', 'AXPage_boss_detail', 'AXPage_clan_lobby'):
+            if hit in targets:
                 self._pending_transition = None
                 player_log.text('打轴器：已确认“下一步”返回'
                     + {'AXPage_training_list': '训练场列表',
                        'AXPage_boss_detail': '魔物详情页',
-                       'AXPage_clan_lobby': '会战页面'}[hit] + '。')
+                       'AXPage_clan_lobby': '会战页面',
+                       'AXPage_training_mode': '训练模式弹窗'}[hit] + '。')
                 return hit
             time.sleep(.2)
         player_log.text('打轴器：未能确认“下一步”后的返回页面。')
@@ -3319,8 +3328,6 @@ class NativeAxisRunner:
         if self.characters is not None and result['outcome'] != 'complete':
             result['character_error'] = self.characters.last_error
         return result
-
-
 
 
 

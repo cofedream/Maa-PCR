@@ -438,6 +438,23 @@ def test_axis_success_summary_is_two_console_lines():
     assert '五人编队' not in text and '已停止' not in text
 
 
+def test_axis_training_mode_popup_is_reported_as_a_confirmed_full_flow_end():
+    report = axis_report(dict(outcome='complete', supported_chain_complete=True, error=None,
+                              battle_start='sent', cleanup=None,
+                              axis=dict(total=8, executed=[dict(index=i) for i in range(8)]),
+                              result_page=dict(page='result', title='RESULT', victory=None,
+                                  damage=339782529, score=1698912645, ratio='19.99%',
+                                  unconfirmed=[]),
+                              return_page='AXPage_training_mode', returned_to_list=False),
+                         outcome='complete')
+    text = gui_contract.result_text(report)
+    lines = text.split('\n')
+    assert len(lines) == 2
+    assert '已按结束设置“全流程”结束' in lines[1]
+    assert '已点击“下一步”并确认返回训练模式弹窗（本场景的全流程终点）。' in lines[1]
+    assert '未能确认' not in text and '本次已停止' not in text
+
+
 def test_axis_early_end_with_cleanup_counts_as_success():
     module = __import__('pcr_maa.agent_entry', fromlist=['_axis_early_end_clean'])
     report = axis_report(dict(outcome='complete', supported_chain_complete=False,

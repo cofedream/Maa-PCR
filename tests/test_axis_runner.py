@@ -256,7 +256,8 @@ def test_bundled_calibration_loads_reviewed_frames(calibration):
     assert calibration['frame_size'] == [1280, 720]
     pages = {entry['page'] for entry in calibration['samples']}
     assert {'boss_detail', 'formation', 'battle', 'paused', 'abandon', 'training_list',
-            'character_detail', 'result'} <= pages
+            'training_mode', 'character_detail', 'result'} <= pages
+    assert calibration['pages']['training_mode']['labels'][0]['expected'] == '^训练模式$'
     # Stage 2: a widened clock ROI plus the TP-gauge UB indicator and result page.
     assert calibration['pages']['battle']['fields']['remaining_seconds'] == [1068, 14, 70, 40]
     assert len(calibration['pages']['battle']['ub']['tp_bars']) == 5
@@ -402,7 +403,8 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             assert node['recognition'] == 'Custom' and node['custom_recognition'] == 'AxisCharacters', name
             assert node['target'] is True
     for name in ('AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
-                 'AXPage_abandon', 'AXPage_training_list', 'AXPage_character_detail', 'AXPage_result'):
+                 'AXPage_abandon', 'AXPage_training_list', 'AXPage_training_mode',
+                 'AXPage_character_detail', 'AXPage_result'):
         if name == 'AXPage_result':
             # The plain training-ground result page has no 获得分数 line, so either
             # calibrated result label may identify the page.
@@ -731,6 +733,14 @@ def test_choose_accepts_a_current_saved_frame(maa_axis, calibration, axis_reques
         assert runner.choose(['AXTrainingStart']) == 'AXTrainingStart'
     finally:
         tasker.post_stop().wait()
+
+
+def test_real_training_mode_popup_is_a_distinct_return_page(maa_axis, calibration):
+    image = sample(calibration, 'training_mode', 'training-mode-return.png')
+    assert node_on(maa_axis, image, 'AXPage_training_mode')['native_ok'] is True
+    for name in ('AXPage_training_list', 'AXPage_boss_detail', 'AXPage_result',
+                 'AXPage_clan_lobby', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'):
+        assert node_on(maa_axis, image, name)['native_ok'] is False, name
 
 
 def test_real_clan_simulation_result_page_matches_the_result_reader(maa_axis):
@@ -1274,6 +1284,20 @@ def test_startup_full_mode_still_reads_the_result_and_returns(calibration, axis_
     assert waits == [dict(next_step=True)]
     assert result['returned_to_list'] is True and result['result_page']['page'] == 'result'
     assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
+
+
+def test_startup_full_mode_accepts_the_training_mode_popup_as_completion(
+        calibration, axis_request, tmp_path):
+    """团队战训练模式的“下一步”落回训练模式弹窗，它是该场景的全流程终点。"""
+    runner, _ = startup_prelude_runner(calibration, axis_request, tmp_path)
+    runner.wait_result = lambda **kwargs: result_page_detail()
+    runner.return_to_list = lambda **kwargs: 'AXPage_training_mode'
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result.get('error') is None
+    assert result['supported_chain_complete'] is True
+    assert result['return_page'] == 'AXPage_training_mode'
+    # It is a terminal dialog, not the training-ground list.
+    assert result['returned_to_list'] is False
 
 
 def test_startup_result_mode_stops_on_the_result_page(calibration, tmp_path, monkeypatch):
@@ -3793,10 +3817,38 @@ def test_return_to_list_accepts_the_clan_lobby_only_for_the_clan_variant(calibra
         return 'AXPage_clan_lobby'
 
     runner.choose = choose
-    assert runner.return_to_list(seconds=5) == 'AXPage_clan_lobby'
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(seconds=.05)
     assert 'AXPage_clan_lobby' not in seen[0]
+    assert 'AXPage_training_mode' in seen[0]
     assert runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
     assert 'AXPage_clan_lobby' in seen[-1]
+    assert 'AXPage_training_mode' not in seen[-1]
+
+
+def test_return_to_list_confirms_the_team_training_mode_popup(calibration, tmp_path,
+        monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    events = []
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: events.append(node) or dict(
+        native_ok=True, nodes=[])
+    seen = []
+
+    def choose(names, timeout=4000):
+        seen.append(tuple(names))
+        return 'AXPage_training_mode'
+
+    runner.choose = choose
+    assert runner.return_to_list(seconds=5) == 'AXPage_training_mode'
+    assert events == ['AXResultNext']
+    assert 'AXPage_training_mode' in seen[0] and 'AXPage_clan_lobby' not in seen[0]
+    assert messages == ['打轴器：已确认“下一步”返回训练模式弹窗。']
+    # A clan-battle ending must not accept the training dialog as its lobby.
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(seconds=.05, clan=True)
+    assert 'AXPage_training_mode' not in seen[-1]
 
 
 def test_return_to_list_fails_closed_when_no_page_is_confirmed(calibration, tmp_path):
