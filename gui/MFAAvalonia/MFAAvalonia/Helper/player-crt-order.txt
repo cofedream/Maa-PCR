@@ -1,0 +1,13 @@
+# Canonical order for the VC++ runtime files shipped by the Windows player.
+# Both packaging and the GUI read this list. Dependencies must come first so
+# preloading a file cannot pull a same-named dependency from System32.
+vcruntime140.dll
+vcruntime140_1.dll
+vcruntime140_threads.dll
+msvcp140.dll
+msvcp140_1.dll
+msvcp140_2.dll
+msvcp140_atomic_wait.dll
+msvcp140_codecvt_ids.dll
+concrt140.dll
+vccorlib140.dll

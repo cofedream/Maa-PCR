@@ -723,7 +723,7 @@ public partial class App : Application
                             : diagnosis.MissingLibrarySummary;
 
                         var expectedRuntimeDirectory = string.IsNullOrWhiteSpace(diagnosis.ExpectedRuntimeDirectory)
-                            ? Path.Combine(AppContext.BaseDirectory, "runtimes")
+                            ? GetBundledMaaNativeRuntimeDirectory()
                             : diagnosis.ExpectedRuntimeDirectory;
 
                         message = $"{missingMaaMsg}\n\n{string.Format(missingMaaDetailFormat, missingLibrarySummary, expectedRuntimeDirectory)}";
@@ -1055,6 +1055,8 @@ public partial class App : Application
             AppContext.BaseDirectory,
             Path.Combine(AppContext.BaseDirectory, "libs"),
             expectedRuntimeDirectory,
+            GetBundledMaaNativeRuntimeDirectory(),
+            Path.Combine(AppContext.BaseDirectory, "runtimes", GetCurrentRuntimeIdentifier(), "native"),
         };
 
         return searchDirectories.Any(directory =>
@@ -1071,8 +1073,20 @@ public partial class App : Application
         });
     }
 
+    private static string GetBundledMaaNativeRuntimeDirectory()
+    {
+        return Path.Combine(
+            AppContext.BaseDirectory, "runtime", "python", "Lib", "site-packages", "maa", "bin");
+    }
+
     private static string GetExpectedMaaNativeRuntimeDirectory()
     {
+        var bundled = GetBundledMaaNativeRuntimeDirectory();
+        if (Directory.Exists(bundled) || File.Exists(Path.Combine(AppContext.BaseDirectory, "runtime", "python", "python.exe")))
+        {
+            return bundled;
+        }
+
         return Path.Combine(AppContext.BaseDirectory, "runtimes", GetCurrentRuntimeIdentifier(), "native");
     }
 

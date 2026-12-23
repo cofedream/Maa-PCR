@@ -116,7 +116,7 @@ B 服使用账号协议时，程序先核对游戏标题页的玩家 ID。首次
 
 v0.2.10 可以从已登录的游戏画面开始黎明界常规局。识屏模式按游戏里自然出现的 Boss 继续，无需填写协议账号。
 
-1. 退出 Maa-PCR，在软件目录打开 PowerShell。首次使用时运行 `./runtime/python/python.exe ./scripts/install_labyrinth_decision.py` 安装本机决策器。已有官方 v1.0 的 `labyrinth-windows-x64.zip` 时，可以加 `--archive` 和 ZIP 路径离线安装。[决策器来源和版本](../licenses/local-services/SOURCES.json)
+1. 退出 Maa-PCR，在软件目录打开 PowerShell。首次安装或升级到 v1.1 时，运行 `./runtime/python/python.exe ./scripts/install_labyrinth_decision.py`。如果已下载官方 v1.1 压缩包，可以在命令末尾加上 `--archive .\labyrinth-windows-x64.zip` 离线安装。已安装的 v1.0 可以继续用。安装 v1.1 后，助手会优先使用新模型，保留旧版文件。[决策器来源和版本](../licenses/local-services/SOURCES.json)
 2. 在同一个 PowerShell 窗口运行以下两行。环境变量只对从这个窗口启动的软件生效。
 
    ```powershell

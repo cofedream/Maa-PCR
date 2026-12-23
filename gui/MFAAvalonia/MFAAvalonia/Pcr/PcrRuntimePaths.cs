@@ -25,6 +25,16 @@ public static class PcrRuntimePaths
         return root;
     }
 
+    /// <summary>Android agent binaries ship once inside the locked maaagentbinary wheel.</summary>
+    public static string ResolveMaaAgentBinaryDirectory(string appDirectory)
+    {
+        var home = Path.GetFullPath(appDirectory);
+        var bundled = Path.Combine(home, "runtime", "python", "Lib", "site-packages", "MaaAgentBinary");
+        if (Directory.Exists(bundled)) return bundled;
+        var legacy = Path.Combine(home, "libs", "MaaAgentBinary");
+        return Directory.Exists(legacy) ? legacy : bundled;
+    }
+
     /// <summary>业务数据所在目录：开发模式取自 pcr-repository.txt，打包模式就是安装目录。
     /// 不校验程序完整性，也不抛异常：导出/清理这类只读场景需要即使程序不完整也能定位。</summary>
     public static string ResolveDataRepository(string appDirectory)

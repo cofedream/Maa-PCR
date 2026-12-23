@@ -2407,7 +2407,7 @@ public class MaaProcessor
                     Config.AdbDevice.AdbSerial,
                     Config.AdbDevice.ScreenCap, Config.AdbDevice.Input,
                     !string.IsNullOrWhiteSpace(Config.AdbDevice.Config) ? Config.AdbDevice.Config : "{}",
-                    Path.Combine(AppPaths.InstallRoot, "libs", "MaaAgentBinary")
+                    MFAAvalonia.Pcr.PcrRuntimePaths.ResolveMaaAgentBinaryDirectory(AppPaths.InstallRoot)
                 );
 
             case MaaControllerTypes.PlayCover:

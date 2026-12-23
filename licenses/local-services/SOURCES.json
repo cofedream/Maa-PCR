@@ -7,7 +7,16 @@
     "license_sha256": "8bdf390bb5274189cacb424ae97e88ee83bc8d74f5b819de2d5f6b99dc172d89"
   },
   "PCR_Labyrinth_Decision_System": {
-    "source": "https://github.com/Lanly109/PCR_Labyrinth_Decision_System/tree/3e6c31121b79d78ada5a68dd269254df30c1efce",
+    "source": "https://github.com/Lanly109/PCR_Labyrinth_Decision_System/tree/199453f649827867c3750dc76b5c174dd8bb4237",
+    "release": "https://github.com/Lanly109/PCR_Labyrinth_Decision_System/releases/tag/v1.1",
+    "release_archive_sha256": "fd6b75f005540f28da7fc73baec0eb16e6e20b828c7aae4f8501cd5c69254bcd",
+    "compatible_installations": [
+      {
+        "source": "https://github.com/Lanly109/PCR_Labyrinth_Decision_System/tree/3e6c31121b79d78ada5a68dd269254df30c1efce",
+        "release": "https://github.com/Lanly109/PCR_Labyrinth_Decision_System/releases/tag/v1.0",
+        "release_archive_sha256": "fef221ea17cf5820024252e167b55376befbdefe2e950fdef3b4811f8855cfe5"
+      }
+    ],
     "protocol_version": 1,
     "license_file": "PCR_Labyrinth_Decision_System-LICENSE.txt",
     "license_sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
