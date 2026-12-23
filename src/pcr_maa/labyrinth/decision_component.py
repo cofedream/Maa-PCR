@@ -15,23 +15,26 @@ from uuid import uuid4
 from ..process_lifetime import kill_on_parent_exit
 
 
-REVISION = '3e6c31121b79d78ada5a68dd269254df30c1efce'
+REVISION = '199453f649827867c3750dc76b5c174dd8bb4237'
 RELEASE_URL = ('https://github.com/Lanly109/PCR_Labyrinth_Decision_System/'
-               'releases/download/v1.0/labyrinth-windows-x64.zip')
-ARCHIVE_SHA256 = 'fef221ea17cf5820024252e167b55376befbdefe2e950fdef3b4811f8855cfe5'
-PAYLOAD_SHA256 = '833f6768de6d575f4a63e3142e6fd05686ca04657e21e6b6dbb61e98cd8f7d6c'
+               'releases/download/v1.1/labyrinth-windows-x64.zip')
+ARCHIVE_SHA256 = 'fd6b75f005540f28da7fc73baec0eb16e6e20b828c7aae4f8501cd5c69254bcd'
+PAYLOAD_SHA256 = 'ccd5273346c7268b347b42c87dd1e9f484d4307f386df826fc67fabc9d9b0612'
+V10_REVISION = '3e6c31121b79d78ada5a68dd269254df30c1efce'
+V10_PAYLOAD_SHA256 = '833f6768de6d575f4a63e3142e6fd05686ca04657e21e6b6dbb61e98cd8f7d6c'
 # Server, model, Windows runtime and corresponding licence notices in the pinned ZIP.
-PAYLOAD_FILES = (
+_COMMON_FILES = (
     'DirectML-LICENSE', 'DirectML.dll', 'LICENSE', 'MICROSOFT-RUNTIME-SOURCE.txt',
     'ONNXRUNTIME-LICENSE', 'ONNXRUNTIME-THIRD-PARTY-NOTICES', 'THIRD_PARTY_NOTICES.txt',
     'concrt140.dll', 'config/labyrinth.json', 'data/game_catalog.json', 'labyrinth_server.exe',
-    'models/context.onnx', 'models/critic.onnx', 'models/decoder.onnx',
-    'models/export_verification.json', 'models/manifest.json', 'models/metadata.json',
+    'models/critic.onnx', 'models/export_verification.json', 'models/manifest.json', 'models/metadata.json',
     'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
     'msvcp140_codecvt_ids.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
     'third_party/THIRD_PARTY_NOTICES.txt', 'vccorlib140.dll', 'vcruntime140.dll',
     'vcruntime140_1.dll', 'vcruntime140_threads.dll',
 )
+PAYLOAD_FILES = tuple(sorted(_COMMON_FILES + ('models/transformer.onnx',)))
+V10_PAYLOAD_FILES = tuple(sorted(_COMMON_FILES + ('models/context.onnx', 'models/decoder.onnx')))
 
 
 class DecisionComponentError(RuntimeError):
@@ -45,10 +48,14 @@ def install_directory(repository):
 
 def component_directory(repository):
     destination = install_directory(repository)
-    if destination.exists():
-        return destination
-    legacy = destination.parent.parent / REVISION
-    return legacy if legacy.exists() else destination
+    # Prefer the new release. A broken installation must fail verification
+    # instead of silently running a different model.
+    for revision in (REVISION, V10_REVISION):
+        for parent in (destination.parent, destination.parent.parent):
+            candidate = parent / revision
+            if candidate.exists():
+                return candidate
+    return destination
 
 
 def _digest(path):
@@ -58,16 +65,20 @@ def _digest(path):
 
 def verify_payload(directory):
     # The native DLL loader searches beside the executable. Reject foreign files there.
+    if directory.name == V10_REVISION:
+        files, expected = V10_PAYLOAD_FILES, V10_PAYLOAD_SHA256
+    else:
+        files, expected = PAYLOAD_FILES, PAYLOAD_SHA256
     try:
         names = {p.name for p in directory.iterdir() if p.is_file()}
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise DecisionComponentError('labyrinth_decision_component_not_installed') from exc
     except PermissionError as exc:
         raise DecisionComponentError('decision_payload_access_denied') from exc
-    if names != {name for name in PAYLOAD_FILES if '/' not in name}:
+    if names != {name for name in files if '/' not in name}:
         raise DecisionComponentError('labyrinth_decision_component_file_set_changed')
     checksum = hashlib.sha256()
-    for name in PAYLOAD_FILES:
+    for name in files:
         try:
             digest = _digest(directory / name)
         except PermissionError as exc:
@@ -75,7 +86,7 @@ def verify_payload(directory):
         except OSError as exc:
             raise DecisionComponentError('labyrinth_decision_component_file_missing:' + name) from exc
         checksum.update(f'{name} {digest}\n'.encode('ascii'))
-    if checksum.hexdigest() != PAYLOAD_SHA256:
+    if checksum.hexdigest() != expected:
         raise DecisionComponentError('labyrinth_decision_component_revision_mismatch')
 
 

@@ -73,7 +73,7 @@ internal sealed class PcrMuMuReadOnlyDiagnostic
             ? offlineFactory(adb, serial, AdbScreencapMethods.EmulatorExtras, AdbInputMethods.None, options)
                 ?? throw new InvalidOperationException("Offline factory returned null")
             : new MaaAdbController(adb, serial, AdbScreencapMethods.EmulatorExtras,
-                AdbInputMethods.None, options, Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary"));
+                AdbInputMethods.None, options, PcrRuntimePaths.ResolveMaaAgentBinaryDirectory(AppContext.BaseDirectory));
         if (!controller.SetOption_ScreenshotUseRawSize(true)) throw new InvalidOperationException("Raw screenshot option failed");
         RequireValid();
         if (controller.LinkStart().Wait() != MaaJobStatus.Succeeded || !controller.IsConnected)

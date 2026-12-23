@@ -153,12 +153,6 @@ def crt_build_inputs(tmp_path, monkeypatch):
     for name in ('MFAAvalonia.exe', 'MFAAvalonia.dll', 'MFAAvalonia.Core.dll',
                  'MFAAvalonia.deps.json', 'MFAAvalonia.runtimeconfig.json', 'interface.json'):
         (app/name).write_bytes(b'GUI metadata fixture')
-    for name in ('MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll',
-                 'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
-                 'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll'):
-        path = app/'runtimes/win-x64/native'/name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b'synthetic Maa native payload; never load')
     fingerprints = {'Core': hashlib.sha256((app/'MFAAvalonia.Core.dll').read_bytes()).hexdigest(),
                     'AppInterface': hashlib.sha256((app/'interface.json').read_bytes()).hexdigest()}
     for name in ('gui/MFAAvalonia/MFAAvalonia/Pcr/PcrRuntimePaths.cs',
@@ -205,6 +199,20 @@ def crt_build_inputs(tmp_path, monkeypatch):
         path = python/name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'# synthetic Python payload; never import')
+    maa_bin = python/'Lib/site-packages/maa/bin'
+    maa_bin.mkdir(parents=True)
+    for name in ('MaaFramework.dll', 'MaaToolkit.dll', 'MaaAgentClient.dll', 'MaaAgentServer.dll',
+                 'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
+                 'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll'):
+        (maa_bin/name).write_bytes(b'synthetic Maa native payload; never load')
+    agent_markers = ('maatouch/universal/maatouch', 'minicap/arm64-v8a/bin/minicap')
+    for relative in agent_markers:
+        path = python/'Lib/site-packages/MaaAgentBinary'/relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'synthetic agent binary payload; never load')
+    legacy_agent = app/'libs/MaaAgentBinary/maatouch/universal/maatouch'
+    legacy_agent.parent.mkdir(parents=True, exist_ok=True)
+    legacy_agent.write_bytes(b'synthetic legacy agent binary payload; never load')
     sdk = tmp_path/'sdk'
     sdk.mkdir()
     for name in ('dotnet.exe', 'LICENSE.txt', 'ThirdPartyNotices.txt'):
@@ -216,9 +224,16 @@ def crt_build_inputs(tmp_path, monkeypatch):
         path = sdk/name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'synthetic .NET payload; never load')
+    from types import SimpleNamespace
     monkeypatch.setattr(candidate.sys, 'base_prefix', str(python))
+    monkeypatch.setattr(candidate.sys, 'prefix', str(python))
     monkeypatch.setattr(candidate, 'SDK', sdk)
-    monkeypatch.setattr(candidate, 'runtime_distributions', lambda site: {})
+    monkeypatch.setattr(candidate, 'runtime_distributions', lambda site: {
+        'maafw': SimpleNamespace(version='5.16.1',
+            files=[f'maa/bin/{path.name}' for path in sorted((Path(site)/'maa/bin').glob('*.dll'))]),
+        'maaagentbinary': SimpleNamespace(version='1.0.1',
+            files=['MaaAgentBinary/maatouch/universal/maatouch',
+                   'MaaAgentBinary/minicap/arm64-v8a/bin/minicap'])})
     monkeypatch.setattr(candidate, 'create_native_entry',
                         lambda output: (output/'MFAAvalonia.exe').write_bytes(b'fixture entry'))
     crt = tmp_path/'Microsoft.VC143.CRT'
@@ -233,11 +248,11 @@ def crt_build_inputs(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('source_root, missing_name', [
-    ('app', 'runtimes/win-x64/native'),
-    ('app', 'runtimes/win-x64/native/fastdeploy_ppocr_maa.dll'),
-    ('app', 'runtimes/win-x64/native/opencv_world4_maa.dll'),
     ('root', 'assets/resource/model/ocr/det.onnx'),
     ('python', 'Lib'),
+    ('python', 'Lib/site-packages/maa/bin/MaaFramework.dll'),
+    ('python', 'Lib/site-packages/maa/bin/MaaAgentServer.dll'),
+    ('python', 'Lib/site-packages/maa/bin/fastdeploy_ppocr_maa.dll'),
     ('sdk', 'host/fxr/10.0.1'),
     ('sdk', 'shared/Microsoft.NETCore.App/10.0.1'),
 ])
@@ -253,9 +268,9 @@ def test_required_runtime_inputs_missing_does_not_create_output(crt_build_inputs
         shutil.rmtree(missing)
     else:
         missing.unlink()
-    if source_root == 'app' and missing_name.endswith('.dll'):
+    if source_root == 'python' and missing_name.endswith('.dll'):
         assert missing.parent.is_dir()
-        assert (missing.parent/'MaaFramework.dll').is_file()
+        assert (missing.parent/'MaaFramework.dll').is_file() or missing.name == 'MaaFramework.dll'
     if source_root == 'root':
         # A missing weight cannot be hidden by the remaining valid resource tree.
         assert (candidate.ROOT/'assets/resource/model/ocr/rec.onnx').is_file()
@@ -336,9 +351,7 @@ def test_invalid_crt_source_does_not_create_output(crt_build_inputs, fault, expe
 @pytest.mark.parametrize('name', ['msvcp140.dll', 'MSVCP140.dll'])
 def test_existing_gui_crt_cannot_mix_with_explicit_source(crt_build_inputs, name):
     app, output, crt = crt_build_inputs
-    native = app/'runtimes/win-x64/native'
-    native.mkdir(parents=True, exist_ok=True)
-    (native/name).write_bytes(b'other CRT build')
+    (app/name).write_bytes(b'other CRT build')
     with pytest.raises(ValueError, match='duplicate_package_path'):
         candidate.build(app, output, vc_redist=crt)
     assert not output.exists()
@@ -353,16 +366,20 @@ def test_complete_crt_is_identical_in_both_process_directories(crt_build_inputs)
     recorded = {row['name']: row['sha256'] for row in report['vc_redist']['files']}
     inventory = {row['path']: row for row in report['files']}
     assert report['vc_redist']['architecture'] == 'x64'
-    assert report['vc_redist']['destinations'] == ['runtimes/win-x64/native', 'runtime/python']
+    assert report['vc_redist']['destinations'] == ['.', 'runtime/python']
     assert len(recorded) == 10
     for name in candidate.VC_CRT_FILES:
         expected = (crt/name).read_bytes()
         digest = hashlib.sha256(expected).hexdigest()
         assert recorded[name] == digest
-        for relative in ('runtimes/win-x64/native/' + name, 'runtime/python/' + name):
+        for relative in (name, 'runtime/python/' + name):
             assert (output/relative).read_bytes() == expected
             assert inventory[relative]['sha256'] == digest
             assert inventory[relative]['size'] == len(expected)
+    assert not (output/'runtimes').exists()
+    assert not (output/'MaaAgentBinary').exists()
+    assert not (output/'libs/MaaAgentBinary').exists()
+    assert (output/'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch').is_file()
     from scripts import release_baselines
     assert report['distribution_ready'] is False
     assert report['update'] == {'schema_version': 1, 'product': 'maa-pcr-cn-windows-x64',
@@ -411,7 +428,7 @@ def test_cli_forwards_explicit_crt_source(crt_build_inputs, monkeypatch, capsys)
         '--app', str(app), '--output', str(output), '--vc-redist', str(crt)])
     candidate.main()
     assert json.loads(capsys.readouterr().out)['status'] == 'local_candidate'
-    assert (output/'runtimes/win-x64/native/msvcp140.dll').read_bytes() == (crt/'msvcp140.dll').read_bytes()
+    assert (output/'msvcp140.dll').read_bytes() == (crt/'msvcp140.dll').read_bytes()
 
 
 

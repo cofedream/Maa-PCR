@@ -111,19 +111,37 @@ sealed class Program
 
             string baseDirectory = AppContext.BaseDirectory;
 
-            string runtimesPath = Path.Combine(baseDirectory, "runtimes");
-
-            if (!Directory.Exists(runtimesPath))
+            void AddMaaNativeDirectory(string directory, bool requireArchitectureMatch)
             {
-                try
+                if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
                 {
-                    LoggerHelper.Warning("runtimes文件夹不存在");
+                    return;
                 }
-                catch
+                if (requireArchitectureMatch && !directory.Contains(VersionChecker.GetNormalizedArchitecture(), StringComparison.OrdinalIgnoreCase))
                 {
+                    return;
+                }
+                if (!resultDirectories.Exists(existing => string.Equals(existing, directory, StringComparison.OrdinalIgnoreCase)))
+                {
+                    resultDirectories.Add(directory);
                 }
             }
-            else
+
+            // Packaged players ship a single locked Maa distribution inside the Python wheel.
+            string bundledMaaDirectory = Path.Combine(
+                baseDirectory, "runtime", "python", "Lib", "site-packages", "maa", "bin");
+            if (File.Exists(Path.Combine(bundledMaaDirectory, "MaaFramework.dll")))
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    LoadBundledVisualCppRuntime(baseDirectory);
+                }
+                AddMaaNativeDirectory(bundledMaaDirectory, requireArchitectureMatch: false);
+            }
+
+            // Development builds still use the NuGet runtime directory published by the GUI project.
+            string runtimesPath = Path.Combine(baseDirectory, "runtimes");
+            if (Directory.Exists(runtimesPath))
             {
                 var maaFiles = Directory.EnumerateFiles(
                     runtimesPath,
@@ -134,11 +152,22 @@ sealed class Program
                 foreach (var filePath in maaFiles)
                 {
                     var fileDirectory = Path.GetDirectoryName(filePath) ?? string.Empty;
-                    if (!resultDirectories.Contains(fileDirectory) && fileDirectory.Contains(VersionChecker.GetNormalizedArchitecture()))
-                    {
-                        resultDirectories.Add(fileDirectory);
-                    }
+                    AddMaaNativeDirectory(fileDirectory, requireArchitectureMatch: true);
                 }
+            }
+
+            if (resultDirectories.Count == 0)
+            {
+                try
+                {
+                    LoggerHelper.Warning("未找到 MaaFramework 运行时目录");
+                }
+                catch
+                {
+                }
+            }
+            else
+            {
                 try
                 {
                     LoggerHelper.Info($"检测到 MaaFramework 运行时目录：数量={resultDirectories.Count}，路径=[{string.Join(", ", resultDirectories)}]");
@@ -181,6 +210,20 @@ sealed class Program
 
             // 使用 App类的统一错误处理方法（确保只显示一次）
             App.ShowStartupErrorAndExit(e, "程序启动");
+        }
+    }
+
+    private static void LoadBundledVisualCppRuntime(string baseDirectory)
+    {
+        // Loading Maa by full path starts dependency lookup in the wheel, not beside the EXE.
+        // Preload every shipped CRT in the shared manifest's dependency order and retain it
+        // for the process lifetime; partial preloads could still bind a dependency to System32.
+        foreach (var library in PlayerCrtManifest.LoadOrder)
+        {
+            var path = Path.Combine(baseDirectory, library);
+            if (!File.Exists(path))
+                throw new FileNotFoundException($"Maa PCR 缺少随包运行库 {library}，请重新解压完整程序包。", path);
+            _ = System.Runtime.InteropServices.NativeLibrary.Load(path);
         }
     }
 

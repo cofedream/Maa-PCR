@@ -1846,7 +1846,7 @@ public static class VersionChecker
         if (normalizedPath.Contains("/python/bin/", StringComparison.OrdinalIgnoreCase)
             || (normalizedPath.Contains("/runtimes/", StringComparison.OrdinalIgnoreCase)
                 && normalizedPath.Contains("/native/", StringComparison.OrdinalIgnoreCase))
-            || normalizedPath.Contains("/libs/MaaAgentBinary/", StringComparison.OrdinalIgnoreCase))
+            || normalizedPath.Contains("/MaaAgentBinary/", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

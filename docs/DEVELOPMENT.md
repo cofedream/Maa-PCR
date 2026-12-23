@@ -24,7 +24,7 @@
 
 - `scripts/build_release.py --release-baseline` 从项目版本确定目标。构建和封版共用 `scripts/release_baselines.py` 中固定的补丁基线。
 - 离线构建使用 `--wheelhouse` 时，目录中需包含全部哈希锁定 wheel（包括 pcr-data release wheel）；缺失会明确失败，不会悄悄联网。
-- 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。v0.3.1 的基线为 v0.3.0，v0.3.2 的基线为 v0.3.1。下次升级时，将上一正式版的清单原件放入 `delivery/baselines/<标签>-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
+- 增量包只面向已发布且清单完全匹配的稳定版。v0.3.0 的基线为 v0.2.23。v0.2.24 仅有源码标签。v0.3.1 的基线为 v0.3.0，v0.3.2 的基线为 v0.3.1，v0.3.3 的基线为 v0.3.2。下次升级时，将上一正式版的清单原件放入 `delivery/baselines/<标签>-package-manifest.json`，在 `PUBLISHED_MANIFESTS` 中记录标签及该文件的 SHA-256。
 - 候选未通过验收前不要改写 `delivery/acceptance.json`。新记录由版本推导兼容值，须绑定已验的 CI 提交和实际载荷。源码或载荷发生变化时，重新核对受影响的项目。
 - 已发布范围见 [发布说明](RELEASE_STATUS.md)，历史记录保留当时的版本，不批量替换。
 

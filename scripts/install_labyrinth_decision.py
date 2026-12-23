@@ -15,7 +15,7 @@ from pcr_maa.labyrinth.decision_component import RELEASE_URL, install_archive, i
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repository', type=Path, default=ROOT, help='Maa-PCR player or checkout directory')
-    parser.add_argument('--archive', type=Path, help='Official v1.0 labyrinth-windows-x64.zip')
+    parser.add_argument('--archive', type=Path, help='Official v1.1 labyrinth-windows-x64.zip')
     args = parser.parse_args()
     destination = install_directory(args.repository)
     if destination.exists():

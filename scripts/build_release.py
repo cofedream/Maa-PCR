@@ -25,13 +25,11 @@ sys.path.insert(0, str(ROOT / 'src'))
 from pcr_maa import player_maintenance as maintenance
 
 if __package__:
-    from .prepare_dev_native import copy_maa_native
     from .release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from .source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
     from .sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from prepare_dev_native import copy_maa_native
     from release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
     from sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
@@ -47,9 +45,26 @@ PAYLOAD_SCRIPTS = ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py',
                    'check-labyrinth-network.py', 'install_labyrinth_decision.py',
                    'init-character-data.py')
 IGNORED = {'__pycache__', '.git', '.runtime', '.venv', 'bin', 'obj', 'tests', 'character-pack'}
-CRT_FILES = ('concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
-             'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vccorlib140.dll',
-             'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll')
+
+
+def load_player_crt_order():
+    """Read the shared ordered CRT manifest embedded by the GUI as well."""
+    order = []
+    manifest = ROOT / 'gui/MFAAvalonia/MFAAvalonia/Helper/player-crt-order.txt'
+    for line in manifest.read_text(encoding='utf-8').splitlines():
+        name = line.strip()
+        if not name or name.startswith('#'):
+            continue
+        name = name.lower()
+        if not name.endswith('.dll') or name in order:
+            raise ValueError('invalid_player_crt_manifest: ' + name)
+        order.append(name)
+    if not order:
+        raise ValueError('invalid_player_crt_manifest: empty')
+    return tuple(order)
+
+
+CRT_FILES = load_player_crt_order()
 
 
 def digest(path, algorithm='sha256'):
@@ -303,9 +318,13 @@ def require_payload(player, metadata):
         'assets/resource/pipeline/alpha_entry.json', 'assets/resource/model/ocr/det.onnx',
         'assets/resource/model/ocr/rec.onnx', 'assets/resource/model/ocr/keys.txt',
         *(('scripts/' + name) for name in PAYLOAD_SCRIPTS),
-        *(('runtimes/win-x64/native/' + name) for name in ('MaaFramework.dll', 'MaaToolkit.dll',
-            'MaaAgentClient.dll', 'MaaAdbControlUnit.dll', 'MaaUtils.dll', 'onnxruntime_maa.dll',
-            'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll'))}
+        *(('runtime/python/Lib/site-packages/maa/bin/' + name) for name in ('MaaFramework.dll', 'MaaToolkit.dll',
+            'MaaAgentClient.dll', 'MaaAgentServer.dll', 'MaaAdbControlUnit.dll', 'MaaUtils.dll',
+            'onnxruntime_maa.dll', 'fastdeploy_ppocr_maa.dll', 'opencv_world4_maa.dll')),
+        'runtime/python/Lib/site-packages/MaaAgentBinary/maatouch/universal/maatouch',
+        'runtime/python/Lib/site-packages/MaaAgentBinary/minicap/arm64-v8a/bin/minicap',
+        *CRT_FILES,
+        *(('runtime/python/' + name) for name in CRT_FILES)}
     missing = sorted(name for name in required if not (player / name).is_file())
     if missing:
         raise ValueError('release_payload_missing: ' + ', '.join(missing))
@@ -495,6 +514,13 @@ def build(args):
     extra_env = {'NUGET_PACKAGES': str(args.nuget_cache.resolve())} if args.nuget_cache else {}
     run(command, cwd=ROOT, log=output / 'gui-build.log', extra_env=extra_env)
     copy_tree(app, player, ignore={'config', 'logs', 'resource', 'debug', 'temp', '__pycache__'})
+    # The Python wheel's maa/bin is the single Maa native distribution and its
+    # MaaAgentBinary the single Android agent-binary copy for both processes.
+    # Drop the GUI NuGet runtime copy and both GUI agent-binary copies.
+    for legacy in ('runtimes', 'MaaAgentBinary', 'libs/MaaAgentBinary'):
+        staged = player / legacy
+        if staged.exists():
+            shutil.rmtree(staged)
     capture_inputs = build_capture_worker(workspace, player, output, required=args.require_capture_worker)
     cache = ROOT / '.runtime/downloads'
     extract(download(metadata['python'], cache), player / 'runtime/python')
@@ -515,11 +541,10 @@ def build(args):
     version_digits = ''.join(metadata['python']['version'].split('.')[:2])
     (player / ('runtime/python/python' + version_digits + '._pth')).write_text(
         'python' + version_digits + '.zip\n.\nLib/site-packages\n', encoding='utf-8')
-    # Both owners load the same locked Maa native distribution, not an older GUI snapshot.
-    native = player / 'runtimes/win-x64/native'
-    copy_maa_native(site / 'maa/bin', native)
+    # The GUI explicitly loads its CRT beside the executable before loading Maa.
+    # Keep Python's separate CRT unchanged for in-place updates.
     for path in crt_paths:
-        shutil.copyfile(path, native / path.name)
+        shutil.copyfile(path, player / path.name)
         shutil.copyfile(path, player / 'runtime/python' / path.name)
     source_snapshot = {}
     for name in PAYLOAD_DIRS:

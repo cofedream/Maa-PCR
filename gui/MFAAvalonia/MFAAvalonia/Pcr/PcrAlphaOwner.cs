@@ -987,7 +987,7 @@ public static partial class PcrAlphaOwner
             current.ConstructionAttempted = true;
             var binding = current.Config.Binding();
             var builder = current.OfflineControllerBuilder;
-            var agentPath = Path.Combine(AppContext.BaseDirectory, "libs", "MaaAgentBinary");
+            var agentPath = PcrRuntimePaths.ResolveMaaAgentBinaryDirectory(AppContext.BaseDirectory);
             // The axis profile's saved scheme picks the capture backend before any
             // device work. Other profiles keep the existing Encode|RawWithGzip pair.
             // The MAA settings card owns the screenshot scheme; other profiles keep
