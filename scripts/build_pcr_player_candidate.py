@@ -21,9 +21,27 @@ RUNTIME_VERSION = '10.0.1'
 REQUIRED_PACKAGES = ('maafw', 'numpy', 'opencv-python-headless', 'pillow', 'jsonschema', 'pcr-data')
 PRIVATE_PAYLOAD_PARTS = {'.runtime', '.venv', '.git', 'pcr-alpha-v1', '.pcr-alpha-v1',
     'ledger', 'ledgers', 'evidence', 'screenshot', 'screenshots'}
-VC_CRT_FILES = ('concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
-    'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vccorlib140.dll',
-    'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll')
+
+
+def load_player_crt_order():
+    """Read the shared ordered CRT manifest embedded by the GUI as well."""
+    order = []
+    manifest = ROOT / 'gui/MFAAvalonia/MFAAvalonia/Helper/player-crt-order.txt'
+    for line in manifest.read_text(encoding='utf-8').splitlines():
+        name = line.strip()
+        if not name or name.startswith('#'):
+            continue
+        name = name.lower()
+        if not name.endswith('.dll') or name in order:
+            raise ValueError('invalid_player_crt_manifest: ' + name)
+        order.append(name)
+    if not order:
+        raise ValueError('invalid_player_crt_manifest: empty')
+    return tuple(order)
+
+
+VC_CRT_FILES = load_player_crt_order()
+
 
 # This builder fixes Windows x64, Python 3.11 and .NET 10.0.1. Check the files
 # needed to start that layout before creating output, including for ZIP exports.
@@ -367,8 +385,8 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
         input_names.discard(name.casefold())
     # The locked Python maa/bin is the sole Maa native distribution for both
     # processes; the GUI NuGet runtime copy and root agent-binary copy are not packaged.
-    # Keep one GUI CRT beside the executable (always searched by the Windows
-    # loader) and one beside the Python interpreter.
+    # The GUI explicitly loads its CRT beside the executable before loading Maa.
+    # Keep Python's separate CRT unchanged for in-place updates.
     for source in crt_sources:
         add(source, Path(source.name))
         add(source, Path('runtime/python')/source.name)

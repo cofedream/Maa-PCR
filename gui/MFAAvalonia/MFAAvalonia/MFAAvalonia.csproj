@@ -160,6 +160,7 @@
         </EmbeddedResource>
         <EmbeddedResource Include="Pcr/channels.json" LogicalName="MFAAvalonia.Pcr.Channels.json" />
         <EmbeddedResource Include="Pcr/labyrinth-guilds.json" LogicalName="MFAAvalonia.Pcr.LabyrinthGuilds.json" />
+        <EmbeddedResource Include="Helper\player-crt-order.txt" LogicalName="MFAAvalonia.PlayerCrtOrder.txt" />
         <EmbeddedResource Remove="%(_MaaFrameworkRuntime.DestinationFolder)AnyCPU\**" />
     </ItemGroup>
 

@@ -1,6 +1,7 @@
 """Check actual module paths in the packaged settings-only GUI, without starting a task."""
 import ctypes
 from ctypes import wintypes
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,49 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CRT = ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
-       'msvcp140_1.dll', 'msvcp140_atomic_wait.dll', 'concrt140.dll')
+CRT_MANIFEST = ROOT / 'gui/MFAAvalonia/MFAAvalonia/Helper/player-crt-order.txt'
+
+
+def load_crt_order():
+    return tuple(
+        line.strip().lower()
+        for line in CRT_MANIFEST.read_text(encoding='utf-8').splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    )
+
+
+CRT = load_crt_order()
+
+
+def test_player_crt_order_is_the_single_packaging_and_gui_manifest():
+    spec = importlib.util.spec_from_file_location(
+        'player_candidate_crt_test', ROOT / 'scripts/build_pcr_player_candidate.py')
+    candidate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(candidate)
+    from scripts import build_release
+
+    assert len(CRT) == len(set(CRT)) > 0
+    assert candidate.VC_CRT_FILES == CRT
+    assert build_release.CRT_FILES == CRT
+
+
+def test_player_crt_order_puts_each_dependency_first():
+    dependencies = {
+        'vcruntime140.dll': (),
+        'vcruntime140_1.dll': ('vcruntime140.dll',),
+        'vcruntime140_threads.dll': ('vcruntime140.dll',),
+        'msvcp140.dll': ('vcruntime140.dll', 'vcruntime140_1.dll'),
+        'msvcp140_1.dll': ('msvcp140.dll', 'vcruntime140.dll'),
+        'msvcp140_2.dll': ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'),
+        'msvcp140_atomic_wait.dll': ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'),
+        'msvcp140_codecvt_ids.dll': ('vcruntime140.dll',),
+        'concrt140.dll': ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'),
+        'vccorlib140.dll': ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'),
+    }
+    assert set(CRT) == set(dependencies)
+    index = {name: position for position, name in enumerate(CRT)}
+    for name, required in dependencies.items():
+        assert all(index[dependency] < index[name] for dependency in required), name
 
 
 def close_settings_window(pid):

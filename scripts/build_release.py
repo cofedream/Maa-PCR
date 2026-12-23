@@ -45,9 +45,26 @@ PAYLOAD_SCRIPTS = ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py',
                    'check-labyrinth-network.py', 'install_labyrinth_decision.py',
                    'init-character-data.py')
 IGNORED = {'__pycache__', '.git', '.runtime', '.venv', 'bin', 'obj', 'tests', 'character-pack'}
-CRT_FILES = ('concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
-             'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vccorlib140.dll',
-             'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll')
+
+
+def load_player_crt_order():
+    """Read the shared ordered CRT manifest embedded by the GUI as well."""
+    order = []
+    manifest = ROOT / 'gui/MFAAvalonia/MFAAvalonia/Helper/player-crt-order.txt'
+    for line in manifest.read_text(encoding='utf-8').splitlines():
+        name = line.strip()
+        if not name or name.startswith('#'):
+            continue
+        name = name.lower()
+        if not name.endswith('.dll') or name in order:
+            raise ValueError('invalid_player_crt_manifest: ' + name)
+        order.append(name)
+    if not order:
+        raise ValueError('invalid_player_crt_manifest: empty')
+    return tuple(order)
+
+
+CRT_FILES = load_player_crt_order()
 
 
 def digest(path, algorithm='sha256'):
