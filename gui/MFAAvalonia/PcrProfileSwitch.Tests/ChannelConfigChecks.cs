@@ -202,11 +202,11 @@ ActivityStackSupervisor state:
         load.Invoke(settings, [new JObject()]);
         Check(settings.GamePackage == "com.bilibili.priconne" && settings.GameActivity == ".MainActivity", "old draft defaults");
         Check(settings.ScreenshotBackend == "raw-gzip"
-            && settings.ScreenshotBackendNote.Contains("ADB gzip", StringComparison.Ordinal),
+            && PcrCaptureScheme.Note(settings.ScreenshotBackend).Contains("ADB gzip", StringComparison.Ordinal),
             "screenshot_backend_defaults_to_raw_gzip");
         load.Invoke(settings, [new JObject { ["screenshotBackend"] = "emulator-extras" }]);
         Check(settings.ScreenshotBackend == "emulator-extras"
-            && settings.ScreenshotBackendNote.Contains("MuMu", StringComparison.Ordinal),
+            && PcrCaptureScheme.Note(settings.ScreenshotBackend).Contains("MuMu", StringComparison.Ordinal),
             "screenshot_backend_setting_round_trip");
         try
         {
@@ -283,9 +283,12 @@ ActivityStackSupervisor state:
         InvestigationSettingsChecks.Run(view, sourceRoot, fixtureDirectory);
         var channel = view.FindControl<Expander>("PcrChannelSettings")!;
         var selector = view.FindControl<ComboBox>("PcrChannelSelector")!;
+        var captureSelector = view.FindControl<PcrCaptureSchemeSelector>("PcrAxisScreenshotSchemeSelector");
         Check(view.FindControl<ComboBox>("PcrAxisChannelSelector") == null
-            && view.FindControl<CheckBox>("PcrAxisDisplayMappingCheckBox") != null,
-            "axis page keeps display mapping and drops the channel selector");
+            && view.FindControl<CheckBox>("PcrAxisDisplayMappingCheckBox") != null
+            && captureSelector != null
+            && view.FindControl<ComboBox>("PcrAxisScreenshotBackendSelector") == null,
+            "axis page keeps display mapping, drops the channel selector and embeds the shared capture selector");
         Check(view.FindControl<TextBox>("PcrGamePackage") == null && view.FindControl<TextBox>("PcrGameActivity") == null,
             "players do not fill package or Activity");
         ((Panel)channel.Parent!).Children.Remove(channel);
