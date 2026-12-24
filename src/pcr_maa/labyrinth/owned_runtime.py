@@ -350,8 +350,9 @@ class OwnedRuntime:
         self.animation_setting_status = None
         self.run_id = uuid4().hex
         self.timings = Timings()
-        self.diagnostics = self.database = None
+        self.diagnostics = None
         self.database_token = None
+        self.database_thread = self.database_cancel = None
         # Last business phase reported. The retry loop uses it to keep retries
         # out of any attempt that may already have produced a game operation.
         self.last_stage = None
@@ -367,6 +368,23 @@ class OwnedRuntime:
         status=value.get('status')
         if status=='updated':self._log('游戏数据库已更新，下次任务将使用新数据。')
         elif status=='failed':self._log('游戏数据库更新未完成，本次继续使用已验证的数据。')
+
+    def _start_database_update(self):
+        if self.database_thread is not None:
+            return self.database_thread
+        cancel = self.database_cancel or threading.Event()
+        self.database_cancel = cancel
+        def run():
+            from ..database import update_database_sync
+            def cancelled():
+                return cancel.is_set() or self.stop()
+            result = update_database_sync(cancelled=cancelled)
+            if not cancelled():
+                with contextlib.suppress(Exception):
+                    self._database_progress(dict(kind='database', **result))
+        self.database_thread = threading.Thread(target=run, name='labyrinth-database-update', daemon=True)
+        self.database_thread.start()
+        return self.database_thread
 
     def _checkpoint(self):
         from .batch import BatchStopped
@@ -665,7 +683,6 @@ class OwnedRuntime:
         self._log(f'运行请求 access_mode=screen, has_credentials=false, has_expected_account_id={expected_id}')
         self._progress(dict(stage='recovering'))
         screen = ScreenGamePort(self.tasker, settings, server, self.stop, timings=self.timings)
-        screen.master_directory = self.database.directory
         try:
             from .screen_link_navigation import prepare_identity_navigation
             from .screen_event_navigation import prepare_event_identity_navigation
@@ -925,9 +942,6 @@ class OwnedRuntime:
                 native.RUNTIME=area/'runs'/self.run_id/'native'
                 trace=native.RUNTIME/'maa/maafw.log'
                 from .diagnostics import RuntimeDiagnostics
-                from ..character.facts import validate_unit_facts
-                from ..database.common_cn import DATABASE_SNAPSHOT
-                from ..database.common_cn import DatabaseCache
                 try:
                     self.diagnostics=RuntimeDiagnostics(area/'runs'/self.run_id/'diagnostics')
                     self.timings.attach_diagnostics(self.diagnostics)
@@ -935,10 +949,11 @@ class OwnedRuntime:
                     self.stop.diagnostics=self.diagnostics
                 except Exception:
                     self.diagnostics=None
-                self.database=DatabaseCache(self.root, validator=validate_unit_facts)
-                self.database_token=DATABASE_SNAPSHOT.set(self.database.snapshot())
+                from ..database import DATABASE_SNAPSHOT, current_snapshot
+                self.database_token=DATABASE_SNAPSHOT.set(current_snapshot())
+                self.database_cancel=threading.Event()
                 if self.request.settings.strategy.auto_database_update:
-                    self.database.start_update(self._database_progress)
+                    self._start_database_update()
                 self._checkpoint()
                 self._progress(dict(stage='resources'))
                 try:resource=native.load_resource(self.root/'assets/resource', cpu_only=self.request.cpu_only,
@@ -1016,6 +1031,7 @@ class OwnedRuntime:
                 player_log.text(f'黎明界组件异常（阶段 {self.timings.phase[0]}，异常类型 {kind}）。')
             return dict(outcome='adapter_failed',batch_complete=False)
         finally:
+            if self.database_cancel is not None:self.database_cancel.set()
             try:self.timings.transition(None)
             except Exception:self.timing_collection = 'incomplete'
             if self.tasker is not None:
@@ -1062,10 +1078,10 @@ class OwnedRuntime:
                         self.diagnostics.close()
                     except Exception:pass
                 try:
-                    if self.database is not None:self.database.close()
+                    if self.database_thread is not None:self.database_thread.join(timeout=1)
                 finally:
                     if self.database_token is not None:
-                        from ..database.common_cn import DATABASE_SNAPSHOT
+                        from ..database import DATABASE_SNAPSHOT
                         DATABASE_SNAPSHOT.reset(self.database_token)
                         self.database_token=None
 

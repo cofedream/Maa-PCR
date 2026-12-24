@@ -204,52 +204,46 @@ def test_stalled_dns_preserves_finished_targets(monkeypatch):
         report = check.snapshot()
     finally:
         release.set()
-    assert [row['error'] for row in report['results']] == ['deadline_exceeded', None, None]
+    assert [row['error'] for row in report['results']] == ['deadline_exceeded', None]
 
 
 @pytest.mark.parametrize('rows,summary', [
-    ([dict(dns_ms=1, tcp_ms=100, tls_ms=200, ok=True, error=None)] * 3, 'ok'),
-    ([dict(dns_ms=1, tcp_ms=1000, tls_ms=2000, ok=True, error=None)] * 3, 'slow'),
+    ([dict(dns_ms=1, tcp_ms=100, tls_ms=200, ok=True, error=None)] * 2, 'ok'),
+    ([dict(dns_ms=1, tcp_ms=1000, tls_ms=2000, ok=True, error=None)] * 2, 'slow'),
     ([dict(dns_ms=1, tcp_ms=100, tls_ms=200, ok=True, error=None),
-      dict(dns_ms=None, tcp_ms=None, tls_ms=None, ok=False, error='dns_failed'),
-      dict(dns_ms=1, tcp_ms=100, tls_ms=200, ok=True, error=None)], 'failed'),
+      dict(dns_ms=None, tcp_ms=None, tls_ms=None, ok=False, error='dns_failed')], 'failed'),
 ])
 def test_snapshot_summary(monkeypatch, rows, summary):
     iterator = iter(rows)
     monkeypatch.setattr(check, 'probe_host', lambda host, **kwargs: dict(next(iterator), attempts=1))
     report = check.snapshot('cn-bilibili')
     assert report['summary'] == summary
-    assert [row['target'] for row in report['results']] == ['game', 'sdk', 'database']
+    assert [row['target'] for row in report['results']] == ['game', 'sdk']
     assert all(set(row) == {'target', 'host', 'dns_ms', 'tcp_ms', 'tls_ms', 'ok', 'error', 'attempts'}
                for row in report['results'])
 
 
 def test_target_hosts_are_derived_from_the_known_channels():
-    assert check.target_hosts('cn-bilibili')[0] == (
-        'game', 'l3-prod-all-gs-gzlj.bilibiligame.net')
+    assert check.target_hosts('cn-bilibili') == (
+        ('game', 'l3-prod-all-gs-gzlj.bilibiligame.net'), ('sdk', check.SDK_HOST))
     assert check.target_hosts('cn-mumu')[0] == (
         'game', 'l1-prod-uo-gs-gzlj.bilibiligame.net')
-    assert check.target_hosts('cn-bilibili', database=False) == (
-        ('game', 'l3-prod-all-gs-gzlj.bilibiligame.net'), ('sdk', check.SDK_HOST))
     with pytest.raises(ValueError, match='^unknown_game_server$'):
         check.target_hosts('cn-not-a-channel')
 
 
 def test_request_rejects_unknown_fields_and_values():
-    assert check.parse_request(dict(version=1, server='cn-bilibili', database=True)) == (
-        'cn-bilibili', True)
-    for value in (dict(version=2, server='cn-bilibili', database=True),
-                  dict(version=1, server='cn-bilibili', database=1),
-                  dict(version=1, server='cn-bilibili', database=True, extra=1),
-                  dict(version=1, server='not-a-channel', database=True),
-                  dict(version=True, server='cn-bilibili', database=True)):
+    assert check.parse_request(dict(version=1, server='cn-bilibili')) == 'cn-bilibili'
+    for value in (dict(version=2, server='cn-bilibili'),
+                  dict(version=1, server='cn-bilibili', database=True),
+                  dict(version=1, server='cn-bilibili', extra=1),
+                  dict(version=1, server='not-a-channel'),
+                  dict(version=True, server='cn-bilibili')):
         with pytest.raises(ValueError, match='^invalid_network_check_request$'):
             check.parse_request(value)
 
 
-def test_sdk_and_database_hosts_match_the_runtime_sources(monkeypatch):
-    from pcr_maa.database.common_cn import MANIFEST_URL
-    assert check.DATABASE_HOST == urlsplit(MANIFEST_URL).hostname == 'github.com'
+def test_sdk_host_matches_the_runtime_source(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'vendor' / 'autopcr_sync'))
     from autopcr_sync.util.aiorequests import SDK_ROOT
     assert check.SDK_HOST == urlsplit(SDK_ROOT).hostname

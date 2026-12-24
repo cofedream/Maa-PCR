@@ -1,6 +1,6 @@
 """Overlay the run's verified unit facts onto catalog profiles.
 
-A run pins one CN master (``common_cn.DATABASE_SNAPSHOT``).  Verification
+A run pins one pcr-data database snapshot (``database.DATABASE_SNAPSHOT``).  Verification
 replaces estimates with facts and leaves opinions alone: attack type and battle
 position come from the master, while every damage, support and player score
 stays whatever the catalog carries.

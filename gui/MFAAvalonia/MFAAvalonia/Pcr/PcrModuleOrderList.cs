@@ -36,6 +36,7 @@ public sealed class PcrModuleOrderList : ListBox
     private readonly Action save;
     private readonly Action selectionChanged;
     private readonly HashSet<string> selected = new();
+    private event Action? SummariesChanged;
     private IPointer? pressedPointer;
     private Point pressedPosition;
     private int pressedIndex = -1;
@@ -85,6 +86,7 @@ public sealed class PcrModuleOrderList : ListBox
             if (row != null && !OrderedModules.Contains(row)) OrderedModules.Add(row);
         }
         foreach (var row in cases) if (!OrderedModules.Contains(row)) OrderedModules.Add(row);
+        var settings = vm.IsDailyProfile ? vm.PcrSettings : null;
         ItemTemplate = new FuncDataTemplate<MaaInterface.MaaInterfaceOptionCase>((row, _) =>
         {
             if (row == null) return new Border(); // container recycling clears its content
@@ -98,6 +100,7 @@ public sealed class PcrModuleOrderList : ListBox
                 if (!vm.CanEditPcrTarget) return;
                 CancelDrag();
                 if (check.IsChecked == true) selected.Add(row.Name!); else selected.Remove(row.Name!);
+                SummariesChanged?.Invoke(); // A checked preset can also affect another row's slot warning.
                 PersistSelection();
             };
             var handle = new TextBlock { Text = "≡", FontSize = 16, TextAlignment = TextAlignment.Center,
@@ -105,11 +108,29 @@ public sealed class PcrModuleOrderList : ListBox
             handle.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiMuteText"));
             ToolTip.SetTip(handle, "按住拖动，松开后调整顺序");
             Grid.SetColumn(handle, 2);
-            var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-            label.Text = TaskQueueViewModel.PcrModuleName(row.Name ?? "");
-            Grid.SetColumn(label, 1);
+            var id = row.Name ?? "";
+            var caption = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+            caption.Children.Add(new TextBlock { Text = TaskQueueViewModel.PcrModuleName(id), TextWrapping = TextWrapping.Wrap });
+            if (settings != null)
+            {
+                var detail = new TextBlock { FontSize = 12, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis };
+                detail.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
+                caption.Children.Add(detail);
+                void Refresh()
+                {
+                    var summary = selected.Contains(id) ? settings.ModuleSummary(id, selected) : "";
+                    detail.IsVisible = summary.Length > 0;
+                    detail.Text = summary;
+                    AutomationProperties.SetHelpText(check, summary);
+                    ToolTip.SetTip(detail, detail.IsVisible ? summary : null);
+                }
+                // Only realized rows listen. A recycled row must not keep its old module alive.
+                panel.AttachedToVisualTree += (_, _) => { SummariesChanged += Refresh; Refresh(); };
+                panel.DetachedFromVisualTree += (_, _) => SummariesChanged -= Refresh;
+            }
+            Grid.SetColumn(caption, 1);
             if (row.HasDescription) ToolTip.SetTip(panel, row.DisplayDescription);
-            panel.Children.Add(check); panel.Children.Add(label); panel.Children.Add(handle);
+            panel.Children.Add(check); panel.Children.Add(caption); panel.Children.Add(handle);
             return panel;
         });
         OrderedModules.CollectionChanged += (_, _) => PersistSelection();
@@ -125,12 +146,18 @@ public sealed class PcrModuleOrderList : ListBox
             if (Bounds.Size != dragBounds || dragRows.Any(visual => visual.Row.Bounds.Size != visual.Bounds.Size
                 || visual.Row.GetVisualParent()?.TranslatePoint(visual.Row.Bounds.Position, this) != visual.Bounds.Position)) CancelDrag();
         };
+        void SettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(PcrPlayerSettings.Summary)) SummariesChanged?.Invoke();
+        }
         AttachedToVisualTree += (_, _) =>
         {
+            if (settings != null) settings.PropertyChanged += SettingsChanged;
             foreach (var parent in this.GetVisualAncestors()) { visibilityParents.Add(parent); parent.PropertyChanged += AncestorChanged; }
         };
         DetachedFromVisualTree += (_, _) =>
         {
+            if (settings != null) settings.PropertyChanged -= SettingsChanged;
             foreach (var parent in visibilityParents) parent.PropertyChanged -= AncestorChanged;
             visibilityParents.Clear(); CancelDrag();
         };

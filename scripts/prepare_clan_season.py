@@ -4,14 +4,12 @@ This offline command writes a new review directory. Its index entry grants no ca
 Use replay_clan_season.py to check the candidate against current game frames.
 """
 import argparse
-from contextlib import closing
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
-import sqlite3
 import sys
 import tempfile
 
@@ -39,23 +37,22 @@ def sha(data):
 
 
 def season_maps(database, day):
-    with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-        first = inspect(db, day, 1, include_levels=True)
-        event = first['period']
-        maps = []
-        next_lap = 1
-        for segment in first['lap_ranges']:
-            start, end = segment['first'], segment['last']
-            if next_lap != start or (end is not None and end < start):
-                raise ValueError('Clan battle lap ranges overlap or have a gap')
-            item = first if start == 1 else inspect(db, day, start, include_levels=True)
-            bosses = item['bosses']
-            if len({boss['name'] for boss in bosses}) != 5:
-                raise ValueError('The layout requires five distinct boss names')
-            if any(type(boss['level']) is not int or not 1 <= boss['level'] <= 9999 for boss in bosses):
-                raise ValueError('Invalid boss nameplate level')
-            maps.append(dict(phase=PHASES.get(item['phase']), phase_number=item['phase'], first=start, last=end, bosses=bosses))
-            next_lap = None if end is None else end + 1
+    first = inspect(database, day, 1, include_levels=True)
+    event = first['period']
+    maps = []
+    next_lap = 1
+    for segment in first['lap_ranges']:
+        start, end = segment['first'], segment['last']
+        if next_lap != start or (end is not None and end < start):
+            raise ValueError('Clan battle lap ranges overlap or have a gap')
+        item = first if start == 1 else inspect(database, day, start, include_levels=True)
+        bosses = item['bosses']
+        if len({boss['name'] for boss in bosses}) != 5:
+            raise ValueError('The layout requires five distinct boss names')
+        if any(type(boss['level']) is not int or not 1 <= boss['level'] <= 9999 for boss in bosses):
+            raise ValueError('Invalid boss nameplate level')
+        maps.append(dict(phase=PHASES.get(item['phase']), phase_number=item['phase'], first=start, last=end, bosses=bosses))
+        next_lap = None if end is None else end + 1
     return dict(period=datetime.strptime(event['start_time'].split()[0], '%Y/%m/%d').strftime('%Y-%m'),
                 event=event, maps=maps)
 
@@ -206,7 +203,7 @@ def inherit_damage_layout(result, samples, excluded=()):
 
 
 def prepare(database, manifest, day, root, previous_version, layout_path, requested, *, master_cache=None):
-    if master_cache is None:
+    if database is not None:
         identity = database_identity(database, manifest)
     else:
         database, identity = cached_master_identity(master_cache)
@@ -359,7 +356,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('database', type=Path, nargs='?', help='upstream CN SQLite master, paired with --manifest')
     parser.add_argument('--manifest', type=Path, help='upstream SHA-256, size and content version')
-    parser.add_argument('--master-cache', type=Path, help='installation root with a verified data/master-cn cache')
+    parser.add_argument('--master-cache', type=Path,
+                        help='pcr-data cache directory containing db/ (default: PCR_DATA_DIR or ~/.pcr_data)')
     parser.add_argument('--date', type=date.fromisoformat,
                         default=datetime.now(timezone(timedelta(hours=8))).date(), help='CN date (default: today)')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1], help='baseline installation')
@@ -370,9 +368,9 @@ def main(argv=None):
     parser.add_argument('--replay-report', type=Path, help='attach real replay results for this exact profile')
     parser.add_argument('--output', type=Path, required=True, help='new review directory')
     args = parser.parse_args(argv)
-    if args.master_cache is None and not (args.database and args.manifest):
-        parser.error('Pass --master-cache <installation> or a database and --manifest')
-    if args.master_cache is not None and (args.database or args.manifest):
+    if (args.database is None) != (args.manifest is None):
+        parser.error('Pass both a database and --manifest')
+    if args.master_cache is not None and (args.database is not None or args.manifest is not None):
         parser.error('--master-cache cannot be combined with a database or --manifest')
     try:
         files = prepare(args.database, args.manifest, args.date, args.root.resolve(), args.previous_version,
@@ -382,7 +380,7 @@ def main(argv=None):
         if args.frames:
             attach_replay(files, args.frames, args.replay_report)
         save_output(args.output, files)
-    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error) as exc:
+    except (KeyError, TypeError, ValueError, OSError) as exc:
         parser.exit(1, f'{exc}\n')
     print(args.output / 'turnover.json')
     if json.loads(files['turnover.json'])['candidate']['unavailable_targets']:

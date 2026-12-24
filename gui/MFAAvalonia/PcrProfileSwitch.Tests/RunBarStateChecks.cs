@@ -46,31 +46,46 @@ internal static class RunBarStateChecks
         }
 
         var button = view.FindControl<Button>("PcrStartStopButton")!;
-        ((Panel)button.Parent!).Children.Remove(button);
+        var bar = view.FindControl<Control>("PcrRunBar")!;
+        var status = view.FindControl<TextBlock>("PcrRunStatusText")!;
+        var details = view.FindControl<Button>("PcrResultButton")!;
+        var locate = view.FindControl<Button>("PcrLocateSettingsButton")!;
+        ((Panel)bar.Parent!).Children.Remove(bar);
         var connected = view.FindControl<Grid>("PcrWorkspace")!.GetLogicalDescendants().OfType<TextBlock>()
             .Single(text => text.Text == "● 已连接");
         var deviceStatus = (Grid)connected.Parent!;
         var disconnected = deviceStatus.Children.OfType<TextBlock>().Single(text => text.Text == "○ 未连接");
         var deviceHint = deviceStatus.Children.OfType<TextBlock>().Single(text => Grid.GetColumn(text) == 1);
         ((Panel)deviceStatus.Parent!).Children.Remove(deviceStatus);
-        var vm = (TaskQueueViewModel)RuntimeHelpers.GetUninitializedObject(typeof(TaskQueueViewModel));
-        var processor = (MaaProcessor)RuntimeHelpers.GetUninitializedObject(typeof(MaaProcessor));
-        typeof(MaaProcessor).GetField("<InstanceId>k__BackingField", Hidden)!.SetValue(processor, PcrClanGuide.ProfileId);
-        typeof(TaskQueueViewModel).GetField("_processorField", Hidden)!.SetValue(vm, processor);
-        typeof(TaskQueueViewModel).GetField("_taskItemViewModels", Hidden)!
-            .SetValue(vm, new ObservableCollection<DragItemViewModel>());
-        var discovery = typeof(TaskQueueViewModel).Assembly.GetType("MFAAvalonia.Pcr.PcrAdbDiscovery", true)!;
-        typeof(TaskQueueViewModel).GetField("_pcrDiscovery", Hidden)!.SetValue(vm, Activator.CreateInstance(discovery, true));
-        vm.ToggleEnable = true;
-        vm.PcrDiscoveryStatus = "已恢复保存的设备。";
+        static TaskQueueViewModel Model(string profile)
+        {
+            var model = (TaskQueueViewModel)RuntimeHelpers.GetUninitializedObject(typeof(TaskQueueViewModel));
+            var processor = (MaaProcessor)RuntimeHelpers.GetUninitializedObject(typeof(MaaProcessor));
+            typeof(MaaProcessor).GetField("<InstanceId>k__BackingField", Hidden)!.SetValue(processor, profile);
+            typeof(TaskQueueViewModel).GetField("_processorField", Hidden)!.SetValue(model, processor);
+            typeof(TaskQueueViewModel).GetField("_taskItemViewModels", Hidden)!
+                .SetValue(model, new ObservableCollection<DragItemViewModel>());
+            var discovery = typeof(TaskQueueViewModel).Assembly.GetType("MFAAvalonia.Pcr.PcrAdbDiscovery", true)!;
+            typeof(TaskQueueViewModel).GetField("_pcrDiscovery", Hidden)!.SetValue(model, Activator.CreateInstance(discovery, true));
+            model.ToggleEnable = true;
+            model.PcrDiscoveryStatus = "已恢复保存的设备。";
+            return model;
+        }
 
+        var vm = Model(PcrClanGuide.ProfileId);
+        // A star row without a minimum reproduces the task editor losing all its
+        // space when the auto-sized run bar renders a multiline diagnostic.
+        var editor = new Border();
+        Grid.SetRow(deviceStatus, 0);
+        Grid.SetRow(editor, 1);
+        Grid.SetRow(bar, 2);
         var window = new Window
         {
-            Width = 320, Height = 120, ShowActivated = false, ShowInTaskbar = false,
+            Width = 600, Height = 320, ShowActivated = false, ShowInTaskbar = false,
             RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Light,
             WindowStartupLocation = WindowStartupLocation.Manual,
             Position = new PixelPoint(-32000, -32000), DataContext = vm,
-            Content = new StackPanel { Children = { deviceStatus, button } }
+            Content = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { deviceStatus, editor, bar } }
         };
         try
         {
@@ -107,6 +122,42 @@ internal static class RunBarStateChecks
             Check(VisibleLabels().SequenceEqual(new[] { "开始任务" }) && button.IsEnabled, "released_shows_start_again");
             Check(disconnected.IsVisible && !connected.IsVisible && deviceHint.IsVisible,
                 "clan_task_release_restores_disconnected");
+
+            var daily = Model("pcr-alpha-v1");
+            window.DataContext = daily;
+            void Layout()
+            {
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+            void CheckLayout(string name)
+            {
+                Layout();
+                Check(bar.Bounds.Height is > 0 and <= 110 && editor.Bounds.Height >= 120, name + "_leaves_editor_space");
+                Check(status.Bounds.Height is > 0 and <= 32 && status.Bounds.Width > 0
+                    && button.IsEffectivelyVisible && button.Bounds.Height > 0,
+                    name + "_status_and_start_visible");
+                Check(details.IsEffectivelyVisible && details.IsEnabled && details.Bounds.Width > 0, name + "_details_available");
+            }
+            Layout();
+            Check(!details.IsEffectivelyVisible && !locate.IsEffectivelyVisible, "idle_hides_feedback_actions");
+            var lines = string.Join("\n", Enumerable.Range(1, 45).Select(i => $"第 {i} 条日常诊断内容，保留完整信息以核对执行结果。"));
+            var error = "高难预设槽位未填写。\n" + lines;
+            daily.PcrStartError = error;
+            CheckLayout("daily_start_error");
+            Check(locate.IsEffectivelyVisible && daily.PcrRunStatus == error && status.Text == error,
+                "daily_preserves_full_start_error");
+            daily.PcrRunSummary = error;
+            CheckLayout("daily_failure_with_same_summary");
+            Check(daily.PcrRunStatus == error && daily.PcrRunSummary == error, "daily_preserves_full_failed_summary");
+            daily.PcrStartError = "";
+            daily.PcrRunSummary = "已完成日常任务。\n" + lines;
+            CheckLayout("daily_success");
+            Check(!locate.IsEffectivelyVisible && daily.PcrRunSummary == "已完成日常任务。\n" + lines,
+                "daily_preserves_full_success_summary");
+            daily.PcrRunSummary = "";
+            Layout();
+            Check(!details.IsEffectivelyVisible, "daily_cleared_feedback_hides_details");
         }
         finally
         {

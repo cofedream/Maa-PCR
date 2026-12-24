@@ -1,4 +1,12 @@
 """Translate observed account-wide upgrades to PCRCalculator v2.11.0 inputs."""
+from pcr_data import (
+    DataError,
+    read_experience_talent_levels,
+    read_talent_skill_nodes,
+    read_team_skill_nodes,
+    read_unit_role_mastery_enhancements,
+    read_unit_role_mastery_slots,
+)
 
 
 def _number(value, minimum=0):
@@ -13,10 +21,23 @@ def _numeric_key(key):
     return _number(int(key), 1)
 
 
-def _levels(db, account, progress, notes):
+def _levels(db_path, account, progress, notes):
     values = {}
+    levels = None
+
+    def load_levels():
+        nonlocal levels
+        if levels is None:
+            try:
+                levels = read_experience_talent_levels(db_path)
+            except DataError as error:
+                raise ValueError('国服主库缺少经验天赋等级表') from error
+        return levels
+
     points = progress.get('attribute_points')
     if points is not None:
+        table = load_levels()
+        maximum = max((row.total_point for row in table), default=None)
         for key, total in points.items():
             talent = _numeric_key(key)
             if talent > 5:
@@ -24,11 +45,10 @@ def _levels(db, account, progress, notes):
             if total is None:
                 continue
             total = _number(total)
-            row = db.execute('SELECT talent_level FROM experience_talent_level WHERE total_point <= ? '
-                             'AND ? <= (SELECT max(total_point) FROM experience_talent_level) '
-                             'ORDER BY total_point DESC LIMIT 1', (total, total)).fetchone()
-            if row:
-                values[talent] = row[0]
+            if maximum is not None and total <= maximum:
+                candidates = [row for row in table if row.total_point <= total]
+                if candidates:
+                    values[talent] = max(candidates, key=lambda row: row.total_point).talent_level
     seen = set()
     for row in account.get('attribute_levels') or []:
         talent = _number(row['talent_id'], 1)
@@ -41,8 +61,7 @@ def _levels(db, account, progress, notes):
         _number(level)
         if talent in values and values[talent] != level:
             raise ValueError('五属性点数与等级不符')
-        if level and not db.execute('SELECT 1 FROM experience_talent_level WHERE talent_level=?',
-                                    (level,)).fetchone():
+        if level and not any(item.talent_level == level for item in load_levels()):
             raise ValueError('国服主库中没有此属性等级')
         values[talent] = level
     if len(values) != 5:
@@ -50,13 +69,32 @@ def _levels(db, account, progress, notes):
     return {str(i): values.get(i, 0) for i in range(1, 6)}
 
 
-def _nodes(db, account, progress, notes):
+def _nodes(db_path, account, progress, notes):
     # Each table has one enhancement ID per available level and zeroes thereafter.
-    level_columns = ','.join(f'enhance_level_id_{n}' for n in range(1, 6))
     attributes = progress.get('attribute_nodes')
     skill = account.get('attribute_skill') or {}
     if attributes is None:
         attributes = skill.get('node_levels')
+    talent_nodes_table = team_nodes_table = None
+
+    def talent_table():
+        nonlocal talent_nodes_table
+        if talent_nodes_table is None:
+            try:
+                talent_nodes_table = {row.node_id: row for row in read_talent_skill_nodes(db_path)}
+            except DataError as error:
+                raise ValueError('国服主库缺少技能节点表') from error
+        return talent_nodes_table
+
+    def team_table():
+        nonlocal team_nodes_table
+        if team_nodes_table is None:
+            try:
+                team_nodes_table = {row.node_id: row for row in read_team_skill_nodes(db_path)}
+            except DataError as error:
+                raise ValueError('国服主库缺少技能节点表') from error
+        return team_nodes_table
+
     talent_nodes = {}
     page = None
     if attributes is None:
@@ -64,13 +102,12 @@ def _nodes(db, account, progress, notes):
     else:
         for key, value in attributes.items():
             node = _numeric_key(key)
-            row = db.execute(f'SELECT page_num,{level_columns} FROM talent_skill_node WHERE node_id=?',
-                             (node,)).fetchone()
-            if row is None or _number(value) > sum(level > 0 for level in row[1:]):
+            row = talent_table().get(node)
+            if row is None or _number(value) > sum(level > 0 for level in row.enhance_level_ids):
                 raise ValueError('属性技能节点或等级与国服主库不符')
-            if (page is not None and row[0] != page) or skill.get('page') not in (None, row[0]):
+            if (page is not None and row.page_num != page) or skill.get('page') not in (None, row.page_num):
                 raise ValueError('属性技能节点页与账号资料不符')
-            page = row[0]
+            page = row.page_num
             talent_nodes[key] = value
         if page and page > 1 and not any(talent_nodes.values()):
             notes.append('当前属性页没有已强化节点，未计前页强化')
@@ -83,33 +120,53 @@ def _nodes(db, account, progress, notes):
     else:
         node = _number(latest['id'] if latest is not None else summary['node'])
         if node:
-            row = db.execute(f'SELECT pre_node_id,{level_columns} FROM team_skill_node WHERE node_id=?',
-                             (node,)).fetchone()
+            row = team_table().get(node)
             if row is None:
                 raise ValueError('国服主库缺少大师技能节点')
-            maximum = sum(value > 0 for value in row[1:])
+            maximum = sum(value > 0 for value in row.enhance_level_ids)
             level = _number(latest['level']) if latest is not None else maximum
             if level > maximum:
                 raise ValueError('大师技能等级超过国服主库上限')
             if level:
                 master_nodes[str(node)] = level
-            elif row[0]:
+            elif row.pre_node_id:
                 # The normalized snapshot uses the completed predecessor when the
                 # next node is reported at level zero. The engine skips zero entries.
-                previous = db.execute(f'SELECT {level_columns} FROM team_skill_node WHERE node_id=?',
-                                      (row[0],)).fetchone()
+                previous = team_table().get(row.pre_node_id)
                 if previous is None:
                     raise ValueError('国服主库缺少大师技能前置节点')
-                master_nodes[str(row[0])] = sum(value > 0 for value in previous)
+                master_nodes[str(row.pre_node_id)] = sum(value > 0 for value in previous.enhance_level_ids)
         elif latest is not None and _number(latest['level']) != 0:
             raise ValueError('大师技能节点与等级不符')
     return talent_nodes, master_nodes
 
 
-def _roles(db, account, progress, notes):
+def _roles(db_path, account, progress, notes):
     roles = progress.get('role_slots')
     if roles is None:
         roles = account.get('unit_roles')
+    slots_table = enhancements = None
+
+    def load_slots():
+        nonlocal slots_table
+        if slots_table is None:
+            try:
+                slots_table = {(row.unit_role_id, row.slot_id): row.mastery_id
+                               for row in read_unit_role_mastery_slots(db_path)}
+            except DataError as error:
+                raise ValueError('国服主库缺少职能强化表') from error
+        return slots_table
+
+    def load_enhancements():
+        nonlocal enhancements
+        if enhancements is None:
+            try:
+                enhancements = {(row.mastery_id, row.slot_level, row.enhance_level)
+                                for row in read_unit_role_mastery_enhancements(db_path)}
+            except DataError as error:
+                raise ValueError('国服主库缺少职能强化表') from error
+        return enhancements
+
     result = {}
     observed = set()
     for role in roles or []:
@@ -128,15 +185,10 @@ def _roles(db, account, progress, notes):
                 continue
             _number(level)
             _number(enhancement)
-            row = db.execute('SELECT mastery_id FROM unit_role_mastery_id WHERE unit_role_id=? AND slot_id=?',
-                             (role_id, idx)).fetchone()
-            if row is None:
+            mastery = load_slots().get((role_id, idx))
+            if mastery is None:
                 raise ValueError('国服主库缺少对应的职能槽位')
-            mastery = row[0]
-            if (level, enhancement) != (0, 0) and not db.execute(
-                'SELECT 1 FROM unit_role_mastery_enhance_data WHERE mastery_id=? AND slot_level=? AND enhance_level=?',
-                (mastery, level, enhancement),
-            ).fetchone():
+            if (level, enhancement) != (0, 0) and (mastery, level, enhancement) not in load_enhancements():
                 raise ValueError('职能强化等级与国服主库不符')
             result[str(mastery)] = [level, enhancement]
     if len(result) != 32:
@@ -144,12 +196,12 @@ def _roles(db, account, progress, notes):
     return result
 
 
-def team_training(db, account: dict) -> tuple[dict, list[str]]:
+def team_training(db_path, account: dict) -> tuple[dict, list[str]]:
     """Return explicit per-request settings; upstream workers retain omitted values."""
     notes = []
     progress = account.get('calculator_progress') or {}
-    levels = _levels(db, account, progress, notes)
-    talents, masters = _nodes(db, account, progress, notes)
-    roles = _roles(db, account, progress, notes)
+    levels = _levels(db_path, account, progress, notes)
+    talents, masters = _nodes(db_path, account, progress, notes)
+    roles = _roles(db_path, account, progress, notes)
     return dict(TalentSkillLevels=levels, TalentSkillNodeLevels=talents,
                 MasterSkillNodeLevels=masters, RoleMastery=roles), notes

@@ -1,16 +1,20 @@
-"""Inspect one CN clan battle lap in a restored master database for calibration review."""
+"""Inspect one CN clan battle lap through pcr-data's clan battle queries."""
 import argparse
-from contextlib import closing
 from datetime import date
 import hashlib
 import json
 from pathlib import Path
-import sqlite3
 import sys
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from pcr_maa.clan_calculator_master import cached_master_identity as cached_master_identity, read_boss
+from pcr_data import (
+    DataError,
+    read_clan_battle_boss,
+    read_clan_battle_maps,
+    read_clan_battle_periods,
+)
+from pcr_maa.clan_calculator_master import cached_master_identity as cached_master_identity
 
 
 def _one(rows, label):
@@ -19,26 +23,48 @@ def _one(rows, label):
     return rows[0]
 
 
-def inspect(db, day, lap, *, include_levels=False):
+def _phase_number(value):
+    if isinstance(value, str) and len(value) == 1 and 'A' <= value <= 'Z':
+        return ord(value) - ord('A') + 1
+    return value
+
+
+def inspect(db_path, day, lap, *, include_levels=False):
     if lap < 1:
         raise ValueError('Lap must be positive')
-    db.row_factory = sqlite3.Row
-    period = _one(db.execute("""
-        SELECT clan_battle_id, start_time, end_time FROM clan_battle_period
-        WHERE ? BETWEEN substr(start_time, 1, 10) AND substr(end_time, 1, 10)
-    """, (day.strftime('%Y/%m/%d'),)).fetchall(), 'battle period for this CN calendar date')
-    battle_id = period['clan_battle_id']
-    maps = db.execute("""
-        SELECT * FROM clan_battle_2_map_data WHERE clan_battle_id = ?
-        AND lap_num_from > 0 ORDER BY lap_num_from
-    """, (battle_id,)).fetchall()
-    selected = _one([row for row in maps if row['lap_num_from'] <= lap
-                     and (row['lap_num_to'] == -1 or lap <= row['lap_num_to'])], 'map for this lap')
-    bosses = [read_boss(db, selected, slot, include_levels=include_levels) for slot in range(1, 6)]
+    day_text = day.strftime('%Y/%m/%d')
+    try:
+        periods = read_clan_battle_periods(db_path)
+    except DataError as error:
+        raise ValueError(str(error)) from error
+    period = _one([row for row in periods
+                   if row.start_time[:10] <= day_text <= row.end_time[:10]],
+                  'battle period for this CN calendar date')
+    try:
+        maps = read_clan_battle_maps(db_path, period.clan_battle_id)
+    except DataError as error:
+        raise ValueError(str(error)) from error
+    selected = _one([row for row in maps if row.lap_num_from <= lap
+                     and (row.lap_num_to is None or lap <= row.lap_num_to)], 'map for this lap')
+    bosses = []
+    for slot in range(1, 6):
+        try:
+            boss = read_clan_battle_boss(db_path, selected.map_id, slot)
+        except DataError as error:
+            raise ValueError(str(error)) from error
+        row = dict(slot=boss.slot, boss_id=boss.boss_id, wave_group_id=boss.wave_group_id,
+                   enemy_id=boss.enemy_id, unit_id=boss.unit_id, name=boss.name)
+        if include_levels:
+            row['level'] = boss.level
+        bosses.append(row)
     return {
-        'cn_calendar_date': day.isoformat(), 'period': dict(period), 'lap': lap, 'phase': selected['phase'],
-        'lap_ranges': [{'phase': row['phase'], 'first': row['lap_num_from'],
-                        'last': None if row['lap_num_to'] == -1 else row['lap_num_to']} for row in maps],
+        'cn_calendar_date': day.isoformat(),
+        'period': {'clan_battle_id': period.clan_battle_id, 'start_time': period.start_time,
+                   'end_time': period.end_time},
+        'lap': lap,
+        'phase': _phase_number(selected.phase),
+        'lap_ranges': [{'phase': _phase_number(row.phase), 'first': row.lap_num_from,
+                        'last': row.lap_num_to} for row in maps],
         'bosses': bosses,
     }
 
@@ -63,9 +89,8 @@ def main():
     args = parser.parse_args()
     try:
         identity = database_identity(args.database, args.manifest)
-        with closing(sqlite3.connect(args.database.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-            result = inspect(db, args.date, args.lap)
-    except (KeyError, OSError, sqlite3.Error, ValueError) as exc:
+        result = inspect(args.database, args.date, args.lap)
+    except (KeyError, OSError, ValueError) as exc:
         parser.exit(1, f'{exc}\n')
     print(json.dumps({'database': identity, **result}, ensure_ascii=False, indent=2))
 

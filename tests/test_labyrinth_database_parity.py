@@ -1,275 +1,441 @@
-"""Database updates commit one pointer; running strategies retain their facts."""
-import hashlib
-import io
-import json
-from pathlib import Path
-import sqlite3
-import threading
-import time
-from types import MappingProxyType
+"""pcr-data cache snapshots, verification and update statuses."""
+import asyncio
+import os
+import shutil
+from types import SimpleNamespace
 
 import pytest
+from pcr_data import AssetClient, DatabaseError as PcrDatabaseError
 
-from pcr_maa.character import facts as character_facts
-from pcr_maa.database import common_cn as db
+from pcr_maa.database import (
+    GAME_DATABASE_VERSION_FILE,
+    UPDATE_LOCK_FILE,
+    UPDATE_STAGE_OWNER,
+    current_snapshot,
+    read_facts,
+    update_database_sync,
+    verified_database,
+)
 
 from helpers.master_builder import master
 
 
-class Response(io.BytesIO):
-    def __init__(self, content, url):
-        super().__init__(content)
-        self.url = url
-    def geturl(self):
-        return self.url
+@pytest.fixture
+def official(tmp_path, monkeypatch):
+    """Fake only the network. The locked pcr-data wheel validates and writes real test databases."""
+    state = SimpleNamespace(required=202610141448, manifest=202610141448,
+                            content=master(tmp_path / 'source.db'), checks=[], downloads=[],
+                            on_check=None, on_download=None)
+
+    async def version(self, *, required=False):
+        state.checks.append(required)
+        if state.on_check:
+            await state.on_check()
+        return state.required if required else state.manifest
+
+    async def load(self, ver=None):
+        pass
+
+    async def extract(self):
+        state.downloads.append(self.ver)
+        if state.on_download:
+            await state.on_download()
+        return state.content
+
+    monkeypatch.setattr(AssetClient, 'latest_manifest_version', version)
+    monkeypatch.setattr(AssetClient, 'ensure_loaded', load)
+    monkeypatch.setattr(AssetClient, 'extract_database', extract)
+    return state
 
 
-class Source:
-    def __init__(self, content, *, version='202610141448', manifest=None):
-        self.content = content
-        self.manifest = manifest or dict(db_version=version,
-            checksum_sha256=hashlib.sha256(content).hexdigest(), size_bytes=len(content))
-        self.calls = []
-        self.cancel = None
-    def __call__(self, request, *, timeout):
-        url = request.full_url
-        self.calls.append(url)
-        assert timeout == 5
-        if url == db.MANIFEST_URL:
-            value = self.manifest if isinstance(self.manifest, bytes) else json.dumps(self.manifest).encode()
-        else:
-            assert url == db.DATABASE_URL.format(version=self.manifest['db_version'])
-            value = self.content
-            if self.cancel:
-                self.cancel()
-        return Response(value, url)
+def installed(tmp_path, *, data_dir=None, version='202610141448', **kwargs):
+    directory = tmp_path / 'pcr-data' if data_dir is None else data_dir
+    (directory / 'db').mkdir(parents=True, exist_ok=True)
+    master(directory / 'db' / f'{version}.db', **kwargs)
+    return directory
 
 
-def installed(tmp_path, **kwargs):
-    content = master(tmp_path/'source.db', **kwargs)
-    source = Source(content)
-    # The verified file is extracted into unit facts, the way an owned run does.
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.update() == dict(status='updated', version='202610141448')
-    return cache, source
-
-
-def test_validated_database_install_and_no_repeat_download(tmp_path):
-    cache, source = installed(tmp_path)
-    snapshot = cache.snapshot()
+def test_current_snapshot_reads_pcr_data_facts_and_remains_immutable(tmp_path):
+    data_dir = installed(tmp_path)
+    snapshot = current_snapshot(data_dir)
     assert snapshot.version == '202610141448'
+    assert snapshot.path == str(data_dir / 'db' / '202610141448.db')
+    assert len(snapshot.sha256) == 64
     assert dict(snapshot.facts['1001']) == dict(position=200, damageType='PHYSICAL')
     assert '100199' not in snapshot.facts
-    assert len(source.calls) == 2
-    assert cache.update()['status'] == 'up_to_date'
-    assert len(source.calls) == 3
-    assert not list(cache.directory.glob('*.candidate'))
-
-
-def test_facts_snapshot_and_nested_facts_are_immutable(tmp_path):
-    cache, _ = installed(tmp_path)
-    snapshot = cache.snapshot()
     with pytest.raises(TypeError):
         snapshot.facts['1001']['position'] = 10
     with pytest.raises(TypeError):
         snapshot.facts['9999'] = {}
-    newer = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    cache._opener = newer
-    assert cache.update()['status'] == 'updated'
-    assert snapshot.facts['1001']['position'] == 200
-    assert cache.snapshot().facts['1001']['position'] == 400
-    assert len(list(cache.directory.glob('master_cn.*.db'))) == 2
 
 
-@pytest.mark.parametrize('failure', ['hash', 'size', 'schema', 'header', 'network', 'truncated_network', 'validator'])
-def test_failed_update_keeps_usable_previous_cache_and_metadata(tmp_path, failure):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    old = cache.snapshot()
-    content = master(tmp_path/'newer.db', position=400,
-        missing='skill_action' if failure == 'schema' else None)
-    if failure == 'header':
-        content = b'X'*len(content)
-    source = Source(content, version='202610241448')
-    if failure == 'hash':
-        source.manifest['checksum_sha256'] = 'f'*64
-    if failure == 'size':
-        source.manifest['size_bytes'] += 1
-    def offline(*args, **kwargs):
-        raise OSError('private network diagnostic must not escape')
-    def truncated(*args, **kwargs):
-        from http.client import IncompleteRead
-        raise IncompleteRead(b'private response content')
-    cache._opener = offline if failure == 'network' else source
-    if failure=='truncated_network':cache._opener=truncated
-    if failure == 'validator':
-        def validate(connection, path, *, cancelled):
-            if path.suffix == '.candidate':
-                raise sqlite3.OperationalError('private diagnostic: interrupted')
-            return character_facts.validate_unit_facts(connection, path, cancelled=cancelled)
-        cache.validator = validate
-    result = cache.update()
-    assert result['status'] == 'failed'
-    if failure == 'validator':
-        assert result['reason'] == 'database_integrity_invalid'
-    assert 'private' not in json.dumps(result)
-    assert cache.metadata.read_bytes() == before
-    assert cache.snapshot() == old
-    assert not list(cache.directory.glob('*.candidate'))
-    assert not list(cache.directory.glob('*.metadata'))
+def test_snapshot_falls_back_after_newest_database_is_damaged(tmp_path):
+    data_dir = installed(tmp_path)
+    master(data_dir / 'db' / '202610241448.db', position=400)
+    newest = current_snapshot(data_dir)
+    assert newest.version == '202610241448'
+    (data_dir / 'db' / '202610241448.db').write_bytes(b'broken')
+    fallback = current_snapshot(data_dir)
+    assert fallback.version == '202610141448'
+    assert fallback.facts['1001']['position'] == 200
 
 
-def test_snapshot_uses_previous_master_after_sqlite_read_failure(tmp_path):
-    cache, _ = installed(tmp_path)
-    previous = cache.snapshot()
-    cache._opener = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    assert cache.update()['status'] == 'updated'
-    current = cache.snapshot()
-    assert current.facts['1001']['position'] == 400
-    before = cache.metadata.read_bytes()
-
-    def validate(connection, path, *, cancelled):
-        if path.name == f'master_cn.{current.sha256}.db':
-            raise sqlite3.OperationalError('interrupted')
-        return character_facts.validate_unit_facts(connection, path, cancelled=cancelled)
-
-    cache.validator = validate
-    assert cache.snapshot() == previous
-    assert cache.metadata.read_bytes() == before
+def test_empty_or_missing_cache_has_no_snapshot_and_legacy_tree_is_ignored(tmp_path):
+    root = tmp_path / 'product'
+    legacy = root / 'data' / 'master-cn'
+    legacy.mkdir(parents=True)
+    master(legacy / ('master_cn.' + 'a' * 64 + '.db'))
+    data_dir = tmp_path / 'pcr-data'
+    snapshot = current_snapshot(data_dir)
+    assert snapshot.version == '' and snapshot.sha256 == '' and snapshot.path == ''
+    assert snapshot.facts == {}
+    assert list(legacy.iterdir())
 
 
-@pytest.mark.parametrize('failure', ['integrity_invalid', 'update_cancelled'])
-def test_verify_master_closes_connection_on_rejection(tmp_path, monkeypatch, failure):
-    path = tmp_path/'source.db'
-    master(path)
-    connect = sqlite3.connect
-    opened = []
-
-    class Connection(sqlite3.Connection):
-        def execute(self, statement, parameters=()):
-            if statement == 'PRAGMA quick_check':
-                # The real SQLite handle stays open while the verification outcome is forced.
-                statement = 'SELECT ?'
-                parameters = ('not ok' if failure == 'integrity_invalid' else 'ok',)
-            return super().execute(statement, parameters)
-
-    def connect_for_test(*args, **kwargs):
-        connection = connect(*args, **kwargs, factory=Connection)
-        opened.append(connection)
-        return connection
-
-    monkeypatch.setattr(sqlite3, 'connect', connect_for_test)
-    with pytest.raises(db.DatabaseError, match=f'database_{failure}'):
-        db.verify_master(path, cancelled=lambda: failure == 'update_cancelled' and bool(opened))
-    assert len(opened) == 1
-    try:
-        with pytest.raises(sqlite3.ProgrammingError, match='closed database'):
-            opened[0].execute('SELECT 1')
-    finally:
-        opened[0].close()
+def test_verified_database_returns_info_only_for_a_verified_file(tmp_path):
+    assert verified_database(tmp_path / 'empty') is None
+    data_dir = installed(tmp_path)
+    info = verified_database(data_dir)
+    assert info is not None and str(info.version) == '202610141448'
+    assert info.path == data_dir / 'db' / '202610141448.db'
 
 
-@pytest.mark.parametrize('manifest', [
-    {'db_version':'../../outside', 'checksum_sha256':'f'*64},
-    {'db_version':'202610241448', 'checksum_sha256':'wrong'},
-    {'db_version':'202610241448', 'checksum_sha256':'f'*64, 'size_bytes':True},
-    {'db_version':'202610241448', 'checksum_sha256':'f'*64, 'size_bytes':db.MAX_DATABASE_BYTES+1},
-    b'{"db_version":"202610241448","db_version":"202610251448"}',
-    b'[]',
+def test_read_facts_rejects_unknown_database(tmp_path):
+    with pytest.raises(PcrDatabaseError):
+        read_facts(tmp_path / 'missing.db')
+
+
+def test_update_install_then_up_to_date_through_pcr_data_service(tmp_path, official):
+    directory = tmp_path / 'pcr-data'
+    assert update_database_sync(directory) == dict(status='updated', version='202610141448')
+    assert official.checks == [True]
+    assert current_snapshot(directory).version == '202610141448'
+    assert update_database_sync(directory) == dict(status='up_to_date', version='202610141448')
+    assert official.downloads == [official.required]
+
+
+def test_required_version_can_lag_icon_manifest_and_gameplay_uses_required(tmp_path, official):
+    official.manifest = 202610241448
+    directory = installed(tmp_path, version=str(official.manifest), position=400)
+    newer = current_snapshot(directory)
+    assert newer.version == str(official.manifest)
+    assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
+    assert update_database_sync(directory) == dict(status='updated', version=str(official.required))
+    assert verified_database(directory, version=str(official.required)) is not None
+    gameplay = current_snapshot(directory)
+    assert gameplay.version == str(official.required)
+    assert gameplay.facts['1001']['position'] == 200
+    assert update_database_sync(directory) == dict(status='up_to_date', version=str(official.required))
+    assert current_snapshot(directory) == gameplay
+    assert official.downloads == [official.required]
+
+
+def test_required_pointer_falls_back_only_to_older_verified_database(tmp_path, official):
+    official.manifest = 202610241448
+    directory = installed(tmp_path, version=str(official.manifest), position=400)
+    assert update_database_sync(directory)['status'] == 'updated'
+    required = directory / 'db' / f'{official.required}.db'
+    required.write_bytes(b'broken')
+    assert current_snapshot(directory).version == ''
+    older = installed(tmp_path, data_dir=directory, version='202610051448', position=50)
+    fallback = current_snapshot(older)
+    assert fallback.version == '202610051448'
+    assert fallback.facts['1001']['position'] == 50
+
+
+def test_up_to_date_check_records_an_existing_required_version(tmp_path, official):
+    official.manifest = 202610241448
+    directory = installed(tmp_path, version='202610141448')
+    installed(tmp_path, data_dir=directory, version=str(official.manifest), position=400)
+    assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
+    assert update_database_sync(directory) == dict(
+        status='up_to_date', version=str(official.required))
+    assert official.downloads == []
+    assert current_snapshot(directory).version == str(official.required)
+
+
+def test_successful_checks_preserve_unowned_directories_and_the_lock(tmp_path, official):
+    directory = installed(tmp_path, version=str(official.required))
+    backup = directory / '.maa-update-backup' / 'db' / '202610141448.db'
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b'personal backup')
+    unknown = directory / '.maa-update-abcdefgh'
+    unknown.mkdir()
+    official.required = 202610241448
+    assert update_database_sync(directory)['status'] == 'updated'
+    assert backup.read_bytes() == b'personal backup' and unknown.is_dir()
+    assert update_database_sync(directory)['status'] == 'up_to_date'
+    assert backup.read_bytes() == b'personal backup' and unknown.is_dir()
+    assert (directory / UPDATE_LOCK_FILE).exists()
+
+
+@pytest.mark.parametrize('extra', [
+    'none', 'file', 'link', 'renamed', 'wrong-version', 'pointer', 'wrong-pointer',
+    'journal', 'wal', 'shm', 'foreign-journal',
 ])
-def test_untrusted_manifest_never_reaches_download(tmp_path, manifest):
-    source = Source(b'X', manifest=manifest)
-    cache = db.DatabaseCache(tmp_path, opener=source)
-    assert cache.update()['status'] == 'failed'
-    assert source.calls == [db.MANIFEST_URL]
-    assert cache.snapshot().facts == {}
+def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra):
+    directory = tmp_path / 'pcr-data'
+    # Recreate the on-disk state of a process interrupted during download.
+    saved = tmp_path / 'saved'
+
+    async def capture():
+        stage, = directory.glob('.maa-update-*')
+        shutil.copytree(stage, saved / stage.name)
+
+    official.on_download = capture
+    assert update_database_sync(directory)['status'] == 'updated'
+    copy, = saved.iterdir()
+    stale = copy.rename(directory / (copy.name if extra != 'renamed' else '.maa-update-abcdefgh'))
+    partial = stale / 'db' / f'{official.required}.db.{os.getpid()}.tmp'
+    partial.write_bytes(b'partial')
+    sidecar = None
+    if extra == 'file':
+        (stale / 'manifest' / 'notes.txt').write_text('keep')
+    elif extra == 'link':
+        (tmp_path / 'linked').hardlink_to(partial)
+    elif extra == 'wrong-version':
+        (stale / 'db' / '202609051448.db').write_bytes(b'other')
+    elif extra in ('pointer', 'wrong-pointer'):
+        version = official.required if extra == 'pointer' else 202609051448
+        (stale / GAME_DATABASE_VERSION_FILE).write_bytes(f'{version}\n'.encode())
+    elif extra in ('journal', 'wal', 'shm'):
+        sidecar = stale / 'db' / f'{official.required}.db.{os.getpid()}.tmp-{extra}'
+        sidecar.write_bytes(b'sqlite sidecar')
+    elif extra == 'foreign-journal':
+        sidecar = stale / 'db' / f'{official.required}.db.{os.getpid() + 100000}.tmp-journal'
+        sidecar.write_bytes(b'foreign sqlite sidecar')
+    assert update_database_sync(directory)['status'] == 'up_to_date'
+    if extra in ('none', 'pointer', 'journal', 'wal', 'shm'):
+        assert not stale.exists()
+    else:
+        assert partial.read_bytes() == b'partial'
+        if extra == 'file':
+            assert (stale / 'manifest' / 'notes.txt').read_text() == 'keep'
+        if sidecar is not None:
+            assert sidecar.read_bytes() == b'foreign sqlite sidecar'
 
 
-def test_atomic_pointer_failure_and_missing_file_recovery(tmp_path, monkeypatch):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    cache._opener = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    replace = db.os.replace
-    def failed_commit(source, destination):
-        if Path(destination) == cache.metadata:
-            raise OSError('disk full')
-        return replace(source, destination)
-    monkeypatch.setattr(db.os, 'replace', failed_commit)
-    assert cache.update()['status'] == 'failed'
-    assert cache.metadata.read_bytes() == before
-    assert cache.snapshot().facts['1001']['position'] == 200
-    monkeypatch.setattr(db.os, 'replace', replace)
-    assert cache.update()['status'] == 'updated'
-    metadata = json.loads(cache.metadata.read_text(encoding='utf-8'))
-    current = cache.directory/('master_cn.'+metadata['sha256']+'.db')
-    current.unlink()
-    assert cache.snapshot().facts['1001']['position'] == 200
-    assert cache.update()['status'] == 'updated'
-    assert cache.snapshot().facts['1001']['position'] == 400
+@pytest.mark.parametrize('download', [False, True])
+@pytest.mark.parametrize('reason', ['cancelled', 'timeout'])
+def test_stop_while_closing_service_preserves_version_and_cache(tmp_path, official, monkeypatch, download, reason):
+    directory = installed(tmp_path)
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610051448\n')
+    if download:
+        official.required = 202610241448
+    stopped = False
+    close = AssetClient.close
+    # Only advance the updater's clock, not asyncio's event loop clock.
+    monkeypatch.setattr('pcr_maa.database.time', SimpleNamespace(monotonic=lambda: 121 if stopped else 0))
+
+    async def stop_on_close(self):
+        nonlocal stopped
+        await close(self)
+        stopped = True
+
+    monkeypatch.setattr(AssetClient, 'close', stop_on_close)
+    assert update_database_sync(directory, cancelled=lambda: stopped and reason == 'cancelled') == dict(
+        status='failed', reason='database_update_' + reason)
+    assert stopped and pointer.read_bytes() == b'202610051448\n'
+    assert not (directory / 'db' / '202610241448.db').exists()
+    assert not list(directory.glob('.maa-update-*'))
 
 
-def test_same_version_corrupt_cache_is_redownloaded(tmp_path):
-    cache, source = installed(tmp_path)
-    metadata = json.loads(cache.metadata.read_text(encoding='utf-8'))
-    (cache.directory/('master_cn.'+metadata['sha256']+'.db')).write_bytes(b'broken')
-    assert cache.snapshot().version == ''
-    assert cache.update()['status'] == 'updated'
-    assert len(source.calls) == 4
-    assert cache.snapshot().facts['1001']['position'] == 200
+@pytest.mark.parametrize('download', [False, True])
+def test_stop_during_pointer_flush_cannot_publish(tmp_path, official, monkeypatch, download):
+    directory = installed(tmp_path)
+    if download:
+        official.required = 202610241448
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610051448\n')
+    stopped = False
+    flush = os.fsync
+
+    def stop_on_flush(fd):
+        nonlocal stopped
+        flush(fd)
+        if any(directory.glob('.maa-update-*/' + GAME_DATABASE_VERSION_FILE)):
+            stopped = True
+
+    monkeypatch.setattr(os, 'fsync', stop_on_flush)
+    assert update_database_sync(directory, cancelled=lambda: stopped) == dict(
+        status='failed', reason='database_update_cancelled')
+    assert pointer.read_bytes() == b'202610051448\n'
+    assert not (directory / 'db' / '202610241448.db').exists()
+    assert not list(directory.glob('.maa-update-*'))
+    assert not list(directory.glob('*.tmp'))
 
 
-def test_old_manifest_cannot_roll_back_good_cache(tmp_path):
-    cache, _ = installed(tmp_path)
-    old = Source(master(tmp_path/'older.db', position=10), version='202509141448')
-    cache._opener = old
-    assert cache.update() == dict(status='failed', reason='database_version_rollback')
-    assert old.calls == [db.MANIFEST_URL]
-    assert cache.snapshot().facts['1001']['position'] == 200
+@pytest.mark.skipif(os.name != 'nt', reason='Windows open handles prevent deletion')
+@pytest.mark.parametrize('stop', [False, True])
+def test_busy_stage_preserves_outcome_until_next_check(tmp_path, official, stop):
+    directory = tmp_path / 'pcr-data'
+    handles = []
+
+    async def hold_marker():
+        stage, = directory.glob('.maa-update-*')
+        handles.append((stage / UPDATE_STAGE_OWNER).open('rb'))
+
+    official.on_download = hold_marker
+    try:
+        result = update_database_sync(directory, cancelled=lambda: stop and bool(handles))
+        assert handles
+        if stop:
+            assert result == dict(status='failed', reason='database_update_cancelled')
+            assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
+            assert current_snapshot(directory).version == ''
+        else:
+            assert result == dict(status='updated', version=str(official.required))
+            assert current_snapshot(directory).version == str(official.required)
+        assert list(directory.glob('.maa-update-*'))
+    finally:
+        for handle in handles:
+            handle.close()
+    official.on_download = None
+    assert update_database_sync(directory)['status'] == ('updated' if stop else 'up_to_date')
+    assert not list(directory.glob('.maa-update-*'))
 
 
-def test_cancelled_download_never_commits_or_emits_after_close(tmp_path):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    source = Source(master(tmp_path/'newer.db', position=400), version='202610241448')
-    cache._opener = source
-    source.cancel = lambda: cache._cancelled.set()
-    result = cache.update()
-    assert result == dict(status='failed', reason='database_update_cancelled')
-    assert cache.metadata.read_bytes() == before
-    assert cache.close() is True
-    emitted = []
-    thread = cache.start_update(emitted.append)
-    thread.join(3)
-    assert not thread.is_alive()
-    assert emitted == []
+def test_locked_pointer_is_repaired_without_downloading_again(tmp_path, official, monkeypatch):
+    directory = installed(tmp_path)
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610141448\n')
+    before = current_snapshot(directory)
+    official.required = 202610241448
+    replace = os.replace
+
+    def locked(source, target):
+        if target == pointer:
+            raise PermissionError
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', locked)
+        assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    assert current_snapshot(directory) == before
+    assert update_database_sync(directory) == dict(status='up_to_date', version=str(official.required))
+    assert current_snapshot(directory).version == str(official.required)
+    assert official.downloads == [official.required]
 
 
-def test_concurrent_updater_has_one_file_owner(tmp_path):
-    cache, _ = installed(tmp_path)
-    before = cache.metadata.read_bytes()
-    with db._update_lock(cache.directory/'.update.lock'):
-        other = db.DatabaseCache(tmp_path/'product', opener=lambda *args, **kwargs: pytest.fail('must not fetch'))
-        assert other.update() == dict(status='failed', reason='database_update_busy')
-    assert cache.metadata.read_bytes() == before
-    assert cache.update()['status'] == 'up_to_date'
+def test_update_rejects_real_rollback_invalid_version_and_errors(tmp_path, official):
+    directory = installed(tmp_path)
+    before = current_snapshot(directory)
+    official.required = official.manifest = 202509141448
+    assert update_database_sync(directory) == dict(status='failed', reason='database_version_rollback')
+    official.required = 123
+    assert update_database_sync(directory) == dict(status='failed', reason='database_manifest_invalid')
+    assert not official.downloads
+
+    async def fail():
+        raise PcrDatabaseError('private network diagnostic')
+
+    official.required = 202610241448
+    official.on_check = fail
+    assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    official.on_check = None
+    official.on_download = fail
+    assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    official.on_download = None
+    official.content = b'broken'
+    assert update_database_sync(directory) == dict(status='failed', reason='database_update_failed')
+    assert current_snapshot(directory) == before
+    assert not (directory / 'db' / '202610241448.db').exists()
+    assert not (directory / GAME_DATABASE_VERSION_FILE).exists()
 
 
-@pytest.mark.parametrize('url', ['http://github.com/file', 'https://evil.example/db',
-    'https://github.com@evil.example/db', 'https://user:pass@github.com/db',
-    'https://github.com:444/db', 'file:///tmp/db'])
-def test_download_redirects_cannot_escape_https_release_hosts(url):
-    with pytest.raises(db.DatabaseError):
-        db._safe_url(url)
+def test_update_honours_cancellation_and_timeout(tmp_path, official):
+    directory = tmp_path / 'pcr-data'
+    assert update_database_sync(directory, cancelled=lambda: True) == dict(
+        status='failed', reason='database_update_cancelled')
+    assert not official.checks
+
+    async def slow():
+        await asyncio.sleep(5)
+
+    official.on_check = slow
+    assert update_database_sync(directory, timeout=.05) == dict(status='failed', reason='database_update_timeout')
+    assert not official.downloads
+
+
+def test_download_timeout_and_stop_clean_up_before_return(tmp_path, official):
+    directory = installed(tmp_path)
+    official.required = 202610241448
+    downloading = False
+    closed = False
+
+    async def stall():
+        nonlocal downloading, closed
+        downloading = True
+        try:
+            await asyncio.sleep(10)
+        finally:
+            closed = True
+
+    official.on_download = stall
+    for stop in (True, False):
+        downloading = closed = False
+        result = update_database_sync(directory, cancelled=lambda: stop and downloading, timeout=2)
+        reason = 'database_update_cancelled' if stop else 'database_update_timeout'
+        assert result == dict(status='failed', reason=reason)
+        assert closed
+        assert current_snapshot(directory).version == '202610141448'
+        assert not list(directory.glob('.maa-update-*'))
+
+
+def test_cancel_during_download_never_publishes_or_replaces_a_database(tmp_path, official):
+    directory = installed(tmp_path)
+    before = current_snapshot(directory)
+    official.required = 202610241448
+    target = directory / 'db' / '202610241448.db'
+    target.write_bytes(b'broken')
+    cancelled = False
+
+    async def cancel():
+        nonlocal cancelled
+        cancelled = True
+
+    official.on_download = cancel
+    assert update_database_sync(directory, cancelled=lambda: cancelled) == dict(
+        status='failed', reason='database_update_cancelled')
+    assert target.read_bytes() == b'broken'
+    assert current_snapshot(directory) == before
+    assert not list(directory.glob('.maa-update-*'))
+    official.on_download = None
+    assert update_database_sync(directory)['status'] == 'updated'
+    assert current_snapshot(directory).version == str(official.required)
+
+
+def test_only_one_background_writer_per_shared_cache(tmp_path, official):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    directory = tmp_path / 'pcr-data'
+    started, release = threading.Event(), threading.Event()
+
+    async def hold():
+        started.set()
+        assert release.wait(10)
+
+    official.on_download = hold
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(update_database_sync, directory)
+        try:
+            assert started.wait(10)
+            official.on_download = None
+            assert update_database_sync(directory) == dict(status='failed', reason='database_update_busy')
+        finally:
+            release.set()
+        assert first.result(timeout=10)['status'] == 'updated'
+    assert official.downloads == [official.required]
 
 
 def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):
     from pcr_maa.character.snapshot import apply_unit_facts
     from pcr_maa.labyrinth.roles import load_optimizer, Context, Optimizer, Profile
     base = load_optimizer()
-    cache, _ = installed(tmp_path, position=50, attack=2)
+    data_dir = installed(tmp_path, position=50, attack=2)
     before = base.profiles['1001'].data.copy()
-    snapshot = cache.snapshot()
+    snapshot = current_snapshot(data_dir)
     profiles = apply_unit_facts(base.profiles, snapshot.facts, snapshot.version,
                                 profile_factory=Profile)
     updated = Optimizer(profiles, dict(base.config))
@@ -286,234 +452,5 @@ def test_live_optimizer_uses_facts_without_changing_ratings_or_base(tmp_path):
     assert updated.score(members, Context(enemy='MAGIC')).frontline == expected
     updated.profiles['1001'].data['personalScore'] = 99
     assert updated.profiles['1001'].rating == 99
-    # Applying facts never mutates the snapshot or the shared catalog.
-    assert cache.snapshot().facts['1001']['position'] == 50
+    assert current_snapshot(data_dir).facts['1001']['position'] == 50
     assert base.profiles['1001'].data == before
-
-
-def test_background_update_is_one_owned_worker_and_emits_safe_status(tmp_path):
-    content = master(tmp_path/'source.db')
-    source = Source(content)
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    events = []
-    thread = cache.start_update(events.append)
-    assert cache.start_update(events.append) is thread
-    thread.join(5)
-    assert not thread.is_alive()
-    assert events == [dict(kind='database', status='updated', version='202610141448')]
-    assert cache.close() is True
-    assert cache.snapshot().version == '202610141448'
-
-
-@pytest.fixture
-def legacy_layout(tmp_path, monkeypatch):
-    """A player installed before the cache directory moved.
-
-    ``installed`` writes through the current directory name, so point the
-    current name aside first: the verified files then land exactly where the
-    previous release put them, data/labyrinth/master-cn.
-    """
-    monkeypatch.setattr(db, 'CACHE_DIRECTORY', db.LEGACY_CACHE_DIRECTORY)
-    legacy, source = installed(tmp_path)
-    assert legacy.directory == tmp_path/'product/data/labyrinth/master-cn'
-    legacy.snapshot()          # the pointer is valid before any move happens
-    monkeypatch.undo()
-    source.calls.clear()
-    return legacy.directory, source
-
-
-def test_concurrent_first_starts_keep_one_verified_master(tmp_path, legacy_layout, monkeypatch):
-    """Two first starts must not delete the tree the other one just migrated.
-
-    Both used to observe "no neutral master" before either moved the legacy tree;
-    the second then removed the directory the first had renamed there and the only
-    verified master was gone.  The two observations are ordered here so the stale
-    interleaving is deterministic: without the cache lock this loses the master,
-    with it the move is serialized.
-    """
-    path, source = legacy_layout
-    product = tmp_path/'product'
-    neutral = product/'data/master-cn'
-    original = db._has_master
-    observed = threading.Event()
-    def controlled(directory):
-        if Path(directory) != neutral:
-            return original(directory)
-        if threading.current_thread().name == 'second':
-            value = original(directory)
-            observed.set()
-            # Let the first instance complete the move it started from the same
-            # stale answer; the second used to delete that moved tree next.
-            time.sleep(.05)
-            return value
-        # Only move after the other instance has observed the same old tree.
-        observed.wait(1)
-        return original(directory)
-    monkeypatch.setattr(db, '_has_master', controlled)
-
-    instances, errors = [], []
-    start = threading.Barrier(2)
-    def construct():
-        start.wait()
-        try:
-            instances.append(db.DatabaseCache(product, opener=source,
-                                              validator=character_facts.validate_unit_facts))
-        except BaseException as error:
-            errors.append(error)
-    threads = [threading.Thread(target=construct, name=name) for name in ('first', 'second')]
-    for thread in threads: thread.start()
-    for thread in threads: thread.join(10)
-
-    assert errors == [] and len(instances) == 2
-    assert db._has_master(neutral)
-    assert not path.exists()
-    assert all(cache.directory == neutral for cache in instances)
-    assert all(cache.snapshot().version == '202610141448' for cache in instances)
-    assert source.calls == []
-
-
-def test_busy_migration_keeps_the_verified_tree_and_never_moves_it(tmp_path, legacy_layout, monkeypatch):
-    """A first start that cannot take the migration lock only reads a verified tree."""
-    path, source = legacy_layout
-    product = tmp_path/'product'
-    monkeypatch.setattr(db, 'CACHE_LOCK_WAIT_SECONDS', 0.)
-    with db._cache_lock(product, timeout=0):
-        cache = db.DatabaseCache(product, opener=source,
-                                 validator=character_facts.validate_unit_facts)
-        assert cache.directory == path
-        assert cache.snapshot().version == '202610141448'
-        assert path.is_dir() and db._has_master(path)
-    assert source.calls == []
-
-
-def test_fresh_install_uses_the_neutral_cache_directory(tmp_path):
-    cache = db.DatabaseCache(tmp_path/'product')
-    assert cache.directory == tmp_path/'product/data/master-cn'
-    assert cache.metadata == tmp_path/'product/data/master-cn/master_cn.metadata.json'
-    assert cache.snapshot().version == ''
-
-
-def test_legacy_labyrinth_cache_moves_without_a_new_download(tmp_path, legacy_layout):
-    """An installed player keeps the verified master across the directory move."""
-    path, source = legacy_layout
-    assert path.is_dir()
-
-    moved = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert moved.directory == tmp_path/'product/data/master-cn'
-    # The renamed directory leaves an empty parent behind; the cache itself is gone.
-    assert not (tmp_path/'product/data/labyrinth/master-cn').exists()
-    assert not any((tmp_path/'product/data/labyrinth').glob('master_cn.*'))
-    assert source.calls == []
-    snapshot = moved.snapshot()
-    assert snapshot.version == '202610141448'
-    assert dict(snapshot.facts['1001']) == dict(position=200, damageType='PHYSICAL')
-
-
-def test_blocked_move_keeps_using_the_legacy_tree(tmp_path, legacy_layout, monkeypatch):
-    path, source = legacy_layout
-    def blocked(*args, **kwargs):
-        raise OSError('read-only install')
-    monkeypatch.setattr(Path, 'rename', blocked)
-    monkeypatch.setattr(db.shutil, 'copytree', blocked)
-
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == path
-    assert cache.metadata.is_file()
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-def test_partial_copy_is_discarded_and_the_legacy_master_is_kept(tmp_path, legacy_layout, monkeypatch):
-    """A copy that dies halfway must not shadow the already-verified master."""
-    path, source = legacy_layout
-    target = tmp_path/'product/data/master-cn'
-    def half_copy(source_dir, destination, **kwargs):
-        # Copy the pointer but die before the database: a readable pointer whose
-        # database file is absent must not count as a usable cache.
-        Path(destination).mkdir(parents=True)
-        (Path(destination)/'master_cn.metadata.json').write_text(
-            (Path(source_dir)/'master_cn.metadata.json').read_text(encoding='utf-8'), encoding='utf-8')
-        # A real interruption raises after the partial write has landed.
-        raise OSError('copy interrupted')
-    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(db.shutil, 'copytree', half_copy)
-
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == path
-    assert not target.exists()
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-def test_empty_neutral_directory_does_not_strand_a_good_legacy_master(tmp_path, legacy_layout):
-    """An interrupted copy leaves an empty neutral tree; retry the move."""
-    path, source = legacy_layout
-    neutral = tmp_path/'product/data/master-cn'
-    neutral.mkdir(parents=True)
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == neutral
-    assert not path.exists()
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-
-def test_cache_without_a_validator_still_rejects_a_corrupt_master(tmp_path):
-    """A consumer that only needs the path must not accept a broken database.
-
-    ``snapshot()`` has always degraded a bad copy to an empty snapshot rather
-    than raising, so the guarantee under test is that corruption is never
-    reported as good facts.
-    """
-    cache, _ = installed(tmp_path)
-    plain = db.DatabaseCache(tmp_path/'product', opener=lambda *a, **k: pytest.fail('must not fetch'))
-    assert dict(plain.snapshot().facts) == {}          # no extraction requested
-    assert plain.snapshot().version == '202610141448'
-
-    victim = next(cache.directory.glob('master_cn.*.db'))
-    block = bytearray(victim.read_bytes())
-    block[100:200] = b'\x00' * 100                    # corrupt inside the first page
-    victim.write_bytes(bytes(block))
-    damaged = db.DatabaseCache(tmp_path/'product', opener=lambda *a, **k: pytest.fail('must not fetch'))
-    # The digest check or the SQLite check rejects it; either way no facts leak.
-    assert dict(damaged.snapshot().facts) == {}
-
-
-def test_truncated_copy_is_rejected_and_the_legacy_master_kept(tmp_path, legacy_layout, monkeypatch):
-    """A copytree that returns cleanly can still leave a truncated database.
-
-    Trusting it would strand the good legacy master and force the re-download
-    the migration exists to prevent.
-    """
-    path, source = legacy_layout
-    target = tmp_path/'product/data/master-cn'
-    def truncated_copy(source_dir, destination, **kwargs):
-        Path(destination).mkdir(parents=True)
-        (Path(destination)/'master_cn.metadata.json').write_text(
-            (Path(source_dir)/'master_cn.metadata.json').read_text(encoding='utf-8'), encoding='utf-8')
-        body = next(Path(source_dir).glob('master_cn.*.db')).read_bytes()
-        (Path(destination)/next(Path(source_dir).glob('master_cn.*.db')).name).write_bytes(body[:1000])
-    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(db.shutil, 'copytree', truncated_copy)
-
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == path          # the verified legacy master wins
-    assert not target.exists()              # the truncated tree is discarded
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'
-
-
-def test_faithful_cross_volume_copy_migrates(tmp_path, legacy_layout, monkeypatch):
-    path, source = legacy_layout
-    monkeypatch.setattr(Path, 'rename', lambda *a, **k: (_ for _ in ()).throw(OSError('xdev')))
-    cache = db.DatabaseCache(tmp_path/'product', opener=source,
-                             validator=character_facts.validate_unit_facts)
-    assert cache.directory == tmp_path/'product/data/master-cn'
-    assert source.calls == []
-    assert cache.snapshot().version == '202610141448'

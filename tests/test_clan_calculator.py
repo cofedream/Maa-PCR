@@ -1,10 +1,9 @@
-import contextlib
-import sqlite3
 from unittest.mock import patch
 
 import pytest
 
 from pcr_maa import clan_calculator as calc
+from test_labyrinth_database_parity import installed
 
 
 def request(enemy=401811401):
@@ -36,15 +35,14 @@ def test_response_must_match_requested_five_in_actual_set_order_and_boss(change)
         calc._sample(battle, response)
 
 
-def test_cache_deduplicates_equal_inputs_and_preserves_each_jobs_explanation(tmp_path):
+def test_cache_deduplicates_equal_inputs_and_preserves_each_jobs_explanation(tmp_path, monkeypatch):
     config = {"executable": str(tmp_path / "server.exe"), "cache_dir": str(tmp_path),
               "product_root": str(tmp_path), "snapshot": {"server": "cn-bilibili", "content_version": "202611131613"},
               "jobs": {"one": {"enemy": 1}, "duplicate": {"enemy": 1}, "failed": {"enemy": 2}}}
 
-    @contextlib.contextmanager
-    def open_db(root, version):
-        with contextlib.closing(sqlite3.connect(":memory:")) as db:
-            yield db
+    version = config["snapshot"]["content_version"]
+    data_dir = installed(tmp_path, version=version)
+    monkeypatch.setenv("PCR_DATA_DIR", str(data_dir))
 
     batches = []
 
@@ -52,7 +50,7 @@ def test_cache_deduplicates_equal_inputs_and_preserves_each_jobs_explanation(tmp
         batches.append([b["GuildEnemyList"][0] for b in requests])
         return [result(b) if b["GuildEnemyList"] == [1] else {"Success": False} for b in requests]
 
-    with (patch.object(calc, "verify_install") as check, patch.object(calc, "open_master", open_db),
+    with (patch.object(calc, "verify_install") as check,
           patch.object(calc, "resolve_target", side_effect=lambda db, job: job["enemy"]),
           patch.object(calc, "battle_request", side_effect=lambda db, snap, job, enemy: (request(enemy), "装备强化未知。")),
           patch.object(calc, "run_batch", side_effect=run)):
@@ -60,11 +58,18 @@ def test_cache_deduplicates_equal_inputs_and_preserves_each_jobs_explanation(tmp
         again = calc.evaluate(config)["results"]
         assert batches == [[1, 2], [2]]
         assert check.call_count == 2
+        assert len(list((tmp_path / "estimates").glob("*.json"))) == 1
+        # A repaired database can have the same versioned filename but different bytes.
+        other = installed(tmp_path, data_dir=tmp_path / "other", version=version, position=400)
+        name = f"{version}.db"
+        (data_dir / "db" / name).write_bytes((other / "db" / name).read_bytes())
+        assert calc.evaluate(config)["results"] == first
+        assert batches == [[1, 2], [2], [1, 2]]
     assert first == again
     assert first["one"] == first["duplicate"]
     assert first["one"]["damage"] == 12345 and "装备强化未知" in first["one"]["reason"]
     assert first["failed"]["damage"] is None
-    assert len(list((tmp_path / "estimates").glob("*.json"))) == 1
+    assert len(list((tmp_path / "estimates").glob("*.json"))) == 2
 
 
 def test_install_check_does_not_need_account_and_errors_do_not_prevent_unscored_jobs(tmp_path):
@@ -77,14 +82,10 @@ def test_install_check_does_not_need_account_and_errors_do_not_prevent_unscored_
         assert scores["results"]["a"] == {"damage": None, "reason": "版本不匹配"}
 
 
-def test_first_download_watchdog_retries_only_unsuccessful_simulation(tmp_path):
-    @contextlib.contextmanager
-    def open_db(root, version):
-        with contextlib.closing(sqlite3.connect(":memory:")) as db:
-            yield db
-
+def test_first_download_watchdog_retries_only_unsuccessful_simulation(tmp_path, monkeypatch):
+    monkeypatch.setenv("PCR_DATA_DIR", str(installed(tmp_path, version="202611131613")))
     battle = request()
-    with (patch.object(calc, "verify_install"), patch.object(calc, "open_master", open_db),
+    with (patch.object(calc, "verify_install"),
           patch.object(calc, "resolve_target", return_value=battle["GuildEnemyList"][0]),
           patch.object(calc, "battle_request", return_value=(battle, "")),
           patch.object(calc, "run_batch", side_effect=[

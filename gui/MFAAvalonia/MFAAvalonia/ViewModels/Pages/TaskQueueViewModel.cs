@@ -1529,13 +1529,16 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
 
     private long _pcrFeedbackRun;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PcrHasRunSummary))]
+    [NotifyPropertyChangedFor(nameof(PcrHasRunSummary), nameof(PcrHasDetails))]
     private string _pcrRunSummary = "";
     public bool PcrHasRunSummary => !string.IsNullOrEmpty(PcrRunSummary);
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PcrHasStartError), nameof(PcrRunStatus), nameof(CanExportPlayerLog))]
+    [NotifyPropertyChangedFor(nameof(PcrHasStartError), nameof(PcrRunStatus), nameof(CanExportPlayerLog), nameof(PcrHasDetails), nameof(PcrDetailsLabel))]
     private string _pcrStartError = "";
     public bool PcrHasStartError => !string.IsNullOrEmpty(PcrStartError);
+
+    public bool PcrHasDetails => PcrHasStartError || PcrHasRunSummary;
+    public string PcrDetailsLabel => PcrHasStartError ? "错误详情" : "本次结果";
 
     internal long BeginPcrRunFeedback()
     {
@@ -1647,7 +1650,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 TaskRunState.Failed => "最近执行未完成 · 请展开运行日志",
                 TaskRunState.Stopped => "最近执行已停止 · 可查看运行日志",
                 TaskRunState.Skipped => "最近执行已跳过 · 请查看运行日志",
-                _ => IsAxisProfile ? PcrSelectionSummary : IsAgentProfile ? "等待开始" : "准备就绪 · 勾选模块后开始" };
+                _ => IsAxisProfile ? PcrSelectionSummary : "等待开始" };
         }
     }
 

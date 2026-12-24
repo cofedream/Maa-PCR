@@ -1,4 +1,6 @@
 """Translate one owned clan guide to the PCRCalculator v2.11.0 battle API."""
+from pcr_data import DataError, read_ex_equipment, read_ex_equipment_enhance_levels, read_unit_facts
+
 from .clan_calculator_master import equipment_slots
 from .clan_calculator_training import team_training
 
@@ -9,8 +11,8 @@ def _number(value, low, high, label):
     return value
 
 
-def _equipment(db, unit, uid, rank, gaps):
-    available = equipment_slots(db, uid, rank)
+def _equipment(db_path, unit, uid, rank, gaps):
+    available = equipment_slots(db_path, uid, rank)
     levels = unit.get('equip_levels')
     count = unit.get('equipment_count')
     if count is not None:
@@ -52,7 +54,7 @@ def _unique_levels(unit, uid, gaps):
     return result
 
 
-def _clan_ex(unit, db, uid, gaps):
+def _clan_ex(unit, db_path, uid, gaps):
     items, levels = [0, 0, 0], [0, 0, 0]
     slots = set()
     for row in unit.get('clan_ex_equipment') or []:
@@ -63,14 +65,15 @@ def _clan_ex(unit, db, uid, gaps):
         if not row['is_equipped']:
             continue
         item = _number(row.get('equipment_id'), 1, 2**31 - 1, f'{uid} 的公会战 EX 装备编号')
-        meta = db.execute(
-            'SELECT e.rarity, g.group_id FROM ex_equipment_data e LEFT JOIN ex_equipment_sub_status_group g '
-            'ON g.ex_equipment_id=e.ex_equipment_id WHERE e.ex_equipment_id=? AND e.clan_battle_equip_flag=1',
-            (item,)).fetchone()
-        if meta is None:
+        try:
+            found = read_ex_equipment(db_path, equip_id=item)
+        except DataError as error:
+            raise ValueError(f'{uid} 的公会战 EX 装备与国服主库不符') from error
+        if len(found) != 1 or not found[0].clan_battle_equip_flag:
             raise ValueError(f'{uid} 的公会战 EX 装备与国服主库不符')
+        meta = found[0]
         items[slot - 1] = item
-        if meta[1] is not None:
+        if meta.sub_status_group_id is not None:
             # On this engine an absent substatus array can zero the entire unit's stats.
             raise ValueError(f'{uid} 的公会战 EX 装备需要随机附加词条，请先用游戏内模拟核对')
         if row.get('enhancement_pt') is None or row.get('rank') is None:
@@ -78,22 +81,23 @@ def _clan_ex(unit, db, uid, gaps):
             continue
         points = _number(row['enhancement_pt'], 0, 100_000_000, '公会战 EX 强化点数')
         rank = _number(row['rank'], 0, 100, '公会战 EX 突破等级')
-        progression = db.execute(
-            'SELECT enhance_level,rankup_level,total_point FROM ex_equipment_enhance_data '
-            'WHERE rarity=? ORDER BY enhance_level', (meta[0],)).fetchall()
+        try:
+            progression = read_ex_equipment_enhance_levels(db_path, meta.rarity)
+        except DataError as error:
+            raise ValueError('国服主库缺少公会战 EX 强化表') from error
         if not progression:
             raise ValueError('国服主库缺少公会战 EX 强化表')
-        for level, required_rank, minimum in progression:
-            if minimum <= points:
-                if rank < required_rank:
+        for level_row in progression:
+            if level_row.total_point <= points:
+                if rank < level_row.rankup_level:
                     raise ValueError('公会战 EX 突破等级与强化点数不符')
-                levels[slot - 1] = level
+                levels[slot - 1] = level_row.enhance_level
     if len(slots) < 3:
         gaps.add('未知公会战 EX 槽位未计入')
     return items, levels
 
 
-def _player(db, unit, uid, requested_star, gaps):
+def _player(db_path, unit, uid, requested_star, gaps):
     owned_star = _number(unit.get('battle_rarity'), 1, 6, f'{uid} 的当前战斗星级')
     if requested_star is not None and _number(requested_star, 1, 6, '作业星级') != owned_star:
         raise ValueError(f'{uid} 的作业星级与本号战斗星级不符')
@@ -105,16 +109,16 @@ def _player(db, unit, uid, requested_star, gaps):
     skill_levels = [_number(skills.get(key), 0, 100_000, f'{uid} 的 {key} 技能等级')
                     for key in ('ub', 's1', 's2', 'ex')]
     first, second = _unique_levels(unit, uid, gaps)
-    ex_equipment, ex_levels = _clan_ex(unit, db, uid, gaps)
+    ex_equipment, ex_levels = _clan_ex(unit, db_path, uid, gaps)
     return {
         'unitId': uid, 'level': level, 'rank': rank, 'rarity': owned_star,
-        'skillLevel': skill_levels, 'equipLevel': _equipment(db, unit, uid, rank, gaps),
+        'skillLevel': skill_levels, 'equipLevel': _equipment(db_path, unit, uid, rank, gaps),
         'uniqueEqLv': first, 'uniqueEq2Lv': second,
         'exEquip': ex_equipment, 'exEquipLevel': ex_levels, 'exEquipSubs': {}, 'playLoveDic': {},
     }
 
 
-def battle_request(db, snapshot, job, enemy_id):
+def battle_request(db_path, snapshot, job, enemy_id):
     _number(enemy_id, 1, 2_147_483_647, 'Boss 编号')
     members, stars = job.get('unit_ids'), job.get('stars')
     if (type(members) is not list or len(members) != 5
@@ -136,17 +140,21 @@ def battle_request(db, snapshot, job, enemy_id):
     if not all(uid in owned for uid in members):
         raise ValueError('账号资料中缺少作业所需的角色或形态')
     # The engine sorts players here but applies SetToggles by index *after* that sort.
-    position = db.execute(
-        'SELECT unit_id FROM unit_data WHERE unit_id IN (?,?,?,?,?) AND search_area_width IS NOT NULL '
-        'ORDER BY search_area_width, unit_id', members).fetchall()
+    try:
+        facts = read_unit_facts(db_path)
+    except DataError as error:
+        raise ValueError('本期主库缺少角色站位，无法核对 SET 对应角色') from error
+    position = sorted(
+        (fact for fact in facts if fact.unit_id in members and fact.search_area_width is not None),
+        key=lambda fact: (fact.search_area_width, fact.unit_id))
     if len(position) != 5:
         raise ValueError('本期主库缺少角色站位，无法核对 SET 对应角色')
     gaps = {'未计入好感与连结强化'}
-    players = {uid: _player(db, owned[uid], uid, star, gaps) for uid, star in zip(members, stars)}
-    toggles = [sets[str(row[0])] for row in position]
-    training, training_gaps = team_training(db, snapshot.get('account') or {})
+    players = {uid: _player(db_path, owned[uid], uid, star, gaps) for uid, star in zip(members, stars)}
+    toggles = [sets[str(row.unit_id)] for row in position]
+    training, training_gaps = team_training(db_path, snapshot.get('account') or {})
     request = {
-        'PlayerList': [players[row[0]] for row in position], 'GuildEnemyList': [enemy_id],
+        'PlayerList': [players[row.unit_id] for row in position], 'GuildEnemyList': [enemy_id],
         'IsGuildBattle': True, 'ToMaxUnitAttr': False, 'BattleTime': 90, 'IsSkipping': True,
         'CalcStats': 1, 'NeedOnceResult': True, 'IsAutoMode': job['auto'],
         'IsSetMode': all(toggles), 'SetToggles': toggles, **training,

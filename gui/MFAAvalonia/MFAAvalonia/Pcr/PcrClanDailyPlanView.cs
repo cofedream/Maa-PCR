@@ -52,17 +52,6 @@ public sealed class PcrClanDailyPlanView : UserControl
         this.guideStatePath = Path.GetFullPath(guideStatePath); this.capture = capture; this.hasCurrentConfirmation = hasCurrentConfirmation; this.loadCurrent = loadCurrent; this.loadCurrentAsync = loadCurrentAsync;
         this.recommendationContext = recommendationContext;
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(Note("这里保存三刀目标，不会开始战斗。单次模拟只执行当前队伍；正式三刀需切换执行模式，单独核对三目标，并通过随包校准与现场检查。"));
-        for (var n = 1; n <= 3; n++)
-        {
-            var slot = n;
-            var row = new StackPanel { Spacing = 4 }; row.Children.Add(slots[n - 1]);
-            var controls = new WrapPanel();
-            controls.Children.Add(Button($"当前已核对队伍设为第 {n} 刀", () => _ = AssignCurrentAsync(slot)));
-            controls.Children.Add(Button($"载入第 {n} 刀到当前模拟队", () => _ = LoadSlotAsync(slot)));
-            controls.Children.Add(Button($"清除第 {n} 刀", () => _ = ClearSlotAsync(slot))); row.Children.Add(controls); panel.Children.Add(row);
-        }
-        panel.Children.Add(warnings);
         var recommendations = new WrapPanel();
         Avalonia.Automation.AutomationProperties.SetName(lockSlot, "配队时保留已有刀位");
         recommendations.Children.Add(lockSlot);
@@ -75,6 +64,18 @@ public sealed class PcrClanDailyPlanView : UserControl
         panel.Children.Add(status);
         panel.Children.Add(candidateSummary);
         panel.Children.Add(trialActions);
+        for (var n = 1; n <= 3; n++)
+        {
+            var slot = n;
+            var row = new StackPanel { Spacing = 4 };
+            slots[n - 1].FontWeight = FontWeight.SemiBold;
+            row.Children.Add(slots[n - 1]);
+            var controls = new WrapPanel();
+            controls.Children.Add(Button($"当前已核对队伍设为第 {n} 刀", () => _ = AssignCurrentAsync(slot)));
+            controls.Children.Add(Button($"载入第 {n} 刀到当前模拟队", () => _ = LoadSlotAsync(slot)));
+            controls.Children.Add(Button($"清除第 {n} 刀", () => _ = ClearSlotAsync(slot))); row.Children.Add(controls); panel.Children.Add(row);
+        }
+        panel.Children.Add(warnings);
         var requirements = new Expander { Header = "当前作业的达标线与关键装备" };
         requirements.PropertyChanged += (_, e) =>
         {
@@ -93,8 +94,41 @@ public sealed class PcrClanDailyPlanView : UserControl
         panel.Children.Add(calculator);
         lockSlot.SelectionChanged += (_, _) => CancelPendingLoad();
         var actions = new WrapPanel(); actions.Children.Add(Button("核对完整三刀预设", () => _ = ReviewThreeAsync())); actions.Children.Add(Button("重读三刀预设", () => _ = ReloadAsync())); panel.Children.Add(actions);
-        panel.Children.Add(Note("补偿预设策略：游戏实际显示补偿可用，且同号 BOSS 已刷新时，才考虑继续同号 BOSS；同号目标尚未出现则保留。只有游戏实际确认 3 刀主刀均已结算后，才提醒仍有未用补偿。BOSS 死亡不等于已获得补偿，此处不生成出刀或补偿记录。"));
+        panel.Children.Add(new Expander
+        {
+            Header = "补偿刀的处理方式",
+            Content = Note("游戏显示补偿可用且同号 BOSS 已刷新时，才考虑继续挑战。同号目标未出现则保留。确认三次主刀都已结算后，才提醒仍有未用补偿。BOSS 死亡不能证明已获得补偿，这里不会生成出刀或补偿记录。")
+        });
         Content = panel;
+    }
+    internal Control CreateSimulationSelector()
+    {
+        var list = new StackPanel { Spacing = 6 };
+        list.Children.Add(Note("从三刀预设载入后会替换并保存当前队伍，请先核对是否还要保留当前草稿。"));
+        for (var index = 0; index < slots.Length; index++)
+        {
+            var slot = index + 1;
+            var source = slots[index];
+            var label = Note("");
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.Bind(TextBlock.TextProperty, source.GetObservable(TextBlock.TextProperty));
+            var load = Button($"载入第 {slot} 刀", () => _ = LoadSlotAsync(slot));
+            load.IsEnabled = document.Slots.Any(entry => entry.Slot == slot);
+            source.PropertyChanged += (_, change) =>
+            {
+                if (change.Property == TextBlock.TextProperty)
+                    load.IsEnabled = document.Slots.Any(entry => entry.Slot == slot);
+            };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 4 };
+            row.Children.Add(load);
+            Grid.SetColumn(label, 1);
+            row.Children.Add(label);
+            list.Children.Add(row);
+        }
+        var feedback = Note("");
+        feedback.Bind(TextBlock.TextProperty, status.GetObservable(TextBlock.TextProperty));
+        list.Children.Add(feedback);
+        return list;
     }
     private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
     private Button Button(string label, Action action)
