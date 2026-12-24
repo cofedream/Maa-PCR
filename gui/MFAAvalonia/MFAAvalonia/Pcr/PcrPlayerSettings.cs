@@ -59,18 +59,6 @@ public partial class PcrPlayerSettings : ObservableObject
     // MAA-level capture backend: applies to the axis runner (and later to other
     // profiles once validated); not part of the saved axis document.
     [ObservableProperty] private string screenshotBackend = PcrCaptureScheme.Default;
-    public System.Collections.Generic.IReadOnlyList<PcrScreenshotBackendOption> ScreenshotBackendOptions => PcrCaptureScheme.Options;
-    public PcrScreenshotBackendOption? SelectedScreenshotBackend
-    {
-        get => ScreenshotBackendOptions.FirstOrDefault(option => option.Value == ScreenshotBackend);
-        set { if (value != null) ScreenshotBackend = value.Value; }
-    }
-    public string ScreenshotBackendNote => PcrCaptureScheme.Note(ScreenshotBackend);
-    partial void OnScreenshotBackendChanged(string value)
-    {
-        OnPropertyChanged(nameof(SelectedScreenshotBackend));
-        OnPropertyChanged(nameof(ScreenshotBackendNote));
-    }
     [ObservableProperty] private string gamePackage = PcrMuMuDisplay.Package;
     [ObservableProperty] private string gameActivity = ".MainActivity";
     public System.Collections.Generic.IReadOnlyList<PcrChannelPreset> Channels => PcrChannelCatalog.All;
