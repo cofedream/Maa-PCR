@@ -144,7 +144,7 @@ def _read_history(app_root, live, state, content, checkpoint):
     seen = {}
     try:
         reader = ScreenGamePort(tasker, live.settings, live.server, live.stop)
-        reader.master_directory = live.master_directory
+        reader.master_directory = getattr(live, 'master_directory', None)
         reader.set_progress(state)
         for index, (name, image) in enumerate(images.items()):
             checkpoint()

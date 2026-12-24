@@ -11,28 +11,28 @@ using Newtonsoft.Json.Linq;
 namespace MFAAvalonia.Pcr;
 
 // Fixed-host, read-only connectivity report for the labyrinth settings card.
-// The child can dial only the selected channel's game root, the fixed SDK login
-// host and the fixed database host; this side accepts only fixed codes, fixed
-// host names and bounded millisecond values.
+// The child can dial only the selected channel's game root and the fixed SDK
+// login host; this side accepts only fixed codes, fixed host names and bounded
+// millisecond values.
 internal static class PcrLabyrinthNetworkCheck
 {
     internal const string Script = "scripts/check-labyrinth-network.py";
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(75);
-    private static readonly HashSet<string> Targets = new(StringComparer.Ordinal) { "game", "sdk", "database" };
+    private static readonly HashSet<string> Targets = new(StringComparer.Ordinal) { "game", "sdk" };
     private static readonly HashSet<string> Hosts = new(StringComparer.Ordinal) {
         "l1-prod-uo-gs-gzlj.bilibiligame.net", "l3-prod-all-gs-gzlj.bilibiligame.net",
-        "line1-sdk-center-login-sh.biligame.net", "github.com" };
+        "line1-sdk-center-login-sh.biligame.net" };
     private static readonly HashSet<string> Codes = new(StringComparer.Ordinal) {
         "dns_failed", "tcp_refused", "tcp_timeout", "tls_timeout", "tls_failed", "unreachable", "deadline_exceeded" };
     internal sealed record Probe(string Target, string Host, bool Ok, int? DnsMs, int? TcpMs,
         int? TlsMs, string? Error, int Attempts);
     internal sealed record Report(string Summary, IReadOnlyList<Probe> Probes);
 
-    internal static string Request(string server, bool database)
+    internal static string Request(string server)
     {
         if (!PcrLabyrinthServer.All.Any(item => item.Id == server))
             throw new InvalidOperationException("所选游戏渠道无效，无法自检。");
-        return new JObject { ["version"] = 1, ["server"] = server, ["database"] = database }
+        return new JObject { ["version"] = 1, ["server"] = server }
             .ToString(Formatting.None);
     }
 
@@ -51,7 +51,7 @@ internal static class PcrLabyrinthNetworkCheck
             throw new InvalidDataException("网络自检结果格式无效。");
         var summary = (string)root["summary"]!;
         if (summary is not ("ok" or "slow" or "failed") || root["results"] is not JArray rows
-            || rows.Count is < 2 or > 3) throw new InvalidDataException("网络自检结果格式无效。");
+            || rows.Count != 2) throw new InvalidDataException("网络自检结果格式无效。");
         var probes = new List<Probe>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var token in rows) {
@@ -96,7 +96,7 @@ internal static class PcrLabyrinthNetworkCheck
     internal static string Describe(Report report)
     {
         var parts = report.Probes.Select(probe => {
-            var label = probe.Target switch { "game" => "游戏服", "sdk" => "登录服", _ => "GitHub" };
+            var label = probe.Target == "game" ? "游戏服" : "登录服";
             if (!probe.Ok) return label + "无法连接（" + Reason(probe.Error) + "）";
             var milliseconds = (probe.TcpMs ?? 0) + (probe.TlsMs ?? 0);
             return label + "握手 " + (milliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " 秒";
@@ -109,10 +109,9 @@ internal static class PcrLabyrinthNetworkCheck
     }
 
     // A report belongs only to the selection it was started from.
-    internal static bool IsCurrent(string startedServer, PcrLabyrinthAccount? startedAccount, bool startedDatabase,
-        string currentServer, PcrLabyrinthAccount? currentAccount, bool currentDatabase) =>
-        startedServer==currentServer && startedDatabase==currentDatabase
-        && ReferenceEquals(startedAccount,currentAccount);
+    internal static bool IsCurrent(string startedServer, PcrLabyrinthAccount? startedAccount,
+        string currentServer, PcrLabyrinthAccount? currentAccount) =>
+        startedServer==currentServer && ReferenceEquals(startedAccount,currentAccount);
 
     private static string Reason(string? code) => code switch {
         "dns_failed" => "域名解析失败", "tcp_refused" => "端口拒绝",
@@ -121,10 +120,9 @@ internal static class PcrLabyrinthNetworkCheck
 
     private static bool HostMatches(string target, string host) => target switch {
         "game" => host is "l1-prod-uo-gs-gzlj.bilibiligame.net" or "l3-prod-all-gs-gzlj.bilibiligame.net",
-        "sdk" => host == "line1-sdk-center-login-sh.biligame.net",
-        _ => host == "github.com" };
+        _ => host == "line1-sdk-center-login-sh.biligame.net" };
 
-    internal static async Task<Report> RunAsync(string server, bool database, CancellationToken token)
+    internal static async Task<Report> RunAsync(string server, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var root = PcrAlphaOwner.Repository;
@@ -137,7 +135,7 @@ internal static class PcrLabyrinthNetworkCheck
         try {
             child.StartWithEnvironment(PcrRuntimePaths.ResolvePython(root), root,
                 PcrNetworkProxy.DirectEnvironment(), "-X", "utf8", "-B", "-u", script);
-            await child.Send(Request(server, database)).WaitAsync(deadline.Token);
+            await child.Send(Request(server)).WaitAsync(deadline.Token);
             await foreach (var line in child.Lines.Reader.ReadAllAsync(deadline.Token)) {
                 if (line.Error) continue;
                 var report = ReadReport(line.Text);

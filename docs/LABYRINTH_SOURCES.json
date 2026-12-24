@@ -72,7 +72,7 @@
           "sha256": "b2a35d7ddc4795d7c4976d611933daef99a1a7f84e24dc81fc8830262be400dd"
         }
       ],
-      "local_sha256": "83130f9480480e8a45fdf81ac9ef8489845f81014105c3f22fe96f763df25b3d",
+      "local_sha256": "de12fc471dead17abde4c1e4c83d2132ca1ba0d05b243a0f4d279e39d899f640",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -739,33 +739,12 @@
       ]
     },
     {
-      "local": "src/pcr_maa/database/common_cn.py",
-      "kind": "adapted-code",
-      "license": "CC-BY-NC-SA-4.0",
-      "author": "wbero and project contributors; MAA PCR adaptation contributors",
-      "upstream": [],
-      "local_sha256": "318df11e5251b2d55a5a68f7a110d3dc031c63d786b245601f55089120c81b24",
-      "production_runtime": true,
-      "upstream_updates": [
-        {
-          "commit": "b809b196988b019571caf5679ccf8d7ebb7f072d",
-          "path": "android/app/src/main/java/com/landosol/toolbox/labyrinth/AndroidLabyrinthCnDatabaseRepository.kt",
-          "sha256": "064069da432ff5e5eca46cfba500c12b748cebbb4e43c4cf869cc331d59e96b3"
-        },
-        {
-          "commit": "b809b196988b019571caf5679ccf8d7ebb7f072d",
-          "path": "android/app/src/main/java/com/landosol/toolbox/labyrinth/LabyrinthCnDatabaseUpdater.kt",
-          "sha256": "d0a4a8ae5d7854ad7f4147d3ca7a8e343b0f8028ac2bea0ebcd0a265476b69ca"
-        }
-      ]
-    },
-    {
       "local": "src/pcr_maa/character/facts.py",
       "kind": "adapted-code",
       "license": "CC-BY-NC-SA-4.0",
       "author": "wbero and project contributors; MAA PCR adaptation contributors",
       "upstream": [],
-      "local_sha256": "0232b141aa560e3324478371910a814d01b230b973a55736039aeb893de2e017",
+      "local_sha256": "f696ee67dab0769501f3dede0b8322d8cd52a0b353a6d7befc85443a9345ee33",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -882,7 +861,7 @@
       "license": "CC-BY-NC-SA-4.0",
       "author": "wbero and project contributors; MAA PCR adaptation contributors",
       "upstream": [],
-      "local_sha256": "7ead363c94e59b96b7cab434bc20acc5fc1a4cad791b260340988b32bd6b8cff",
+      "local_sha256": "6471675f9df49ab0f04832953d34c58fbaf2bbd2322a4b18156908a765fc4573",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -910,7 +889,7 @@
   },
   "character_pack_current": {
     "distributed_with_release": false,
-    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.2.0 release wheel (sha256:fa940c563a72d044262ad7127f0dd9a91ee35cb23141a4644c186ca36f622945)",
+    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.4.0 release wheel (sha256:e986b17db95dd7fd5fa4ea9d0144beb349f2ebf5a411029c96832062ba0de7a2)",
     "curated_overrides": "src/pcr_maa/character/overrides.json (aliases and element attribute retained from the previous reviewed LandosolRoster-derived catalog; identities absent from the CN unlock table kept as extraCharacters)"
   },
   "release_status": "r38_user_approved_reused_clear_delivery",
@@ -2316,7 +2295,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/owned_runtime.py",
-      "local_sha256": "7ead363c94e59b96b7cab434bc20acc5fc1a4cad791b260340988b32bd6b8cff",
+      "local_sha256": "6471675f9df49ab0f04832953d34c58fbaf2bbd2322a4b18156908a765fc4573",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2376,7 +2355,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/roles.py",
-      "local_sha256": "83130f9480480e8a45fdf81ac9ef8489845f81014105c3f22fe96f763df25b3d",
+      "local_sha256": "de12fc471dead17abde4c1e4c83d2132ca1ba0d05b243a0f4d279e39d899f640",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2388,13 +2367,7 @@
     },
     {
       "local": "src/pcr_maa/database/__init__.py",
-      "local_sha256": "9d6a3e7806a9cd6987e7752ae8b453031111dfd6a07d0e9905d7884fe474d024",
-      "kind": "frozen-labyrinth-source-file",
-      "production_runtime": true
-    },
-    {
-      "local": "src/pcr_maa/database/common_cn.py",
-      "local_sha256": "318df11e5251b2d55a5a68f7a110d3dc031c63d786b245601f55089120c81b24",
+      "local_sha256": "5e58a508fa64a9603c1b9a02b5d2d21be0565b5020dfce175fd27a9b49f57377",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2412,13 +2385,13 @@
     },
     {
       "local": "src/pcr_maa/character/facts.py",
-      "local_sha256": "0232b141aa560e3324478371910a814d01b230b973a55736039aeb893de2e017",
+      "local_sha256": "f696ee67dab0769501f3dede0b8322d8cd52a0b353a6d7befc85443a9345ee33",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
     {
       "local": "src/pcr_maa/character/snapshot.py",
-      "local_sha256": "ec4f85fe2cb150ca5915d07349355970094e879d8c06731e60b2e79f98066f80",
+      "local_sha256": "9c18bd61a5da8622b347e932a77eb4e277589160c3b1b7f913af74f61dfbfbb3",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3282,7 +3255,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthSettings.cs",
-      "local_sha256": "55fc3df0eef4c8cf864f5b2d4ae1a629d69c9fe8d39b12e4ef1b5847b1fed120",
+      "local_sha256": "993306a4b356f83b9e25ba3d5a18993c68738054b72d01ab6af0f43a4ce60dec",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3300,7 +3273,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthView.axaml",
-      "local_sha256": "e3035c6910d650115ba5a4bfa4c52892fb1671351206c450ac142f5801f42222",
+      "local_sha256": "f79ea3d465ac98c53781dff6e21e83de3d6ea1498c297345fec1ec38f28800a8",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },

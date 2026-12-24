@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using MFAAvalonia.ViewModels.Pages;
 using Avalonia.Markup.Xaml;
@@ -19,17 +21,25 @@ public partial class PcrLabyrinthView : UserControl {
         catch (Exception ex) { vm.LabyrinthSettings.Status="个人评分编辑器无法打开："+ex.Message; }
     }
 
+    private void GoalGridSizeChanged(object? sender, SizeChangedEventArgs e) {
+        if (sender is UniformGrid grid)
+            grid.Columns = e.NewSize.Width switch { >= 1040 => 5, >= 720 => 3, >= 460 => 2, _ => 1 };
+    }
+
+    public void RevealAccountSettings() => Reveal("AccountSettings", "AccountSelector");
+
     public void RevealValidationField(string? message) {
         message ??= "";
         bool Has(params string[] words) => words.Any(word => message.Contains(word, StringComparison.Ordinal));
         var (section, field) = Has("服务器", "渠道") ? ("AccountSettings", "ServerSelector")
             : Has("玩家 ID", "账号", "凭据", "登录") ? ("AccountSettings", "ExpectedPlayerIdInput")
+            : Has("截图方案", "截图方式") ? ("CaptureSettings", "LabyrinthCaptureSchemeSelector")
             : Has("难度") ? ("", "DifficultyInput")
             : Has("刷取次数") ? ("RerollSettings", "MaxAttemptsInput")
             : Has("刷取分钟") ? ("RerollSettings", "MaxMinutesInput")
             : Has("响应间隔", "数据库") ? ("RerollSettings", "RerollSettings")
             : Has("开局候选") ? ("OpeningSettings", "OpeningSettings")
-            : Has("路线", "Boss ID", "价值容差") ? ("RouteSettings", "RouteSettings")
+            : Has("路线", "Boss ID", "Boss 目录", "价值容差") ? ("RouteSettings", "RouteSettings")
             : Has("商店刷新后最低余额") ? ("RelicSettings", "RefreshMinBalanceInput")
             : Has("层数", "弱体", "遗物印记", "商店") ? ("RelicSettings", "RelicSettings")
             : Has("普通战胜率") ? ("EventSettings", "NormalWinRateInput")
@@ -38,6 +48,10 @@ public partial class PcrLabyrinthView : UserControl {
             : Has("胜率") ? ("EventSettings", "EventSettings")
             : Has("权重", "评分", "扣分", "加分", "Boss 编组", "重试次数", "特别装备") ? ("TeamSettings", "TeamSettings")
             : ("", "GoalsInput");
+        Reveal(section, field);
+    }
+
+    private void Reveal(string section, string field) {
         if (section.Length > 0 && this.FindControl<Expander>(section) is { } expander) expander.IsExpanded = true;
         Dispatcher.UIThread.Post(() => {
             if (this.FindControl<Control>(field) is not { } control) return;

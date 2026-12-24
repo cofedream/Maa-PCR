@@ -31,6 +31,44 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string RouteSummary => UseScreenRoute
         ? "常规局使用已登录的游戏画面，遇到哪位首领就打哪位，保留当前进度。"
         : "使用账号协议读取地图，按所选路线和首领条件执行。";
+    // Summaries show the current draft without validating, changing or saving it.
+    public sealed record SectionOverview(string Targets, string Route, string Team, string Shop,
+        string Events, string Opening, string Reroll, string Capture);
+
+    public SectionOverview Overview {
+        get {
+            var active = Goals.Where(goal => goal.Enabled).ToArray();
+            var targets = active.Length == 0 ? "请选择公会" : $"{active.Length} 个公会";
+            if (active.Any(goal => goal.UsesLegacyAttemptTarget))
+                targets += " · 含旧版尝试目标";
+            else if (active.Length > 0) {
+                var counts = active.Select(goal => int.TryParse(goal.Clears, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var n) ? n : 0).ToArray();
+                targets += counts.Any(n => n is < 1 or > 999) ? " · 请核对次数" : $" · 目标 {counts.Sum()} 次";
+            }
+
+            static string Filter(IReadOnlyList<PcrLabyrinthBossChoice> choices) =>
+                choices.Count(choice => choice.Selected) switch {
+                    0 => "不限", 1 => choices.First(choice => choice.Selected).Name, var n => $"已选 {n} 名"
+                };
+            var route = bossCatalog == null ? "Boss 目录不可用" : UseScreenRoute ? "跟随游戏画面 · 不指定 Boss"
+                : $"{RouteMode} · 三区 {Filter(Area3Bosses)} · 五区 {Filter(Area5Bosses)}";
+            var shop = !BuyRelics ? "不购买遗物" : !RefreshShop ? "购买遗物 · 不刷新"
+                : $"购买遗物 · 第 {RefreshFromArea} 区起刷新" + (RefreshMinBalance == "0" ? "" : $" · 留 {RefreshMinBalance} 金币");
+            var overrides = EventChoiceItems.Count(item => item.SelectedChoiceId != null);
+            var events = HasEventChoicesStatus ? "事件目录不可用" : $"连续事件{EventChainPolicy}"
+                + (overrides > 0 ? $" · 已指定 {overrides} 个事件" : "");
+            var custom = Goals.Count(goal => goal.HasCustomRoster);
+            var opening = HasRosterStatus || Goals.Any(goal => goal.HasRosterWarning || (goal.HasCustomRoster && goal.Slots.Any(slot => slot.IsEmpty))) ? "请核对开局名单"
+                : custom == 0 ? "全部使用内置阵容" : $"{custom} 个公会使用自定义阵容";
+            var limit = loadedMaxSeconds is >= 1 and <= 1800 && loadedMaxSeconds.Value % 60 != 0 && MaxMinutes == loadedMaxMinutes
+                ? $"{loadedMaxSeconds.Value} 秒" : $"{MaxMinutes} 分钟";
+            return new SectionOverview(targets, route,
+                $"Boss {BossMode} · 特别装备{SpecialEquipmentMode} · 玩家评分 {PlayerWeight}%",
+                shop, events, opening, Reroll ? $"每局最多 {MaxAttempts} 次或 {limit}" : "不刷开局",
+                PcrCaptureBackends.IsKnown(CaptureBackend) ? PcrCaptureBackends.UiLabel(CaptureBackend) : "请核对截图方案");
+        }
+    }
     public bool CanEditCredentials => !credentialsDeferred;
     private string? saved;
     private int? loadedMaxSeconds;
@@ -77,9 +115,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(CanEditCredentials));
         CredentialsStatus="服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
         NetworkCheckStatus="";
-    }
-    partial void OnAutoDatabaseUpdateChanged(bool value) {
-        if (ready) networkCheckCancel?.Cancel();
     }
     public string[] SpecialEquipmentModes { get; } = { "关闭", "自动装备" };
     [ObservableProperty] private string specialEquipmentMode = "关闭";
@@ -179,9 +214,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private string networkCheckStatus = "";
     public string NetworkCheckText => NetworkCheckPending ? "正在自检…" : "网络自检";
     public bool HasNetworkCheckStatus => NetworkCheckStatus.Length>0;
-    // A completed report is discarded when the account, channel or database
-    // toggle it was started from has changed; the in-flight child is cancelled.
-    private const string StaleNetworkCheckStatus="自检期间已切换账号、渠道或更改数据库设置，本次结果已丢弃，请重新自检。";
+    // A completed report is discarded when the account or channel it was
+    // started from has changed; the in-flight child is cancelled.
+    private const string StaleNetworkCheckStatus="自检期间已切换账号或渠道，本次结果已丢弃，请重新自检。";
     private CancellationTokenSource? networkCheckCancel;
     private PcrLabyrinthCharacterCatalog? characterCatalog;
     public PcrLabyrinthCharacterCatalog CharacterCatalog => characterCatalog ??= CreateCharacterCatalog();
@@ -295,6 +330,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         NotifyAccessRoute();
     }
     private void NotifyAccessRoute() {
+        OnPropertyChanged(nameof(Overview));
         OnPropertyChanged(nameof(UseScreenRoute));
         OnPropertyChanged(nameof(RouteSummary));
         OnPropertyChanged(nameof(CanEditCredentials));
@@ -457,7 +493,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         base.OnPropertyChanged(e);
         if (!ready || e.PropertyName is nameof(ShowCredentials) or nameof(CredentialMask) or nameof(CredentialsVisibilityText) or nameof(CredentialsStatus)
                 or nameof(RosterStatus) or nameof(HasRosterStatus) or nameof(AccountSummary) or nameof(SaveButtonText)
-                or nameof(UseScreenRoute) or nameof(RouteSummary) or nameof(CanEditCredentials)
+                or nameof(Overview) or nameof(UseScreenRoute) or nameof(RouteSummary) or nameof(CanEditCredentials)
                 or nameof(SelectedAccount) or nameof(SelectedServer) or nameof(LoginLabel) or nameof(PasswordLabel) or nameof(LoginHint)
                 or nameof(IsPaused) or nameof(PausePending) or nameof(PauseLabel) or nameof(DeleteAccountPending) or nameof(DeleteAccountText)
                 or nameof(BossFilterStatus) or nameof(HasBossFilterStatus)
@@ -482,16 +518,15 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) { NetworkCheckStatus="任务或连接进行中，不能自检。"; return; }
         var startedAccount=SelectedAccount;
         var startedServer=Server;
-        var startedDatabase=AutoDatabaseUpdate;
         using var cancel=new CancellationTokenSource();
         networkCheckCancel=cancel;
         NetworkCheckPending=true;
-        NetworkCheckStatus="正在检查游戏服、登录服和 GitHub 的连接…";
+        NetworkCheckStatus="正在检查游戏服和登录服的连接…";
         try {
-            var report=await PcrLabyrinthNetworkCheck.RunAsync(startedServer,startedDatabase,cancel.Token);
+            var report=await PcrLabyrinthNetworkCheck.RunAsync(startedServer,cancel.Token);
             if (cancel.IsCancellationRequested
-                || !PcrLabyrinthNetworkCheck.IsCurrent(startedServer,startedAccount,startedDatabase,
-                    Server,SelectedAccount,AutoDatabaseUpdate)) {
+                || !PcrLabyrinthNetworkCheck.IsCurrent(startedServer,startedAccount,
+                    Server,SelectedAccount)) {
                 NetworkCheckStatus=StaleNetworkCheckStatus;
                 return;
             }
@@ -711,6 +746,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [RelayCommand] public void Save() => SaveCore(automatic:false);
     private void SaveCore(bool automatic) {
         if (!ready || !vm.CanEditPcrTarget) return;
+        OnPropertyChanged(nameof(Overview));
         // A successful save writes the current five-mark order, so a pending one-time
         // subset migration no longer needs its own flush.
         relicPriorityMigrated=false;

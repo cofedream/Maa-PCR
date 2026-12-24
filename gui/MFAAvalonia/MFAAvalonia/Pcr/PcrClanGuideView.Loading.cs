@@ -33,6 +33,16 @@ public sealed partial class PcrClanGuideView
     private PcrClanCalibration displayCalibration = new(0, new System.Collections.Generic.HashSet<string>(), "请先选用有效账号资料");
     public Task PendingLoad => Task.WhenAll(pendingLoad, pendingImages, dailyPlan.PendingLoad);
     private static PcrClanGuideDocument Clone(PcrClanGuideDocument value) => JsonConvert.DeserializeObject<PcrClanGuideDocument>(JsonConvert.SerializeObject(value))!;
+    private static string AccountTime(JToken? observedAt)
+    {
+        var text = (string?)observedAt;
+        return DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var instant)
+            ? instant.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            : "时间待核对";
+    }
+    private static Choice AccountChoice(string path, JObject row) =>
+        new(path, $"账号 {row["account_id"]} · {AccountTime(row["observed_at"])} · {row["content_version"]}");
     private DisplayData PrepareDisplay(PcrClanGuideDocument value, bool showImages, PcrClanGuide.PlanInputs? inputs = null)
     {
         inputs ??= new();
@@ -48,12 +58,14 @@ public sealed partial class PcrClanGuideView
             {
                 data.Snapshot = PcrClanGuide.Snapshot(value, configDirectory, repository, DateTimeOffset.Now, inputs, out var verifiedCatalog);
                 data.Catalog = verifiedCatalog;
-                data.AccountNote = $"账号资料可用：{data.Snapshot["account_id"]} · 内容版本 {data.Snapshot["content_version"]} · {((bool?)data.Snapshot["ownership_complete"] == true ? "完整持有名单" : "部分持有资料")}。采集于 {data.Snapshot["observed_at"]}，有效期 24 小时。";
+                var list = (bool?)data.Snapshot["ownership_complete"] == true ? "完整持有名单" : "部分持有资料";
+                data.AccountNote = $"账号资料可用 · {list} {data.Snapshot["units"]?.Count()} 人 · {AccountTime(data.Snapshot["observed_at"])} 更新（有效期 24 小时） · 内容版本 {data.Snapshot["content_version"]}";
             }
             catch (Exception ex)
             {
-                data.AccountNote = string.IsNullOrEmpty(value.SnapshotPath) ? "尚未选择账号资料。可在“账号资料与刷新”读取，再选择所需账号。"
-                    : "账号资料不可用：" + ex.Message + "；请在“账号资料与刷新”核对后，点击“选用最新账号资料”。";
+                data.AccountNote = string.IsNullOrEmpty(value.SnapshotPath)
+                    ? "与黎明界共用 B 服账号。首次使用请点「管理账号」，再到「账号资料与刷新」读取角色。"
+                    : "账号资料不可用：" + ex.Message + " 请在“账号资料与刷新”里读取并使用新资料。";
             }
             try
             {
@@ -78,10 +90,14 @@ public sealed partial class PcrClanGuideView
                     }
                 }
             }
-            catch (Exception ex) { data.Catalog = null; data.AccountNote += " 角色目录暂不可用：" + ex.Message; }
+            catch (Exception ex)
+            {
+                data.Catalog = null;
+                data.AccountNote += ex is IOException ? " 角色目录尚未就绪，请检查角色数据下载状态。" : " 角色目录暂不可用：" + ex.Message;
+            }
             data.Accounts = PcrClanGuide.SnapshotPaths(configDirectory).Select(path =>
             {
-                try { var row = inputs.Json(path); return new Choice(path, $"账号 {row["account_id"]} · {row["observed_at"]} · {row["content_version"]}"); }
+                try { return AccountChoice(path, inputs.Json(path)); }
                 catch (Exception) { return null; }
             }).Where(choice => choice != null).Cast<Choice>().ToArray();
             data.Calibration = PcrClanCalibration.Read(repository, (string?)data.Snapshot?["content_version"]);
@@ -128,7 +144,16 @@ public sealed partial class PcrClanGuideView
         var before = displaying; displaying = true;
         try { accounts.ItemsSource = data.Accounts; accounts.SelectedItem = data.Accounts.FirstOrDefault(choice => choice.Value == document.SnapshotPath); }
         finally { displaying = before; }
-        accountNote.Text = data.AccountNote; UpdateCalibrationSummary();
+        accounts.IsVisible = data.Accounts.Length != 0;
+        useLatest.IsVisible = accounts.SelectedItem != null;
+        accountNote.Text = data.AccountNote;
+        ToolTip.SetTip(accountNote, data.Snapshot is { } selected
+            ? $"玩家 ID {selected["account_id"]} · 采集时间 {selected["observed_at"]} · 内容版本 {selected["content_version"]}"
+            : null);
+        if (accounts.IsVisible && string.IsNullOrEmpty(document.SnapshotPath))
+            accountNote.Text = "选择本机已有的角色资料即可使用。刷新时会登录与黎明界共用的账号。";
+        UpdateCalibrationSummary();
+        UpdateWorkspace();
     }
     private void SetLoading(bool value, bool changeJob = false)
     {
@@ -141,6 +166,7 @@ public sealed partial class PcrClanGuideView
         auto.IsEnabled = support.IsEnabled = supportRole.IsEnabled = switches.IsEnabled = !value;
         executionMode.IsEnabled = !value;
         battleSpeed.IsEnabled = !value && executionLoaded && execution.Mode == PcrClanDailyExecution.Simulation;
+        simulationSelector.IsEnabled = battleSpeed.IsEnabled;
     }
     private void CancelPendingLoad() { loadVersion++; dailyPlan.CancelPendingLoad(); SetLoading(false); }
     private Task QueueDisplay(Func<DisplayData> read, Action<DisplayData> apply, string message, bool changeJob = false)

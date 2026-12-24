@@ -527,7 +527,7 @@ def _strategy_fingerprint(strategy):
     return json.dumps(_plain(value),sort_keys=True,ensure_ascii=False,separators=(',',':'))
 
 def _database_fingerprint():
-    from ..database.common_cn import DATABASE_SNAPSHOT
+    from ..database import DATABASE_SNAPSHOT
     snapshot=DATABASE_SNAPSHOT.get()
     if snapshot is None or not snapshot.facts:return ('','')
     # The verifier binds the sha256 to the exact facts; the pair is immutable.
@@ -559,7 +559,7 @@ def _build_configured_optimizer(strategy=None):
     """Copy configuration/personal votes without changing shared catalog facts."""
     import copy
     from ..character.snapshot import apply_unit_facts
-    from ..database.common_cn import DATABASE_SNAPSHOT
+    from ..database import DATABASE_SNAPSHOT
     base=load_optimizer();snapshot=DATABASE_SNAPSHOT.get()
     if snapshot is not None and snapshot.facts:
         profiles=apply_unit_facts(base.profiles,snapshot.facts,snapshot.version,profile_factory=Profile)

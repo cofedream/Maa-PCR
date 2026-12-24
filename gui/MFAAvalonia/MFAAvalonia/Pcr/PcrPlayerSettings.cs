@@ -104,7 +104,10 @@ public partial class PcrPlayerSettings : ObservableObject
     [ObservableProperty] private bool attestPlan;
     // Legacy in-memory fields only; never persisted or used as execution facts.
     [ObservableProperty] private string gameDay = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText))] private string status = "修改后自动保存；可先填写任务，再选择设备。";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText), nameof(NeedsSave))] private string status = "修改后自动保存；可先填写任务，再选择设备。";
+    public bool NeedsSave => Status.StartsWith("保存失败", StringComparison.Ordinal)
+        || Status.Contains("未保存", StringComparison.Ordinal) || Status.Contains("重新保存", StringComparison.Ordinal)
+        || Status.Contains("重新填写", StringComparison.Ordinal);
     public string SaveButtonText => Status.StartsWith("保存失败", StringComparison.Ordinal) ? "重试保存" : "重新保存";
     public ObservableCollection<PcrScheduleChoice> Schedule { get; } = new(new[] {
         new PcrScheduleChoice("arena_coins", "竞技场金币"), new PcrScheduleChoice("princess_arena_coins", "公主竞技场金币"),
@@ -142,7 +145,7 @@ public partial class PcrPlayerSettings : ObservableObject
             base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(SelectedChannel)));
             base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(ChannelStatus)));
         }
-        if (ready && e.PropertyName is not (nameof(Status) or nameof(Summary) or nameof(SaveButtonText)) && vm != null)
+        if (ready && e.PropertyName is not (nameof(Status) or nameof(Summary) or nameof(SaveButtonText) or nameof(NeedsSave)) && vm != null)
         {
             PcrAlphaOwner.Revoke(vm.Processor);
             if (e.PropertyName != nameof(GameDay)) MarkDirty();
@@ -216,6 +219,59 @@ public partial class PcrPlayerSettings : ObservableObject
     public string Summary => string.Join("；", new[] {
         $"深域每日目标 {DeepCount}", $"高难每日目标 {VeryHardCount}", $"困难每日目标 {HardCount}",
         $"普通本次 {NormalCount}" }.Select(x => x.EndsWith(" 0") ? x + "（本次跳过）" : x));
+
+    // The editor can contain partial input. Describe it without exporting a plan or changing the draft.
+    internal string ModuleSummary(string id, System.Collections.Generic.IReadOnlySet<string> selected)
+    {
+        (string? Slot, string? Count) Preset(string module) => module switch
+        {
+            "deep" => (DeepSlot, DeepCount),
+            "very_hard" => (VeryHardSlot, VeryHardCount),
+            "hard" => (HardSlot, HardCount),
+            "normal" => (NormalSlot, NormalCount),
+            _ => (null, null)
+        };
+        bool SharesSlot(string other, int slot)
+        {
+            var (otherSlot, otherCount) = Preset(other);
+            return other != id && int.TryParse(otherSlot, out var n) && n == slot
+                && int.TryParse(otherCount, out var count) && count is > 0 and <= 999;
+        }
+        string Sweep()
+        {
+            var (slotText, countText) = Preset(id);
+            if (!int.TryParse(countText, out var count) || count is < 0 or > 999) return "请填写次数（0–999）";
+            if (count == 0) return "0 次 · 本次跳过";
+            if (!int.TryParse(slotText, out var slot) || slot is < 1 or > 7) return "请选择预设槽位";
+            if (selected.Any(other => SharesSlot(other, slot))) return $"槽位 {slot} 重复，请更换";
+            return id == "normal" ? $"槽 {slot} · 每关本次 {count} 次" : $"槽 {slot} · 每关每日 {count} 次";
+        }
+        static string Survey(string? stageText, string? targetText)
+        {
+            if (!int.TryParse(stageText, out var stage) || stage is < 1 or > 999) return "请填写关卡（1–999）";
+            if (!int.TryParse(targetText, out var target) || target is < 0 or > 999) return "请填写次数（0–999）";
+            return target == 0 ? "0 次 · 本次跳过" : $"第 {stage} 关 · 每日 {target} 次";
+        }
+        return id switch
+        {
+            "deep" or "very_hard" or "hard" or "normal" => Sweep(),
+            "sanctum_survey" => Survey(SanctumStage, SanctumDailyTarget),
+            "temple_survey" => Survey(TempleStage, TempleDailyTarget),
+            "event" => (CurrentEvent, RevivalEvent) switch
+            {
+                (true, true) => "当期活动 → 复刻活动",
+                (true, false) => "当期活动",
+                (false, true) => "复刻活动",
+                _ => "请选择活动"
+            },
+            "schedule_onekey" => "按游戏内日程执行",
+            "rewards" => CollectGiftStamina ? "领取礼物箱体力" : "保留礼物箱体力",
+            "abyss" => "按剩余次数扫荡",
+            "tower_cloister" => "开放时扫荡已通关回廊",
+            _ => ""
+        };
+    }
+
     private JObject Config(string[]? selected = null)
     {
         // 打轴器不判断渠道：它从游戏内页面开始，前台组件由 Owner 从设备读回反推。
@@ -439,6 +495,7 @@ public partial class PcrPlayerSettings : ObservableObject
         ready = true; saved = ""; GameDay = ""; Unreset = false; AttestPlan = false;
         foreach (var c in Schedule) c.Enabled = false;
         Save();
+        base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(Summary)));
         if (lastSaveError == null) Status = "已保存：v" + version + " 配置已导入；请核对设备和任务，旧许可未导入。";
     }
     [RelayCommand] private async System.Threading.Tasks.Task ImportAsync()

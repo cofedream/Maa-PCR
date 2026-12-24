@@ -63,18 +63,28 @@ def season(tmp_path):
             conn.executescript("""
                 CREATE TABLE clan_battle_period (clan_battle_id, start_time, end_time);
                 INSERT INTO clan_battle_period VALUES (9, '2026/11/25 5:00:00', '2026/11/29 23:59:59');
-                CREATE TABLE clan_battle_2_map_data (clan_battle_id, phase, difficulty, lap_num_from, lap_num_to,
-                    boss_id_1, boss_id_2, boss_id_3, boss_id_4, boss_id_5,
-                    wave_group_id_1, wave_group_id_2, wave_group_id_3, wave_group_id_4, wave_group_id_5);
+                CREATE TABLE clan_battle_2_map_data (
+                    id INTEGER, clan_battle_id INTEGER, difficulty INTEGER, phase INTEGER,
+                    lap_num_from INTEGER, lap_num_to INTEGER,
+                    param_adjust_id INTEGER, param_adjust_interval INTEGER,
+                    boss_id_1 INTEGER, boss_id_2 INTEGER, boss_id_3 INTEGER, boss_id_4 INTEGER, boss_id_5 INTEGER,
+                    wave_group_id_1 INTEGER, wave_group_id_2 INTEGER, wave_group_id_3 INTEGER,
+                    wave_group_id_4 INTEGER, wave_group_id_5 INTEGER);
                 CREATE TABLE clan_battle_2_boss_data (clan_battle_id, difficulty, order_num, boss_id);
                 CREATE TABLE wave_group_data (wave_group_id, enemy_id_1, enemy_id_2, enemy_id_3, enemy_id_4, enemy_id_5);
                 CREATE TABLE enemy_parameter (enemy_id, unit_id, name, level);
                 CREATE TABLE unit_enemy_data (unit_id, unit_name);
             """)
-            for phase, first, last in [(2, 1, 1), (2, 2, 6), (3, 7, 22), (4, 23, -1)]:
+            for map_id, (phase, first, last) in enumerate([(2, 1, 1), (2, 2, 6), (3, 7, 22), (4, 23, -1)], 1):
                 numbers = [phase * 10 + slot for slot in range(1, 6)]
-                conn.execute('INSERT INTO clan_battle_2_map_data VALUES (9, ?, ?, ?, ?, ?,?,?,?,?, ?,?,?,?,?)',
-                             [phase, phase, first, last, *numbers, *numbers])
+                conn.execute(
+                    'INSERT INTO clan_battle_2_map_data '
+                    '(id, clan_battle_id, difficulty, phase, lap_num_from, lap_num_to, '
+                    ' param_adjust_id, param_adjust_interval, '
+                    ' boss_id_1, boss_id_2, boss_id_3, boss_id_4, boss_id_5, '
+                    ' wave_group_id_1, wave_group_id_2, wave_group_id_3, wave_group_id_4, wave_group_id_5) '
+                    'VALUES (?, 9, ?, ?, ?, ?, 0, 0, ?,?,?,?,?, ?,?,?,?,?)',
+                    [map_id, phase, phase, first, last, *numbers, *numbers])
             for phase in (2, 3, 4):
                 for slot, name in enumerate(NAMES, start=1):
                     enemy = phase * 10 + slot
