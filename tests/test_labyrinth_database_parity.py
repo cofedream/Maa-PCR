@@ -169,7 +169,10 @@ def test_successful_checks_preserve_unowned_directories_and_the_lock(tmp_path, o
     assert (directory / UPDATE_LOCK_FILE).exists()
 
 
-@pytest.mark.parametrize('extra', ['none', 'file', 'link', 'renamed', 'wrong-version', 'pointer', 'wrong-pointer'])
+@pytest.mark.parametrize('extra', [
+    'none', 'file', 'link', 'renamed', 'wrong-version', 'pointer', 'wrong-pointer',
+    'journal', 'wal', 'shm', 'foreign-journal',
+])
 def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra):
     directory = tmp_path / 'pcr-data'
     # Recreate the on-disk state of a process interrupted during download.
@@ -185,6 +188,7 @@ def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra
     stale = copy.rename(directory / (copy.name if extra != 'renamed' else '.maa-update-abcdefgh'))
     partial = stale / 'db' / f'{official.required}.db.{os.getpid()}.tmp'
     partial.write_bytes(b'partial')
+    sidecar = None
     if extra == 'file':
         (stale / 'manifest' / 'notes.txt').write_text('keep')
     elif extra == 'link':
@@ -194,13 +198,21 @@ def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra
     elif extra in ('pointer', 'wrong-pointer'):
         version = official.required if extra == 'pointer' else 202609051448
         (stale / GAME_DATABASE_VERSION_FILE).write_bytes(f'{version}\n'.encode())
+    elif extra in ('journal', 'wal', 'shm'):
+        sidecar = stale / 'db' / f'{official.required}.db.{os.getpid()}.tmp-{extra}'
+        sidecar.write_bytes(b'sqlite sidecar')
+    elif extra == 'foreign-journal':
+        sidecar = stale / 'db' / f'{official.required}.db.{os.getpid() + 100000}.tmp-journal'
+        sidecar.write_bytes(b'foreign sqlite sidecar')
     assert update_database_sync(directory)['status'] == 'up_to_date'
-    if extra in ('none', 'pointer'):
+    if extra in ('none', 'pointer', 'journal', 'wal', 'shm'):
         assert not stale.exists()
     else:
         assert partial.read_bytes() == b'partial'
         if extra == 'file':
             assert (stale / 'manifest' / 'notes.txt').read_text() == 'keep'
+        if sidecar is not None:
+            assert sidecar.read_bytes() == b'foreign sqlite sidecar'
 
 
 @pytest.mark.parametrize('download', [False, True])

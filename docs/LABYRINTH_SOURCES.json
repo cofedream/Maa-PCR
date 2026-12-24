@@ -2367,7 +2367,7 @@
     },
     {
       "local": "src/pcr_maa/database/__init__.py",
-      "local_sha256": "69c0071a3f5afa4d47f2b889276d931742e431d9ebd2cd4b7d40722b9300197b",
+      "local_sha256": "5e58a508fa64a9603c1b9a02b5d2d21be0565b5020dfce175fd27a9b49f57377",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },

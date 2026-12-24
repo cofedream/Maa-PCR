@@ -120,8 +120,14 @@ def _discard_stage(stage, stopped=lambda: False):
             return
         folders[entry] = _stage_identity(entry, directory=True)
         name = expected[entry.name]
+        disposable = {name, f'{name}.{pid}.tmp'} if name else set()
+        if entry.name == 'db':
+            # unhash_database opens the temporary download for writing; a hard
+            # stop can leave its SQLite journal/WAL sidecars behind.
+            temporary = f'{name}.{pid}.tmp'
+            disposable.update(f'{temporary}-{suffix}' for suffix in ('journal', 'wal', 'shm'))
         for path in entry.iterdir():
-            if not name or path.name not in (name, f'{name}.{pid}.tmp'):
+            if path.name not in disposable:
                 return
             files[path] = _stage_identity(path)
     if any(_stage_identity(p, directory=True) != key for p, key in folders.items()):
