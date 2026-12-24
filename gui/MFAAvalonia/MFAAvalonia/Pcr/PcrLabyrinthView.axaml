@@ -76,7 +76,7 @@
        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthAccount"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
       </ComboBox>
       <Button Grid.Column="1" Content="新增账号" Command="{Binding LabyrinthSettings.AddAccountCommand}" />
-      <Button Grid.Column="2" Content="{Binding LabyrinthSettings.NetworkCheckText}" Command="{Binding LabyrinthSettings.CheckNetworkCommand}" IsEnabled="{Binding !LabyrinthSettings.NetworkCheckPending}" ToolTip.Tip="只检查游戏服、登录服与 GitHub 的连通性和握手耗时，不会登录游戏。" />
+      <Button Grid.Column="2" Content="{Binding LabyrinthSettings.NetworkCheckText}" Command="{Binding LabyrinthSettings.CheckNetworkCommand}" IsEnabled="{Binding !LabyrinthSettings.NetworkCheckPending}" ToolTip.Tip="只检查游戏服和登录服的连通性和握手耗时，不会登录游戏。" />
      </Grid>
      <TextBlock Text="{Binding LabyrinthSettings.NetworkCheckStatus}" IsVisible="{Binding LabyrinthSettings.HasNetworkCheckStatus}" TextWrapping="Wrap" FontSize="12" />
       <TextBlock Text="与公会战共用账号。每个账号分别保存黎明界目标和策略，切换时不会登录游戏。玩家 ID 和登录凭据加密保存在本机当前 Windows 用户下。" TextWrapping="Wrap" />

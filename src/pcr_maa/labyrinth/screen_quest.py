@@ -1,54 +1,69 @@
 """Resolve a visible single-enemy EX challenge against the run's verified CN master."""
-from contextlib import closing
-from hashlib import sha256
+from hashlib import file_digest, sha256
+import os
 from pathlib import Path
 import re
-import sqlite3
 import unicodedata
 
-from ..database.common_cn import DATABASE_SNAPSHOT, _json
+from pcr_data import DataError, read_labyrinth_ex_quest_enemies
 
-
-_EX_ENEMIES = """
-    SELECT q.quest_id, e.name,
-           w.enemy_id_1 > 0 AND w.enemy_id_2 = 0 AND w.enemy_id_3 = 0
-           AND w.enemy_id_4 = 0 AND w.enemy_id_5 = 0 AS single
-    FROM labyrinth_quest_data AS q
-    JOIN labyrinth_wave_group_data AS w ON q.wave_group_id = w.wave_group_id
-    JOIN labyrinth_enemy_parameter AS e
-      ON e.enemy_id IN (w.enemy_id_1, w.enemy_id_2, w.enemy_id_3, w.enemy_id_4, w.enemy_id_5)
-    WHERE q.quest_type = 2 AND e.enemy_id > 0
-"""
+from ..database import DATABASE_SNAPSHOT
 
 
 def _name(text):
     return unicodedata.normalize('NFKC', text).strip() if isinstance(text, str) else ''
 
 
-def _index(directory, snapshot):
-    # The owner has already validated the content hash. Reject the fallback to
-    # a previous download when the primary pointer failed validation.
-    if (snapshot is None or not re.fullmatch(r'[0-9]{12}', snapshot.version)
-            or not re.fullmatch(r'[0-9a-f]{64}', snapshot.sha256)):
+def _same_master(path, opened):
+    # The query also sees any WAL rows, which the main file's digest excludes.
+    # An empty WAL contains no such rows and appears merely because another
+    # reader keeps a WAL-mode database open.
+    try:
+        if not os.path.samestat(opened, path.stat()):
+            return False
+        try:
+            return path.with_suffix('.db-wal').stat().st_size == 0
+        except FileNotFoundError:
+            return True
+    except OSError:
+        return False
+
+
+def _index(snapshot):
+    """Build the EX index, or return None when a later observation may retry."""
+    if (snapshot is None or not re.fullmatch(r'[0-9]{12}', snapshot.version or '')
+            or not re.fullmatch(r'[0-9a-f]{64}', snapshot.sha256 or '')):
         return {}
-    with (directory / 'master_cn.metadata.json').open('rb') as stream:
-        pointer = _json(stream.read(65537))
-    if pointer.get('version') != snapshot.version or pointer.get('sha256') != snapshot.sha256:
+    path_text = getattr(snapshot, 'path', '') or ''
+    if not path_text:
         return {}
-    path = directory / ('master_cn.' + snapshot.sha256 + '.db')
+    path = Path(path_text)
+    if path.name != snapshot.version + '.db':
+        return {}
+    try:
+        # pcr-data opens by versioned path. Keep the hashed file open and
+        # reject a replacement or an in-place edit before caching any rows.
+        with path.open('rb') as stream:
+            before = os.fstat(stream.fileno())
+            if file_digest(stream, 'sha256').hexdigest() != snapshot.sha256 or not _same_master(path, before):
+                return None
+            rows = read_labyrinth_ex_quest_enemies(path, regions=range(1, 6))
+            after = os.fstat(stream.fileno())
+            if (not _same_master(path, before)
+                    or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                    or before.st_ctime_ns != after.st_ctime_ns):
+                return None
+    except (OSError, ValueError, DataError):
+        return None
     result, multi = {}, set()
-    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-        db.execute('PRAGMA trusted_schema=OFF')
-        for quest_id, name, single in db.execute(_EX_ENEMIES):
-            if type(quest_id) is not int or not _name(name):
-                return {}
-            region = quest_id // 100000 - 7700
-            if 1 <= region <= 5:
-                key = (region, _name(name))
-                if single:
-                    result.setdefault(key, set()).add(quest_id)
-                else:
-                    multi.add(key)
+    for row in rows:
+        if type(row.quest_id) is not int or not _name(row.enemy_name):
+            return {}
+        key = (row.region, _name(row.enemy_name))
+        if row.single_enemy:
+            result.setdefault(key, set()).add(row.quest_id)
+        else:
+            multi.add(key)
     # ex_layout identifies the single layout by absence of other formations'
     # info circles. A name also present in a multi-enemy fight cannot prove it.
     for key in multi:
@@ -88,14 +103,14 @@ def observe_quest_id(port, scene, region):
     if (scene.kind != 'ex_challenge' or type(region) is not int or not 1 <= region <= 5
             or scene.payload.get('same_frame') is not True):
         return None
-    directory = getattr(port, 'master_directory', None)
-    if directory is None:
-        return None
     if not hasattr(port, '_single_ex_quests'):
         try:
-            port._single_ex_quests = _index(Path(directory), DATABASE_SNAPSHOT.get())
-        except (OSError, ValueError, sqlite3.Error):
-            port._single_ex_quests = {}
+            index = _index(DATABASE_SNAPSHOT.get())
+        except (OSError, ValueError, DataError):
+            index = None
+        if index is None:
+            return None
+        port._single_ex_quests = index
     if not port._single_ex_quests:
         return None
     image = port.tasker.controller.cached_image

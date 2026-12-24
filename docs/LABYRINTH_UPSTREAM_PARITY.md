@@ -34,13 +34,13 @@
 
 ## 游戏数据库
 
-默认在任务启动时后台检查公开 CN 游戏数据库，也可关闭自动更新。下载文件经过受限 HTTPS、SHA256、SQLite 完整性及所需数据表校验后才原子切换；失败保留可用旧缓存。每次任务使用启动时冻结的事实，新下载在下次任务启用。
+默认在任务启动时后台检查公开 CN 游戏数据库，也可关闭自动更新。主库由 `pcr-data` 从官方国服数据下载、用 `rainbow.json` 还原表名，并经 `pcr-data` 的大小、文件头、SQLite 完整性与所需数据表校验；任务开始前用 `pcr-data` 的只读校验与角色事实 API 冻结当前主库快照。每次任务使用启动时冻结的事实。后台检查按国服要求的版本（`required_manifest_ver`）补库，图鉴使用资源版本（`manifest_ver`）。两者不同时可同时保留两份：黎明界优先使用上次成功核对并记录的国服要求版本；该版本缺失或损坏时只回退不高于它的已验证库，不会改用图鉴提前取得的更新库。首次升级尚无记录时沿用本地最新已验证库，后台成功核对后写入记录。公会战仍按账号资料版本精确选库。后台更新与图鉴数据库准备共用项目级写锁，后台并发检查返回忙，图鉴有限等待后复用已发布结果；后台更新先在同一数据目录下暂存并校验，取消或超时后不替换正式库，成功核对后清理遗留的更新暂存目录。黎明界首次查询 EX 敌人时复核快照摘要，文件变化或暂时无法确认时暂不缓存识别索引，空 WAL 不视为未校验数据。
 
-当前动态事实用于角色站位和物理／魔法攻击类型；个人评分、主观评分、原有战斗估计和头像模板保留。无法可靠辨认的字段继续使用原有静态事实。缓存位于 `data/master-cn`（旧版为 `data/labyrinth/master-cn`，已装用户首次启动时原地迁移），不进入源码交付。
+当前动态事实用于角色站位和物理／魔法攻击类型；个人评分、主观评分、原有战斗估计和头像模板保留。无法可靠辨认的字段继续使用原有静态事实。主库缓存位于 pcr-data 的 `db/{版本}.db`（默认数据目录为 `PCR_DATA_DIR` 或 `~/.pcr_data`），与角色图鉴初始化共用，不进入源码交付；角色事实、黎明界 EX 查询、公会战计算器与离线准备脚本均通过 pcr-data 的查询 API 读取，不直接访问 SQLite 文件。旧版 `data/master-cn` 与 `data/labyrinth/master-cn` 不再读取，也不会被自动删除。
 
 ## 角色图鉴初始化
 
-角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的共享 `pcr-data` 依赖（上游 `v0.2.0` release 附件 `pcr_data-0.2.0-py3-none-any.whl`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
+角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的共享 `pcr-data` 依赖（上游 `v0.4.0` release 附件 `pcr_data-0.4.0-py3-none-any.whl`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
 
 ```powershell
 python -X utf8 -B scripts/init-character-data.py --update   # 或 pcr-maa character-data init

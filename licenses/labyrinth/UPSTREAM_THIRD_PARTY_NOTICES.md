@@ -83,9 +83,10 @@ to physical phones. Phone support has not been validated for this project.
 
 ## Current CN database delivery
 
-Current database releases are supplied through
-<https://github.com/wbero/autopcr-db-builder>. The app downloads and validates
-the full database at runtime; it is not embedded in the APK. Hosting,
+Current CN database data is downloaded and restored at runtime through the
+official CN service client in the pinned `pcr-data` dependency
+(<https://github.com/cofedream/pcr-data>, AGPL-3.0-only). The app downloads and
+validates the full database at runtime; it is not embedded in the APK. Hosting,
 conversion, or downloading does not transfer the game data's ownership.
 
 ## Android and Kotlin libraries

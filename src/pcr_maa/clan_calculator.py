@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import sqlite3
 import sys
 import tempfile
 import time
@@ -111,17 +110,15 @@ def _estimate(executable, cache_dir, root, snapshot, jobs):
     verify_install(executable)
     directory = cache_dir / "estimates"
     output, pending = {}, {}
-    with open_master(root, version) as db:
-        # The CN cache uses a content-addressed, immutable SQLite filename.
-        master = Path(db.execute("PRAGMA database_list").fetchone()[2]).name
+    with open_master(root, version) as master:
         for name, job in jobs.items():
             if time.monotonic() >= deadline:
                 output[name] = _no_score("本次估算超时，请缩小候选范围后重试。")
                 continue
             try:
-                enemy = resolve_target(db, job)
-                request, limitations = battle_request(db, snapshot, job, enemy)
-                key = _stamp([ESTIMATE_FORMAT, version, master, request])
+                enemy = resolve_target(master.path, job)
+                request, limitations = battle_request(master.path, snapshot, job, enemy)
+                key = _stamp([ESTIMATE_FORMAT, version, master.sha256, request])
                 hit = _cached(directory, key)
                 if hit is not None:
                     output[name] = _score(hit, limitations)
@@ -191,7 +188,7 @@ def evaluate(message):
             raise ValueError("角色快照无效，请重新选择本号资料。")
         results = _estimate(path, Path(message["cache_dir"]), Path(message["product_root"]),
                             message["snapshot"], jobs)
-    except (ValueError, OSError, RuntimeError, sqlite3.Error, KeyError, TypeError) as error:
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError) as error:
         reason = str(error)
         if isinstance(error, (KeyError, TypeError)):
             reason = "计算器配置或账号资料缺少必要字段。"

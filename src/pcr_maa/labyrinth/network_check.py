@@ -1,10 +1,11 @@
 """Bounded on-demand connectivity check for the labyrinth's fixed hosts.
 
-Only the selected channel's game root, the fixed SDK login host and the fixed
-database host can be dialled. One attempt performs DNS, then a bounded TCP/TLS
-handshake against the resolved addresses; no HTTP request, credential, response
-body or certificate text leaves this module. Callers receive fixed reason codes
-and millisecond values.
+Only the selected channel's game root and the fixed SDK login host can be
+dialled. One attempt performs DNS, then a bounded TCP/TLS handshake against the
+resolved addresses; no HTTP request, credential, response body or certificate
+text leaves this module. Callers receive fixed reason codes and millisecond
+values. The game database now comes from the official service through pcr-data,
+which checks its version on its own; it is no longer a separate probe target.
 """
 import json
 import socket
@@ -14,7 +15,6 @@ from queue import Empty, Queue
 from threading import Thread
 from urllib.parse import urlsplit
 
-from ..database.common_cn import MANIFEST_URL
 from .servers import SERVERS, get_server
 
 TIMEOUT_SECONDS = 10
@@ -23,8 +23,7 @@ ATTEMPTS = 2
 ADDRESS_LIMIT = 3
 SLOW_MILLIS = 2500
 SDK_HOST = 'line1-sdk-center-login-sh.biligame.net'
-DATABASE_HOST = urlsplit(MANIFEST_URL).hostname
-TARGETS = ('game', 'sdk', 'database')
+TARGETS = ('game', 'sdk')
 ERRORS = frozenset(('dns_failed', 'tcp_refused', 'tcp_timeout', 'tls_timeout',
                     'tls_failed', 'unreachable', 'deadline_exceeded'))
 
@@ -34,25 +33,20 @@ def _elapsed_ms(start):
 
 
 def parse_request(value):
-    """Fixed request shape: version, a known channel and one boolean extra."""
-    if type(value) is not dict or set(value) != {'version', 'server', 'database'}:
+    """Fixed request shape: version and a known channel."""
+    if type(value) is not dict or set(value) != {'version', 'server'}:
         raise ValueError('invalid_network_check_request')
     if type(value['version']) is not int or value['version'] != 1:
         raise ValueError('invalid_network_check_request')
     server = value['server']
     if type(server) is not str or server not in SERVERS:
         raise ValueError('invalid_network_check_request')
-    if type(value['database']) is not bool:
-        raise ValueError('invalid_network_check_request')
-    return server, value['database']
+    return server
 
 
-def target_hosts(server='cn-bilibili', *, database=True):
+def target_hosts(server='cn-bilibili'):
     game = get_server(server)
-    hosts = [('game', urlsplit(game.root).hostname), ('sdk', SDK_HOST)]
-    if database:
-        hosts.append(('database', DATABASE_HOST))
-    return tuple(hosts)
+    return (('game', urlsplit(game.root).hostname), ('sdk', SDK_HOST))
 
 
 def _context():
@@ -154,8 +148,8 @@ def probe_host(host, *, attempts=ATTEMPTS, deadline=None):
     return dict(row, attempts=count)
 
 
-def snapshot(server='cn-bilibili', *, database=True):
-    hosts = target_hosts(server, database=database)
+def snapshot(server='cn-bilibili'):
+    hosts = target_hosts(server)
     deadline = time.monotonic() + REPORT_SECONDS
     completed = Queue()
     results = [dict(target=target, host=host, dns_ms=None, tcp_ms=None, tls_ms=None,

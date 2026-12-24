@@ -17,8 +17,8 @@ def main():
         line = sys.stdin.readline(4097)
         if len(line) > 4096:
             raise ValueError('invalid_network_check_request')
-        server, database = parse_request(json.loads(line))
-        report = snapshot(server, database=database)
+        server = parse_request(json.loads(line))
+        report = snapshot(server)
     except (ValueError, TypeError):
         return 2
     sys.stdout.write(encode(report) + '\n')

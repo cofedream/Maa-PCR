@@ -116,9 +116,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         CredentialsStatus="服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
         NetworkCheckStatus="";
     }
-    partial void OnAutoDatabaseUpdateChanged(bool value) {
-        if (ready) networkCheckCancel?.Cancel();
-    }
     public string[] SpecialEquipmentModes { get; } = { "关闭", "自动装备" };
     [ObservableProperty] private string specialEquipmentMode = "关闭";
     [ObservableProperty] private bool specialEquipmentNormal = true;
@@ -217,9 +214,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private string networkCheckStatus = "";
     public string NetworkCheckText => NetworkCheckPending ? "正在自检…" : "网络自检";
     public bool HasNetworkCheckStatus => NetworkCheckStatus.Length>0;
-    // A completed report is discarded when the account, channel or database
-    // toggle it was started from has changed; the in-flight child is cancelled.
-    private const string StaleNetworkCheckStatus="自检期间已切换账号、渠道或更改数据库设置，本次结果已丢弃，请重新自检。";
+    // A completed report is discarded when the account or channel it was
+    // started from has changed; the in-flight child is cancelled.
+    private const string StaleNetworkCheckStatus="自检期间已切换账号或渠道，本次结果已丢弃，请重新自检。";
     private CancellationTokenSource? networkCheckCancel;
     private PcrLabyrinthCharacterCatalog? characterCatalog;
     public PcrLabyrinthCharacterCatalog CharacterCatalog => characterCatalog ??= CreateCharacterCatalog();
@@ -521,16 +518,15 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) { NetworkCheckStatus="任务或连接进行中，不能自检。"; return; }
         var startedAccount=SelectedAccount;
         var startedServer=Server;
-        var startedDatabase=AutoDatabaseUpdate;
         using var cancel=new CancellationTokenSource();
         networkCheckCancel=cancel;
         NetworkCheckPending=true;
-        NetworkCheckStatus="正在检查游戏服、登录服和 GitHub 的连接…";
+        NetworkCheckStatus="正在检查游戏服和登录服的连接…";
         try {
-            var report=await PcrLabyrinthNetworkCheck.RunAsync(startedServer,startedDatabase,cancel.Token);
+            var report=await PcrLabyrinthNetworkCheck.RunAsync(startedServer,cancel.Token);
             if (cancel.IsCancellationRequested
-                || !PcrLabyrinthNetworkCheck.IsCurrent(startedServer,startedAccount,startedDatabase,
-                    Server,SelectedAccount,AutoDatabaseUpdate)) {
+                || !PcrLabyrinthNetworkCheck.IsCurrent(startedServer,startedAccount,
+                    Server,SelectedAccount)) {
                 NetworkCheckStatus=StaleNetworkCheckStatus;
                 return;
             }
