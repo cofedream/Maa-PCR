@@ -1867,7 +1867,7 @@ def test_startup_clan_formal_confirms_the_challenge_dialog(calibration, tmp_path
         'AXFormalConfirm', 'AXOpenMenu']
     formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm')
     assert runner.script_waits[2] == formal_targets
-    assert runner.script_waits[3] == formal_targets
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_support_confirm')
     assert any('团队战开始确认' in message and '战斗' in message for message in messages)
 
 
@@ -1907,8 +1907,8 @@ def test_startup_clan_formal_confirms_the_support_borrow_dialog(calibration, tmp
         'AXSupportConfirm', 'AXFormalConfirm', 'AXOpenMenu']
     formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm')
     assert runner.script_waits[2] == formal_targets
-    assert runner.script_waits[3] == formal_targets
-    assert runner.script_waits[4] == formal_targets
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_formal_confirm')
+    assert runner.script_waits[4] == ('AXPage_battle',)
     assert any('支援角色确认' in message and '要借用这个角色吗' in message
         for message in messages)
 
@@ -1927,7 +1927,24 @@ def test_startup_clan_simulation_also_confirms_the_support_borrow_dialog(calibra
     assert result['outcome'] == 'complete'
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXSupportConfirm']
     assert runner.script_waits[2] == ('AXPage_battle', 'AXPage_support_confirm')
-    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_support_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle',)
+
+
+def test_startup_clan_formal_support_then_battle_when_consume_prompt_suppressed(
+        calibration, tmp_path, monkeypatch):
+    """Escape case 2: 支援 confirmed, 团队战开始确认 was suppressed → battle directly."""
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_support_confirm',
+               'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXSupportConfirm']
+    assert 'AXFormalConfirm' not in events
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_formal_confirm')
+    assert runner.script_waits[4] == ('AXPage_paused',)
 
 
 def test_startup_does_not_reclick_a_support_dialog_that_stays(calibration, tmp_path,
@@ -1942,7 +1959,7 @@ def test_startup_does_not_reclick_a_support_dialog_that_stays(calibration, tmp_p
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'] == (
-        'axis_runner_page_timeout:AXPage_battle,AXPage_support_confirm,AXPage_formal_confirm')
+        'axis_runner_page_timeout:AXPage_battle,AXPage_formal_confirm')
     assert events.count('AXSupportConfirm') == 1
 
 

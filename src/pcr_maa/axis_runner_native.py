@@ -3297,28 +3297,31 @@ class NativeAxisRunner:
                     raise
                 player_log.text(FORMAL_START_UNVERIFIED)
                 raise RuntimeError('axis_runner_formal_start_unverified') from None
-            # 会战编队带“支援”角色时，点“战斗开始”后会先弹“支援角色确认”；
-            # 正式战随后还会弹“团队战开始确认”（要消耗挑战次数…）。每个弹窗
-            # 只点一次对应的确认按钮；若点击后同一弹窗还在，不重发输入，按页面
-            # 识别超时停止。训练场没有这两种弹窗。
+            # 流程：点“战斗开始”后，带“支援”角色先弹“支援角色确认”；确认后，
+            # 若没有关闭“团队战开始确认”，还会弹消费挑战次数提示（要消耗挑战
+            # 次数开始团队战吗？）；关闭后则直接进入战斗。每个弹窗只确认一次，
+            # 已处理的弹窗从等待列表移除：点击后同一弹窗仍在时不再命中、不重发
+            # 输入，由等待其它页面超时停止。训练场没有这两种弹窗。
             targets = ['AXPage_battle']
             if clan:
                 targets.append('AXPage_support_confirm')
                 if self.start_scene == START_SCENE_CLAN_FORMAL:
                     targets.append('AXPage_formal_confirm')
-            page = self.wait(targets, seconds=45)
-            handled = set()
-            while page != 'AXPage_battle':
-                if page in handled:
+            while True:
+                page = self.wait(targets, seconds=45)
+                if page == 'AXPage_battle':
+                    break
+                if page not in targets:
                     raise RuntimeError('axis_runner_page_timeout:' + ','.join(targets))
-                handled.add(page)
                 if page == 'AXPage_support_confirm':
                     player_log.text('打轴器：检测到“支援角色确认”（要借用这个角色吗？），正在点击“确认”。')
                     self.run('AXSupportConfirm', click=True)
                 elif page == 'AXPage_formal_confirm':
                     player_log.text('打轴器：检测到“团队战开始确认”（将消耗挑战次数），正在点击“战斗”。')
                     self.run('AXFormalConfirm', click=True)
-                page = self.wait(targets, seconds=45)
+                else:
+                    raise RuntimeError('axis_runner_page_timeout:' + ','.join(targets))
+                targets.remove(page)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining
             if not OPENING_MIN_SECONDS < remaining <= OPENING_MAX_SECONDS:
