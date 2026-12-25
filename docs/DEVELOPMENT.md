@@ -156,6 +156,8 @@ v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-P
 
 2026-12-26 打轴器页面布局参照公会战（GUI 结构回归）：删除 `TaskQueueView` 里打轴器自己的顶部 `GlassCard`／`PcrAxisWorkspace` 大容器，把“多显示屏映射校验”(`PcrAxisDisplayMappingCheckBox`) 与“保存设置”移进上方设备 `GlassCard` 的第二行，使用与公会战 `IsAgentProfile` 相同的右对齐 `StackPanel`（`IsAxisProfile` 控制显隐）；截图方案不再是独立设置卡，`PcrCaptureSchemeSelector` 改为在 `PcrAxisView.BuildContent` 顶部直接创建并嵌入内容，`Backend` 双向绑定 `PcrSettings.ScreenshotBackend`（`PcrAxisScreenshotSchemeSelector` 仍从 TaskQueueView 的名称域移除）。检查：`PcrProfileSwitch.Tests --axis-only` 页面 **228**（新增：截图方案直接嵌在打轴器内容、与 `PcrSettings.ScreenshotBackend` 双向绑定/跟随），其余轴执行契约 227、配置库 127、轴文件 59、通知 14；`--channel-config-only` **139** 通过（覆盖映射在设备卡内、TaskQueueView 不再有截图方案卡）。按要求仍未推送分支或创建 PR。
 
+2026-12-26 打轴器“剩余”列改用时钟显示（GUI 离线回归）：玩家要求输入自适应 90 秒剩余与时钟两种写法，并最终确认“时钟显示、数据仍按倒计时保存”。现在 `PcrAxisView` 的 `SecondsForDisplay` 把存储的 61～89 秒显示为 91～119（+30），1～60 原样；`ParseSecondsInput` 同时接受两种输入——输入 61～89 自动显示为 91～119，输入 91～119 自动换回并保存为 61～89（输入 100 即存 70），1～60 原样。保存格式与执行器仍是倒计时 0～89；90（对应 120）和 120 都不能保存，90／120 及更大值压回上限 89（显示 119），非法文本在提交时回退到上一个有效值；文字变化只在值真正变化时标记已修改，载入旧轴不会被误标脏。新增 `AxisViewChecks` 断言并更新渲染：80→110、70→100；`--axis-only` 页面 **236**（原 228），其余轴执行 227／配置库 127／轴文件 59／通知 14 通过；`docs/PCR_AXIS_RUNNER.md` 与 `README.md` 同步说明。按要求仍未推送分支或创建 PR。
+
 ## 日常核销证据的保留
 
 深渊和深域的维护核销会在写入终态前，将步骤报告、关联截图和原生日志一起保存到对应账本的 `result-evidence` 目录。文件按内容摘要命名，写入后刷盘；读取副本时继续核对摘要。普通 `debug` 日志和截图可以过期清理，账本及其证据目录应随私有数据保留。

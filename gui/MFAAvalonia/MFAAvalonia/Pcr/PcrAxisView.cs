@@ -1178,7 +1178,7 @@ public sealed partial class PcrAxisView : UserControl
         try
         {
             var seconds = Math.Clamp(step.RemainingSeconds, 0, 89);
-            row.Seconds.Text = seconds.ToString(CultureInfo.InvariantCulture);
+            row.Seconds.Text = SecondsForDisplay(seconds).ToString(CultureInfo.InvariantCulture);
             row.LastValidSeconds = seconds;
             // New rows start from the previous row's SET/AUTO so the user only edits
             // what actually changes; the opening row is the seed for the first row.
@@ -1387,30 +1387,29 @@ public sealed partial class PcrAxisView : UserControl
         AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
         AutomationProperties.SetName(row.Auto, "轴 AUTO 切换");
         ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
-        ToolTip.SetTip(row.Seconds, "本步剩余秒数（0～89，从大到小；同一秒可多行，按行顺序执行；开局后实际可执行的最大秒数为 85）");
+        ToolTip.SetTip(row.Seconds, "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 91～119；也可直接输入 91～119（时钟）自动换回 61～89。保存为倒计时 0～89；从大到小，同一秒可多行，按行顺序执行；开局后实际可执行的最大秒数为 85，90（时钟 120）不能保存，会压到上限 89（显示 119）。");
         for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
         row.Delete.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
         AutomationProperties.SetName(row.Delete, "删除轴步骤");
         ToolTip.SetTip(row.Delete, "删除这一步");
         row.OperationCell = TableCell(row.Delete, false, new Thickness(4, 3));
-        // The remaining seconds live in 0..89 (a 90 second battle). Clamp while typing
-        // and normalize again on commit so an out-of-range value can never stay.
-        // The clamp is posted because rewriting Text inside TextChanged would be
-        // dropped by the control's own text update.
+        // Stored seconds stay 0..89 (a 90 second battle). The field shows clock
+        // notation above 60: stored 61..89 displays as 91..119 while 1..60 stays
+        // unchanged. Typing 91..119 converts back to 61..89. Normalize on commit
+        // and after a valid edit; the rewrite is posted because changing Text
+        // inside TextChanged would be dropped by the control's own text update.
         row.Seconds.TextChanged += (_, _) =>
         {
             if (displaying) return;
             if (int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var typed))
             {
-                if (typed is < 0 or > 89)
-                {
-                    Dispatcher.UIThread.Post(() => { if (!displaying) ClampStepSeconds(row); });
-                }
-                else
-                {
-                    if (typed == row.LastValidSeconds) return;
-                    row.LastValidSeconds = typed;
-                }
+                var value = ParseSecondsInput(typed);
+                if (value == row.LastValidSeconds
+                    && row.Seconds.Text == SecondsForDisplay(value).ToString(CultureInfo.InvariantCulture))
+                    return;
+                row.LastValidSeconds = value;
+                if (row.Seconds.Text != SecondsForDisplay(value).ToString(CultureInfo.InvariantCulture))
+                    Dispatcher.UIThread.Post(() => { if (!displaying) NormalizeStepSeconds(row); });
             }
             Invalidate();
         };
@@ -1784,32 +1783,35 @@ public sealed partial class PcrAxisView : UserControl
         return 1;
     }
 
-    // Remaining seconds are 0..89 (a 90 second battle). Text is clamped immediately
-    // when it parses to an out-of-range number, and normalized again on commit so an
-    // empty or malformed entry falls back to the last valid value.
-    private static bool ClampStepSeconds(StepRow row)
+    // Remaining seconds are stored as 0..89 (a 90 second battle). The field shows
+    // clock notation for values above 60: 61..89 -> 91..119, while 0..60 stays
+    // unchanged. Typing either 61..89 or 91..119 stores 61..89; 90 (which would
+    // be clock 120) is not saveable.
+    private static int SecondsForDisplay(int seconds)
+        => seconds is > 60 and <= 89 ? seconds + 30 : seconds;
+
+    private static int ParseSecondsInput(int typed)
     {
-        if (!int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) return false;
-        var clamped = Math.Clamp(parsed, 0, 89);
-        if (clamped == parsed) return false;
-        row.Seconds.Text = clamped.ToString(CultureInfo.InvariantCulture);
-        row.LastValidSeconds = clamped;
-        return true;
+        if (typed < 0) return 0;
+        if (typed <= 60) return typed;
+        if (typed <= 89) return typed;
+        if (typed == 90) return 89;
+        if (typed is >= 91 and <= 119) return typed - 30;
+        return 89;
     }
 
     private static void NormalizeStepSeconds(StepRow row)
     {
-        var value = int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-            ? Math.Clamp(parsed, 0, 89)
-            : Math.Clamp(row.LastValidSeconds, 0, 89);
+        var value = int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out var raw) ? ParseSecondsInput(raw) : Math.Clamp(row.LastValidSeconds, 0, 89);
         row.LastValidSeconds = value;
-        var text = value.ToString(CultureInfo.InvariantCulture);
+        var text = SecondsForDisplay(value).ToString(CultureInfo.InvariantCulture);
         if (row.Seconds.Text != text) row.Seconds.Text = text;
     }
 
     private static int ReadSeconds(StepRow row)
-        => int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
-            ? Math.Clamp(seconds, 0, 89)
+        => int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw)
+            ? ParseSecondsInput(raw)
             : Math.Clamp(row.LastValidSeconds, 0, 89);
     private static int ReadStars(UnitCard card) => (int)Math.Clamp(card.Stars.Value ?? 5m, 1m, 6m);
     private static string UnitKey(int unitId) => unitId.ToString(CultureInfo.InvariantCulture);

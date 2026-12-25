@@ -833,17 +833,54 @@ internal static class AxisViewChecks
                 .GetValue(brokenFresh)!).IsEnabled,
             "broken_active_document_recovers_by_switching");
 
-        // 剩余秒数：固定两字符框、无加减箭头；输入超出 0～89 立即压回边界，非法文本回退。
+        // 剩余秒数：固定宽输入框、无加减箭头；显示时钟写法，数据仍按倒计时保存。
+        // 1～60 原样；61～89 显示为 91～119；输入 91～119 自动换回 61～89；
+        // 90（时钟 120）不可保存，非法文本回退到上一个有效值。
         var secondsBox = (TextBox)firstRowType.GetProperty("Seconds")!.GetValue(firstRow)!;
+        var readSeconds = viewType.GetMethod("ReadSeconds", BindingFlags.Static | BindingFlags.NonPublic)!;
+        int StoredSeconds() => (int)readSeconds.Invoke(null, new object?[] { firstRow })!;
+        void SetSeconds(string text, bool commit = false)
+        {
+            secondsBox.Text = text;
+            Dispatcher.UIThread.RunJobs();
+            if (commit)
+            {
+                normalizeSeconds.Invoke(view, new object?[] { firstRow });
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
         Check(secondsBox.Width == 72 && secondsBox.Height == 32
             && secondsBox.TextAlignment == Avalonia.Media.TextAlignment.Center,
             "seconds_fixed_width_two_digit_box");
-        secondsBox.Text = "130";
-        Dispatcher.UIThread.RunJobs();
-        Check(secondsBox.Text == "89", "seconds_typing_beyond_max_clamps_to_89");
-        secondsBox.Text = "abc";
-        normalizeSeconds.Invoke(view, new object?[] { firstRow });
-        Check(secondsBox.Text == "89", "seconds_invalid_text_falls_back_to_valid_value");
+        Check(secondsBox.Text == "110" && StoredSeconds() == 80,
+            "seconds_high_value_displays_clock_plus_30");
+        SetSeconds("61");
+        Check(secondsBox.Text == "91" && StoredSeconds() == 61,
+            "seconds_61_auto_converts_to_clock_91");
+        SetSeconds("89");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_89_auto_converts_to_clock_119");
+        SetSeconds("100");
+        Check(secondsBox.Text == "100" && StoredSeconds() == 70,
+            "seconds_clock_100_normalizes_to_70");
+        SetSeconds("60");
+        Check(secondsBox.Text == "60" && StoredSeconds() == 60,
+            "seconds_1_to_60_stays_unchanged");
+        SetSeconds("90");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_90_is_not_saveable_and_clamps_to_89");
+        SetSeconds("120");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_clock_120_is_not_saveable_and_clamps_to_89");
+        SetSeconds("130");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_typing_beyond_max_clamps_to_upper_bound");
+        SetSeconds("abc", commit: true);
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_invalid_text_falls_back_to_valid_value");
+        SetSeconds("110");
+        Check(secondsBox.Text == "110" && StoredSeconds() == 80,
+            "seconds_clock_110_normalizes_back_to_80");
 
         // P1: an inline rename/delete confirm names one specific config. Switching the
         // active config through the real config dropdown while the panel is open must
