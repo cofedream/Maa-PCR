@@ -442,7 +442,7 @@ def _interrupted_receipt(tasker, entry, job, error, *, input_intent):
     return receipt
 
 
-def run(tasker, entry, *, reset_hits=(), require_input=False):
+def run(tasker, entry, *, reset_hits=(), require_input=False, tolerate_failure=False):
     control = RUN_CONTROL.get()
     if control is not None:
         control.before_dispatch(tasker, entry)
@@ -450,15 +450,20 @@ def run(tasker, entry, *, reset_hits=(), require_input=False):
     if isinstance(tasker, ContextTasker):
         try:
             remaining = max(0, RUN_DEADLINE.get() - active_now())
-            detail = tasker.run_task(entry, deadline=time.monotonic() + remaining, reset_hits=reset_hits)
+            detail = tasker.run_task(entry, deadline=time.monotonic() + remaining,
+                reset_hits=reset_hits, tolerate_failure=tolerate_failure)
             receipt = _receipt(detail, native_ok=bool(detail and detail.status.succeeded),
                                tasker_inited=tasker.inited,
                                task_id=detail.task_id if detail else None,
                                tasker=tasker._context.tasker,
-                               check=lambda: _check_receipt(tasker))
+                               check=lambda: _check_receipt(tasker,
+                                   deadline=not tolerate_failure))
         except BaseException:
             # Includes lazy SDK node-detail failures during receipt conversion.
-            tasker._blocked = True
+            # A tolerated read that returned past its window is not a failure of
+            # the business scope (the caller decides how to use the late read).
+            if not tolerate_failure:
+                tasker._blocked = True
             raise
         # Nested synchronous tasks share owner IDs. No correlated task start/end
         # proof is available here; do not attach sinks to borrowed/RPC proxies.
@@ -548,8 +553,8 @@ def run_bounded(tasker, entry, *, seconds, reset_hits=(), require_input=False):
         return run(tasker, entry, reset_hits=reset_hits, require_input=require_input)
 
 
-def _check_receipt(tasker):
-    if active_now() >= RUN_DEADLINE.get():
+def _check_receipt(tasker, *, deadline=True):
+    if deadline and active_now() >= RUN_DEADLINE.get():
         raise RuntimeError('Receipt deadline exceeded; outcome unknown, no retry')
     if isinstance(tasker, ContextTasker):
         tasker._check_ready()

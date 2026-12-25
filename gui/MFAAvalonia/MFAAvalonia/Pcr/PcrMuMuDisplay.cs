@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using MaaFramework.Binding;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -129,6 +133,53 @@ internal static class PcrMuMuDisplay
         return new Mapping(logical, physical[0][6..]);
     }
 
+    // 打轴器不判断渠道：它从游戏内页面开始，不启动或导航游戏，登录界面与运行无关。
+    // 只要读回里有一个明确的输入焦点目标，就按该目标反推前台组件，再交给
+    // ParseMapping 完成同一套严格的前台/输入焦点/物理显示屏校验。
+    internal static (string Package, string Activity) ForegroundComponent(string activity, string input)
+        => TryForegroundComponent(activity, input)
+            ?? throw new InvalidOperationException("PCR foreground application missing or ambiguous");
+
+    internal static (string Package, string Activity)? TryForegroundComponent(string activity, string input)
+    {
+        try { return ForegroundComponentOnce(activity, input); }
+        catch (RegexMatchTimeoutException) { return ForegroundComponentOnce(activity, input); }
+    }
+
+    private static (string Package, string Activity)? ForegroundComponentOnce(string activity, string input)
+    {
+        if (activity.Length > 2_000_000 || input.Length > 2_000_000)
+            throw new InvalidOperationException("Display readback too large");
+        Match[] Matches(string text, string pattern) => Regex.Matches(text, pattern, RegexOptions.Multiline,
+            TimeSpan.FromSeconds(1)).Cast<Match>().ToArray();
+        string? Single(string text, string pattern)
+        {
+            var rows = Matches(text, pattern);
+            return rows.Length == 1 ? rows[0].Groups[1].Value : null;
+        }
+        string? component = null;
+        var blocks = Matches(input, @"^  FocusedApplications:\r?\n([\s\S]*?)(?=^  \S|\z)");
+        if (blocks.Length == 1)
+            component = Single(blocks[0].Groups[1].Value,
+                @"^\s*displayId=\S+, name='ActivityRecord\{\S+ u\d+ (\S+/\S+) t\d+\}'");
+        if (component == null)
+        {
+            blocks = Matches(input, @"^  FocusedWindows:\r?\n([\s\S]*?)(?=^  \S|\z)");
+            if (blocks.Length == 1)
+                component = Single(blocks[0].Groups[1].Value,
+                    @"^\s*displayId=\S+, name='\S+ (\S+/\S+)'\s*$");
+        }
+        component ??= Single(input,
+            @"^\s*FocusedApplication: name='AppWindowToken\{\S+ token=Token\{\S+ ActivityRecord\{\S+ u0 (\S+/\S+) t\d+\}\}\}', dispatchingTimeout=\S+\s*$");
+        component ??= Single(activity, @"^\s*topResumedActivity=ActivityRecord\{\S+ u\d+ (\S+/\S+) t\d+\}");
+        component ??= Single(activity, @"^\s*mResumedActivity: ActivityRecord\{\S+ u0 (\S+/\S+) t\d+\}");
+        if (component == null) return null;
+        var split = component.IndexOf('/');
+        if (split <= 0 || split == component.Length - 1)
+            throw new InvalidOperationException("PCR foreground application invalid");
+        return (component[..split], component[(split + 1)..]);
+    }
+
     // Android 9 has single global input focus. Accept only its uniquely verified
     // default display. Formats follow AOSP android-9.0.0_r61 AM/InputDispatcher/
     // InputReader; frame dimensions and transport ports never choose the target.
@@ -220,6 +271,82 @@ internal static class PcrMuMuDisplay
             : new MaaAdbController(adb, serial, StandardCapture, AdbInputMethods.AdbShell, options,
                 agentPath, LinkOption.None, CheckStatusOption.None);
     }
+    // ---- axis screenshot schemes -------------------------------------------
+    // The axis profile can pick a capture scheme in the MAA settings card. The
+    // backend is applied here when the Owner builds the controller; input stays
+    // AdbShell.
+
+    internal static AdbScreencapMethods CaptureMethods(string backend) => PcrCaptureBackends.Methods(backend);
+
+    // Resolve methods/options once, so the evidence sidecar records exactly the
+    // controller the Owner is about to build. The default scheme keeps the
+    // existing Encode|RawWithGzip compatibility pair. verifiedPackage is the axis
+    // Owner's already-checked foreground package (ADB input focus); extras capture
+    // resolves its display by package and must receive that same verified value.
+    internal static (AdbScreencapMethods Methods, string Options, string[] Allowed) AxisCapture(
+        string backend, JObject binding, Mapping mapping, string? verifiedPackage = null)
+    {
+        if (backend == PcrAxisRunner.RawGzipBackend)
+            return (StandardCapture, StandardOptions(mapping), new[] { "Encode", "RawWithGzip" });
+        var methods = CaptureMethods(backend);
+        if ((backend is PcrAxisRunner.RawNetcatBackend or PcrAxisRunner.MinicapStreamBackend)
+            && (mapping.Logical != 0 || mapping.Physical != "0"))
+            throw new InvalidOperationException("该截图方案只支持默认显示屏（0）；请改用 raw-gzip 或 encode。");
+        var options = StandardOptions(mapping);
+        if (backend == PcrAxisRunner.EmulatorExtrasBackend)
+            options = MergeExtras(options, AxisExtras(binding, verifiedPackage));
+        return (methods, options, PcrCaptureBackends.ExpectedMethodNames(backend));
+    }
+
+    // The axis profile builds its controller here, so it binds the game package
+    // into the shared MuMu-only extras config before adding it to the options.
+    internal static JObject AxisExtras(JObject binding, string? verifiedPackage)
+    {
+        var extras = (JObject)PcrCaptureExtras.Resolve(binding);
+        var package = ExtrasPackage(binding, verifiedPackage, "emulator-extras 截图方案：游戏包名无效。");
+        extras["mumu"]!["app_package"] = package;
+        return extras;
+    }
+
+    // Package used by the emulator-native capture to locate the game display. The
+    // axis Owner supplies the foreground package already verified against ADB input
+    // focus; no configured/derived value may silently override it.
+    internal static string ExtrasPackage(JObject binding, string? verifiedPackage, string invalid)
+    {
+        var package = verifiedPackage ?? (string?)binding["mumu"]?["app_package"]
+            ?? (string?)binding["controller"]?["app_package"] ?? Package;
+        if (package.Length is < 1 or > 200) throw new InvalidOperationException(invalid);
+        return package;
+    }
+
+    internal static MaaController CreateAxisController(JObject binding, string agentPath, Mapping mapping,
+        (AdbScreencapMethods Methods, string Options, string[] Allowed) capture,
+        Func<string, string, AdbScreencapMethods, AdbInputMethods, string, MaaCustomController>? offlineFactory)
+    {
+        if (offlineFactory == null) RequireTransport(binding);
+        var adb = (string)binding["connection"]!["adb_path"]!;
+        var serial = (string)binding["connection"]!["serial"]!;
+        return offlineFactory != null
+            ? offlineFactory(adb, serial, capture.Methods, AdbInputMethods.AdbShell, capture.Options)
+                ?? throw new InvalidOperationException("Offline factory returned null")
+            : new MaaAdbController(adb, serial, capture.Methods, AdbInputMethods.AdbShell, capture.Options,
+                agentPath, LinkOption.None, CheckStatusOption.None);
+    }
+
+    private static string MergeExtras(string options, JObject extras)
+    {
+        var root = JObject.Parse(options, new JsonLoadSettings
+            { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+        root["extras"] = extras;
+        return root.ToString(Formatting.None);
+    }
+
+    // Shared MuMu-only extras validation lives in PcrCaptureExtras; these keep
+    // the axis diagnostics/tests on the same rules.
+    internal static bool MuMuInstanceReady(JObject row) => PcrCaptureExtras.MuMuInstanceReady(row);
+
+    internal static string MuMuRoot(string adbPath) => PcrCaptureExtras.MuMuRoot(adbPath);
+
     internal const string Package = "com.bilibili.priconne";
     internal const string Blocked = "MuMu Start BLOCKED: SDK display resolution success, fresh package/display identity and input target are not attestable by the current binding; raw dimensions are insufficient";
 

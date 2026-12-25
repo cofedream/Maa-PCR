@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using MaaFramework.Binding;
 using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.Pcr;
@@ -82,7 +83,7 @@ internal static class AlphaOwnerChecks
             PcrAlphaOwner.ControllerBuilder = neverAllocate;
             PcrAlphaOwner.OfflineMuMuFactory = null;
             PcrAlphaOwner.OfflineAgentScript = "inert-offline-fixture";
-            session = Construct(sessionType, processor, schedule, Construct(configType, "{}"), gui);
+            session = Construct(sessionType, processor, schedule, Construct(configType, "{}"), gui, PcrAxisRunner.RawGzipBackend);
             current.SetValue(null, session);
             PcrAlphaOwner.ControllerBuilder = null;
             PcrAlphaOwner.OfflineAgentScript = null;
@@ -182,6 +183,192 @@ internal static class AlphaOwnerChecks
         app["state"] = "running";
         connection["serial"] = "127.0.0.1:16416";
         Rejected(() => ParseIdentity(), "mumu_endpoint_mismatch_still_rejected");
+
+        // ---- axis foreground binding and native capture package (P1 owner review) --
+        // Same display mapping but a different foreground app must stop the round:
+        // the axis profile derives the foreground component from the device readback,
+        // so the display mapping alone cannot prove the game is still in front.
+        var readMapping = owner.GetMethod("ReadMappingAsync", hidden)!;
+        var checkMapping = owner.GetMethod("CheckMappingAsync", hidden)!;
+        var displayType = typeof(PcrAlphaOwner).Assembly.GetType("MFAAvalonia.Pcr.PcrMuMuDisplay")!;
+        var parse = displayType.GetMethod("ParseMapping", hidden)!;
+        var mappingType = sessionType.GetField("Mapping")!.FieldType;
+        const string otherActivity = """
+            Display #0 (activities from top to bottom):
+              topResumedActivity=ActivityRecord{fixture u0 com.example.other/.MainActivity t1}
+              Display: mDisplayId=0 (organized)
+                mFocusedApp=ActivityRecord{fixture u0 com.example.other/.MainActivity t1}
+                mCurrentFocus=Window{fixture u0 com.example.other/.MainActivity}
+            """;
+        const string otherInput = """
+              FocusedDisplayId: 0
+              FocusedApplications:
+                displayId=0, name='ActivityRecord{fixture u0 com.example.other/.MainActivity t1}'
+              FocusedWindows:
+                displayId=0, name='fixture com.example.other/.MainActivity'
+              Viewport INTERNAL: displayId=0, uniqueId=local:0, isActive=[1]
+            """;
+        var axisSelection = new JObject {
+            ["kind"] = PcrAxisRunner.Kind, ["start_scene"] = PcrAxisRunner.StartSceneClanSimulation,
+            ["units"] = new JArray(100101)
+        };
+        var axisConfig = Construct(configType,
+            "{\"config\":{\"version\":4,\"controller\":{\"kind\":\"adb\",\"app_package\":\"com.bilibili.priconne\"}},\"connection\":{}}");
+        var normal = (Activity: AlphaOwnerAsyncChecks.Activity, Input: AlphaOwnerAsyncChecks.Input);
+        var next = normal;
+        var reads = 0;
+        var timeouts = 0;
+        var oldReader = owner.GetProperty(nameof(PcrAlphaOwner.OfflineDisplayReader))!.GetValue(null);
+        PcrAlphaOwner.OfflineDisplayReader = (command, token) =>
+        {
+            reads++;
+            if (command == PcrDisplayRead.Activity) return Task.FromResult(next.Activity);
+            if (timeouts > 0)
+            {
+                timeouts--;
+                next = normal;
+                return Task.FromCanceled<string>(new CancellationToken(true));
+            }
+            var input = next.Input;
+            next = normal; // A second read would hide the single observed switch.
+            return Task.FromResult(input);
+        };
+        object? axisSession = null;
+        object? unboundSession = null;
+        try
+        {
+            axisSession = Construct(sessionType, processor, axisSelection, axisConfig, gui, PcrAxisRunner.RawGzipBackend);
+            current.SetValue(null, axisSession);
+            object ReadMappingOnce()
+            {
+                var task = (Task)readMapping.Invoke(null, [axisSession])!;
+                task.GetAwaiter().GetResult();
+                return task.GetType().GetProperty("Result")!.GetValue(task)!;
+            }
+            Exception? AwaitRejected(Task task)
+            {
+                try { task.GetAwaiter().GetResult(); }
+                catch (InvalidOperationException error) { return error; }
+                return null;
+            }
+            next = (otherActivity, otherInput);
+            timeouts = 1;
+            try { ReadMappingOnce(); throw new InvalidOperationException("axis_first_pair_should_timeout"); }
+            catch (OperationCanceledException) { }
+            Require(reads == 2 && Field(axisSession, "ForegroundPackage") == null
+                && Field(axisSession, "ForegroundActivity") == null, "axis_incomplete_pair_cannot_bind");
+            var bound = ReadMappingOnce();
+            Require((string?)Field(axisSession, "ForegroundPackage") == "com.bilibili.priconne"
+                && (string?)Field(axisSession, "ForegroundActivity") == ".MainActivity",
+                "axis_foreground_bound_on_first_successful_mapping");
+            Require(bound.Equals(ReadMappingOnce())
+                && (string?)Field(axisSession, "ForegroundPackage") == "com.bilibili.priconne",
+                "axis_same_foreground_keeps_mapping_and_binding");
+            Set(axisSession, "Mapping", bound);
+            typeof(MaaProcessor).GetField("<InstanceId>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .SetValue(processor, PcrAxisRunner.ProfileId);
+            Rejected(() => PcrAlphaOwner.AxisSelectionForRun(processor), "axis_request_requires_claimed_start");
+            Require(PcrAlphaOwner.ClaimStart(processor), "axis_confirmed_session_can_start");
+            Rejected(() => PcrAlphaOwner.AxisSelectionForRun(other), "axis_request_rejects_another_processor");
+            var workingCopy = PcrAlphaOwner.AxisSelectionForRun(processor);
+            workingCopy["start_scene"] = PcrAxisRunner.StartSceneClanFormal;
+            workingCopy["units"]![0] = 999999;
+            Require(JToken.DeepEquals(PcrAlphaOwner.AxisSelectionForRun(processor), axisSelection),
+                "axis_worker_cannot_mutate_confirmed_selection");
+
+            next = (otherActivity, otherInput);
+            var drifted = parse.Invoke(null, [otherActivity, otherInput, true, "com.example.other", ".MainActivity"])!;
+            Require(drifted.Equals(bound), "axis_foreground_drift_fixture_has_identical_display_mapping");
+            var readError = AwaitRejected((Task)readMapping.Invoke(null, [axisSession])!);
+            Require(readError is { } readFailure && readFailure.Message.Contains("前台应用")
+                && readFailure.Message.Contains("com.example.other"), "axis_same_display_different_foreground_rejected");
+            PcrAlphaOwner.Revoke(processor);
+            Rejected(() => PcrAlphaOwner.AxisSelectionForRun(processor), "axis_request_rejects_revoked_session");
+
+            void CheckRound(string name, string activity, string input, string message,
+                int expectedReads = 2, int inputTimeouts = 0)
+            {
+                var live = Construct(sessionType, processor, axisSelection, axisConfig, gui, PcrAxisRunner.RawGzipBackend);
+                current.SetValue(null, live);
+                using var cancel = (CancellationTokenSource)Field(live, "Cancel");
+                Set(live, "Mapping", bound);
+                Set(live, "ForegroundPackage", Field(axisSession, "ForegroundPackage"));
+                Set(live, "ForegroundActivity", Field(axisSession, "ForegroundActivity"));
+                next = (activity, input);
+                reads = 0;
+                timeouts = inputTimeouts;
+                var failure = AwaitRejected((Task)checkMapping.Invoke(null, [live])!);
+                Require(failure != null && failure.Message.Contains(message) && reads == expectedReads, name);
+                if (expectedReads == 1)
+                    Require(timeouts == inputTimeouts, name + "_stopped_before_input");
+                next = normal;
+                Require((bool)Field(live, "Revoked") && cancel.IsCancellationRequested
+                    && (TimeSpan)Field(live, "MappingChecked") == TimeSpan.Zero, name + "_revoked_without_refresh");
+                var before = reads;
+                Require(AwaitRejected((Task)checkMapping.Invoke(null, [live])!) != null && reads == before,
+                    name + "_cannot_recover_on_next_read");
+            }
+            CheckRound("axis_live_round_check_stops_on_foreground_change", otherActivity, otherInput,
+                "com.example.other", expectedReads: 1);
+            CheckRound("axis_other_activity_before_input_timeout", otherActivity, normal.Input,
+                "com.example.other", expectedReads: 1, inputTimeouts: 1);
+            CheckRound("axis_same_package_activity_switch", normal.Activity.Replace(".MainActivity", ".OtherActivity"),
+                normal.Input.Replace(".MainActivity", ".OtherActivity"), ".OtherActivity", expectedReads: 1);
+            CheckRound("axis_window_focus_switch", normal.Activity, normal.Input.Replace(
+                "name='fixture com.bilibili.priconne/", "name='fixture com.example.other/"), "PCR input focus mismatch");
+            // No controller is allocated. Reaching the controller check proves the
+            // transient timeout was retried and the original component still matched.
+            CheckRound("axis_same_foreground_passes_foreground_compare", normal.Activity, normal.Input,
+                "Mapping changed, disconnected or revoked; no reconnect", expectedReads: 4, inputTimeouts: 1);
+            CheckRound("axis_equivalent_qualified_activity", normal.Activity.Replace(
+                "/.MainActivity", "/com.bilibili.priconne.MainActivity"), normal.Input,
+                "Mapping changed, disconnected or revoked; no reconnect");
+            unboundSession = Construct(sessionType, processor, axisSelection, axisConfig, gui, PcrAxisRunner.RawGzipBackend);
+            Set(unboundSession, "Mapping", bound);
+            current.SetValue(null, unboundSession);
+            var guardError = AwaitRejected((Task)checkMapping.Invoke(null, [unboundSession])!);
+            Require(guardError is { } guardFailure && guardFailure.Message.Contains("未在映射前绑定"),
+                "axis_live_check_without_foreground_binding_fails_closed");
+            // The emulator-native capture locates the game display by package. It must
+            // receive the already-verified foreground package, never a later/configured
+            // derivation; without a verified value the configured package stays as-is.
+            // Only the shared verified MuMu 12 route is open.
+            var axisCapture = displayType.GetMethod("AxisCapture", hidden)!;
+            var extrasPackage = displayType.GetMethod("ExtrasPackage", hidden)!;
+            var captureBinding = new JObject {
+                ["connection"] = new JObject { ["adb_path"] = "/fixture/adb.exe", ["serial"] = "127.0.0.1:16384" },
+                ["mumu"] = new JObject { ["app_package"] = "com.bilibili.priconne" } };
+            string PackageFor(string? verifiedPackage)
+                => (string)extrasPackage.Invoke(null, [captureBinding, verifiedPackage, "invalid package"])!;
+            Require(PackageFor("com.example.channel") == "com.example.channel",
+                "axis_native_capture_uses_verified_bound_package");
+            Require(PackageFor(null) == "com.bilibili.priconne",
+                "axis_native_capture_keeps_configured_package_without_binding");
+            var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "pcr-axis-capture-fixture-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "Androws"));
+                var androwsAdb = System.IO.Path.Combine(root, "Androws", "adb.exe");
+                System.IO.File.WriteAllText(androwsAdb, "OFFLINE FIXTURE - MUST NEVER EXECUTE");
+                var androwsBinding = new JObject {
+                    ["connection"] = new JObject { ["adb_path"] = androwsAdb, ["serial"] = "127.0.0.1:16384" } };
+                var displayMapping = Activator.CreateInstance(mappingType,
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null, [0, "0", "viewport_verified"], null)!;
+                Rejected(() => axisCapture.Invoke(null,
+                    [PcrAxisRunner.EmulatorExtrasBackend, androwsBinding, displayMapping, null]),
+                    "axis_native_capture_closes_unverified_androws_route");
+            }
+            finally { try { System.IO.Directory.Delete(root, true); } catch { } }
+        }
+        finally
+        {
+            current.SetValue(null, null);
+            if (axisSession != null) ((CancellationTokenSource)Field(axisSession, "Cancel")).Dispose();
+            if (unboundSession != null) ((CancellationTokenSource)Field(unboundSession, "Cancel")).Dispose();
+            owner.GetProperty(nameof(PcrAlphaOwner.OfflineDisplayReader))!.SetValue(null, oldReader);
+        }
         Console.WriteLine($"PCR alpha owner checks passed: {count}; controller/agent/grant starts=0");
     }
 }

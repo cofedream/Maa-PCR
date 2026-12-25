@@ -352,6 +352,21 @@
               MinHeight="0">
             <ContentControl x:Name="PcrAgentGuideHost" />
         </Grid>
+        <Grid x:Name="PcrAxisWorkspace" Grid.Row="1" IsVisible="{Binding IsAxisProfile}" IsEnabled="{Binding CanEditPcrTarget}"
+              RowDefinitions="Auto,*" RowSpacing="8" MinHeight="0">
+            <suki:GlassCard Padding="14,8" IsAnimated="False">
+                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="10">
+                    <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Content="多显示屏映射校验" VerticalAlignment="Center"
+                              IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}"
+                              ToolTip.Tip="默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。" />
+                    <Button Grid.Column="1" Content="保存设置" VerticalAlignment="Center" Command="{Binding PcrSettings.SaveCommand}" />
+                    <pcr:PcrCaptureSchemeSelector x:Name="PcrAxisScreenshotSchemeSelector"
+                        Grid.Row="1" Grid.ColumnSpan="2"
+                        Backend="{Binding PcrSettings.ScreenshotBackend, Mode=TwoWay}" />
+                </Grid>
+            </suki:GlassCard>
+            <ContentControl x:Name="PcrAxisHost" Grid.Row="1" />
+        </Grid>
         <suki:GlassCard Grid.Row="0" Padding="12,6" IsAnimated="False">
             <Grid RowDefinitions="Auto,Auto" RowSpacing="3">
                 <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
@@ -397,7 +412,7 @@
                         <Button Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" Padding="9,2" FontSize="12" />
                     </StackPanel>
                     <Button Grid.Column="2" Content="手动添加设备" Padding="9,2" FontSize="12" Command="{Binding CustomAdbCommand}" IsEnabled="{Binding CanEditPcrTarget}" IsVisible="{Binding IsDailyProfile}" />
-                    <Button Grid.Column="3" Content="攻略检查" Click="PcrGuideReview_OnClick" Padding="9,2" FontSize="12" IsVisible="{Binding !IsAgentProfile}" />
+                    <Button Grid.Column="3" Content="攻略检查" Click="PcrGuideReview_OnClick" Padding="9,2" FontSize="12" IsVisible="{Binding IsGuideReviewVisible}" />
                 </Grid>
             </Grid>
         </suki:GlassCard>

@@ -4038,9 +4038,9 @@ public class MaaProcessor
     }
 
     public NodeAndParam PreviewPcrTask()
-        {
-            return CreateNodeAndParam(PcrTaskItem(), 0, 0);
-        }
+    {
+        return CreateNodeAndParam(PcrTaskItem(), 0, 0, preview: true);
+    }
 
     private DragItemViewModel PcrTaskItem()
     {
@@ -4053,7 +4053,7 @@ public class MaaProcessor
         return task;
     }
 
-        private NodeAndParam CreateNodeAndParam(DragItemViewModel task, int index, long runId)
+    private NodeAndParam CreateNodeAndParam(DragItemViewModel task, int index, long runId, bool preview = false)
     {
         var taskModels = JsonConvert.DeserializeObject<Dictionary<string, JToken>>(JsonConvert.SerializeObject(task.InterfaceItem?.PipelineOverride ?? new Dictionary<string, JToken>(), new JsonSerializerSettings()
         {
@@ -4078,7 +4078,22 @@ public class MaaProcessor
         var taskParams = SerializeTaskParams(taskModels);
         if (MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled && task.InterfaceItem?.Entry == "PCRAlphaEntry")
         {
-            if (InstanceId == MFAAvalonia.Pcr.PcrClanGuide.ProfileId)
+            if (InstanceId == MFAAvalonia.Pcr.PcrAxisRunner.ProfileId)
+            {
+                // Preview is on the UI thread. The queued worker uses the owner-bound
+                // copy, never the current page or a fresh selection from disk.
+                var axisRequest = preview
+                    ? ViewModel?.PcrAxisStartGuardForStart().Request
+                        ?? throw new InvalidOperationException("打轴器页面尚未载入，请打开打轴器页后再开始。")
+                    : MFAAvalonia.Pcr.PcrAlphaOwner.AxisSelectionForRun(this);
+                var request = new JObject { ["PCRAlphaEntry"] = new JObject {
+                    ["custom_action_param"] = axisRequest } };
+                var original = JToken.Parse(taskParams);
+                var layers = original as JArray ?? new JArray(original);
+                layers.Add(request);
+                taskParams = layers.ToString(Formatting.None);
+            }
+            else if (InstanceId == MFAAvalonia.Pcr.PcrClanGuide.ProfileId)
             {
                 // Agent execution mode is independent of daily checkboxes; formal input remains gated.
                 var formalDaily = MFAAvalonia.Pcr.PcrClanDailyExecution.ModeFor(MFAAvalonia.Helper.AppPaths.ConfigDirectory) == MFAAvalonia.Pcr.PcrClanDailyExecution.FormalDaily;
