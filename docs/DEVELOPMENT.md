@@ -150,6 +150,8 @@ v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-P
 
 2026-12-25 打轴器开始场景移除“自动识别”，必须手动选择场景（离线验证 + GUI 构建）：按玩家要求去掉场景下拉的“自动识别”。Python `axis_contract.START_SCENES` 只剩 `training`／`clan_simulation`／`clan_formal`／`training_ground`，`START_SCENE_AUTO` 与开始流程里的 auto 分支删除，请求带 `auto` 在输入前以 `axis_request_start_scene_invalid` 拒绝；测试 helper 默认改 `training`，原来依赖 auto 的用例改为显式场景。GUI：`StartScenes` 四项不再含“自动识别”，`DefaultStartScene` 改为 `StartSceneUnset`（空串）：`library.json` 缺 `start_scene` 或旧值为 `auto` 时读为未选择，其它未知值仍拒绝载入；选择框为空、`PlaceholderText="请选择场景"`，说明区提示“尚未选择开始场景，必须手动选择场景后才能开始任务”；未选择时 `RequireStartGuard` 在发任何请求前以“打轴器尚未选择开始场景”拒绝开始。`SetStartSettings` 可保存未选择场景（供只改开始页面）但不接受 `auto`，`WriteIndex` 原样写入空串；选中具体场景后照常立即保存。`CreateRequest` 的直接调用默认仍显式用 `training`，库的 Start 路径必须传已保存的场景。检查：Python `test_axis_runner` **258**、`test_axis_contract`＋`test_axis_agent_entry` **251** 共 **509 passed**；GUI 临时输出构建通过（运行中的 GUI 锁住 `bin/x64/Release`，未覆盖它），`PcrProfileSwitch.Tests --axis-only`：轴执行契约 **227**、配置库 **127**、页面 **224**、轴文件 **54**、通知 **14** 通过。待实机：重启并重建 GUI 后打开打轴器页，确认旧 `auto` 显示为未选择、选具体场景后才能开始。按要求暂未推送分支或创建 PR。
 
+2026-12-25 打轴器导入弹窗输入框不再随内容长高（GUI 渲染 + 离线回归）：导入打轴器轴弹窗的分享码 `TextBox` 原为 `MinHeight=96/MaxHeight=160`、`AcceptsReturn`＋`Wrap`，粘贴长分享码时框体涨到 160，把“覆盖当前配置／新建配置／取消”按钮挤出弹窗可见区域。现改为固定 `Height=96`、`VerticalContentAlignment=Top`，并显式设置 `ScrollViewer.VerticalScrollBarVisibility=Auto`、`HorizontalScrollBarVisibility=Disabled`，长内容在输入框内纵向滚动；`AxisFileChecks` 新增固定高度与滚动条断言。`PcrProfileSwitch.Tests --axis-only` 轴文件 **55**、其余同前（轴执行契约 227、配置库 127、页面 224、通知 14）通过；重新渲染的 `axis-import-dialog.png` 可见按钮完整位于弹窗内。按要求仍未推送分支或创建 PR。
+
 ## 日常核销证据的保留
 
 深渊和深域的维护核销会在写入终态前，将步骤报告、关联截图和原生日志一起保存到对应账本的 `result-evidence` 目录。文件按内容摘要命名，写入后刷盘；读取副本时继续核对摘要。普通 `debug` 日志和截图可以过期清理，账本及其证据目录应随私有数据保留。

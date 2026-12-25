@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -114,9 +115,13 @@ public sealed partial class PcrAxisView
         panel.Children.Add(Note("把队友发来的分享码粘贴到下面。导入只包含角色和轴，立即写入本机配置（新建或覆盖当前配置），但仍为未核对状态，需要核对保存后才能开始，不改变开始/结束设置。覆盖当前配置会替换它的角色和轴。"));
         var codeBox = new TextBox
         {
-            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 96, MaxHeight = 160,
-            Watermark = "MaaPCR-AXIS-1.…"
+            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 96,
+            VerticalContentAlignment = VerticalAlignment.Top, Watermark = "MaaPCR-AXIS-1.…"
         };
+        // 分享码通常很长。固定输入框高度、在框内纵向滚动，避免长内容把下方
+        // “覆盖当前配置／新建配置／取消”按钮顶出可见区域。
+        ScrollViewer.SetVerticalScrollBarVisibility(codeBox, ScrollBarVisibility.Auto);
+        ScrollViewer.SetHorizontalScrollBarVisibility(codeBox, ScrollBarVisibility.Disabled);
         AutomationProperties.SetName(codeBox, "打轴器分享码");
         codeBox.AttachedToVisualTree += (_, _) => codeBox.Focus();
         panel.Children.Add(codeBox);

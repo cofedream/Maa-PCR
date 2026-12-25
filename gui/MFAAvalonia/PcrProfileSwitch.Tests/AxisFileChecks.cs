@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -182,6 +183,11 @@ internal static class AxisFileChecks
             "import_dialog_disables_overwrite_without_active_config");
         Check(emptyImport.GetLogicalDescendants().OfType<TextBox>().Count(box => box.AcceptsReturn) == 1,
             "import_dialog_has_share_code_box");
+        var shareCodeBox = DialogContent(emptyImport).OfType<TextBox>().Single(box => box.AcceptsReturn);
+        Check(shareCodeBox.Height == 96
+            && ScrollViewer.GetVerticalScrollBarVisibility(shareCodeBox) == ScrollBarVisibility.Auto
+            && ScrollViewer.GetHorizontalScrollBarVisibility(shareCodeBox) == ScrollBarVisibility.Disabled,
+            "import_dialog_code_box_scrolls_inside_fixed_height");
         Check(!DialogButtons(emptyImport)
                 .Any(button => (button.Content as string ?? "").Contains("选择轴文件", StringComparison.Ordinal)),
             "import_dialog_has_no_file_picker");
