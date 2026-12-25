@@ -88,3 +88,48 @@ def test_root_invocation_warns_before_building(tmp_path):
     assert result.returncode == 1
     assert "以 root 运行" in result.stderr
     assert "仍在运行" in result.stderr
+
+
+def test_build_stages_the_embedded_account_channel_policy(tmp_path):
+    """MFAAvalonia.csproj embeds ../../../src/pcr_maa/device_token/channels.json."""
+    repo = tmp_path / "checkout"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy2(SCRIPT, repo / "scripts" / "linux-gui-dev.sh")
+    shared = Path("src") / "pcr_maa" / "device_token" / "channels.json"
+    (repo / shared).parent.mkdir(parents=True)
+    (repo / shared).write_text("{}", encoding="utf-8")
+    (repo / "global.json").write_text(
+        '{"sdk": {"version": "10.0.101"}}\n', encoding="utf-8")
+    (repo / "gui").mkdir()
+    (repo / "gui" / "placeholder.txt").write_text("gui", encoding="utf-8")
+
+    # The fake SDK dotnet asserts the publish runs with the shared policy staged
+    # beside the copied gui/ tree, matching the real csproj relative include.
+    sdk = repo / ".runtime" / "tools-dotnet" / "10.0.101"
+    sdk.mkdir(parents=True)
+    dotnet = sdk / "dotnet"
+    dotnet.write_text(
+        "#!/bin/sh\n"
+        'staged="$PWD/' + shared.as_posix() + '"\n'
+        'if [ ! -f "$staged" ]; then\n'
+        '    echo "missing staged ' + shared.as_posix() + '" >&2\n'
+        "    exit 1566\n"
+        "fi\n"
+        'mkdir -p "$PWD/../linux-gui"\n'
+        'printf "published\\n" > "$PWD/published.marker"\n',
+        encoding="utf-8")
+    dotnet.chmod(0o755)
+
+    bin_dir = _fake_commands(tmp_path, running=False)
+    env = dict(os.environ)
+    env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+    env["FAKE_APP"] = str(repo / ".runtime" / "linux-gui" / "MFAAvalonia")
+    env["REAL_READLINK"] = shutil.which("readlink") or "/usr/bin/readlink"
+    result = subprocess.run(
+        ["bash", str(repo / "scripts" / "linux-gui-dev.sh"), "build"],
+        cwd=str(repo / "scripts"), env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (repo / ".runtime" / "linux-build" / "published.marker").is_file()
+    assert (repo / ".runtime" / "linux-build" / shared).read_text(
+        encoding="utf-8") == "{}"

@@ -78,10 +78,13 @@ GUI_TEXT_SUFFIXES = {
 GUI_BINARY_SUFFIXES = {".png", ".ico", ".bmp", ".ttf", ".otf", ".wav"}
 GUI_EXCLUDED_PARTS = {"bin", "obj", "logs", "ledger", "ledgers", "publishprofiles"}
 # Top-level packages under src/pcr_maa that ship beside labyrinth and stay part of
-# the reviewed product source: shared game data and character identity.
-GUI_SOURCE_PACKAGES = ("labyrinth", "character", "database")
+# the reviewed product source: device-token readers, shared game data and character identity.
+GUI_SOURCE_PACKAGES = ("device_token", "labyrinth", "character", "database")
 # Explicit reviewed data files that are not Python modules.
-GUI_SOURCE_DATA_FILES = frozenset({"src/pcr_maa/character/overrides.json"})
+GUI_SOURCE_DATA_FILES = frozenset({
+    "src/pcr_maa/character/overrides.json",
+    "src/pcr_maa/device_token/channels.json",
+})
 # This small suite runs from an extracted companion without private replay assets.
 # Keep its shared device-isolation fixtures together with the selected tests.
 GUI_OFFLINE_TEST_FILES = {

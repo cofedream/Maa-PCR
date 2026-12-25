@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -211,6 +214,215 @@ try
     liveOwner.LabyrinthSettings.HideCredentials();
     Dispatcher.UIThread.RunJobs();
     Require(liveInputs.All(input => input.PasswordChar == '*'), "real_avalonia_hide_action_masks_all_fields");
+    // 渠道与登录方式均由 channels.json 动态渲染；未适配渠道禁用并带 tips。
+    var serverSelectorXml = view.Descendants(avalonia + "ComboBox").SingleOrDefault(node => (string?)node.Attribute("Name") == "ServerSelector");
+    Require(serverSelectorXml is not null
+        && ((string?)serverSelectorXml.Attribute("ItemsSource"))?.Contains("LabyrinthSettings.Servers") == true
+        && view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "IsEnabled"
+            && (string?)setter.Attribute("Value") == "{ReflectionBinding IsEnabled}")
+        && view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "ToolTip.Tip"
+            && (string?)setter.Attribute("Value") == "{ReflectionBinding Tip}")
+        && view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "ToolTip.ShowOnDisabled"
+            && (string?)setter.Attribute("Value") == "True"),
+        "server_selector_binds_disabled_and_tips_from_catalog");
+    var tokenSelector = view.Descendants(avalonia + "ComboBox").SingleOrDefault(node => (string?)node.Attribute("Name") == "TokenSourceSelector");
+    Require(tokenSelector is not null
+        && ((string?)tokenSelector.Attribute("ItemsSource"))?.Contains("LabyrinthSettings.AvailableLoginModes") == true
+        && ((string?)tokenSelector.Attribute("SelectedItem"))?.Contains("LabyrinthSettings.SelectedLoginMode") == true
+        && ((string?)tokenSelector.Attribute("IsEnabled"))?.Contains("LabyrinthSettings.CanChooseTokenSource") == true
+        && ((string?)tokenSelector.Attribute("ToolTip.Tip"))?.Contains("LabyrinthSettings.LoginModeTip") == true,
+        "device_token_selector_is_bound");
+    Require(view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "Opacity"
+        && (string?)setter.Attribute("Value") == "{ReflectionBinding DisplayOpacity}"),
+        "disabled_channel_style_uses_configured_opacity");
+    Require(PcrAccountChannelCatalog.Channels.Select(channel => channel.Id).SequenceEqual(new[] {
+                "cn-bilibili", "cn-tencent", "cn-oppo", "cn-xiaomi", "cn-huawei", "cn-vivo", "cn-aligames", "cn-4399", "cn-mumu" })
+        && PcrAccountChannelCatalog.Modes.Select(mode => mode.Id).SequenceEqual(new[] {
+                PcrAccountChannelCatalog.AccountPassword, PcrAccountChannelCatalog.DeviceToken })
+        && PcrAccountChannelCatalog.Modes.All(mode => !string.IsNullOrWhiteSpace(mode.Label) && !string.IsNullOrWhiteSpace(mode.Tip))
+        && PcrAccountChannelCatalog.Find("cn-bilibili") is { IsEnabled: true, SupportsPassword: true, SupportsDeviceToken: true }
+        && PcrAccountChannelCatalog.Find("cn-tencent") is { IsEnabled: true, SupportsPassword: false, SupportsDeviceToken: true }
+        && PcrAccountChannelCatalog.Find("cn-oppo") is { IsEnabled: true, SupportsPassword: false, SupportsDeviceToken: true }
+        && PcrAccountChannelCatalog.Channels.Where(channel => !channel.IsEnabled).All(channel =>
+            channel.Id is not ("cn-bilibili" or "cn-tencent" or "cn-oppo") && !channel.SupportsPassword && !string.IsNullOrWhiteSpace(channel.Tip)),
+        "channel_catalog_loaded_from_json");
+    var liveServerSelector = liveView.GetLogicalDescendants().OfType<ComboBox>().Single(control => control.Name == "ServerSelector");
+    var liveServers = liveServerSelector.Items.OfType<PcrLabyrinthServer>().ToArray();
+    Require(liveServers.Length == 9 && liveServers.Count(server => server.IsEnabled) == 3
+        && liveServers.Take(3).All(server => server.IsEnabled) && liveServers.Skip(3).All(server => !server.IsEnabled)
+        && liveServers[0].DisplayOpacity == 1.0 && liveServers[3].DisplayOpacity < 0.6,
+        "server_selector_renders_config_channels");
+    liveServerSelector.SetCurrentValue(ComboBox.SelectedItemProperty, liveServers.Single(server => server.Id == "cn-xiaomi"));
+    Dispatcher.UIThread.RunJobs();
+    Require(liveOwner.LabyrinthSettings.Server == "cn-bilibili",
+        "disabled_channel_cannot_be_selected_from_dropdown");
+    Require(new[] { "UsernameInput", "PasswordInput" }.All(name => view.Descendants(avalonia + "TextBox")
+            .Single(node => (string?)node.Attribute("Name") == name).Ancestors()
+            .Any(ancestor => (string?)ancestor.Attribute("IsVisible") == "{Binding LabyrinthSettings.UsePasswordLogin}")),
+        "password_inputs_hidden_in_device_mode");
+    var deviceConfig = new InstanceConfiguration("pcr-device-token-check");
+    var deviceSettings = new PcrLabyrinthSettings(Owner(deviceConfig));
+    Require(deviceSettings.LoginMode == PcrAccountChannelCatalog.AccountPassword
+        && deviceSettings.SelectedLoginMode?.Id == PcrAccountChannelCatalog.AccountPassword
+        && deviceSettings.AvailableLoginModes.Count == 2 && deviceSettings.TokenSource == deviceSettings.TokenSources[0] && !deviceSettings.UseDeviceToken
+        && deviceSettings.UsePasswordLogin && deviceSettings.CanUseDeviceToken
+        && deviceSettings.CanUsePasswordLogin && deviceSettings.CanChooseTokenSource
+        && deviceSettings.DeviceTokenReaderAvailable, "bilibili_defaults_to_optional_password_login");
+    var adbFixture = Path.Combine(root, "device-adb.exe");
+    File.WriteAllBytes(adbFixture, Array.Empty<byte>());
+    deviceSettings.ExpectedPlayerId = player;
+    deviceSettings.Username = username;
+    deviceSettings.Password = password;
+    var passwordRequest = deviceSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require(passwordRequest["token_source"] == null && (string?)passwordRequest["credentials"]?["password"] == password,
+        "password_login_request_keeps_credentials_and_has_no_device_source");
+    deviceSettings.SelectedLoginMode = deviceSettings.AvailableLoginModes.Single(mode => mode.Id == PcrAccountChannelCatalog.DeviceToken);
+    Require(deviceSettings.UseDeviceToken && !deviceSettings.UsePasswordLogin
+        && deviceSettings.Username == username && deviceSettings.Password == password,
+        "device_token_switch_preserves_plaintext_credentials");
+    var deviceRequest = deviceSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require((string?)deviceRequest["token_source"] == "device" && deviceRequest["credentials"] == null
+        && (long?)deviceRequest["account_id"] == long.Parse(player),
+        "device_request_has_no_credentials_and_keeps_player_id");
+    var deviceStored = ProtectedData.Unprotect(Convert.FromBase64String(
+        deviceConfig.GetValue(PcrLabyrinthSettings.CredentialsKey, "")), null, DataProtectionScope.CurrentUser);
+    try
+    {
+        var decodedDevice = JObject.Parse(Encoding.UTF8.GetString(deviceStored));
+        Require((string?)decodedDevice["expected_player_id"] == player && (string?)decodedDevice["username"] == username
+            && (string?)decodedDevice["password"] == password, "device_mode_preserves_encrypted_credentials");
+    }
+    finally { CryptographicOperations.ZeroMemory(deviceStored); }
+    var deviceReload = new PcrLabyrinthSettings(Owner(deviceConfig));
+    Require(deviceReload.UseDeviceToken && deviceReload.ExpectedPlayerId == player
+        && deviceReload.Username == username && deviceReload.Password == password,
+        "device_token_choice_and_saved_credentials_survive_restart");
+    deviceReload.LoginMode = PcrAccountChannelCatalog.AccountPassword;
+    var restoredRequest = deviceReload.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require(deviceReload.UsePasswordLogin && deviceReload.Username == username && deviceReload.Password == password
+        && restoredRequest["token_source"] == null
+        && (string?)restoredRequest["credentials"]?["username"] == username
+        && (string?)restoredRequest["credentials"]?["password"] == password,
+        "switching_back_to_password_restores_original_credentials");
+    deviceReload.LoginMode = PcrAccountChannelCatalog.DeviceToken;
+    Require(deviceReload.UseDeviceToken && deviceReload.Username == username && deviceReload.Password == password,
+        "switching_back_to_device_keeps_saved_credentials");
+    var tencentConfig = new InstanceConfiguration("pcr-tencent-device-token-check");
+    var tencentSettings = new PcrLabyrinthSettings(Owner(tencentConfig));
+    tencentSettings.Server = "cn-tencent";
+    Require(tencentSettings.UseDeviceToken && !tencentSettings.UsePasswordLogin
+        && !tencentSettings.CanUsePasswordLogin && !tencentSettings.CanChooseTokenSource
+        && tencentSettings.CanUseDeviceToken && tencentSettings.DeviceTokenReaderAvailable
+        && tencentSettings.SelectedLoginMode?.Id == PcrAccountChannelCatalog.DeviceToken
+        && tencentSettings.AvailableLoginModes.Count == 1 && tencentSettings.TokenSources.Length == 1
+        && tencentSettings.Username == "" && tencentSettings.Password == "",
+        "tencent_channel_forces_device_token");
+    tencentSettings.LoginMode = PcrAccountChannelCatalog.AccountPassword;
+    Require(tencentSettings.UseDeviceToken && !tencentSettings.UsePasswordLogin
+        && !tencentSettings.CanUsePasswordLogin, "non_bilibili_cannot_switch_to_password_login");
+    tencentSettings.ExpectedPlayerId = player;
+    var tencentRequest = tencentSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require((string?)tencentRequest["server"] == "cn-tencent"
+        && (string?)tencentRequest["token_source"] == "device" && tencentRequest["credentials"] == null
+        && (long?)tencentRequest["account_id"] == long.Parse(player),
+        "tencent_device_request_has_no_credentials_and_keeps_player_id");
+    var tencentReload = new PcrLabyrinthSettings(Owner(tencentConfig));
+    Require(tencentReload.Server == "cn-tencent" && tencentReload.UseDeviceToken
+        && tencentReload.CanUseDeviceToken && !tencentReload.CanUsePasswordLogin
+        && tencentReload.ExpectedPlayerId == player && tencentReload.Password == "",
+        "tencent_device_token_and_player_id_survive_restart");
+    var disabledServer = PcrLabyrinthServer.All.Single(item => item.Id == "cn-aligames");
+    Require(!disabledServer.IsEnabled && !string.IsNullOrWhiteSpace(disabledServer.Tip)
+        && disabledServer.Tip.Contains("暂不可选择"), "unadapted_channel_is_disabled_with_tip");
+    foreach (var candidateSettings in new[] { tencentSettings, deviceReload, deviceSettings }) {
+        var previousServer = candidateSettings.Server;
+        candidateSettings.SelectedServer = disabledServer;
+        Dispatcher.UIThread.RunJobs();
+        Require(candidateSettings.Server == previousServer && candidateSettings.UseDeviceToken && !candidateSettings.UsePasswordLogin,
+            "disabled_channel_selection_is_rejected");
+    }
+    var migrationConfig = new InstanceConfiguration("pcr-channel-password-migration");
+    var migrationSettings = new PcrLabyrinthSettings(Owner(migrationConfig));
+    migrationSettings.ExpectedPlayerId = player;
+    migrationSettings.Username = username;
+    migrationSettings.Password = password;
+    Require(migrationSettings.UsePasswordLogin, "bilibili_password_mode_before_channel_migration");
+    migrationSettings.Server = "cn-tencent";
+    migrationSettings.ExpectedPlayerId = player;
+    var migratedRequest = migrationSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require(migrationSettings.UseDeviceToken && !migrationSettings.UsePasswordLogin
+        && !migrationSettings.CanUsePasswordLogin && migrationSettings.Username == "" && migrationSettings.Password == ""
+        && (string?)migratedRequest["server"] == "cn-tencent"
+        && (string?)migratedRequest["token_source"] == "device" && migratedRequest["credentials"] == null,
+        "channel_switch_forces_device_and_clears_password");
+    var migrationStored = ProtectedData.Unprotect(Convert.FromBase64String(
+        migrationConfig.GetValue(PcrLabyrinthSettings.CredentialsKey, "")), null, DataProtectionScope.CurrentUser);
+    try
+    {
+        var decodedMigration = JObject.Parse(Encoding.UTF8.GetString(migrationStored));
+        Require((string?)decodedMigration["username"] == "" && (string?)decodedMigration["password"] == "",
+            "channel_forced_device_rewrites_saved_credentials_without_password");
+    }
+    finally { CryptographicOperations.ZeroMemory(migrationStored); }
+    // 设备令牌模式切换时立即做 root 预检（注入假 runner，不访问真实 ADB）。
+    var rootRunnerField = typeof(PcrLabyrinthSettings).GetField("rootCheckRunner", fields);
+    var currentDeviceField = typeof(TaskQueueViewModel).GetField("_currentDevice", fields);
+    Require(rootRunnerField is not null && currentDeviceField is not null, "root_check_test_seams_available");
+    var rootAdbDirectory = Path.Combine(root, "root-check-adb");
+    Directory.CreateDirectory(rootAdbDirectory);
+    var rootAdbFixture = Path.Combine(rootAdbDirectory, "adb.exe");
+    File.WriteAllBytes(rootAdbFixture, Array.Empty<byte>());
+    object SyntheticRootDevice() => new MaaFramework.Binding.AdbDeviceInfo("synthetic-root-device", rootAdbFixture,
+        "127.0.0.1:5555", (MaaFramework.Binding.AdbScreencapMethods)0, (MaaFramework.Binding.AdbInputMethods)0, "{}");
+    var noTargetSettings = new PcrLabyrinthSettings(Owner(new InstanceConfiguration("pcr-root-no-target")));
+    noTargetSettings.LoginMode = PcrAccountChannelCatalog.DeviceToken;
+    Require(noTargetSettings.UseDeviceToken
+        && noTargetSettings.CredentialsStatus.Contains("请先在设备栏选择有效的 ADB 目标"),
+        "root_check_without_target_is_explained");
+    var rootSeen = new List<(string Adb, string Serial)>();
+    var rootOwner = Owner(new InstanceConfiguration("pcr-root-precheck"));
+    currentDeviceField!.SetValue(rootOwner, SyntheticRootDevice());
+    var rootSettings = new PcrLabyrinthSettings(rootOwner);
+    rootRunnerField!.SetValue(rootSettings, new Func<string, string, CancellationToken, Task<PcrRootCheckResult>>(
+        (adb, serial, token) => {
+            rootSeen.Add((adb, serial));
+            return Task.FromResult(new PcrRootCheckResult(PcrRootCheckResult.RootUnavailable,
+                "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试。"));
+        }));
+    rootSettings.Server = "cn-tencent";
+    Require(rootSettings.UseDeviceToken && rootSeen.Count == 1
+        && rootSeen[0] == (rootAdbFixture, "127.0.0.1:5555")
+        && rootSettings.CredentialsStatus.Contains("无法获得模拟器的 root 权限"),
+        "root_check_runs_immediately_on_device_token_switch");
+    var rootedOwner = Owner(new InstanceConfiguration("pcr-root-precheck-ok"));
+    currentDeviceField.SetValue(rootedOwner, SyntheticRootDevice());
+    var rootedSettings = new PcrLabyrinthSettings(rootedOwner);
+    rootRunnerField.SetValue(rootedSettings, new Func<string, string, CancellationToken, Task<PcrRootCheckResult>>(
+        (adb, serial, token) => Task.FromResult(new PcrRootCheckResult(PcrRootCheckResult.Rooted,
+            "已检测到模拟器 root 权限；开始任务时仍会再次检查。"))));
+    rootedSettings.LoginMode = PcrAccountChannelCatalog.DeviceToken;
+    Require(rootedSettings.CredentialsStatus.Contains("已检测到模拟器 root 权限"),
+        "root_check_success_is_reported_inline");
+    rootedSettings.Server = "cn-tencent";
+    Require(rootedSettings.CredentialsStatus.Contains("已检测到模拟器 root 权限"),
+        "root_check_reruns_when_device_mode_stays_active_across_server_switch");
+    var staleGate = new TaskCompletionSource<PcrRootCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var staleOwner = Owner(new InstanceConfiguration("pcr-root-precheck-stale"));
+    currentDeviceField.SetValue(staleOwner, SyntheticRootDevice());
+    var staleSettings = new PcrLabyrinthSettings(staleOwner);
+    rootRunnerField.SetValue(staleSettings, new Func<string, string, CancellationToken, Task<PcrRootCheckResult>>(
+        (adb, serial, token) => staleGate.Task));
+    staleSettings.LoginMode = PcrAccountChannelCatalog.DeviceToken;
+    Require(staleSettings.CredentialsStatus == "正在检查所选模拟器的 root 权限…",
+        "root_check_pending_state_is_visible");
+    staleSettings.LoginMode = PcrAccountChannelCatalog.AccountPassword;
+    staleGate.SetResult(new PcrRootCheckResult(PcrRootCheckResult.RootUnavailable,
+        "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试。"));
+    for (var pump = 0; pump < 20; pump++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+    Dispatcher.UIThread.RunJobs();
+    Require(staleSettings.UsePasswordLogin && staleSettings.CredentialsStatus.Contains("已切换到账号密码登录")
+        && !staleSettings.CredentialsStatus.Contains("无法获得模拟器的 root 权限"),
+        "root_check_result_is_discarded_after_switching_back_to_password");
     // 开局三人候选：图鉴/公会名单/内嵌布局/保存格式；不连接设备，也不读游戏设置。
     PcrLabyrinthCharacterCatalog.UseRepositoryRoot(args[1]);
     var rosterConfig = new InstanceConfiguration("pcr-labyrinth-rosters");

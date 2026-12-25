@@ -34,6 +34,9 @@ dependencies = [
 [project.scripts]
 pcr-maa = "pcr_maa.cli:main"
 
+[tool.setuptools.package-data]
+"pcr_maa.device_token" = ["channels.json"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

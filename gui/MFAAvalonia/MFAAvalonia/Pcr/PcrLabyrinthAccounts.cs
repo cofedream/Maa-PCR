@@ -25,16 +25,6 @@ public sealed partial class PcrLabyrinthAccount : ObservableObject
     public override string ToString() => Name;
 }
 
-public sealed record PcrLabyrinthServer(string Id, string Name)
-{
-    public override string ToString() => Name;
-    public static IReadOnlyList<PcrLabyrinthServer> All { get; } = new[] {
-        new PcrLabyrinthServer("cn-bilibili", "国服 B 服"), new("cn-xiaomi", "小米服"),
-        new("cn-huawei", "华为服"), new("cn-vivo", "vivo 服"), new("cn-oppo", "OPPO 服"),
-        new("cn-aligames", "九游服"), new("cn-4399", "4399 服"), new("cn-mumu", "MuMu 服"),
-        new("cn-tencent", "应用宝服") };
-}
-
 // The active legacy keys remain aliases so existing profiles and credential recovery keep working.
 internal sealed class PcrLabyrinthAccounts
 {

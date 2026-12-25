@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from pcr_maa import native, player_log
+from pcr_maa.device_token import DeviceToken
 from pcr_maa.labyrinth.app_version import parse_package_version
 from pcr_maa.labyrinth.batch import BatchStopped
 from pcr_maa.labyrinth.game_port import MaaGamePort
@@ -13,6 +14,11 @@ from pcr_maa.labyrinth.game_session import MaaGameSession, game_session_pipeline
 from pcr_maa.labyrinth.protocol import LabyrinthClient, ProtocolFailure
 from pcr_maa.labyrinth.servers import SERVERS, get_server
 from pcr_maa.labyrinth.session import ChannelPrompts, channel_window
+
+
+def channel_client(server, *, uid='987654', key='synthetic-key', **kwargs):
+    return LabyrinthClient('', '', server=server,
+                           sdk_token=DeviceToken(uid, key, 4_102_444_800_000), **kwargs)
 
 
 def auth_stub(monkeypatch, client, *, risk=False, viewer=123):
@@ -40,7 +46,7 @@ def auth_stub(monkeypatch, client, *, risk=False, viewer=123):
 def test_channel_login_uses_uid_key_channel_gateway_and_preserves_identity(monkeypatch,server,tmp_path):
     closed=[]
     def close(selected,account):closed.append((selected,account));return True
-    client=LabyrinthClient(' 987654 ',' synthetic-key ',server=server,before_game_login=close,cache_root=tmp_path)
+    client=channel_client(server,before_game_login=close,cache_root=tmp_path)
     calls=auth_stub(monkeypatch,client)
     try:
         asyncio.run(client.login(123))
@@ -64,8 +70,8 @@ def test_unknown_server_never_defaults_to_bilibili(server):
         LabyrinthClient('synthetic','synthetic',server=server)
 
 
-@pytest.mark.parametrize('username,password',[(' ','token'),('uid',' '),('uid\n','key'),('uid','key\x00')])
-def test_channel_credentials_are_validated_before_authentication(username,password):
+@pytest.mark.parametrize('username,password',[('uid','key'),(' ','token'),('uid',' '),('uid\n','key'),('uid','key\x00')])
+def test_channel_password_login_is_rejected_before_authentication(username,password):
     with pytest.raises(ProtocolFailure,match='^channel_credentials_invalid$'):
         LabyrinthClient(username,password,server='cn-xiaomi')
 
@@ -80,7 +86,7 @@ def test_bilibili_password_keeps_whitespace_and_uses_bilibili_headers():
 
 
 def test_channel_game_risk_never_opens_bilibili_captcha(monkeypatch):
-    client=LabyrinthClient('uid','key',server='cn-huawei')
+    client=channel_client('cn-huawei',uid='987654',key='key')
     calls=auth_stub(monkeypatch,client,risk=True)
     async def captcha(*_):pytest.fail('channel attempted a Bilibili captcha')
     monkeypatch.setattr(client,'_verify_captcha',captcha)
@@ -91,7 +97,7 @@ def test_channel_game_risk_never_opens_bilibili_captcha(monkeypatch):
 
 
 def test_channel_account_mismatch_closes_before_any_business_request(monkeypatch):
-    client=LabyrinthClient('uid','key',server='cn-huawei')
+    client=channel_client('cn-huawei',uid='987654',key='key')
     calls=auth_stub(monkeypatch,client,viewer=999)
     with pytest.raises(ProtocolFailure,match='^account_mismatch$'):asyncio.run(client.login(123))
     assert calls[-1][0]=='ToolSdkLoginRequest' and client.phase=='closed'
@@ -100,7 +106,7 @@ def test_channel_account_mismatch_closes_before_any_business_request(monkeypatch
 
 @pytest.mark.parametrize('close',[None,lambda *_:False])
 def test_sensitive_channel_refuses_sdk_login_without_verified_force_stop(monkeypatch,close):
-    client=LabyrinthClient('uid','key',server='cn-mumu',before_game_login=close)
+    client=channel_client('cn-mumu',uid='987654',key='key',before_game_login=close)
     calls=auth_stub(monkeypatch,client)
     with pytest.raises(ProtocolFailure,match='^channel_client_close_(required|failed)$'):
         asyncio.run(client.login(123))
@@ -109,7 +115,7 @@ def test_sensitive_channel_refuses_sdk_login_without_verified_force_stop(monkeyp
 
 def test_each_sensitive_protocol_resume_closes_the_same_client_before_sdk_login(monkeypatch):
     closures=[]
-    client=LabyrinthClient('uid','key',server='cn-tencent',before_game_login=lambda *v:closures.append(v) or True)
+    client=channel_client('cn-tencent',uid='987654',key='key',before_game_login=lambda *v:closures.append(v) or True)
     auth_stub(monkeypatch,client)
     async def exercise():
         await client.login(123)
@@ -127,7 +133,7 @@ def test_each_sensitive_protocol_resume_closes_the_same_client_before_sdk_login(
 ])
 def test_force_stop_failure_keeps_fixed_public_error_and_never_logs_in(monkeypatch,error,expected):
     def close(*_):raise error
-    client=LabyrinthClient('uid','key',server='cn-4399',before_game_login=close)
+    client=channel_client('cn-4399',uid='987654',key='key',before_game_login=close)
     calls=auth_stub(monkeypatch,client)
     with pytest.raises(ProtocolFailure,match='^'+expected+'$'):asyncio.run(client.login(123))
     assert not any(call[0]=='ToolSdkLoginRequest' for call in calls)
@@ -135,7 +141,7 @@ def test_force_stop_failure_keeps_fixed_public_error_and_never_logs_in(monkeypat
 
 
 def test_channel_server_list_cannot_redirect_authentication_to_bilibili(monkeypatch):
-    client=LabyrinthClient('uid','key',server='cn-huawei')
+    client=channel_client('cn-huawei',uid='987654',key='key')
     async def wrong_server(request):
         assert type(request).__name__=='SourceIniIndexRequest'
         return NS(server=['l3-prod-all-gs-gzlj.bilibiligame.net'])

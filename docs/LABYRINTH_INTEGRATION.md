@@ -24,6 +24,62 @@
 
 通关后的开发候选补齐了两处旧策略参数。难度 3 继续使用原本的普通战配队和首领三队算法，已识别的守备层数和玩家设置的首领输出体系倾向也会参与评分。商店按已确认的遗物层数和本局培养方向挑选遗物，层数不齐时用当前货架可见的数据。候选会在货架确认售罄且满足余额门槛时刷新。相同输入下的配队参数及同一货架的购买选择已做离线对照，这两项调整仍待在新的一局验证。
 
+## 2026-12-19 文档拆分：`DEVICE_TOKEN.md` 仅保留 B 服
+
+按需求方要求，原 `DEVICE_TOKEN.md` 已拆分：`DEVICE_TOKEN.md` 只保留国服 B 服（`users.db` 读取、B 服协议登录与 B 服验证）；渠道服公共策略、JSON 配置、未适配渠道与 GUI 归入 [`DEVICE_TOKEN_CHANNELS.md`](DEVICE_TOKEN_CHANNELS.md)；应用宝归入 [`DEVICE_TOKEN_TENCENT.md`](DEVICE_TOKEN_TENCENT.md)；OPPO 归入 [`DEVICE_TOKEN_OPPO.md`](DEVICE_TOKEN_OPPO.md)。下方 2026-12-16/19 的历史记录保留当时措辞，其中旧的 `DEVICE_TOKEN.md` 链接所指的渠道细节请以上述新文档为准。README、PLAYER_GUIDE、SDK_SESSION_CACHE、`DEVICE_TOKEN_OPPO.md` 的交叉引用已同步。
+
+## 2026-12-19 OPPO 渠道服设备令牌接入
+
+按需求方要求完成 OPPO 渠道服登录策略：新增 [`src/pcr_maa/device_token/oppo.py`](../src/pcr_maa/device_token/oppo.py)（`read_oppo_token`），从游戏 `app_plugins/.Og.meta.crypt` 的 Java 序列化 HashMap 中 AES-CBC 解密账号 JSON，只取 `ticket`（UO `channel_token`）、`recentAltId`（`channel_user_id`/`oppo_ssoid`）、`username`，读取 `SP_KEY_ANTI_AGE` 与 `device_data.xml`，按 OPPO 固定 UO 身份（`channel_id=17` 等）签名并调用 `bind.session` 换取 `user_id`/`session_id`；复用固定原因码与只读临时副本模式。`channels.json` 启用 `cn-oppo`（`device_token` only），`READER_SERVERS` 为 B 服、应用宝、OPPO；`read_device_token` 分发、Owner 日志、GUI 登录提示/原因文案同步；`docs/OPPO_TOKEN_INVESTIGATION.md` 改名为 [`DEVICE_TOKEN_OPPO.md`](DEVICE_TOKEN_OPPO.md) 并补齐实现/边界，`DEVICE_TOKEN.md`、README、PLAYER_GUIDE、SDK_SESSION_CACHE 同步。**尚未**确认 OPPO 是否需要加入 `closes_client_before_login`，也**尚未**用返回的 `user_id`/`session_id` 做游戏协议登录到索引、核对玩家 ID 或整局验收。
+
+验证：Python 11 个相关文件共 **500 passed**（含新增 `tests/test_device_token_oppo.py`、更新 `tests/test_device_login.py`、GUI 源码清单/渠道配置/协议启动回归）；`MFAAvalonia.Desktop` Release 构建 **0 错误**；`PcrLabyrinthCredentials.Tests` **259 项通过**；`PcrLabyrinthAccounts.Tests` **75 项通过**。**实机（MuMu 12 / Android 12，2026-12-19）**：`read_oppo_token` 返回 `uid` 22 位纯数字、`access_key` 32 字符、`expires=0`（ticket 无可读本地有效期），UO `bind.session` HTTP 200 / `code=0`；测试与文档未记录真实 ticket/uid/session 值，结束后已 `adb unroot`，临时副本已清理。详见 [`DEVICE_TOKEN_OPPO.md`](DEVICE_TOKEN_OPPO.md)。
+
+## 2026-12-16 深夜 复审与实机 root 设备令牌登录
+
+代码复审范围 `28c0d5b..6262547`：Spec 轴未发现问题；Standards 轴无硬违规，保留两项非阻塞判断（GUI root 预检与 worker 跨语言重复、遗留 Label 别名 `TokenSource`/`TokenSources`）并修正两处当前文档措辞及 `tencent.py` 的一条旧回退注释。复审后本次运行受影响 Python 11 个文件共 **503 passed、17 subtests passed**。
+
+**实机（MuMu 12 实例 0，同时安装 `com.bilibili.priconne` 与 `com.tencent.tmgp.bilibili.priconne`）**：B 服 root 设备令牌读取约 0.17 秒，协议登录约 3.5 秒成功，`viewer_id` 与保存的玩家 ID 一致并返回 `LoadIndexResponse`；应用宝读取约 0.6 秒，强制关闭应用宝后设备令牌协议登录约 0.8 秒通过 `ToolSdkLoginRequest`、`CheckGameStartRequest`，当时 QQ 账号教程未完成而停在 `tutorial_incomplete`。需求方推进教程后复测（提交 `f21ebf9`）：应用宝读取约 0.7 秒，协议登录约 1.44 秒成功，`viewer_id` 与目标一致并返回 `LoadIndexResponse`；B 服同批协议登录约 3.3 秒成功。未改账号配置、未运行整局；结束后已重新拉起应用宝到 `MainActivity`、`adb unroot` 恢复 shell，临时目录无残留，未记录真实 uid/key。详见 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)。
+
+## 2026-12-16 晚补充 渠道排序、禁用样式与历史账密保留
+
+按需求方反馈：未适配渠道放到渠道下拉底部并优先显示已适配渠道；禁用项必须有明显不同的视觉样式；切换登录方式不得丢失原账密；历史账密应迁移保留而不是清空。该记录取代下方记录中“设备模式清空旧密码/重写为空”的旧行为描述。设备令牌模块的当前设计与实测证据已统一整理到 [DEVICE_TOKEN.md](DEVICE_TOKEN.md)，不再放在原 `LABYRINTH_DEVICE_TOKEN.md` 下。
+
+实现：`PcrAccountChannelCatalog` 按 `Enabled` 稳定排序（B 服、应用宝在前，七个禁用渠道在后），`channels.json` 同步调整顺序；`PcrLabyrinthServer.DisplayOpacity` 启用项为 `1.0`、禁用项为 `0.42`，`PcrLabyrinthView.axaml` 的 `ComboBoxItem` 主题绑定 `Opacity`，与 `IsEnabled=false`、`ToolTip.Tip`、`ToolTip.ShowOnDisabled=True` 一起生效。`PcrLabyrinthSettings.OnLoginModeChanged` 不再清空 `Username`/`Password`、不再标记凭据脏或重写 DPAPI；设备令牌模式只隐藏密码输入、构建请求不带 `credentials`，B 服切回账密后原凭据仍可用。`ApplyAccount` 删除旧的“清密码并重写凭据为空”迁移：设备模式下加载历史账号（含已禁用渠道的旧账密）保持密文原样、内存仍解密可读但不使用不发送，保存和重启后仍保留；显式切换服务器仍按既有规则清空旧服务器凭据并要求重填玩家 ID；但当前账号存在已填写的玩家 ID、账号、密码或已保存凭据时，切换渠道前会弹出 Suki 确认对话框说明将清空并要求重填，取消则完整保留原数据并恢复下拉选择，确认后才执行切换。界面提示同步改为“保留但不使用/发送”，不再声称设备模式删除旧密码。
+
+验证（最终复跑）：Python 13 个文件共 **540 passed、17 subtests passed**；`MFAAvalonia.Desktop` Release 构建 0 错误；`PcrLabyrinthCredentials.Tests` **259 项通过**（B 服账密↔设备令牌切换保留明文与原密文、重载后切回账密可继续使用、应用宝仅设备令牌、禁用渠道选择被拒、目录排序/透明度）；`PcrLabyrinthAccounts.Tests` **75 项通过**（真实 Avalonia 下拉中启用项在前、禁用项 `IsEnabled=false` 且 `Opacity=0.42` 可读 tip；历史 `cn-vivo` 账密切换到设备模式加载前文件字节不变、保存后密文不变、重启仍保留；切换渠道确认取消后玩家 ID/账号/密码完整保留，确认后才切换并持久化）。未重跑全量其它 GUI 回归或实机。
+
+## 2026-12-16 晚（后续） 账号渠道 JSON 化、登录方式动态渲染与未适配渠道禁用
+
+按需求方补充：未适配的渠道不得在渠道下拉中选择，并需附带 tips；账号渠道与登录方式改为 JSON 配置驱动，而不是 GUI/Python 各自硬编码。该记录取代下方“登录方式收敛”记录中“未适配渠道仍可选、开始时才停止”的描述。
+
+实现：新增唯一配置源 `src/pcr_maa/device_token/channels.json`（schema v1：`modes` 含 `account_password`/`device_token` 的 label 与 tip；`channels` 每项含 id、label、enabled、modes，禁用项必填 tip）。Python 新增 `pcr_maa/device_token/channels.py` 校验并加载配置，`SUPPORTED_SERVERS`/`READER_SERVERS`/`allowed_modes` 由配置派生，`parse_request` 与 `LabyrinthClient` 不再写死 B 服或渠道名单；`pyproject.toml` 增加包数据声明。GUI 新增 `PcrAccountChannels.cs`，从嵌入的同一 JSON 构建 `PcrAccountChannelCatalog`、`PcrLoginMode`、`PcrLabyrinthServer`；`PcrLabyrinthView.axaml` 的渠道下拉通过 `ItemContainerTheme` 绑定每项 `IsEnabled`/`Tip` 并设置 `ToolTip.ShowOnDisabled=True`，七个未适配渠道（小米/华为/vivo/OPPO/九游/4399/MuMu）在真实下拉容器中禁用且悬停显示各自 tip，无法选中；登录方式下拉改为绑定 `AvailableLoginModes`/`SelectedLoginMode`，应用宝只渲染并固定设备令牌，B 服渲染账密与设备令牌两项。`SelectedServer` 与 `BuildStartRequest` 拒绝禁用渠道；旧配置中禁用渠道账号仍能打开查看，但直接拒绝开始并显示其 tip。`docs/gui-source-files.json`、`scripts/build_source_candidate.py` 与清单测试已纳入新 C# 文件及共享 JSON。账号资料读取（`PcrGuideSyncOwner`）保持仅支持 B 服账号密码：B 服设备模式提示可在 B 服切回账密后读取；应用宝等仅支持设备令牌的已启用渠道会收到明确不支持提示，未适配渠道在渠道下拉中已不可选。
+
+验证（最终复跑）：Python 13 个文件共 **540 passed、17 subtests passed**（含配置与九个渠道一致、禁用项集合、非 B 账密拒绝、源码清单/交付、渠道预设）；`MFAAvalonia.Desktop` Release 构建 0 错误；`PcrLabyrinthCredentials.Tests` **256 项通过**（含 JSON 目录内容、未启用渠道带 tip、下拉禁用选择、动态绑定与持久化）；`PcrLabyrinthAccounts.Tests` **69 项通过**（含真实 Avalonia 下拉中禁用项的 `IsEnabled=false` 与可读取的提示文本）。未重跑全量公开回归或其它 GUI 测试项目。账号与设备令牌相关 Python 测试已从 `test_labyrinth_*` 独立命名为 `tests/test_device_login.py`、`tests/test_device_token.py`、`tests/test_device_token_tencent.py`，不再挂在黎明界测试命名下。
+
+## 2026-12-16 晚 登录方式收敛：仅 B 服保留账密，渠道服强制设备令牌
+
+按需求方确认的登录策略：仅国服 Bilibili 支持账号密码模式；`cn-xiaomi`、`cn-huawei`、`cn-vivo`、`cn-oppo`、`cn-aligames`、`cn-4399`、`cn-mumu`、`cn-tencent` 全部只允许从模拟器读取令牌。设备令牌读取器目前只适配 B 服与应用宝；其余七个渠道按需求方选择“立即全量切设备令牌，未适配渠道以明确暂不支持原因停止”，不静默回退账密。
+
+实现：独立包 `src/pcr_maa/device_token/` 的 `SUPPORTED_SERVERS` 覆盖全部九个渠道，`READER_SERVERS` 仅为 `cn-bilibili` 与 `cn-tencent`，新增固定原因码 `device_token_channel_unsupported`，`read_device_token` 对未适配渠道在接触 ADB 前直接返回该原因。`owned_runtime.parse_request` 只允许 `cn-bilibili` 使用账密或设备令牌，非 B 渠道省略/显式 `password` 或携带 `credentials` 均拒绝；`protocol.py` 仅 B 服接受账密，非 B 渠道不带 `sdk_token` 以 `channel_credentials_invalid` 拒绝，带 `DeviceToken` 且空账号密码可进入现有渠道登录流程（含敏感渠道强制关闭证明）。Owner 把 `device_token_channel_unsupported` 作为固定原因在连接/动画/登录前停止。GUI `PcrLabyrinthSettings` 对非 B 渠道自动强制设备令牌、禁用登录方式下拉、清空并重写旧加密密码，仅 B 服可选账密；未适配渠道不发起无效 root 预检并直接说明暂不支持；`PcrLabyrinthOwner` 增加中文文案，`PcrGuideSyncOwner` 仅允许 B 服账密模式读取资料。README、PLAYER_GUIDE、SDK_SESSION_CACHE、CHANNEL_PRESETS 与本方案第 10 节同步。
+
+验证（2026-12-16 晚）：受影响 Python 12 个文件共 **525 passed、17 subtests passed**，覆盖全部九渠道策略、非 B 账密拒绝、全部非 B 渠道设备令牌协议路径、未适配渠道零 ADB 不触达读取器/控制器、Owner 启动顺序与源码清单；`MFAAvalonia.Desktop` Release 构建通过（0 错误）；`PcrLabyrinthCredentials.Tests` 在重新构建的 Core 上 **251 项通过**（network logins=0、game inputs=0），覆盖 B 服双模式、应用宝与其他渠道强制设备、禁止非 B 回账密、旧密码清空/持久化重写、未适配提示和 root 预检。未重跑全量公开回归；未对小米、华为、vivo、OPPO、九游、4399、MuMu 做读取器实现或实机验证，因此这些渠道当前会在开始阶段明确停止，不宣称可登录。
+
+## 2026-12-16 应用宝渠道服设备令牌（微信/QQ；实机换票与登录验证）
+
+应用宝渠道服（`cn-tencent`，应用宝客户端 `com.tencent.tmgp.bilibili.priconne` 11.7.2/354，微信或 QQ 登录）接入“从模拟器读取登录令牌（需 root）”。此前设备令牌仅支持 B 服 `users.db`；应用宝的登录栈是 YSDK + B 站 UO SDK，微信与 QQ 两条路径共用同一 `bind.session` 换票（仅 `tencent_type=weixin|qq`、账户来源与 token 不同），渠道 `uid`/`access_key` 是 UO 返回的 `user_id`/`session_id`，不落盘。
+
+实现：新增独立 `src/pcr_maa/device_token/` 包，其中 `tencent.py` 为应用宝读取器（`common.py` 共用值对象、原因码与限时 ADB 探针，`bilibili.py` 为 B 服读取器）；root 后只读拉取到私有临时副本并立即删除：`app_webview/Default/Cookies`（只查询 `.qq.com` 的 `access_token`；不读 `.bilibili.com`/SESSDATA）、`databases/WXUser` 与 `databases/QQUser`（只读 `open_id`、`access_token_expire`、`nickname`、`is_active`；其 `access_token`/`pay_token` 列是 YSDK 加密值，不用；两表合并后要求恰好一个 active 行，否则按数据库缺失/歧义失败，任一账户库不存在按空处理）、`shared_prefs/device_data.xml`（`bd_info_cache` 的设备指纹字段）。校验 root、有效期（YSDK token 到期前 60 秒）后，按 APK 反汇编得到的固定应用标识与 `SignUtils` 规则（参数按键排序、拼接值 + `BILIGAME_APPKEY` 的 MD5）对 `https://l1-uosdk-api.biligame.net/api/client/bind.session` 发一次带签名的 HTTPS POST，取 `code=0` 的 `user_id`/`session_id` 包装成 `DeviceToken`；微信 `tencent_type=weixin`（token 114 字符，`access_token==openkey`），QQ `tencent_type=qq`（token 32 字符，`access_token!=openkey`，`open_id` 32 字符）。所有失败只返回固定原因码（新增 `device_token_exchange_failed`），不记录任何 token/cookie/open_id/session 值，不写 DPAPI 缓存，不静默回退密码。`protocol.py` 允许 `cn-tencent` 设备令牌（UID 1..32 位数字，空账号/密码，`DEVICE-ID=md5(uid)`，`_login_game` 仍要求 `before_game_login` 证明已 `am force-stop`，设备令牌被拒返回 `device_token_rejected`）；`owned_runtime.py` 的 `parse_request`/`_prepare_device_token` 对 `cn-tencent` 选择 `read_tencent_token` 并在控制器/动画/登录前以固定原因码停止失败。GUI `PcrLabyrinthSettings` 的 `CanUseDeviceToken` 支持 `cn-bilibili` 与 `cn-tencent`，登录方式下拉、提示、凭据清空/请求与错误文案同步；其它渠道服仍只用账号密码/UID+access_key。
+
+验证：离线新增 `tests/test_device_token_tencent.py`（32 项；假 adb + 合成 SQLite/XML + 假 HTTP：签名、只读命令、临时副本清理、root/缺文件/过期/schema/歧义/HTTP 与业务错误/停止超时/不泄露；含 QQ active 选择、QQ 过期、双平台 active 歧义、单账户库缺失回退、全 inactive），更新 `tests/test_device_login.py`（52 项；`cn-tencent` 请求解析、22 位 UID 协议设备登录、Owner 选择读取器与全部原因前置停止）与 GUI `PcrLabyrinthCredentials.Tests`（复跑 248 项通过，含切换设备令牌模式立即 root 预检；实机辅助函数验证自动 `adb root`、无效目标与缺失 adb 提示）；受影响 Python 9 个套件共 425 项通过。全量公开回归 `scripts/verify.py public --jobs 4` 通过（4 个分片合计 10715 passed、463 skipped、0 failed；回执 `.runtime/verification/20261216T035701.258414Z/result.json`）；`MFAAvalonia.Desktop` 构建、`PcrUpdate.Tests`、`PcrLabyrinthAccounts.Tests`（68 项）、`PcrLabyrinthRatings.Tests`（28 项）通过；`scripts/verify.py gui` 在本机既有的 `PcrProfileSwitch.Tests`/`AgentShutdownChecks` 失败处中止（与 2026-12-15 记录相同，与本次改动无关）。**实机（2026-12-16，MuMu 12）**：微信登录时 `read_tencent_token` 0.8 秒得到 `uid` 长度 22、`access_key` 长度 32 的有效 `DeviceToken`，`LabyrinthClient(..., server='cn-tencent', sdk_token=...)` 在登录前 `am force-stop` 后 1.5 秒登录成功、`viewer_id` 与期望玩家 ID 一致并返回 `LoadIndexResponse`；切换到 QQ 登录后同一 provider 自动选中 QQ（`QQUser` active 行、cookie access_token 32 字符）约 1.5 秒返回 `DeviceToken`（uid 22/key 32/expires 约 60 天），网关接受 `ToolSdkLoginRequest` 与 `CheckGameStartRequest`，因测试 QQ 账号教程未完成停在既有 `tutorial_incomplete`。验证后均已重启游戏到 `MainActivity`、`adb unroot`、删除全部临时副本。尚未跑整局黎明界，未验收手机号登录、过期/换票失败/多账号等实机场景、非 MuMu 模拟器；已在 `DEVICE_TOKEN.md` 第 9 节记录数据来源、安全边界、失败原因与限制。README、PLAYER_GUIDE、SDK_SESSION_CACHE 同步更新。
+
+## 2026-12-15 从模拟器读取登录令牌（设备令牌模式，离线验证；实机待验收）
+
+B 服协议模式新增可选登录方式“从模拟器读取令牌（需 root）”，作为账号密码登录之外的另一条令牌来源。2026-12-08 先完成可行性实测：客户端把 SDK 登录结果（`uid`、明文 `access_key`、`expires`、`renewal_expires`、`login_time` 等）保存在 `/data/data/<包名>/databases/users.db` 的 `users` 表；普通 `shell` 读取被拒，`adb root` 后可读（该实例上 `su` 不可用），2026-12-15 复核确认游戏登录会刷新该行。方案、安全评估与完整证据见[设备令牌模式](DEVICE_TOKEN.md)。
+
+实现：顶层独立包的 `src/pcr_maa/device_token/bilibili.py` 只读复制到私有临时目录，用 SQLite 只读连接只取 `uid`、`access_key`、`expires`（多账号时用 `login_time` 选唯一最近一行，缺失/并列即 `device_token_ambiguous`），校验格式、有效期（预留 60 秒）与固定原因码，临时目录必然删除；`protocol.py` 的 `LabyrinthClient(..., sdk_token=...)` 在设备分支跳过 `_password_login` 与 `SdkSessionStore`，被 `SdkSessionRejected` 时返回 `device_token_rejected`，不回退密码；`owned_runtime.py` 增加 `token_source=password|device` 的请求校验（设备模式禁带 `credentials`、仅 `cn-bilibili`、`screen` 模式不接受），在创建 Maa 控制器之前执行 `_prepare_device_token`（新增 `token_probe` 进度，30 秒预算），失败以固定原因码在连接和任何输入前停止。GUI 在“账号与服务器”新增“登录方式”下拉，按账号保存；设备模式下隐藏账号/密码输入，切换时清空并重新加密保存凭据（只保留玩家 ID），请求不带 `credentials`；账号资料读取（`PcrGuideSyncOwner`）在设备模式下给出明确不支持提示。未读取或使用 WebView Cookie（含 `SESSDATA`），不落盘令牌，不写诊断包。
+
+离线检查：`tests/test_device_token.py` 32 项、`tests/test_device_login.py` 34 项，加上受影响的 `test_labyrinth_owned_startup.py`、`test_labyrinth_parity_integration.py`、`test_sdk_session_store.py`、`test_labyrinth_restart_policy.py`、`test_labyrinth_screen_run.py` 共 310 项通过；GUI 构建与测试见 `scripts/verify.py gui` 回执。范围：仅 B 服；需要模拟器 root 且该模拟器登录过游戏；渠道服与账号资料读取暂仍只用账号密码。**尚未在实机用设备令牌完成协议登录或整局**，实机验收步骤见[设备令牌模式](DEVICE_TOKEN.md) 5.5；实机通过前不更新发行验收，也不宣称实机可用。
+
 ## 2026-11-09 渠道服启动轮询：窗口到期与坏回执拆开（PR #10 review 收口）
 
 背景：PR #10 的 `_after_title` 在“数据下载”扩展里用 30 秒原生窗口轮询，只捕获 `BatchStopped('game_session_readback_unknown')` 作为“窗口到期继续”。review 指出这条只覆盖渠道服（`self.server.channel`）路径，并给出一条 fail-open 和一条原生截止时间问题；按代码与本次新增测试逐条复核后两条都成立。
