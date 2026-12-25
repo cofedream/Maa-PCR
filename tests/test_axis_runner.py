@@ -34,7 +34,8 @@ def document():
                    set_by_unit={str(units[0]): True}, delay_ms=200)])
 
 
-def request_from_document(doc, *, end_mode='full', start_page='boss_detail', start_scene='auto'):
+def request_from_document(doc, *, end_mode='full', start_page='boss_detail',
+        start_scene='training'):
     names = {str(unit): '角色' + str(unit) for unit in doc['units']}
     request = dict(version=1, kind='axis_runner',
         units=[dict(unit_id=unit, name=names[str(unit)]) for unit in doc['units']],
@@ -113,7 +114,7 @@ def test_request_fixture_recomputes_confirmation():
     req = request_from_document(doc)
     assert req['confirmed_for'] == axis_contract.fingerprint(doc)
     assert req['end_mode'] == 'full'
-    assert req['start_page'] == 'boss_detail' and req['start_scene'] == 'auto'
+    assert req['start_page'] == 'boss_detail' and req['start_scene'] == 'training'
     assert axis_contract.slots_of(req) == list(reversed(TEAM))
     assert axis_contract.units_of(req) == TEAM
 
@@ -130,7 +131,7 @@ def test_request_summary_carries_the_end_mode(axis_request):
 def test_request_summary_carries_the_start_settings(axis_request):
     from pcr_maa.axis_runner import request_summary
     summary = request_summary(axis_request)
-    assert summary['start_page'] == 'boss_detail' and summary['start_scene'] == 'auto'
+    assert summary['start_page'] == 'boss_detail' and summary['start_scene'] == 'training'
     for page in axis_contract.START_PAGES:
         for scene in axis_contract.START_SCENES:
             value = request_summary(request_from_document(document(), start_page=page,
@@ -164,7 +165,7 @@ def test_run_owned_announces_the_configured_start_page(tmp_path, calibration, mo
         assert messages == ['打轴器：' + fragment + '。']
         assert report['outcome'] == 'stopped'
         assert report['request']['start_page'] == page
-        assert report['request']['start_scene'] == 'auto'
+    assert report['request']['start_scene'] == 'training'
     # A non-executable speed is still refused before the page check.
     four = document()
     four['battle_speed'] = 4
@@ -1485,7 +1486,7 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkey
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
     assert result['pause_seconds'] == 89 and result['battle_start'] == 'sent'
-    assert result['start_scene'] == 'auto' and result['start_page'] == 'AXPage_boss_detail'
+    assert result['start_scene'] == 'training' and result['start_page'] == 'AXPage_boss_detail'
     assert result['start_variant'] == 'training' and result['return_page'] == 'AXPage_training_list'
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
     assert events[-2:] == ['axis', 'return']
@@ -1493,15 +1494,16 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkey
     assert result['returned_to_list'] is True and result['cleanup'] is None
     assert result['paused_for_user'] is False and result['pause'] is None
     # The player log names each startup stage at the moment it happens.
-    for fragment in ('已确认起始页（训练场魔物详情页）', '正在点击“挑战”，进入队伍编组页',
+    for fragment in ('已确认起始页（团队战训练模式魔物详情页）。', '正在点击“挑战”，进入队伍编组页',
             '已进入队伍编组页，正在核对编队', '已开战（剩余 89 秒），正在暂停并设置开局',
             '开局设置完成：倍速 1→2；读回 ⑤④③②① ○○○○○，AUTO 开。',
             '开局设置已生效，开始按轴执行', '轴已执行完，等待战斗结束'):
         assert any(fragment in message for message in messages), fragment
 
 
-def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, tmp_path):
-    runner = runner_for(calibration, axis_request, tmp_path)
+def test_startup_runs_from_the_guild_simulation_page(calibration, tmp_path):
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner = runner_for(calibration, request, tmp_path)
     events = []
 
     def choose(names, *, timeout=10000):
@@ -1523,9 +1525,9 @@ def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, 
     runner.run = run
     pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
     runner.wait = lambda names, *, seconds=30: next(pages)
-    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(request))
     runner.read_clock = lambda: 89
-    opening = dict(unit_ids=axis_contract.slots_of(axis_request), sets=[True] * 5, auto=True,
+    opening = dict(unit_ids=axis_contract.slots_of(request), sets=[True] * 5, auto=True,
         battle_speed=2)
     runner._read_opening = lambda: dict(opening, sets=[False] * 5, auto=False, battle_speed=1)
     runner._apply_opening = lambda state: (opening, [])
@@ -1543,8 +1545,9 @@ def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, 
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
 
 
-def test_startup_refuses_a_formal_clan_battle_formation(calibration, axis_request, tmp_path):
-    runner = runner_for(calibration, axis_request, tmp_path)
+def test_startup_refuses_a_formal_clan_battle_formation(calibration, tmp_path):
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner = runner_for(calibration, request, tmp_path)
     events = []
 
     def choose(names, *, timeout=10000):
@@ -1735,25 +1738,27 @@ def test_startup_formation_start_does_not_click_challenge_or_wait_formation(cali
     assert not any('正在点击“挑战”' in message for message in messages)
 
 
-def test_startup_formation_auto_detects_the_simulation(calibration, tmp_path, monkeypatch):
+def test_startup_formation_clan_simulation_scene_confirms_the_simulation(calibration, tmp_path,
+        monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_page='formation')
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_simulation')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
     returns = []
     runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
-    assert result['start_scene'] == 'auto' and result['start_variant'] == 'clan_simulation'
+    assert result['start_scene'] == 'clan_simulation' and result['start_variant'] == 'clan_simulation'
     assert returns == [dict(clan=True)]
-    assert any('已确认起始页（队伍编组页，自动识别：训练模式／公会战模拟战）。' in message
+    assert any('已确认起始页（队伍编组页：公会战模拟战）。' in message
         for message in messages)
 
 
-def test_startup_formation_auto_confirms_training(calibration, tmp_path, monkeypatch):
+def test_startup_formation_training_scene_confirms_training(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module.player_log, 'text', lambda message: None)
-    request = request_from_document(document(), start_page='formation')
+    request = request_from_document(document(), start_page='formation', start_scene='training')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=FORMATION_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     returns = []
@@ -1830,7 +1835,7 @@ def test_startup_formation_clan_formal_scene_uses_the_explicit_scene_choice(
     ('formation', FORMATION_PAGES, []),
     ('boss_detail', BOSS_PAGES, ['AXChallenge']),
 ])
-@pytest.mark.parametrize('scene', ['auto', 'training', 'training_ground'])
+@pytest.mark.parametrize('scene', ['training', 'training_ground'])
 @pytest.mark.parametrize('start_label', ['', '挑战', '实战', '消耗挑战次数', '模拟战开始'])
 def test_startup_requires_positive_training_evidence_before_any_formation_edit(
         calibration, tmp_path, start_page, pages, navigation, scene, start_label):
@@ -2085,7 +2090,7 @@ def configure_nodes(calibration, request, tmp_path):
     return captured[0]
 
 
-@pytest.mark.parametrize('scene', ['auto', 'training', 'clan_simulation', 'training_ground'])
+@pytest.mark.parametrize('scene', ['training', 'clan_simulation', 'training_ground'])
 def test_pipeline_keeps_the_reviewed_start_label_for_non_formal_scenes(calibration, tmp_path,
         scene):
     request = request_from_document(document(), start_scene=scene)

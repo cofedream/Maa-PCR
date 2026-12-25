@@ -246,6 +246,9 @@ internal static class AxisLibraryChecks
         // 6. Start reads only the confirmed active config; switching selects the plan.
         var startDirectory = DirectoryOf("start");
         var startSession = PcrAxisLibrarySession.Load(startDirectory);
+        Check(startSession.StartScene == PcrAxisRunner.DefaultStartScene,
+            "start_requires_a_manually_selected_scene");
+        startSession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTraining);
         var configured = startSession.Create("主配置", new PcrAxisDocument(), catalog);
         var configuredStamp = startSession.SaveActive(Valid(), configured.Stamp, true, catalog);
         var other = startSession.Create("备用配置", new PcrAxisDocument(), catalog);
@@ -301,7 +304,7 @@ internal static class AxisLibraryChecks
                 "start_request_carries_page_start_settings_only");
             Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(startSettingsRequest), startSettingsRequest),
                 "start_request_start_settings_round_trips");
-            startSession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneAuto);
+            startSession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTraining);
             // A draft active config and a deleted last config both fail closed.
             startSession.Create("草稿配置", new PcrAxisDocument(), catalog);
             RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
@@ -329,6 +332,10 @@ internal static class AxisLibraryChecks
                 "library_late_step_rejected", PcrAxisRunner.StepSecondsUnsupported);
             var legacyStartDirectory = DirectoryOf("start-legacy");
             PcrAxisRunner.Save(Valid(), PcrAxisRunner.StatePath(legacyStartDirectory), null, true, catalog);
+            var legacySession = PcrAxisLibrarySession.Load(legacyStartDirectory);
+            Check(legacySession.StartScene == PcrAxisRunner.DefaultStartScene,
+                "legacy_start_requires_scene_selection");
+            legacySession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTraining);
             var legacyRequest = PcrAxisRunner.CreateStartRequest(legacyStartDirectory);
             Check((string?)legacyRequest["kind"] == PcrAxisRunner.Kind, "legacy_start_still_works");
             PcrAxisRunner.RequireStartAllowed(legacyStartDirectory);
@@ -357,7 +364,7 @@ internal static class AxisLibraryChecks
             && endIndex.Properties().Select(property => property.Name).ToHashSet(StringComparer.Ordinal)
                 .SetEquals(new[] { "version", "active", "configs", "start_page", "start_scene", "end_mode" }),
             "index_records_end_mode_without_version_bump");
-        // The starting settings are written explicitly and default to 魔物详情页面 + 自动识别.
+        // The starting settings are written explicitly and the scene starts unset.
         Check((string?)endIndex["start_page"] == PcrAxisRunner.DefaultStartPage
             && (string?)endIndex["start_scene"] == PcrAxisRunner.DefaultStartScene,
             "index_records_start_settings_without_version_bump");
@@ -401,9 +408,10 @@ internal static class AxisLibraryChecks
         Check(File.ReadAllText(PcrAxisLibrarySession.IndexPath(oldEndDirectory))
             .Contains("\"end_mode\": \"full\"", StringComparison.Ordinal), "end_mode_full_is_written_explicitly");
 
-        // 9. The starting page/scene are page-level settings like the ending: they
-        // default to 魔物详情页面 + 自动识别, reject unknown values before writing, save
-        // immediately, never edit a document, and survive create/rename/select/delete.
+        // 9. The starting page/scene are page-level settings like the ending: the
+        // scene starts unset and must be chosen manually, unknown values are rejected
+        // before writing, saving is immediate, never edits a document, and survives
+        // create/rename/select/delete.
         var startSettingsDirectory = DirectoryOf("start-settings");
         var startSettings = PcrAxisLibrarySession.Load(startSettingsDirectory);
         Check(startSettings.StartPage == PcrAxisRunner.DefaultStartPage
@@ -415,18 +423,21 @@ internal static class AxisLibraryChecks
         var startIndex = JObject.Parse(File.ReadAllText(PcrAxisLibrarySession.IndexPath(startSettingsDirectory)));
         Check((int)startIndex["version"]! == 1
             && (string?)startIndex["start_page"] == PcrAxisRunner.StartPageBossDetail
-            && (string?)startIndex["start_scene"] == PcrAxisRunner.StartSceneAuto,
+            && (string?)startIndex["start_scene"] == PcrAxisRunner.DefaultStartScene,
             "new_index_writes_start_settings_explicitly");
-        RejectData(() => startSettings.SetStartSettings("detail", PcrAxisRunner.StartSceneAuto),
+        RejectData(() => startSettings.SetStartSettings("detail", PcrAxisRunner.StartSceneTraining),
             "start_settings_reject_unknown_page");
-        RejectData(() => startSettings.SetStartSettings(null, PcrAxisRunner.StartSceneAuto),
+        RejectData(() => startSettings.SetStartSettings(null, PcrAxisRunner.StartSceneTraining),
             "start_settings_reject_null_page");
         RejectData(() => startSettings.SetStartSettings(PcrAxisRunner.StartPageFormation, "clan"),
             "start_settings_reject_unknown_scene");
         RejectData(() => startSettings.SetStartSettings(PcrAxisRunner.StartPageFormation, null),
             "start_settings_reject_null_scene");
-        RejectData(() => startSettings.SetStartSettings("BOSS_DETAIL", PcrAxisRunner.StartSceneAuto),
+        RejectData(() => startSettings.SetStartSettings("BOSS_DETAIL", PcrAxisRunner.StartSceneTraining),
             "start_settings_reject_wrong_case");
+        RejectData(() => startSettings.SetStartSettings(PcrAxisRunner.StartPageFormation,
+                PcrAxisRunner.LegacyStartSceneAuto),
+            "start_settings_reject_legacy_auto_scene");
         Check(PcrAxisLibrarySession.Load(startSettingsDirectory).StartPage == PcrAxisRunner.DefaultStartPage
             && PcrAxisLibrarySession.Load(startSettingsDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
             "rejected_start_settings_keep_stored_values");
@@ -463,15 +474,26 @@ internal static class AxisLibraryChecks
         startSettings.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTrainingGround);
         Check(File.ReadAllBytes(PcrAxisLibrarySession.IndexPath(startSettingsDirectory)).SequenceEqual(beforeNoopBytes),
             "unchanged_start_settings_do_not_rewrite_index");
-        // An old index without the fields still loads, and the next save writes both explicitly.
+        // An old index without the scene still loads as unselected, the legacy "auto"
+        // value also migrates to unselected, and the next manual choice writes explicitly.
         var oldStartDirectory = DirectoryOf("start-settings-old");
         Directory.CreateDirectory(PcrAxisLibrarySession.DirectoryPath(oldStartDirectory));
         File.WriteAllText(PcrAxisLibrarySession.IndexPath(oldStartDirectory),
             "{\"version\":1,\"active\":null,\"configs\":[]}", new UTF8Encoding(false));
         var oldStartSession = PcrAxisLibrarySession.Load(oldStartDirectory);
         Check(oldStartSession.StartPage == PcrAxisRunner.StartPageBossDetail
-            && oldStartSession.StartScene == PcrAxisRunner.StartSceneAuto,
-            "old_index_reads_as_boss_detail_and_auto_start");
+            && oldStartSession.StartScene == PcrAxisRunner.DefaultStartScene,
+            "old_index_reads_as_boss_detail_and_unselected_scene");
+        File.WriteAllText(PcrAxisLibrarySession.IndexPath(oldStartDirectory),
+            "{\"version\":1,\"active\":null,\"configs\":[],\"start_scene\":\"auto\"}",
+            new UTF8Encoding(false));
+        var autoStartSession = PcrAxisLibrarySession.Load(oldStartDirectory);
+        Check(autoStartSession.StartScene == PcrAxisRunner.StartSceneUnset,
+            "legacy_auto_scene_migrates_to_unselected");
+        RejectData(() => PcrAxisRunner.RequireStartScene(autoStartSession.StartScene),
+            "unselected_scene_blocks_start");
+        autoStartSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining);
+        oldStartSession = PcrAxisLibrarySession.Load(oldStartDirectory);
         oldStartSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining);
         var oldStartText = File.ReadAllText(PcrAxisLibrarySession.IndexPath(oldStartDirectory));
         Check(PcrAxisLibrarySession.Load(oldStartDirectory).StartPage == PcrAxisRunner.StartPageFormation

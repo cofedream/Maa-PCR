@@ -17,7 +17,7 @@ from maa.custom_recognition import CustomRecognition
 
 from . import native, player_log
 from .axis_contract import (DELAY_UNIT_ID, END_MODE_FULL, END_MODE_PAUSE_01, END_MODE_RESULT,
-    START_PAGE_FORMATION, START_SCENE_AUTO, START_SCENE_CLAN_FORMAL,
+    START_PAGE_FORMATION, START_SCENE_CLAN_FORMAL,
     START_SCENE_CLAN_SIMULATION, START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND,
     readback_words, slots_of, units_of)
 from .frame_recognition import same_frame_context
@@ -1568,8 +1568,6 @@ class NativeAxisRunner:
         """Classify the boss-detail start page against 开始场景 (read-only)."""
         scene = self.start_scene
         clan = self.clan_start()
-        if scene == START_SCENE_AUTO:
-            return clan, ('clan_simulation' if clan else 'training')
         if scene in (START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND):
             if clan:
                 self._scene_mismatch('clan')
@@ -1595,23 +1593,16 @@ class NativeAxisRunner:
             return True, 'clan_simulation'
         if scene == START_SCENE_CLAN_FORMAL:
             # The player explicitly accepted the unverified formal-battle risk,
-            # but the page must still prove it is a formal formation before any
-            # party input: a recognised simulation formation is refused, and an
-            # unreadable/generic formation page stops as unverified.
+            # but a recognised simulation formation is still a scene mismatch.
             self._require_formal_formation()
             return True, 'clan_formal'
         if self._simulation_marker():
-            if scene == START_SCENE_AUTO:
-                return True, 'clan_simulation'
             self._scene_mismatch('clan_simulation')
         self._require_training_formation()
         return False, 'training'
 
     def _boss_detail_start_words(self, clan):
         """Player words for the confirmed boss-detail start page."""
-        if self.start_scene == START_SCENE_AUTO:
-            return ('已确认起始页（' + ('公会战模拟战' if clan else '训练场')
-                + '魔物详情页）。')
         return {'training': '已确认起始页（团队战训练模式魔物详情页）。',
             'training_ground': '已确认起始页（大家的训练场魔物详情页）。',
             'clan_simulation': '已确认起始页（公会战模拟战魔物详情页）。',
@@ -1623,8 +1614,7 @@ class NativeAxisRunner:
         return {'training': '已确认起始页（队伍编组页：训练模式）。',
             'training_ground': '已确认起始页（队伍编组页：大家的训练场）。',
             'clan_simulation': '已确认起始页（队伍编组页：公会战模拟战）。',
-            'clan_formal': '已确认起始页（队伍编组页：公会战正式战，未实机验证）。',
-            'auto': '已确认起始页（队伍编组页，自动识别：训练模式／公会战模拟战）。'}[
+            'clan_formal': '已确认起始页（队伍编组页：公会战正式战，未实机验证）。'}[
                 self.start_scene]
 
     def require_clan_simulation(self):

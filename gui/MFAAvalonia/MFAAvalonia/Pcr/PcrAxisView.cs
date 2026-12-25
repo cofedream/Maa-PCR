@@ -259,6 +259,9 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器配置已在其他窗口切换：页面显示“" + name + "”，配置列表当前启用的是“"
                 + (current.ActiveName ?? "另一个配置") + "”。请在打轴器页点“还原”刷新后再开始任务。");
+        if (!PcrAxisRunner.IsStartScene(current.StartScene))
+            throw new InvalidOperationException(
+                "打轴器尚未选择开始场景，任务尚未开始。请先在打轴器页的“开始设置”里手动选择场景（训练模式、公会战模拟战、公会战正式战或大家的训练场），再重新开始。");
         if ((startPageSelector.SelectedItem as Choice)?.Value != current.StartPage
             || (startSceneSelector.SelectedItem as Choice)?.Value != current.StartScene
             || (endModeSelector.SelectedItem as Choice)?.Value != current.EndMode)
@@ -573,10 +576,11 @@ public sealed partial class PcrAxisView : UserControl
         line.Children.Add(startPageSelector);
         startSceneSelector = new ComboBox
         {
-            MinWidth = 170, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
+            MinWidth = 170, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0),
+            PlaceholderText = "请选择场景"
         };
         AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "开始任务时期望的场景；选择后立即保存，下次开始任务时生效");
+        ToolTip.SetTip(startSceneSelector, "开始任务时期望的场景；必须手动选择，选择后立即保存，下次开始任务时生效");
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
         var label = new TextBlock
@@ -703,16 +707,16 @@ public sealed partial class PcrAxisView : UserControl
     // to the still-loaded values.
     private void OnStartSettingsSelectionChanged()
     {
-        if (startPageSelector.SelectedItem is not Choice page || startSceneSelector.SelectedItem is not Choice scene)
-            return;
+        if (startPageSelector.SelectedItem is not Choice page) return;
+        var scene = (startSceneSelector.SelectedItem as Choice)?.Value ?? PcrAxisRunner.StartSceneUnset;
         if (library == null)
         {
             status.Text = "配置列表尚未载入，开始设置未保存。";
             ResetStartSettingsSelectors();
             return;
         }
-        if (page.Value == library.StartPage && scene.Value == library.StartScene) return;
-        try { library.SetStartSettings(page.Value, scene.Value); }
+        if (page.Value == library.StartPage && scene == library.StartScene) return;
+        try { library.SetStartSettings(page.Value, scene); }
         catch (Exception ex)
         {
             status.Text = "开始设置保存失败：" + ex.Message;
@@ -720,7 +724,7 @@ public sealed partial class PcrAxisView : UserControl
             return;
         }
         status.Text = "开始设置已保存为“" + PcrAxisRunner.StartPageLabel(page.Value) + " · "
-            + PcrAxisRunner.StartSceneLabel(scene.Value) + "”。";
+            + (scene == PcrAxisRunner.StartSceneUnset ? "尚未选择场景" : PcrAxisRunner.StartSceneLabel(scene)) + "”。";
         RefreshConfigBar();
     }
 

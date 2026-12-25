@@ -105,7 +105,8 @@ internal static class AxisViewChecks
             && !endModeNoteText.Text.Contains("结算页", StringComparison.Ordinal),
             "end_mode_note_does_not_list_other_modes");
         // 开始设置 sits left of 结束设置 in the same top row: two selectors with the
-        // contract's labels/order, defaulting to 魔物详情页面 + 自动识别.
+        // contract's labels/order. The page defaults to 魔物详情页面; the scene is
+        // unset and must be chosen manually (there is no 自动识别 option).
         var startPageSelector = (ComboBox)viewType
             .GetField("startPageSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         var startSceneSelector = (ComboBox)viewType
@@ -127,16 +128,18 @@ internal static class AxisViewChecks
             "start_page_selector_order_and_labels");
         Check(startSceneSelector.ItemsSource is IEnumerable<object> startSceneItems
             && startSceneItems.Select(item => item.ToString())
-                .SequenceEqual(new[] { "自动识别", "训练模式", "公会战模拟战", "公会战正式战", "大家的训练场" }),
+                .SequenceEqual(new[] { "训练模式", "公会战模拟战", "公会战正式战", "大家的训练场" }),
             "start_scene_selector_order_and_labels");
         Check(startPageSelector.SelectedIndex == 1 && startPageSelector.SelectedItem?.ToString() == "魔物详情页面"
-            && startSceneSelector.SelectedIndex == 0 && startSceneSelector.SelectedItem?.ToString() == "自动识别"
+            && startSceneSelector.SelectedIndex == -1 && startSceneSelector.SelectedItem == null
+            && startSceneSelector.PlaceholderText == "请选择场景"
             && library!.StartPage == PcrAxisRunner.DefaultStartPage
             && library.StartScene == PcrAxisRunner.DefaultStartScene,
-            "start_settings_default_to_boss_detail_and_auto");
+            "start_settings_default_to_boss_detail_and_unselected_scene");
         Check(startNote.Text == PcrAxisRunner.StartDescription(
-                PcrAxisRunner.DefaultStartPage, PcrAxisRunner.DefaultStartScene),
-            "start_note_explains_the_default_selection");
+                PcrAxisRunner.DefaultStartPage, PcrAxisRunner.DefaultStartScene)
+            && startNote.Text.Contains("必须手动选择", StringComparison.Ordinal),
+            "start_note_explains_the_missing_scene_selection");
         Check(pageRoot!.Children.OfType<TextBlock>()
                 .Any(text => text.Text?.Contains("开始设置", StringComparison.Ordinal) == true),
             "page_static_hint_uses_start_settings");
@@ -407,6 +410,10 @@ internal static class AxisViewChecks
         Check(library is { Configs.Count: 1, ActiveId: not null },
             "new_config_becomes_active");
         Check(saveButtonField.IsEnabled, "new_config_enables_saving");
+        startSceneSelector.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
+        Check(library.StartScene == PcrAxisRunner.StartSceneTraining,
+            "start_scene_switch_saves_immediately");
         var activeId = library!.ActiveId!;
         var activePath = PcrAxisLibrarySession.ConfigPath(configDirectory, activeId);
 
@@ -442,23 +449,23 @@ internal static class AxisViewChecks
             Check((string?)startRequest["end_mode"] == PcrAxisRunner.EndModeFull,
                 "saved_view_start_request_defaults_to_full_end_mode");
             Check((string?)startRequest["start_page"] == PcrAxisRunner.DefaultStartPage
-                && (string?)startRequest["start_scene"] == PcrAxisRunner.DefaultStartScene,
-                "saved_view_start_request_defaults_to_boss_detail_and_auto");
+                && (string?)startRequest["start_scene"] == PcrAxisRunner.StartSceneTraining,
+                "saved_view_start_request_carries_the_manually_selected_scene");
             // 开始设置 saves immediately too; only the index changes, so the confirmed
             // document still allows Start and the request keeps the same axis.
             startPageSelector.SelectedIndex = 0;
             Dispatcher.UIThread.RunJobs();
             Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
                 && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation
-                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.StartSceneTraining,
                 "start_page_switch_saves_immediately");
             Check(((string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
                     .GetValue(view)!).Contains("开始设置已保存", StringComparison.Ordinal),
                 "start_settings_switch_reports_status");
             Check(startNote.Text == PcrAxisRunner.StartDescription(
-                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.DefaultStartScene),
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining),
                 "start_note_follows_the_selection");
-            startSceneSelector.SelectedIndex = 2;
+            startSceneSelector.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
             Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
                 && startSceneSelector.SelectedItem?.ToString() == "公会战模拟战"
@@ -480,8 +487,8 @@ internal static class AxisViewChecks
             startSceneSelector.SelectedIndex = 0;
             Dispatcher.UIThread.RunJobs();
             Check(PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.DefaultStartPage
-                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
-                "start_settings_switch_back_to_defaults");
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.StartSceneTraining,
+                "start_settings_switch_back_to_boss_detail_and_training");
             // 结束设置 saves immediately; only the index changes, so the confirmed
             // document still allows Start and the request keeps the same axis.
             endModeSelector.SelectedIndex = 0;
@@ -664,10 +671,12 @@ internal static class AxisViewChecks
         var multiStartScene = (ComboBox)viewType
             .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(multiView)!;
         Check(multiStartPage.SelectedItem?.ToString() == "魔物详情页面"
-            && multiStartScene.SelectedItem?.ToString() == "自动识别", "multi_start_settings_start_at_defaults");
+            && multiStartScene.SelectedItem == null
+            && multiStartScene.PlaceholderText == "请选择场景",
+            "multi_start_settings_start_at_unselected_scene");
         multiStartPage.SelectedIndex = 0;
         Dispatcher.UIThread.RunJobs();
-        multiStartScene.SelectedIndex = 4;
+        multiStartScene.SelectedIndex = 3;
         Dispatcher.UIThread.RunJobs();
         Check(multiStartPage.SelectedItem?.ToString() == "队伍编组页面"
             && multiStartScene.SelectedItem?.ToString() == "大家的训练场"
@@ -931,6 +940,11 @@ internal static class AxisViewChecks
         add.Invoke(guardView, new object?[] { new PcrAxisStep
             { RemainingSeconds = 80, UnitId = units[0], Action = PcrAxisRunner.UbAction } });
         persist.Invoke(guardView, new object?[] { true });
+        RejectGuard("尚未选择开始场景", "unselected_scene_blocks_start");
+        var guardSceneSelector = (ComboBox)viewType
+            .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guardView)!;
+        guardSceneSelector.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
         Check(Guard().ConfigId == guardId && Guard().ConfigName == LibraryOf(guardView)!.ActiveName,
             "guard_allows_the_clean_confirmed_config");
         // A dirty page would make Start run the previous save: refuse, then 还原 passes.
