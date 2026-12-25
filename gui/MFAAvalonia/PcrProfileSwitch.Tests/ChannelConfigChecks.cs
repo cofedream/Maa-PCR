@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Avalonia.Controls;
+using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MFAAvalonia.Extensions.MaaFW;
@@ -284,11 +285,17 @@ ActivityStackSupervisor state:
         var channel = view.FindControl<Expander>("PcrChannelSettings")!;
         var selector = view.FindControl<ComboBox>("PcrChannelSelector")!;
         var captureSelector = view.FindControl<PcrCaptureSchemeSelector>("PcrAxisScreenshotSchemeSelector");
+        var axisMapping = view.FindControl<CheckBox>("PcrAxisDisplayMappingCheckBox");
+        var deviceCombo = view.FindControl<ComboBox>("PcrDeviceComboBox");
+        var mappingInDeviceCard = false;
+        if (axisMapping != null && deviceCombo != null)
+            for (var parent = axisMapping.GetLogicalParent(); parent != null; parent = parent.GetLogicalParent())
+                if (parent.GetLogicalDescendants().Contains(deviceCombo)) { mappingInDeviceCard = true; break; }
         Check(view.FindControl<ComboBox>("PcrAxisChannelSelector") == null
-            && view.FindControl<CheckBox>("PcrAxisDisplayMappingCheckBox") != null
-            && captureSelector != null
+            && axisMapping != null && mappingInDeviceCard
+            && captureSelector == null
             && view.FindControl<ComboBox>("PcrAxisScreenshotBackendSelector") == null,
-            "axis page keeps display mapping, drops the channel selector and embeds the shared capture selector");
+            "axis display mapping sits in the device card; capture selector is no longer a TaskQueueView card");
         Check(view.FindControl<TextBox>("PcrGamePackage") == null && view.FindControl<TextBox>("PcrGameActivity") == null,
             "players do not fill package or Activity");
         ((Panel)channel.Parent!).Children.Remove(channel);

@@ -154,6 +154,8 @@ v0.3.0 整合了 [Cofe 的截图方案](https://github.com/shiwandehongbai/Maa-P
 
 2026-12-26 打轴器导入弹窗在矮窗口下整窗受限并内部滚动（GUI 回归 + 渲染）：窗口缩到约 873×918 时打轴器页面可用高度只有约 300px，导入弹窗卡片自然高度约 314px，居中后底部按钮仍会被页面视口裁掉。现于 `ShowExchangeDialog`／`PcrAxisView.SizeChanged` 调 `FitExchangeDialog`：按打轴器视图的可用宽高给 `dialogCard` 设置 `MaxWidth`（≤660，且不超可用宽度）与 `MaxHeight`（不超可用高度），弹窗外边距 24→12；导入对话框改为四行 Grid：标题、可滚动的说明＋输入区、按钮行、状态行——按钮固定在滚动区外，高度不足时只压缩/滚动说明＋输入区。`AxisFileChecks` 新增：按钮与可滚动体分行；800×300 视口下卡片不超出 overlay、三个按钮的矩形都在可见区域内，并渲染 `axis-import-dialog-short.png`。`PcrProfileSwitch.Tests --axis-only` 轴文件 **59**、其余同前（227／127／224／14）通过。按要求仍未推送分支或创建 PR。
 
+2026-12-26 打轴器页面布局参照公会战（GUI 结构回归）：删除 `TaskQueueView` 里打轴器自己的顶部 `GlassCard`／`PcrAxisWorkspace` 大容器，把“多显示屏映射校验”(`PcrAxisDisplayMappingCheckBox`) 与“保存设置”移进上方设备 `GlassCard` 的第二行，使用与公会战 `IsAgentProfile` 相同的右对齐 `StackPanel`（`IsAxisProfile` 控制显隐）；截图方案不再是独立设置卡，`PcrCaptureSchemeSelector` 改为在 `PcrAxisView.BuildContent` 顶部直接创建并嵌入内容，`Backend` 双向绑定 `PcrSettings.ScreenshotBackend`（`PcrAxisScreenshotSchemeSelector` 仍从 TaskQueueView 的名称域移除）。检查：`PcrProfileSwitch.Tests --axis-only` 页面 **228**（新增：截图方案直接嵌在打轴器内容、与 `PcrSettings.ScreenshotBackend` 双向绑定/跟随），其余轴执行契约 227、配置库 127、轴文件 59、通知 14；`--channel-config-only` **139** 通过（覆盖映射在设备卡内、TaskQueueView 不再有截图方案卡）。按要求仍未推送分支或创建 PR。
+
 ## 日常核销证据的保留
 
 深渊和深域的维护核销会在写入终态前，将步骤报告、关联截图和原生日志一起保存到对应账本的 `result-evidence` 目录。文件按内容摘要命名，写入后刷盘；读取副本时继续核对摘要。普通 `debug` 日志和截图可以过期清理，账本及其证据目录应随私有数据保留。

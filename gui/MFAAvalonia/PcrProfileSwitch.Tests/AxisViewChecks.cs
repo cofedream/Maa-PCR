@@ -22,6 +22,11 @@ using Newtonsoft.Json.Linq;
 // page to a PNG so the table layout can be reviewed without opening the whole GUI.
 internal static class AxisViewChecks
 {
+    private sealed class AxisCaptureContext
+    {
+        public PcrPlayerSettings PcrSettings { get; init; } = null!;
+    }
+
     internal static void Run(string sourceRoot, string directory)
     {
         var count = 0;
@@ -151,6 +156,28 @@ internal static class AxisViewChecks
         var candidates = (WrapPanel)viewType
             .GetField("candidatePanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(candidates.GetLogicalParent() is ScrollViewer { MaxWidth: 620d }, "picker_candidates_width_limited");
+
+        // 截图方案不再放在 TaskQueueView 的独立卡片里：它直接嵌在打轴器内容中，
+        // 并与 PcrSettings.ScreenshotBackend 双向绑定。
+        var viewControl = (Control)view;
+        var captureSelector = viewControl.GetLogicalDescendants().OfType<PcrCaptureSchemeSelector>().Single();
+        var directContent = (Control)((ContentControl)view).Content!;
+        Check(captureSelector.Name == "PcrAxisScreenshotSchemeSelector"
+            && directContent.GetLogicalDescendants().Contains(captureSelector),
+            "axis_content_embeds_capture_selector_directly");
+        var captureSettings = (PcrPlayerSettings)RuntimeHelpers.GetUninitializedObject(typeof(PcrPlayerSettings));
+        typeof(PcrPlayerSettings).GetField("screenshotBackend", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(captureSettings, "emulator-extras");
+        viewControl.DataContext = new AxisCaptureContext { PcrSettings = captureSettings };
+        Dispatcher.UIThread.RunJobs();
+        Check(captureSelector.Backend == "emulator-extras", "capture_selector_binds_saved_backend");
+        captureSettings.ScreenshotBackend = "raw-gzip";
+        Dispatcher.UIThread.RunJobs();
+        Check(captureSelector.Backend == "raw-gzip", "capture_selector_follows_settings");
+        captureSelector.Backend = "emulator-extras";
+        Dispatcher.UIThread.RunJobs();
+        Check(captureSettings.ScreenshotBackend == "emulator-extras", "capture_selector_writes_backend");
+        viewControl.DataContext = null;
 
         var select = viewType.GetMethod("SelectUnit", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var add = viewType.GetMethod("AddStep", BindingFlags.Instance | BindingFlags.NonPublic)!;

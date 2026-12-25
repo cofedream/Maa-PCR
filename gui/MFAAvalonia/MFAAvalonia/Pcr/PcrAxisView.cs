@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -334,6 +335,11 @@ public sealed partial class PcrAxisView : UserControl
     private StackPanel BuildContent()
     {
         var root = new StackPanel { Spacing = 10 };
+        var captureScheme = new PcrCaptureSchemeSelector { Name = "PcrAxisScreenshotSchemeSelector" };
+        captureScheme.Bind(PcrCaptureSchemeSelector.BackendProperty,
+            new Binding("PcrSettings.ScreenshotBackend") { Mode = BindingMode.TwoWay });
+        AutomationProperties.SetName(captureScheme, "打轴器截图方案");
+        root.Children.Add(captureScheme);
         root.Children.Add(BuildSettingsRow());
         root.Children.Add(BuildConfigBar());
         root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置、新建配置或导入前如果有未保存的修改，会先弹窗询问是否核对保存；删除配置前会要求确认。"));
