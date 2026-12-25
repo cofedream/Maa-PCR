@@ -317,13 +317,14 @@ public sealed partial class PcrAxisView : UserControl
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(24)
+            Margin = new Thickness(12)
         };
         dialogCard.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiCardBackground"));
         dialogCard.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
         var dim = new Border { Background = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0)) };
         var centre = new Grid { Children = { dialogCard } };
         dialogOverlay = new Grid { IsVisible = false, Children = { dim, centre } };
+        SizeChanged += (_, _) => { if (dialogOverlay.IsVisible) FitExchangeDialog(); };
         var layout = new Grid();
         layout.Children.Add(pageScroll);
         layout.Children.Add(dialogOverlay);

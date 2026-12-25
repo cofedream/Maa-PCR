@@ -108,11 +108,20 @@ public sealed partial class PcrAxisView
         ShowExchangeDialog(CreateImportDialogContent());
     }
 
-    internal StackPanel CreateImportDialogContent()
+    internal Control CreateImportDialogContent()
     {
-        var panel = new StackPanel { Spacing = 10, MaxWidth = 620 };
-        panel.Children.Add(Heading("导入打轴器轴"));
-        panel.Children.Add(Note("把队友发来的分享码粘贴到下面。导入只包含角色和轴，立即写入本机配置（新建或覆盖当前配置），但仍为未核对状态，需要核对保存后才能开始，不改变开始/结束设置。覆盖当前配置会替换它的角色和轴。"));
+        // The dialog itself is capped to the page viewport and can be very short
+        // after the window is resized. Keep the title and the action row pinned;
+        // only the explanation + input body scrolls when height is tight.
+        var panel = new Grid
+        {
+            MaxWidth = 620, RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), RowSpacing = 10
+        };
+        var heading = Heading("导入打轴器轴");
+        Grid.SetRow(heading, 0);
+        panel.Children.Add(heading);
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(Note("把队友发来的分享码粘贴到下面。导入只包含角色和轴，立即写入本机配置（新建或覆盖当前配置），但仍为未核对状态，需要核对保存后才能开始，不改变开始/结束设置。覆盖当前配置会替换它的角色和轴。"));
         var codeBox = new TextBox
         {
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 96,
@@ -124,7 +133,14 @@ public sealed partial class PcrAxisView
         ScrollViewer.SetHorizontalScrollBarVisibility(codeBox, ScrollBarVisibility.Disabled);
         AutomationProperties.SetName(codeBox, "打轴器分享码");
         codeBox.AttachedToVisualTree += (_, _) => codeBox.Focus();
-        panel.Children.Add(codeBox);
+        body.Children.Add(codeBox);
+        var bodyScroll = new ScrollViewer
+        {
+            Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        Grid.SetRow(bodyScroll, 1);
+        panel.Children.Add(bodyScroll);
         var dialogStatus = Note("");
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
         var overwrite = Button("覆盖当前配置", () =>
@@ -144,7 +160,9 @@ public sealed partial class PcrAxisView
         actions.Children.Add(overwrite);
         actions.Children.Add(create);
         actions.Children.Add(Button("取消", CloseExchangeDialogs));
+        Grid.SetRow(actions, 2);
         panel.Children.Add(actions);
+        Grid.SetRow(dialogStatus, 3);
         panel.Children.Add(dialogStatus);
         return panel;
     }
@@ -229,6 +247,20 @@ public sealed partial class PcrAxisView
         exchangeDialogOpen = true;
         dialogCard.Child = content;
         dialogOverlay.IsVisible = true;
+        FitExchangeDialog();
+    }
+
+    // The page viewport, not the whole window, owns this in-page dialog. Cap the
+    // dialog to that viewport so a short window can never push the action row
+    // past the visible area; the import body has its own scroll.
+    private void FitExchangeDialog()
+    {
+        var availableWidth = Bounds.Width - dialogCard.Margin.Left - dialogCard.Margin.Right;
+        var availableHeight = Bounds.Height - dialogCard.Margin.Top - dialogCard.Margin.Bottom;
+        if (availableWidth > 0)
+            dialogCard.MaxWidth = Math.Max(280, Math.Min(660, availableWidth));
+        if (availableHeight > 0)
+            dialogCard.MaxHeight = Math.Max(120, availableHeight);
     }
 
     // Switching/creating/deleting a config (or reloading) closes the in-page dialog:
