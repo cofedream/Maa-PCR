@@ -373,7 +373,7 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
         'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXNudgeTopClip', 'AXNudgeBottomClip', 'AXResultNext',
-        'AXExtensionSkip'}
+        'AXExtensionSkip', 'AXFormalConfirm', 'AXResultRewardConfirm'}
     assert set(inputs) == expected
     for name, node in inputs.items():
         if node['action'] in ('Click',):
@@ -384,6 +384,10 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             # Only the calibrated result page may press 下一步, at the calibrated point.
             assert node['recognition'] == 'And' and node['all_of'] == ['AXPage_result']
             assert node['target'] == calibration['pages']['result']['next_step']
+        elif name == 'AXResultRewardConfirm':
+            # Only the reviewed reward overlay (获得挑战报酬 + 伤害报告) may confirm it.
+            assert node['recognition'] == 'And' and node['all_of'] == ['AXPage_result_reward']
+            assert node['target'] == module.RESULT_REWARD_TARGET
         elif node['action'] == 'Swipe':
             # Short slow gutter swipes: one matchable step or the small recovery nudge.
             spec = {'AXScrollTop': ('characters_top', 'distance', 1),
@@ -404,7 +408,8 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             assert node['target'] is True
     for name in ('AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                  'AXPage_abandon', 'AXPage_training_list', 'AXPage_training_mode',
-                 'AXPage_character_detail', 'AXPage_result'):
+                 'AXPage_character_detail', 'AXPage_result', 'AXPage_formal_confirm',
+                 'AXPage_result_reward'):
         if name == 'AXPage_result':
             # The plain training-ground result page has no 获得分数 line, so either
             # calibrated result label may identify the page.
@@ -1651,12 +1656,13 @@ def test_startup_boss_detail_clan_formal_scene_warns_and_runs(calibration, tmp_p
     assert any('已确认起始页（公会战正式战魔物详情页，未实机验证）。' in message
         for message in messages)
     assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # 正式战 skips the simulation gate but must read its own formal-formation
-    # evidence (the formal start label) before any party input; the warning
-    # replaces the confirmation line.
+    # 正式战 is the player's explicit scene choice: the real formal formation has
+    # no formal-only label (2026-12-25 live), so only a recognised simulation
+    # formation is refused. The warning replaces the simulation confirmation.
     assert any(names[0] == 'AXClanMode' for names in calls)
     assert any(names[0] == 'AXSimulationMarker' for names in calls)
-    assert any(names[0] == 'AXActionLabel_start' for names in calls)
+    assert not any(names[0] == 'AXActionLabel_start' for names in calls)
+    assert any('已按“开始设置：公会战正式战”继续核对编队' in message for message in messages)
     assert not any('已确认是公会战模拟战编队。' in message for message in messages)
 
 
@@ -1745,7 +1751,7 @@ def test_startup_formation_clan_simulation_scene_uses_the_existing_gate(calibrat
     assert result['inputs'] == [] and failing_events == ['configure']
 
 
-def test_startup_formation_clan_formal_scene_needs_formal_formation_evidence(
+def test_startup_formation_clan_formal_scene_uses_the_explicit_scene_choice(
         calibration, tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
@@ -1762,10 +1768,12 @@ def test_startup_formation_clan_formal_scene_needs_formal_formation_evidence(
     assert any('已确认起始页（队伍编组页：公会战正式战，未实机验证）。' in message
         for message in messages)
     assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # Generic formation-page evidence alone is not enough for 正式战: the formal
-    # start label is read (read-only) before any party input.
+    # 2026-12-25 live: the formal formation page has no formal-only label; the
+    # explicit 开始场景 choice is the formal evidence. No extra start-label read
+    # blocks the formation.
     assert any('AXSimulationMarker' in names for names in calls)
-    assert any(names[0] == 'AXActionLabel_start' for names in calls)
+    assert not any(names[0] == 'AXActionLabel_start' for names in calls)
+    assert any('已按“开始设置：公会战正式战”继续核对编队' in message for message in messages)
 
 
 @pytest.mark.parametrize(('start_page', 'pages', 'navigation'), [
@@ -1796,25 +1804,60 @@ def test_startup_requires_positive_training_evidence_before_any_formation_edit(
     ('formation', FORMATION_PAGES, []),
     ('boss_detail', BOSS_PAGES, ['AXChallenge']),
 ])
-@pytest.mark.parametrize('start_label', ['', '挑战'])
-def test_startup_clan_formal_stops_on_generic_formation_evidence(
-        calibration, tmp_path, monkeypatch, start_page, pages, navigation, start_label):
-    """Both entrances refuse a generic button before editing or starting the team."""
+def test_startup_clan_formal_accepts_the_generic_formation_page(
+        calibration, tmp_path, monkeypatch, start_page, pages, navigation):
+    """2026-12-25 live: the formal formation shows 战斗开始 and no simulation marker.
+
+    The formal-only label check used to stop both entrances before any input. The
+    explicit 开始场景 choice is now the formal evidence; a normal formation page
+    proceeds to form_team and 战斗开始.
+    """
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), start_page=start_page,
         start_scene='clan_formal')
-    expected = configure_nodes(calibration, request, tmp_path)['AXActionLabel_start']['expected']
-    start_hit = 'AXActionLabel_start' if re.fullmatch(expected, start_label) else 'AXUnknown'
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=pages, choose=scene_choose(AXClanMode='AXClanMode', AXActionLabel_start=start_hit))
-    runner.form_team = lambda: pytest.fail('Unverified formal formation must not call form_team')
+        pages=pages, choose=scene_choose(AXClanMode='AXClanMode'))
     result = runner.run_startup()
-    assert result['outcome'] == 'stopped'
-    assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
-    assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
-    assert events == ['configure', *navigation]
-    assert any('无法从编队页确认是公会战正式战编队' in message for message in messages)
+    assert result['outcome'] == 'complete'
+    assert result['start_variant'] == 'clan_formal'
+    assert events == ['configure', *navigation, 'AXStartBattle', 'AXOpenMenu']
+    assert result['battle_start'] == 'sent'
+    assert any('已按“开始设置：公会战正式战”继续核对编队' in message for message in messages)
+
+
+def test_startup_clan_formal_confirms_the_challenge_dialog(calibration, tmp_path,
+        monkeypatch):
+    """正式战点“战斗开始”后必须先确认“团队战开始确认”才能进入战斗。"""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_formal_confirm',
+               'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert events[:5] == ['configure', 'AXChallenge', 'AXStartBattle',
+        'AXFormalConfirm', 'AXOpenMenu']
+    assert runner.script_waits[2] == ('AXPage_battle', 'AXPage_formal_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle',)
+    assert any('团队战开始确认' in message and '战斗' in message for message in messages)
+
+
+def test_pipeline_installs_the_formal_confirmation_and_reward_nodes(calibration,
+        tmp_path):
+    request = request_from_document(document(), start_scene='clan_formal')
+    nodes = configure_nodes(calibration, request, tmp_path)
+    assert nodes['AXPage_formal_confirm']['all_of'] == ['AXFormalConfirmTitle',
+        'AXFormalConfirmMessage', 'AXActionLabel_formal_confirm']
+    assert nodes['AXFormalConfirm']['recognition'] == 'Custom'
+    assert nodes['AXFormalConfirm']['custom_recognition_param']['action_name'] == \
+        'formal_confirm'
+    assert nodes['AXPage_result_reward']['all_of'] == ['AXRewardLabel_0',
+        'AXRewardLabel_1']
+    assert nodes['AXResultRewardConfirm']['action'] == 'Click'
+    assert nodes['AXResultRewardConfirm']['target'] == module.RESULT_REWARD_TARGET
 
 
 def test_startup_formation_formal_scene_rejects_a_confirmed_simulation_formation(
@@ -1897,10 +1940,12 @@ def test_pipeline_installs_the_formal_start_label_only_for_the_formal_scene(cali
     request = request_from_document(document(), start_scene='clan_formal')
     nodes = configure_nodes(calibration, request, tmp_path)
     assert nodes['AXActionLabel_start']['expected'] == module.FORMAL_START_LABEL
+    # 2026-12-25 live formal formation frame: its start button reads 战斗开始,
+    # the same text as training. 实战 remains accepted only in this scene.
+    assert re.fullmatch(module.FORMAL_START_LABEL, '战斗开始')
     assert re.fullmatch(module.FORMAL_START_LABEL, '实战')
     assert re.fullmatch(module.FORMAL_START_LABEL, '消耗挑战次数')
     assert re.fullmatch(module.FORMAL_START_LABEL, '挑战') is None
-    assert re.fullmatch(module.FORMAL_START_LABEL, '战斗开始') is None
     assert re.fullmatch(module.FORMAL_START_LABEL, '模拟战开始') is None
     assert re.fullmatch(module.FORMAL_START_LABEL, '开始模拟战') is None
 
@@ -3777,6 +3822,43 @@ def test_wait_result_next_step_false_logs_the_result_page_ending(calibration, tm
     assert messages == ['打轴器：已读取战斗结果页，按结束设置停在结果页，不点击“下一步”。']
 
 
+def test_wait_result_confirms_a_clan_reward_popup_before_reading(calibration, tmp_path,
+        monkeypatch):
+    """“获得挑战报酬！”盖住 RESULT 页：先确认弹窗，再读取字段。"""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._tick = lambda: dict(result=True)
+    detail = result_page_detail()
+    events = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        return receipt_detail(detail) if node == 'AXResultRead' else dict(
+            native_ok=True, nodes=[])
+
+    runner.run = run
+    hits = iter(['AXPage_result_reward', 'AXUnknown'])
+    runner.choose = lambda names, timeout=1500: next(hits)
+    runner.wait = lambda names, seconds=10: names[0]
+    assert runner.wait_result(seconds=5) == detail
+    assert events == ['AXResultRewardConfirm', 'AXResultRead']
+    assert any('获得挑战报酬' in message for message in messages)
+
+
+def test_wait_result_does_not_touch_reward_nodes_on_a_plain_result_page(calibration,
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._tick = lambda: dict(result=True)
+    detail = result_page_detail()
+    events = []
+    runner.run = lambda node, **kwargs: events.append(node) or receipt_detail(detail)
+    runner.choose = lambda names, timeout=1500: 'AXUnknown'
+    assert runner.wait_result(seconds=5) == detail
+    assert events == ['AXResultRead']
+
+
 def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'RESULT_SECONDS', 0)
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
@@ -3797,6 +3879,28 @@ def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkey
     assert runner.return_to_list() == 'AXPage_training_list'
     assert events == ['AXResultNext']
     assert messages == ['打轴器：已确认“下一步”返回训练场列表。']
+
+
+def test_return_to_list_confirms_a_late_clan_reward_and_presses_next_again(
+        calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    events = []
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: \
+        events.append(node) or dict(native_ok=True, nodes=[])
+    hits = iter(['AXPage_result_reward', 'AXUnknown', 'AXPage_clan_lobby'])
+    seen = []
+
+    def choose(names, timeout=4000):
+        seen.append(tuple(names))
+        return next(hits)
+
+    runner.choose = choose
+    assert runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
+    assert events == ['AXResultNext', 'AXResultRewardConfirm', 'AXResultNext']
+    assert 'AXPage_result_reward' in seen[0]
+    assert any('获得挑战报酬' in message for message in messages)
 
 
 @pytest.mark.parametrize('clan', [False, True])
@@ -3918,7 +4022,8 @@ def test_cleanup_leaves_the_result_page_for_the_result_endings(calibration, axis
     assert evidence == dict(attempted=True, page='AXPage_result')
     assert events == [('choose', ('AXPage_boss_detail', 'AXPage_training_list',
         'AXPage_formation', 'AXPage_battle', 'AXPage_paused', 'AXPage_abandon',
-        'AXPage_character_detail', 'AXPage_result', 'AXPage_extension'))]
+        'AXPage_character_detail', 'AXPage_result', 'AXPage_result_reward',
+        'AXPage_extension'))]
 
 
 def test_open_pause_freezes_immediately_and_waits_only_on_retry(calibration, axis_request, tmp_path):

@@ -180,10 +180,12 @@ CLAN_LOBBY_LABELS = (
 # training ground keeps 战斗开始. Only the calibrated label text differs; the
 # clicked point still comes from the calibrated action ROI.
 START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
-# 开始设置 scene clan_formal (未实机验证, the player explicitly accepts that it
-# may spend a real challenge attempt): a guild-battle formal formation start
-# button must read 实战 or 消耗挑战次数. 挑战 is shared with other game pages.
-FORMAL_START_LABEL = r'^(?:实战|消耗挑战次数)$'
+# 开始设置 scene clan_formal (the player explicitly accepts that it may spend a
+# real challenge attempt). 2026-12-25 live: the real formal formation page shows
+# 战斗开始, exactly like a training formation, and has no 设定为模拟战 marker.
+# 实战 is the boss-detail mode tab, not the formation's start button. Accept the
+# measured label only for this explicitly chosen scene.
+FORMAL_START_LABEL = r'^(?:战斗开始|实战|消耗挑战次数)$'
 FORMAL_START_WARNING = '打轴器：公会战正式战未实机验证，可能消耗真实挑战次数；遇到未识别页面会停止。'
 FORMAL_START_UNVERIFIED = ('打轴器：未能识别公会战正式战的开始按钮（该场景未实机验证），'
     '已停止且未发出开战输入。')
@@ -205,6 +207,24 @@ EXTENSION_SKIP_LABEL = dict(recognition='OCR', roi=[330, 300, 180, 42],
     expected=r'^不使用延长时间$')
 EXTENSION_SKIP_BUTTON = dict(recognition='OCR', roi=[800, 370, 110, 48],
     expected=r'^挑战$')
+# 公会战正式战在编队页点“战斗开始”后弹出“团队战开始确认”：
+# 要消耗挑战次数开始团队战吗？ → 战斗。真正的挑战次数在这之后才消耗。
+# 锚点取自已审核公会战校准 daily.execution.start_confirmation；点击点用命中的
+# “战斗”文字框中心，不写死坐标。
+FORMAL_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[535, 175, 235, 45],
+    expected=r'^团队战开始确认$')
+FORMAL_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[445, 225, 400, 50],
+    expected=r'^要消耗挑战次数开始团队战吗[？?]?$')
+FORMAL_CONFIRM_BUTTON = dict(recognition='OCR', roi=[735, 467, 105, 55],
+    expected=r'^战斗$')
+# 正式战战斗结束后的“获得挑战报酬！”弹窗会盖住 RESULT 页字段和“下一步”。
+# 锚点/点击点取自同一份公会战校准 daily.execution.result_reward；先点弹窗中央
+# 确认露出结果页，再读取结果或继续返回。
+RESULT_REWARD_LABELS = (
+    dict(recognition='OCR', roi=[445, 165, 450, 105], expected=r'^获得挑战报酬[!！]?$'),
+    dict(recognition='OCR', roi=[1109, 34, 95, 34], expected=r'^伤害报告$'),
+)
+RESULT_REWARD_TARGET = [639, 226, 2, 2]
 
 
 def _roi(value):
@@ -355,6 +375,23 @@ def build_pipeline(calibration):
     nodes['AXPage_extension'] = _group(['AXExtensionTitle', 'AXExtensionSkipLabel'])
     nodes['AXExtensionSkip'] = _custom('action', click=True, timeout=5000,
         action_name='extension_skip')
+    # Formal clan battle: after 战斗开始 the game asks 团队战开始确认 before the
+    # challenge attempt is spent. This dialog is the only place that confirms it.
+    nodes['AXFormalConfirmTitle'] = _node(FORMAL_CONFIRM_TITLE_LABEL)
+    nodes['AXFormalConfirmMessage'] = _node(FORMAL_CONFIRM_MESSAGE_LABEL)
+    nodes['AXActionLabel_formal_confirm'] = _node(FORMAL_CONFIRM_BUTTON)
+    nodes['AXPage_formal_confirm'] = _group(['AXFormalConfirmTitle',
+        'AXFormalConfirmMessage', 'AXActionLabel_formal_confirm'])
+    nodes['AXFormalConfirm'] = _custom('action', click=True, timeout=5000,
+        action_name='formal_confirm')
+    # Clan formal results can open with a 获得挑战报酬！ reward overlay; confirm it
+    # before reading the RESULT fields or pressing 下一步.
+    for index, label in enumerate(RESULT_REWARD_LABELS):
+        nodes['AXRewardLabel_' + str(index)] = _node(label)
+    nodes['AXPage_result_reward'] = _group(
+        'AXRewardLabel_' + str(index) for index in range(len(RESULT_REWARD_LABELS)))
+    nodes['AXResultRewardConfirm'] = _group(['AXPage_result_reward'], action='Click',
+        target=_roi(list(RESULT_REWARD_TARGET)), max_hit=1, timeout=5000, post_delay=600)
     nodes['AXSimulationStart'] = _node(dict(actions['start']['label'],
         expected=SIMULATION_START_LABEL))
     for index, label in enumerate(CLAN_LOBBY_LABELS):
@@ -1007,7 +1044,7 @@ class AxisCharacters(CustomRecognition):
                 name = params.get('action_name')
                 pages = {'challenge': 'boss_detail', 'cancel': 'formation', 'abandon': 'paused',
                          'abandon_confirm': 'abandon', 'character_detail_confirm': 'character_detail',
-                         'extension_skip': 'extension'}
+                         'extension_skip': 'extension', 'formal_confirm': 'formal_confirm'}
                 if name not in pages:
                     return None
                 self._require_page(context, image, pages[name])
@@ -1438,37 +1475,30 @@ class NativeAxisRunner:
         """Read-only classification of the formation page for the formal scene.
 
         Returns 'clan_simulation' when the simulation marker/button is recognised,
-        'clan_formal' only when the formal start-button label is recognised, and
-        'unknown' when neither can be read. A generic formation page alone is not
-        formal evidence: the game can be on a simulation (or any other) formation.
+        otherwise 'clan_formal'. 2026-12-25 live saved frames show the real formal
+        formation has no simulation marker and its start button reads 战斗开始,
+        exactly like training. There is no formal-only label to read, so the
+        player's explicit 开始场景选择 is the formal evidence; only a recognised
+        simulation formation contradicts it.
         """
         try:
             hit = self.choose(['AXSimulationMarker', 'AXSimulationStart'], timeout=3000)
         except Exception:
             hit = None
-        if hit in ('AXSimulationMarker', 'AXSimulationStart'):
-            return 'clan_simulation'
-        try:
-            hit = self.choose(['AXActionLabel_start'], timeout=3000)
-        except Exception:
-            hit = None
-        return 'clan_formal' if hit == 'AXActionLabel_start' else 'unknown'
+        return 'clan_simulation' if hit in ('AXSimulationMarker', 'AXSimulationStart') else 'clan_formal'
 
     def _require_formal_formation(self):
-        """Refuse any formation input unless this page is positively the formal one.
+        """Refuse a recognised simulation formation for the formal scene.
 
-        The formal scene skips the simulation gate, so it needs its own read-only
-        evidence (the formal start-button label) before the party is cleared or
-        rebuilt. A recognised simulation formation is a scene mismatch; a page we
-        cannot prove is formal stops here as unverified, with no input sent.
+        The formal scene is the player's explicit choice, not something the
+        current formation page can prove (it shows 战斗开始 and no marker). A
+        recognised simulation formation is still a scene mismatch; otherwise
+        continue with no extra formal-only requirement.
         """
         variant = self._formal_formation_state()
         if variant == 'clan_simulation':
             self._scene_mismatch('clan_simulation')
-        if variant != 'clan_formal':
-            player_log.text('打轴器：无法从编队页确认是公会战正式战编队（未读到模拟战标记，'
-                '也未读到正式战开始按钮）。未发送编队或开战输入，请停在正式战编队页后重试。')
-            raise RuntimeError('axis_runner_start_scene_unverified:clan_formal:unknown')
+        player_log.text('打轴器：已按“开始设置：公会战正式战”继续核对编队（未读到模拟战标记）。')
 
     def _start_pages(self):
         """The 5 s start scan, with the configured 开始页面 checked first."""
@@ -2948,6 +2978,22 @@ class NativeAxisRunner:
             + (str(damage) if type(damage) is int else '读不到') + '）。')
         return dict(remaining_seconds=remaining, damage=damage, paused=True)
 
+    def _result_reward_visible(self, *, timeout=1500):
+        """True when the 获得挑战报酬！ overlay is in front of the RESULT page."""
+        try:
+            return self.choose(['AXPage_result_reward'], timeout=timeout) == 'AXPage_result_reward'
+        except RuntimeError:
+            return False
+
+    def _await_result_reward_closed(self, *, seconds=10):
+        """Wait (read-only) until the reward overlay no longer covers the result."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not self._result_reward_visible(timeout=1000):
+                return
+            time.sleep(.2)
+        raise RuntimeError('axis_runner_result_reward_unverified')
+
     def wait_result(self, *, seconds=RESULT_SECONDS, next_step=True):
         """Poll the battle tick until the calibrated result page is up.
 
@@ -2962,6 +3008,14 @@ class NativeAxisRunner:
             except RuntimeError:
                 tick = None
             if tick is not None and tick.get('result') is True:
+                if self._result_reward_visible():
+                    # 公会战正式战的“获得挑战报酬！”弹窗会挡住 RESULT 字段。先只确认
+                    # 这个弹窗，露出结果页后再读；结算页／01暂停同样先确认它，但不点
+                    # “下一步”。
+                    player_log.text('打轴器：检测到“获得挑战报酬”弹窗，正在点击确认后读取战斗结果。')
+                    self.run('AXResultRewardConfirm', click=True)
+                    self._await_result_reward_closed()
+                    self.wait(['AXPage_result'], seconds=10)
                 page = _detail(self.run('AXResultRead'))
                 if next_step:
                     player_log.text('打轴器：已读取战斗结果页，正在确认返回页面。')
@@ -2989,10 +3043,26 @@ class NativeAxisRunner:
         else:
             targets = ['AXPage_training_list', 'AXPage_training_mode', 'AXPage_boss_detail']
         pages = [*targets, 'AXPage_result']
+        if clan:
+            # After 下一步 a clan formal battle can still show the 获得挑战报酬
+            # overlay (the main clan flow has the same late-confirm path). Confirm
+            # it once, then press 下一步 again.
+            pages.append('AXPage_result_reward')
+        reward_confirms = 0
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.checkpoint()
             hit = self.choose(pages, timeout=4000)
+            if clan and hit == 'AXPage_result_reward' and not reward_confirms:
+                reward_confirms += 1
+                player_log.text('打轴器：检测到“获得挑战报酬”弹窗，正在点击确认后继续确认返回页面。')
+                self.run('AXResultRewardConfirm', click=True)
+                self._await_result_reward_closed()
+                try:
+                    self._click_transition('AXResultNext')
+                except native.NativeInputNotSent:
+                    raise RuntimeError('axis_runner_return_unverified') from None
+                continue
             if hit in targets:
                 self._pending_transition = None
                 player_log.text('打轴器：已确认“下一步”返回'
@@ -3017,7 +3087,7 @@ class NativeAxisRunner:
             for _ in range(4):
                 hit = self.choose(['AXPage_boss_detail', 'AXPage_training_list', 'AXPage_formation',
                     'AXPage_battle', 'AXPage_paused', 'AXPage_abandon', 'AXPage_character_detail',
-                    'AXPage_result', 'AXPage_extension'], timeout=4000)
+                    'AXPage_result', 'AXPage_result_reward', 'AXPage_extension'], timeout=4000)
                 evidence['page'] = hit
                 # An early end already proved the battle was over. A stale HUD
                 # or menu must never trigger a new pause or an abandon sequence.
@@ -3036,6 +3106,16 @@ class NativeAxisRunner:
                     continue
                 if hit == 'AXPage_character_detail':
                     self.run('AXDetailConfirm', click=True)
+                    continue
+                if hit == 'AXPage_result_reward':
+                    # The reward overlay sits on the result page; confirm it so the
+                    # normal result handling below can see the actual page.
+                    try:
+                        self.run('AXResultRewardConfirm', click=True)
+                    except native.NativeInputNotSent:
+                        break
+                    self._await_result_reward_closed()
+                    self.wait(['AXPage_result'], seconds=10)
                     continue
                 if hit == 'AXPage_result':
                     if not next_step:
@@ -3197,7 +3277,16 @@ class NativeAxisRunner:
                     raise
                 player_log.text(FORMAL_START_UNVERIFIED)
                 raise RuntimeError('axis_runner_formal_start_unverified') from None
-            self.wait(['AXPage_battle'], seconds=45)
+            if self.start_scene == START_SCENE_CLAN_FORMAL:
+                # 正式战点“战斗开始”后先弹“团队战开始确认”（要消耗挑战次数…），
+                # 确认“战斗”后才真正进入战斗并消耗次数。只在明确选择正式战时等它。
+                page = self.wait(['AXPage_battle', 'AXPage_formal_confirm'], seconds=45)
+                if page == 'AXPage_formal_confirm':
+                    player_log.text('打轴器：检测到“团队战开始确认”（将消耗挑战次数），正在点击“战斗”。')
+                    self.run('AXFormalConfirm', click=True)
+                    self.wait(['AXPage_battle'], seconds=45)
+            else:
+                self.wait(['AXPage_battle'], seconds=45)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining
             if not OPENING_MIN_SECONDS < remaining <= OPENING_MAX_SECONDS:
@@ -3323,9 +3412,3 @@ class NativeAxisRunner:
         if self.characters is not None and result['outcome'] != 'complete':
             result['character_error'] = self.characters.last_error
         return result
-
-
-
-
-
-
