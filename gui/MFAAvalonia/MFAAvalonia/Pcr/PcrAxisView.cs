@@ -352,12 +352,6 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(roster);
         root.Children.Add(BuildCharacterPicker());
         root.Children.Add(Heading("轴顺序编辑器"));
-        AutomationProperties.SetName(battleSpeed, "战斗倍速");
-        // WrapPanel 会把每个子元素拉到行高，标签不垂直居中的话文字会贴顶，
-        // 和下拉框里的文字不在同一条水平线上。
-        var speedLabel = Note("战斗倍速");
-        speedLabel.VerticalAlignment = VerticalAlignment.Center;
-        root.Children.Add(Buttons(speedLabel, battleSpeed));
         root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。"));
         axisFrame.Child = axisTable;
         axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
@@ -372,6 +366,14 @@ public sealed partial class PcrAxisView : UserControl
         var revertButton = Button("还原", Reload);
         ToolTip.SetTip(revertButton, "放弃当前未保存的修改，重新读取磁盘上的配置和开始／结束设置");
         actions.Children.Add(revertButton);
+        AutomationProperties.SetName(battleSpeed, "战斗倍速");
+        // WrapPanel 会把每个子元素拉到行高，标签不垂直居中的话文字会贴顶，
+        // 和下拉框里的文字不在同一条水平线上。战斗倍速放在“还原”右侧。
+        var speedLabel = Note("战斗倍速");
+        speedLabel.VerticalAlignment = VerticalAlignment.Center;
+        var speedGroup = Buttons(speedLabel, battleSpeed);
+        speedGroup.Margin = new Thickness(8, 0, 0, 0);
+        actions.Children.Add(speedGroup);
         root.Children.Add(actions);
         root.Children.Add(summary);
         root.Children.Add(status);
@@ -1387,7 +1389,14 @@ public sealed partial class PcrAxisView : UserControl
         AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
         AutomationProperties.SetName(row.Auto, "轴 AUTO 切换");
         ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
-        ToolTip.SetTip(row.Seconds, "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 91～119；也可直接输入 91～119（时钟）自动换回 61～89。保存为倒计时 0～89；从大到小，同一秒可多行，按行顺序执行；开局后实际可执行的最大秒数为 85，90（时钟 120）不能保存，会压到上限 89（显示 119）。");
+        ToolTip.SetTip(row.Seconds, string.Join("\n", new[]
+        {
+            "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 91～119",
+            "也可直接输入 91～119（时钟）自动换回 61～89",
+            "保存为倒计时 0～89",
+            "从大到小，同一秒可多行，按行顺序执行",
+            "开局后实际可执行的最大秒数为 85，90（时钟 120）不能保存，会压到上限 89（显示 119）"
+        }));
         for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
         row.Delete.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
         AutomationProperties.SetName(row.Delete, "删除轴步骤");

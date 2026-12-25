@@ -189,21 +189,26 @@ internal static class AxisViewChecks
         var toggleStepSet = viewType.GetMethod("ToggleStepSet", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var cycleStepAuto = viewType.GetMethod("CycleStepAuto", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var normalizeSeconds = viewType.GetMethod("NormalizeStepSeconds", BindingFlags.Static | BindingFlags.NonPublic)!;
-        // 战斗倍速 defaults to 1x and sits between the 轴顺序编辑器 heading and the table.
+        // 战斗倍速 defaults to 1x and sits to the right of the 还原 button.
         var speedBox = (ComboBox)viewType
             .GetField("battleSpeed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(speedBox.SelectedIndex == 0, "battle_speed_defaults_to_one");
         Check(((PcrAxisDocument)capture.Invoke(view, null)!).BattleSpeed == 1, "capture_default_battle_speed");
         var speedParent = speedBox.GetLogicalParent() as Control;
-        var rootPanel = speedParent?.GetLogicalParent() as StackPanel;
+        var actionsPanel = speedParent?.GetLogicalParent() as WrapPanel;
+        var rootPanel = actionsPanel?.GetLogicalParent() as StackPanel;
         var axisFrame = (Control)viewType
             .GetField("axisFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         var heading = rootPanel?.Children.OfType<TextBlock>().FirstOrDefault(text => text.Text == "轴顺序编辑器");
-        Check(speedParent != null && rootPanel != null && heading != null
+        var revertButton = actionsPanel?.Children.OfType<Button>()
+            .FirstOrDefault(button => (button.Content as string) == "还原");
+        Check(speedParent != null && actionsPanel != null && rootPanel != null && heading != null && revertButton != null
             && heading.GetLogicalParent() == rootPanel
-            && rootPanel.Children.IndexOf(speedParent) < rootPanel.Children.IndexOf(axisFrame)
-            && rootPanel.Children.IndexOf(heading) < rootPanel.Children.IndexOf(speedParent),
-            "battle_speed_sits_between_heading_and_axis_table");
+            && rootPanel.Children.IndexOf(actionsPanel) > rootPanel.Children.IndexOf(axisFrame)
+            && rootPanel.Children.IndexOf(actionsPanel) > rootPanel.Children.IndexOf(heading)
+            && actionsPanel.Children.IndexOf(speedParent) == actionsPanel.Children.IndexOf(revertButton) + 1
+            && actionsPanel.Children.IndexOf(speedParent) == actionsPanel.Children.Count - 1,
+            "battle_speed_sits_right_of_revert_button");
         // 4 倍速下无法逐秒读数，选项里不再提供；标签要和下拉框文字在同一水平线。
         var speedValues = speedBox.ItemsSource!.Cast<object>()
             .Select(choice => (string)choice.GetType().GetProperty("Value")!.GetValue(choice)!)
@@ -852,6 +857,10 @@ internal static class AxisViewChecks
         Check(secondsBox.Width == 72 && secondsBox.Height == 32
             && secondsBox.TextAlignment == Avalonia.Media.TextAlignment.Center,
             "seconds_fixed_width_two_digit_box");
+        var secondsTip = ToolTip.GetTip(secondsBox) as string;
+        Check(secondsTip != null && secondsTip.Split('\n').Length == 5 && !secondsTip.Contains('；')
+            && secondsTip.Contains("保存为倒计时 0～89", StringComparison.Ordinal),
+            "seconds_tooltip_breaks_into_short_lines");
         Check(secondsBox.Text == "110" && StoredSeconds() == 80,
             "seconds_high_value_displays_clock_plus_30");
         SetSeconds("61");
