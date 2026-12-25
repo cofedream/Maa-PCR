@@ -1,13 +1,16 @@
 using System;
+using MaaFramework.Binding;
 
 namespace MFAAvalonia.Pcr;
 
 // Single source for screenshot backend names, the settings dropdown order,
-// labels and the read-only performance note.
+// labels, the MaaFramework screencap-mask mapping and the read-only
+// performance note.
 //
 // The Labyrinth child builds its controller in Python, so the MaaFramework
-// method mask and speed-test log names live in src/pcr_maa/capture_backend.py.
-// Adding a backend means updating this list and that Python contract together.
+// method mask and speed-test log names live in src/pcr_maa/capture_backend.py
+// as well; both lists must stay in step. The axis profile builds its controller
+// here and reads the mask mapping from this class.
 internal static class PcrCaptureBackends
 {
     internal const string RawGzip = "raw-gzip";
@@ -27,6 +30,11 @@ internal static class PcrCaptureBackends
     // The subset offered in the settings dropdown, in display order.
     internal static readonly string[] Ui = { RawGzip, EmulatorExtras, MinicapStream, Encode };
 
+    // Log names MaaFramework may print for the emulator-native mask; the actual
+    // vendor name is only known after the controller connects.
+    internal static readonly string[] EmulatorExtrasLogNames =
+        { "MuMuPlayerExtras", "LDPlayerExtras", "AndrowsExtras" };
+
     internal static bool IsKnown(string? backend) => backend is not null && Array.IndexOf(All, backend) >= 0;
 
     // Settings dropdown label for one backend.
@@ -37,6 +45,35 @@ internal static class PcrCaptureBackends
         RawNetcat => "raw-netcat（旧设置，仅默认屏）",
         Encode => "encode（ADB PNG）",
         _ => "raw-gzip（默认，无损）"
+    };
+
+    internal static AdbScreencapMethods Methods(string backend) => backend switch
+    {
+        Encode => AdbScreencapMethods.Encode,
+        RawGzip => AdbScreencapMethods.RawWithGzip,
+        RawNetcat => AdbScreencapMethods.RawByNetcat,
+        MinicapStream => AdbScreencapMethods.MinicapStream,
+        EmulatorExtras => AdbScreencapMethods.EmulatorExtras,
+        _ => throw new InvalidOperationException("未知的截图方案后端。")
+    };
+
+    // Names MaaFramework's speed test may print for the requested method. Only the
+    // emulator-native mask has more than one possible vendor name.
+    internal static string[] ExpectedMethodNames(string backend) => backend switch
+    {
+        EmulatorExtras => EmulatorExtrasLogNames,
+        _ => new[] { MethodName(Methods(backend)) }
+    };
+
+    // Name of a single, unambiguous method (used for the non-extras backends).
+    internal static string MethodName(AdbScreencapMethods methods) => methods switch
+    {
+        AdbScreencapMethods.Encode => "Encode",
+        AdbScreencapMethods.RawWithGzip => "RawWithGzip",
+        AdbScreencapMethods.RawByNetcat => "RawByNetcat",
+        AdbScreencapMethods.MinicapStream => "MinicapStream",
+        AdbScreencapMethods.EmulatorExtras => "MuMuPlayerExtras",
+        _ => throw new InvalidOperationException("未知的截图方法。")
     };
 
     internal static string PerformanceNote(string backend) => backend switch
