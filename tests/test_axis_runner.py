@@ -373,7 +373,7 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
         'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXNudgeTopClip', 'AXNudgeBottomClip', 'AXResultNext',
-        'AXExtensionSkip', 'AXFormalConfirm', 'AXResultRewardConfirm'}
+        'AXExtensionSkip', 'AXFormalConfirm', 'AXSupportConfirm', 'AXResultRewardConfirm'}
     assert set(inputs) == expected
     for name, node in inputs.items():
         if node['action'] in ('Click',):
@@ -409,7 +409,7 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     for name in ('AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                  'AXPage_abandon', 'AXPage_training_list', 'AXPage_training_mode',
                  'AXPage_character_detail', 'AXPage_result', 'AXPage_formal_confirm',
-                 'AXPage_result_reward'):
+                 'AXPage_support_confirm', 'AXPage_result_reward'):
         if name == 'AXPage_result':
             # The plain training-ground result page has no 获得分数 line, so either
             # calibrated result label may identify the page.
@@ -722,6 +722,31 @@ def test_real_clan_simulation_formation_shows_the_markers(maa_axis):
     assert node_on(maa_axis, image, 'AXTrainingStart')['native_ok'] is False
     # The start label accepts the guild-battle 模拟战开始 text in the same ROI.
     assert node_on(maa_axis, image, 'AXActionLabel_start')['native_ok'] is True
+
+
+def test_real_clan_formal_support_dialog_frame_is_recognised(maa_axis):
+    """2026-12-25 live: 支援角色确认 overlays the boss detail after 战斗开始."""
+    image = native.read_image(ROOT / 'tests/data/axis-clan-formal-support-20261225.png')
+    for name in ('AXSupportConfirmTitle', 'AXSupportConfirmMessage',
+                 'AXActionLabel_support_confirm', 'AXPage_support_confirm'):
+        assert node_on(maa_axis, image, name)['native_ok'] is True, name
+    for name in ('AXPage_battle', 'AXPage_formation', 'AXPage_formal_confirm',
+                 'AXPage_result', 'AXPage_result_reward', 'AXPage_paused'):
+        assert node_on(maa_axis, image, name)['native_ok'] is False, name
+
+
+def test_real_support_dialog_clicks_the_confirm_label_centre(maa_axis):
+    image = native.read_image(ROOT / 'tests/data/axis-clan-formal-support-20261225.png')
+    tasker, controller = tasker_for(maa_axis, [[image]])
+    try:
+        receipt = native.run(tasker, 'AXSupportConfirm', reset_hits=('AXSupportConfirm',))
+    finally:
+        tasker.post_stop().wait()
+    assert receipt['native_ok'] is True
+    assert len(controller.clicks) == 1
+    x, y = controller.clicks[0]
+    # OCR box of 确认 on the saved 1280x720 frame is [754,619,60,37].
+    assert 754 <= x <= 754 + 60 and 619 <= y <= 619 + 37
 
 
 @pytest.mark.parametrize('name', ['formation.png', 'formation-five.png'])
@@ -1840,8 +1865,9 @@ def test_startup_clan_formal_confirms_the_challenge_dialog(calibration, tmp_path
     assert result['outcome'] == 'complete'
     assert events[:5] == ['configure', 'AXChallenge', 'AXStartBattle',
         'AXFormalConfirm', 'AXOpenMenu']
-    assert runner.script_waits[2] == ('AXPage_battle', 'AXPage_formal_confirm')
-    assert runner.script_waits[3] == ('AXPage_battle',)
+    formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm')
+    assert runner.script_waits[2] == formal_targets
+    assert runner.script_waits[3] == formal_targets
     assert any('团队战开始确认' in message and '战斗' in message for message in messages)
 
 
@@ -1854,10 +1880,70 @@ def test_pipeline_installs_the_formal_confirmation_and_reward_nodes(calibration,
     assert nodes['AXFormalConfirm']['recognition'] == 'Custom'
     assert nodes['AXFormalConfirm']['custom_recognition_param']['action_name'] == \
         'formal_confirm'
+    assert nodes['AXPage_support_confirm']['all_of'] == ['AXSupportConfirmTitle',
+        'AXSupportConfirmMessage', 'AXActionLabel_support_confirm']
+    assert nodes['AXSupportConfirm']['recognition'] == 'Custom'
+    assert nodes['AXSupportConfirm']['custom_recognition_param']['action_name'] == \
+        'support_confirm'
     assert nodes['AXPage_result_reward']['all_of'] == ['AXRewardLabel_0',
         'AXRewardLabel_1']
     assert nodes['AXResultRewardConfirm']['action'] == 'Click'
     assert nodes['AXResultRewardConfirm']['target'] == module.RESULT_REWARD_TARGET
+
+
+def test_startup_clan_formal_confirms_the_support_borrow_dialog(calibration, tmp_path,
+        monkeypatch):
+    """支援角色确认 → 团队战开始确认 → 战斗；支援弹窗只在会战场景等待。"""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_support_confirm',
+               'AXPage_formal_confirm', 'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert events[:6] == ['configure', 'AXChallenge', 'AXStartBattle',
+        'AXSupportConfirm', 'AXFormalConfirm', 'AXOpenMenu']
+    formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm')
+    assert runner.script_waits[2] == formal_targets
+    assert runner.script_waits[3] == formal_targets
+    assert runner.script_waits[4] == formal_targets
+    assert any('支援角色确认' in message and '要借用这个角色吗' in message
+        for message in messages)
+
+
+def test_startup_clan_simulation_also_confirms_the_support_borrow_dialog(calibration,
+        tmp_path, monkeypatch):
+    """模拟战编队带支援角色时同样会弹“支援角色确认”。"""
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_support_confirm',
+               'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode',
+            AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXSupportConfirm']
+    assert runner.script_waits[2] == ('AXPage_battle', 'AXPage_support_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_support_confirm')
+
+
+def test_startup_does_not_reclick_a_support_dialog_that_stays(calibration, tmp_path,
+        monkeypatch):
+    """点击确认后弹窗仍在时只记录一次输入并停止，不重复点击。"""
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_support_confirm',
+               'AXPage_support_confirm'],
+        choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == (
+        'axis_runner_page_timeout:AXPage_battle,AXPage_support_confirm,AXPage_formal_confirm')
+    assert events.count('AXSupportConfirm') == 1
 
 
 def test_startup_formation_formal_scene_rejects_a_confirmed_simulation_formation(

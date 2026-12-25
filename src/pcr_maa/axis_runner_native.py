@@ -225,6 +225,16 @@ RESULT_REWARD_LABELS = (
     dict(recognition='OCR', roi=[1109, 34, 95, 34], expected=r'^伤害报告$'),
 )
 RESULT_REWARD_TARGET = [639, 226, 2, 2]
+# 公会战编队带“支援”角色时，点“战斗开始”后会先弹“支援角色确认”：
+# 标题“支援角色确认”、提示“要借用这个角色吗？”、底部“确认”。2026-12-25
+# 实机保存帧在 tests/data/axis-clan-formal-support-20261225.png；点击点用命中的
+# “确认”文字框中心。确认后才继续团队战开始确认（正式战）并进入战斗。
+SUPPORT_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[520, 28, 240, 50],
+    expected=r'^支援角色确认$')
+SUPPORT_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[505, 76, 260, 44],
+    expected=r'^要借用这个角色吗[？?]?$')
+SUPPORT_CONFIRM_BUTTON = dict(recognition='OCR', roi=[720, 602, 150, 66],
+    expected=r'^确认$')
 
 
 def _roi(value):
@@ -384,6 +394,15 @@ def build_pipeline(calibration):
         'AXFormalConfirmMessage', 'AXActionLabel_formal_confirm'])
     nodes['AXFormalConfirm'] = _custom('action', click=True, timeout=5000,
         action_name='formal_confirm')
+    # A clan formation containing a borrowed 支援 character asks 支援角色确认
+    # right after 战斗开始 (before 团队战开始确认 in the formal scene).
+    nodes['AXSupportConfirmTitle'] = _node(SUPPORT_CONFIRM_TITLE_LABEL)
+    nodes['AXSupportConfirmMessage'] = _node(SUPPORT_CONFIRM_MESSAGE_LABEL)
+    nodes['AXActionLabel_support_confirm'] = _node(SUPPORT_CONFIRM_BUTTON)
+    nodes['AXPage_support_confirm'] = _group(['AXSupportConfirmTitle',
+        'AXSupportConfirmMessage', 'AXActionLabel_support_confirm'])
+    nodes['AXSupportConfirm'] = _custom('action', click=True, timeout=5000,
+        action_name='support_confirm')
     # Clan formal results can open with a 获得挑战报酬！ reward overlay; confirm it
     # before reading the RESULT fields or pressing 下一步.
     for index, label in enumerate(RESULT_REWARD_LABELS):
@@ -1044,7 +1063,8 @@ class AxisCharacters(CustomRecognition):
                 name = params.get('action_name')
                 pages = {'challenge': 'boss_detail', 'cancel': 'formation', 'abandon': 'paused',
                          'abandon_confirm': 'abandon', 'character_detail_confirm': 'character_detail',
-                         'extension_skip': 'extension', 'formal_confirm': 'formal_confirm'}
+                         'extension_skip': 'extension', 'formal_confirm': 'formal_confirm',
+                         'support_confirm': 'support_confirm'}
                 if name not in pages:
                     return None
                 self._require_page(context, image, pages[name])
@@ -3277,16 +3297,28 @@ class NativeAxisRunner:
                     raise
                 player_log.text(FORMAL_START_UNVERIFIED)
                 raise RuntimeError('axis_runner_formal_start_unverified') from None
-            if self.start_scene == START_SCENE_CLAN_FORMAL:
-                # 正式战点“战斗开始”后先弹“团队战开始确认”（要消耗挑战次数…），
-                # 确认“战斗”后才真正进入战斗并消耗次数。只在明确选择正式战时等它。
-                page = self.wait(['AXPage_battle', 'AXPage_formal_confirm'], seconds=45)
-                if page == 'AXPage_formal_confirm':
+            # 会战编队带“支援”角色时，点“战斗开始”后会先弹“支援角色确认”；
+            # 正式战随后还会弹“团队战开始确认”（要消耗挑战次数…）。每个弹窗
+            # 只点一次对应的确认按钮；若点击后同一弹窗还在，不重发输入，按页面
+            # 识别超时停止。训练场没有这两种弹窗。
+            targets = ['AXPage_battle']
+            if clan:
+                targets.append('AXPage_support_confirm')
+                if self.start_scene == START_SCENE_CLAN_FORMAL:
+                    targets.append('AXPage_formal_confirm')
+            page = self.wait(targets, seconds=45)
+            handled = set()
+            while page != 'AXPage_battle':
+                if page in handled:
+                    raise RuntimeError('axis_runner_page_timeout:' + ','.join(targets))
+                handled.add(page)
+                if page == 'AXPage_support_confirm':
+                    player_log.text('打轴器：检测到“支援角色确认”（要借用这个角色吗？），正在点击“确认”。')
+                    self.run('AXSupportConfirm', click=True)
+                elif page == 'AXPage_formal_confirm':
                     player_log.text('打轴器：检测到“团队战开始确认”（将消耗挑战次数），正在点击“战斗”。')
                     self.run('AXFormalConfirm', click=True)
-                    self.wait(['AXPage_battle'], seconds=45)
-            else:
-                self.wait(['AXPage_battle'], seconds=45)
+                page = self.wait(targets, seconds=45)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining
             if not OPENING_MIN_SECONDS < remaining <= OPENING_MAX_SECONDS:
