@@ -101,6 +101,14 @@ def test_inventory_selects_every_file_a_gui_project_references(listed):
         'files consumed by the GUI projects are missing from docs/gui-source-files.json')
 
 
+def test_inventory_includes_the_device_token_readers(listed):
+    paths = {path.relative_to(ROOT).as_posix()
+             for path in (ROOT / 'src/pcr_maa/device_token').iterdir()
+             if path.is_file() and path.suffix in {'.py', '.json'}}
+    assert 'src/pcr_maa/device_token/channels.json' in paths
+    assert paths <= listed.keys()
+
+
 def test_inventory_includes_the_clan_and_screen_mode_adapters(listed):
     paths = {
         path.relative_to(ROOT).as_posix()
@@ -112,14 +120,6 @@ def test_inventory_includes_the_clan_and_screen_mode_adapters(listed):
     }
     index = ROOT / "assets/resource/clan-battle-calibrations/index.json"
     paths.update(row["profile_path"] for row in json.loads(index.read_bytes())["entries"])
-    assert paths <= listed.keys()
-
-
-def test_inventory_includes_the_device_token_readers(listed):
-    paths = {path.relative_to(ROOT).as_posix()
-             for path in (ROOT / 'src/pcr_maa/device_token').iterdir()
-             if path.is_file() and path.suffix in {'.py', '.json'}}
-    assert 'src/pcr_maa/device_token/channels.json' in paths
     assert paths <= listed.keys()
 
 
