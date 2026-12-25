@@ -66,6 +66,11 @@ class OwnedRequest:
     webgpu: bool = False
     skip_join_animation_setup: bool = False
     access_mode: str = 'protocol'
+    # 'password' keeps the existing encrypted credentials; 'device' reads the
+    # signed-in client's token from the emulator (root required) and carries
+    # no password at all.  Bilibili reads its SDK database; 应用宝 exchanges
+    # the emulator's WeChat/YSDK state for the channel token.
+    token_source: str = 'password'
     # Controller-level screenshot scheme owned by the GUI profile setting. Other
     # profiles that offer the same option save their own value; the request is
     # validated here before any controller is allocated.
@@ -80,11 +85,14 @@ def parse_request(value):
     has_credentials = type(value) is dict and 'credentials' in value
     credentials = value.pop('credentials', None) if type(value) is dict else None
     try:
-        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'capture_backend', 'capture_extras'}
+        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'token_source', 'capture_backend', 'capture_extras'}
                 or not {'version', 'settings', 'connection'} <= set(value)
                 or type(value['version']) is not int or value['version'] != 1):
             raise ConfigurationError('invalid_configuration')
         access_mode = value.get('access_mode', 'protocol')
+        token_source = value.get('token_source', 'password')
+        if type(token_source) is not str or token_source not in ('password', 'device'):
+            raise ConfigurationError('invalid_configuration')
         account = value.get('account_id')
         if access_mode not in ('screen', 'protocol') or not (
                 (type(account) is int and 0 < account <= 2**63-1)
@@ -101,18 +109,30 @@ def parse_request(value):
         from .servers import get_server
         server = get_server(value.get('server','cn-bilibili')).server_id
         from ..device import validate_connection
+        from ..device_token import allowed_modes
         connection = validate_connection(value['connection'])
         from .. import capture_backend as capture_scheme
         capture_backend = capture_scheme.validate(value.get('capture_backend', capture_scheme.DEFAULT))
         capture_extras = capture_scheme.validate_extras(capture_backend, value.get('capture_extras'),
                                                         package=get_server(server).package)
         if access_mode == 'screen':
-            if (has_credentials or settings.reroll or not keep_old_run
+            if (has_credentials or token_source != 'password' or settings.reroll or not keep_old_run
                     or settings.policy.area3_bosses or settings.policy.area5_bosses):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 skip_join_animation_setup=skip_join_animation_setup, access_mode='screen',
                                 capture_backend=capture_backend, capture_extras=capture_extras)
+        if token_source == 'device':
+            # Every non-Bilibili channel uses the device-token path, and a
+            # device request must never carry a password.
+            if has_credentials or 'device_token' not in allowed_modes(server):
+                raise ConfigurationError('invalid_configuration')
+            return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
+                                skip_join_animation_setup=skip_join_animation_setup, token_source='device',
+                                capture_backend=capture_backend, capture_extras=capture_extras)
+        if 'account_password' not in allowed_modes(server):
+            # Only channels configured for account/password login accept it.
+            raise ConfigurationError('invalid_configuration')
         if (type(credentials) is not dict or set(credentials) != {'username', 'password'}
                 or type(credentials['username']) is not str or not 0 < len(credentials['username']) <= 512
                 or type(credentials['password']) is not str or not 0 < len(credentials['password']) <= 4096
@@ -348,6 +368,8 @@ class OwnedRuntime:
         # animation_setting.ensure_animation_off() result: when the local pref /
         # root path cannot confirm "不播放" the in-run UI fallback is armed later.
         self.animation_setting_status = None
+        # DeviceToken read for token_source='device'; cleared on every exit path.
+        self.device_token = None
         self.run_id = uuid4().hex
         self.timings = Timings()
         self.diagnostics = None
@@ -495,6 +517,9 @@ class OwnedRuntime:
             self._action_started = True
             # There can be no further protocol login after client handoff.
             self.request.clear()
+            if self.device_token is not None:
+                self.device_token.clear()
+                self.device_token = None
         if stage in self.timings.labels['business_phase']:
             if self.diagnostics is not None:
                 try:
@@ -526,7 +551,7 @@ class OwnedRuntime:
     _PRE_ACTION_STAGES = frozenset(('authenticating','recovering'))
     _PROTOCOL_ACTION_PROGRESS = frozenset(('retiring','opening'))
     _PRE_ACTION_PROGRESS = frozenset((
-        'dependencies','ledger','adapters','animation_probe','animation_apply','local_cache',
+        'dependencies','ledger','adapters','token_probe','animation_probe','animation_apply','local_cache',
         'resources','connecting','ocr_warmup','ocr_ready','authenticating','recovering','ready','retrying',
     ))
     _RETRY_LIMIT = 5
@@ -581,9 +606,21 @@ class OwnedRuntime:
             self._progress(dict(stage='authenticating'))
             app_version=read_installed_version(self.controller,stopped=self.stop,server=server)
             self._checkpoint()
-            self.client=LabyrinthClient(self.request.username,self.request.password,
-                cache_root=self.root,app_version=app_version,server=server,timings=self.timings,manual_captcha=HumanCaptcha(
-                    lambda url,stage:self.emit(captcha_message(url,stage))))
+            if self.request.token_source == 'device':
+                # Keep the master token in the runtime so a transient pre-action
+                # failure can retry login safely with a fresh DeviceToken copy.
+                source = self.device_token
+                if source is None or not source.uid or not source.access_key:
+                    raise BatchStopped('device_token_unreadable')
+                from ..device_token import DeviceToken
+                sdk_token = DeviceToken(source.uid, source.access_key, source.expires)
+                self.client=LabyrinthClient('','',
+                    cache_root=self.root,app_version=app_version,server=server,timings=self.timings,manual_captcha=HumanCaptcha(
+                        lambda url,stage:self.emit(captcha_message(url,stage))),sdk_token=sdk_token)
+            else:
+                self.client=LabyrinthClient(self.request.username,self.request.password,
+                    cache_root=self.root,app_version=app_version,server=server,timings=self.timings,manual_captcha=HumanCaptcha(
+                        lambda url,stage:self.emit(captcha_message(url,stage))))
             self._checkpoint()
             binding=Binding(self.request.account_id,self.request.connection['serial'])
             self.port=ProtocolAcquisitionPort(self.client,None,binding,stopped=self.stop)
@@ -876,6 +913,35 @@ class OwnedRuntime:
             self.animation_setting_status = 'error'
             self._log('检查黎明界角色加入动画时出错；建议在游戏内手动关闭，任务继续。')
 
+    def _prepare_device_token(self, server):
+        """Read the signed-in client's token (root) before connecting Maa.
+
+        Unlike the optional animation probe this is a required step: every
+        failure stops the run with a fixed reason code before a controller is
+        connected, before login and before any game input.  There is no
+        password fallback; the token stays in memory only.
+        """
+        from .batch import BatchStopped
+        from ..device_token import ALL_REASONS, STOPPED, UNREADABLE, DeviceToken, read_device_token
+        try:
+            result = read_device_token(
+                server.server_id, self.request.connection['adb_path'],
+                self.request.connection['serial'], server.package, stopped=self.stop)
+        except Exception:
+            result = UNREADABLE
+        self._checkpoint()
+        if result == STOPPED:
+            raise BatchStopped('stopped')
+        if not isinstance(result, DeviceToken):
+            raise BatchStopped(result if result in ALL_REASONS else UNREADABLE)
+        self.device_token = result
+        if server.server_id == 'cn-tencent':
+            self._log('已从模拟器读取微信或 QQ 登录态并换取渠道登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
+        elif server.server_id == 'cn-oppo':
+            self._log('已从模拟器读取 OPPO 账号 ticket 并换取渠道登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
+        else:
+            self._log('已从模拟器读取登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
+
     def run(self):
         if self.stop():return dict(outcome='stopped',batch_complete=False)
         self._progress(dict(stage='dependencies'))
@@ -935,6 +1001,9 @@ class OwnedRuntime:
                     raise BatchStopped('runtime_components_missing')
                 self._checkpoint()
                 if self.request.access_mode != 'screen':
+                    if self.request.token_source == 'device':
+                        self._progress(dict(stage='token_probe'))
+                        self._prepare_device_token(get_server(server))
                     self._progress(dict(stage='animation_probe'))
                     self._prepare_animation_setting(get_server(server))
                 self._checkpoint()
@@ -1046,6 +1115,9 @@ class OwnedRuntime:
                     except Exception:
                         self.timing_collection = 'incomplete'
                 player_log.capture(self.tasker, 'complete' if self.ocr_success else 'stopped', timings=metrics)
+            if self.device_token is not None:
+                self.device_token.clear()
+                self.device_token=None
             self.request.clear()
             if self.ocr_diagnostics is not None:
                 try:self.ocr_diagnostics.finish(not self.ocr_success)

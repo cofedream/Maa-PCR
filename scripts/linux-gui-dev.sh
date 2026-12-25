@@ -109,6 +109,12 @@ build() {
     info "同步 gui/ 到 $BUILD/gui"
     mkdir -p "$BUILD/gui"
     rsync -a --delete --exclude bin --exclude obj "$ROOT/gui/" "$BUILD/gui/"
+    # MFAAvalonia.csproj 从项目相对向上三级嵌入该共享渠道配置；
+    # 与 build_release.py 的 GUI_SHARED_SOURCE_FILES 保持同步。
+    info "暂存共享渠道配置到 $BUILD/src"
+    mkdir -p "$BUILD/src/pcr_maa/device_token"
+    cp "$ROOT/src/pcr_maa/device_token/channels.json" \
+        "$BUILD/src/pcr_maa/device_token/channels.json"
     info "发布 $RID 到 $APP"
     (
         cd "$BUILD"

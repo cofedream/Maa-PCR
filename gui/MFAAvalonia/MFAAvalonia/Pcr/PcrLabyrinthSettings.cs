@@ -9,12 +9,17 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Threading;
+using MaaFramework.Binding;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MFAAvalonia.Configuration;
+using MFAAvalonia.ViewModels.UsersControls;
 using MFAAvalonia.ViewModels.Pages;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using SukiUI.Controls;
+using SukiUI.MessageBox;
 namespace MFAAvalonia.Pcr;
 public partial class PcrLabyrinthSettings : ObservableObject {
     public const string Key = "PcrLabyrinthSettingsV1";
@@ -70,6 +75,30 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         }
     }
     public bool CanEditCredentials => !credentialsDeferred;
+    public IReadOnlyList<PcrLabyrinthServer> Servers => PcrLabyrinthServer.All;
+    public PcrLabyrinthServer? CurrentChannel => PcrAccountChannelCatalog.Find(Server);
+    public IReadOnlyList<PcrLoginMode> AvailableLoginModes => CurrentChannel?.Modes ?? Array.Empty<PcrLoginMode>();
+    public string[] TokenSources => AvailableLoginModes.Select(mode => mode.Label).ToArray();
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedLoginMode), nameof(TokenSource), nameof(UseDeviceToken),
+        nameof(UsePasswordLogin), nameof(LoginModeTip), nameof(LoginHint), nameof(AccountSummary))]
+    private string loginMode = PcrAccountChannelCatalog.AccountPassword;
+    public PcrLoginMode? SelectedLoginMode {
+        get => AvailableLoginModes.FirstOrDefault(mode => mode.Id == LoginMode);
+        set { if (value is not null && AvailableLoginModes.Any(mode => mode.Id == value.Id)) LoginMode=value.Id; }
+    }
+    // Legacy label-based aliases; the options and labels themselves come from channels.json.
+    public string TokenSource {
+        get => SelectedLoginMode?.Label ?? "";
+        set { var match=AvailableLoginModes.FirstOrDefault(mode => mode.Label == value); if (match is not null) LoginMode=match.Id; }
+    }
+    public bool UseDeviceToken => LoginMode == PcrAccountChannelCatalog.DeviceToken;
+    public bool UsePasswordLogin => !UseDeviceToken;
+    public bool CanUseDeviceToken => AvailableLoginModes.Any(mode => mode.Id == PcrAccountChannelCatalog.DeviceToken);
+    public bool CanUsePasswordLogin => AvailableLoginModes.Any(mode => mode.Id == PcrAccountChannelCatalog.AccountPassword);
+    public bool CanChooseTokenSource => CurrentChannel?.IsEnabled == true && AvailableLoginModes.Count > 1;
+    public bool DeviceTokenReaderAvailable => CurrentChannel is { IsEnabled: true, SupportsDeviceToken: true };
+    public string LoginModeTip => SelectedLoginMode?.Tip ?? CurrentChannel?.Tip ?? "";
     private string? saved;
     private int? loadedMaxSeconds;
     private string? loadedMaxMinutes;
@@ -78,17 +107,68 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private bool switchingAccount;
     private PcrLabyrinthBossCatalog? bossCatalog;
     private string bossCatalogError = "";
+    internal Func<PcrLabyrinthServer, Task<bool>> serverSwitchConfirm = PromptServerSwitchAsync;
+    private bool HasAccountDataToClear => !string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password)
+        || !string.IsNullOrEmpty(ExpectedPlayerId) || !string.IsNullOrEmpty(selectedAccount?.Credentials);
+    private void ResetServerSelector() => Dispatcher.UIThread.Post(() => {
+        OnPropertyChanged(nameof(Server));
+        OnPropertyChanged(nameof(SelectedServer));
+        OnPropertyChanged(nameof(CurrentChannel));
+    }, DispatcherPriority.Background);
     public ObservableCollection<PcrLabyrinthAccount> Accounts { get; } = new();
-    public IReadOnlyList<PcrLabyrinthServer> Servers => PcrLabyrinthServer.All;
     [ObservableProperty] private string accountName = "账号 1";
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SelectedServer),nameof(LoginLabel),nameof(PasswordLabel),nameof(LoginHint))]
+    [NotifyPropertyChangedFor(nameof(SelectedServer),nameof(CurrentChannel),nameof(AvailableLoginModes),nameof(SelectedLoginMode),nameof(TokenSource),nameof(TokenSources),nameof(LoginModeTip),nameof(LoginLabel),nameof(PasswordLabel),nameof(LoginHint),nameof(CanUseDeviceToken),nameof(CanUsePasswordLogin),nameof(CanChooseTokenSource),nameof(DeviceTokenReaderAvailable))]
     private string server = "cn-bilibili";
-    public PcrLabyrinthServer? SelectedServer { get => Servers.FirstOrDefault(item=>item.Id==Server); set { if (value is not null) Server=value.Id; } }
+    public PcrLabyrinthServer? SelectedServer {
+        get => CurrentChannel;
+        set {
+            if (value is null || value.Id == Server) { OnPropertyChanged(nameof(SelectedServer)); return; }
+            if (!value.IsEnabled) { OnPropertyChanged(nameof(SelectedServer)); return; }
+            if (HasAccountDataToClear) {
+                ResetServerSelector();
+                _=ConfirmServerSwitchAsync(value);
+                return;
+            }
+            Server=value.Id;
+        }
+    }
+    private static async Task<bool> PromptServerSwitchAsync(PcrLabyrinthServer target) {
+        var result=await SukiMessageBox.ShowDialog(new SukiMessageBoxHost {
+            Content=$"切换到“{target.Name}”会清空当前账号保存的玩家 ID、登录账号和密码，切换后需要重新填写。是否继续切换渠道？",
+            ActionButtonsPreset=SukiMessageBoxButtons.YesNo,
+            IconPreset=SukiMessageBoxIcons.Warning
+        },new SukiMessageBoxOptions { Title="切换渠道确认" });
+        return result is SukiMessageBoxResult.Yes;
+    }
+    private async Task ConfirmServerSwitchAsync(PcrLabyrinthServer target) {
+        var original=Server;
+        var confirmed=false;
+        try { confirmed=await serverSwitchConfirm(target); }
+        catch { confirmed=false; }
+        ResetServerSelector();
+        if (!confirmed) {
+            CredentialsStatus="已取消切换渠道；当前服务器的账号、密码和玩家 ID 保持不变。";
+            return;
+        }
+        if (Server!=original || !target.IsEnabled) return;
+        Server=target.Id;
+    }
     public string LoginLabel => Server=="cn-bilibili" ? "登录账号" : "渠道登录 UID";
     public string PasswordLabel => Server=="cn-bilibili" ? "密码" : "渠道 access_key";
-    public string LoginHint => Server=="cn-bilibili" ? "填写 B 站账号和密码；账号须与模拟器中的游戏一致。"
-        : "填写本渠道授权得到的 UID 和 access_key；游戏玩家 ID 仍填个人简介中的 ID。切换渠道后请重新填写凭据。";
+    public string LoginHint => UseDeviceToken
+        ? Server=="cn-tencent"
+            ? "从所选模拟器读取已登录的微信或 QQ 游戏状态，并向应用宝渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。"
+            : Server=="cn-oppo"
+                ? "从所选模拟器读取已登录的 OPPO 账号 ticket，并向渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。"
+            : Server=="cn-bilibili"
+                ? "从所选模拟器读取已登录账号的 SDK 令牌（需要模拟器已开启 root，且游戏至少登录过一次）；已保存的账号密码会保留但不会使用或发送，令牌只在本次运行内存中使用。B 服可切回账号密码继续使用原凭据。"
+                : DeviceTokenReaderAvailable
+                    ? "从所选模拟器读取该渠道已登录账号的登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。"
+                    : CurrentChannel?.Tip ?? "当前渠道暂不可用，请重新选择渠道。"
+        : Server=="cn-bilibili"
+            ? "填写 B 站账号和密码；账号须与模拟器中的游戏一致。"
+            : LoginModeTip;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool isPaused;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool pausePending;
     public string PauseLabel => PausePending ? "正在等待暂停…" : IsPaused ? "继续" : "暂停";
@@ -109,12 +189,78 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     partial void OnServerChanged(string value) {
         if (!ready || switchingAccount) return;
         networkCheckCancel?.Cancel();
+        CancelRootCheck();
+        var channel=PcrAccountChannelCatalog.Find(value);
         var wasReady=ready; ready=false;
-        try { Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDeferred=false; credentialsDirty=true; }
+        try {
+            // The selected channel only keeps a mode listed in channels.json;
+            // otherwise fall back to that channel's first configured mode.
+            if (channel is null || channel.Modes.All(mode => mode.Id != LoginMode)) {
+                var fallback=channel?.Modes.FirstOrDefault()?.Id;
+                if (!string.IsNullOrEmpty(fallback)) LoginMode=fallback;
+            }
+            Username=""; Password=""; ExpectedPlayerId=""; ShowCredentials=false; credentialsDeferred=false; credentialsDirty=true;
+        }
         finally { ready=wasReady; }
+        if (UseDeviceToken && vm.CanEditPcrTarget) SaveCredentials();
         OnPropertyChanged(nameof(CanEditCredentials));
-        CredentialsStatus="服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
+        OnPropertyChanged(nameof(CurrentChannel));
+        OnPropertyChanged(nameof(AvailableLoginModes));
+        OnPropertyChanged(nameof(SelectedLoginMode));
+        OnPropertyChanged(nameof(TokenSource));
+        OnPropertyChanged(nameof(TokenSources));
+        OnPropertyChanged(nameof(LoginModeTip));
+        OnPropertyChanged(nameof(UseDeviceToken));
+        OnPropertyChanged(nameof(UsePasswordLogin));
+        OnPropertyChanged(nameof(LoginHint));
+        OnPropertyChanged(nameof(AccountSummary));
+        OnPropertyChanged(nameof(CanUsePasswordLogin));
+        OnPropertyChanged(nameof(CanChooseTokenSource));
+        OnPropertyChanged(nameof(DeviceTokenReaderAvailable));
+        CredentialsStatus=UseDeviceToken
+            ? DeviceTokenReaderAvailable
+                ? "服务器已更改，请重新填写该服务器的玩家 ID；登录令牌将在开始时从模拟器读取。"
+                : CurrentChannel?.Tip ?? "服务器已更改；当前渠道暂不可用，请重新选择。"
+            : "服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。";
         NetworkCheckStatus="";
+        if (UseDeviceToken) BeginRootCheck();
+    }
+    partial void OnLoginModeChanged(string value) {
+        if (!ready) return;
+        CancelRootCheck();
+        var channel=CurrentChannel;
+        if (channel is null || channel.Modes.All(mode => mode.Id != value)) {
+            var fallback=channel?.Modes.FirstOrDefault()?.Id;
+            var restore=ready; ready=false;
+            try { if (!string.IsNullOrEmpty(fallback)) LoginMode=fallback; } finally { ready=restore; }
+            OnPropertyChanged(nameof(LoginMode));
+        }
+        if (UseDeviceToken) {
+            // Switching login mode must never destroy saved account credentials.
+            // Device mode only hides them and never sends them to the worker.
+            var wasReady=ready; ready=false;
+            try { ShowCredentials=false; } finally { ready=wasReady; }
+            CredentialsStatus=DeviceTokenReaderAvailable
+                ? "从模拟器读取登录令牌：需要模拟器已开启 root 且游戏已登录；已保存的账号密码会保留但不会使用或发送。"
+                : CurrentChannel?.Tip ?? "当前渠道暂不可用，请重新选择渠道。";
+        } else {
+            CredentialsStatus=string.IsNullOrEmpty(Username) && string.IsNullOrEmpty(Password)
+                ? "已切换到账号密码登录；请填写 B 站账号和密码，保存时会加密。"
+                : "已切换到账号密码登录；已保留原账号密码，保存时会加密。";
+        }
+        OnPropertyChanged(nameof(SelectedLoginMode));
+        OnPropertyChanged(nameof(TokenSource));
+        OnPropertyChanged(nameof(LoginModeTip));
+        OnPropertyChanged(nameof(UseDeviceToken));
+        OnPropertyChanged(nameof(UsePasswordLogin));
+        OnPropertyChanged(nameof(LoginHint));
+        OnPropertyChanged(nameof(AccountSummary));
+        OnPropertyChanged(nameof(CanUsePasswordLogin));
+        OnPropertyChanged(nameof(CanChooseTokenSource));
+        OnPropertyChanged(nameof(DeviceTokenReaderAvailable));
+        vm.NotifyPcrSelectionChanged();
+        if (vm.CanEditPcrTarget) SaveCore(automatic:true);
+        if (UseDeviceToken) BeginRootCheck();
     }
     public string[] SpecialEquipmentModes { get; } = { "关闭", "自动装备" };
     [ObservableProperty] private string specialEquipmentMode = "关闭";
@@ -203,8 +349,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string SaveButtonText => credentialsDirty || Status.StartsWith("保存失败", StringComparison.Ordinal) ? "重试保存" : "重新保存";
     public string AccountSummary => UseScreenRoute ? "常规局直接使用游戏内账号，无需填写登录凭据。"
         : credentialsDirty ? "账号有未保存修改，请展开后重试。"
-        : string.IsNullOrWhiteSpace(ExpectedPlayerId) || string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password) ? "账号待填写，展开后设置。"
-        : "账号已填写，默认隐藏。";
+        : string.IsNullOrWhiteSpace(ExpectedPlayerId)
+            || (!UseDeviceToken && (string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password))) ? "账号待填写，展开后设置。"
+        : UseDeviceToken
+            ? DeviceTokenReaderAvailable ? "从模拟器读取登录令牌（需 root），不使用已保存密码。" : CurrentChannel?.Tip ?? "当前渠道暂不可用。"
+            : "账号已填写，默认隐藏。";
     [ObservableProperty] private string progress = "尚未开始";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(NetworkCheckText), nameof(HasNetworkCheckStatus))]
@@ -218,6 +367,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     // started from has changed; the in-flight child is cancelled.
     private const string StaleNetworkCheckStatus="自检期间已切换账号或渠道，本次结果已丢弃，请重新自检。";
     private CancellationTokenSource? networkCheckCancel;
+    // Root precheck on switching to the root-backed token mode mirrors the
+    // worker's adb root acquisition; the worker still rechecks at task start.
+    private CancellationTokenSource? rootCheckCancel;
+    private int rootCheckGeneration;
+    internal Func<string,string,CancellationToken,Task<PcrRootCheckResult>> rootCheckRunner = PcrLabyrinthRootCheck.RunAsync;
     private PcrLabyrinthCharacterCatalog? characterCatalog;
     public PcrLabyrinthCharacterCatalog CharacterCatalog => characterCatalog ??= CreateCharacterCatalog();
     [ObservableProperty]
@@ -314,20 +468,36 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 goal.RosterWarning=""; goal.RosterHint="";
             }
             LoadSettings(account.Settings);
+            var channel=CurrentChannel;
+            if (channel is null || channel.Modes.All(mode => mode.Id != LoginMode)) {
+                var fallback=channel?.Modes.FirstOrDefault()?.Id;
+                if (!string.IsNullOrEmpty(fallback)) LoginMode=fallback;
+            }
             // 新账号可能没有某个公会的 opening_rosters；槽位已在上方清空，这里统一刷新
             // 方案标签与默认名单，避免界面停在上一账号的「已自定义」。
             foreach (var goal in Goals) goal.RefreshOpeningPlan();
             ExpectedPlayerId=Username=Password="";
+            credentialsDirty=false;
             credentialsDeferred = UseScreenRoute && !string.IsNullOrEmpty(account.Credentials);
-            if (!UseScreenRoute) LoadCredentials(account.Credentials);
-            else CredentialsStatus = credentialsDeferred
+            if (!UseScreenRoute) {
+                LoadCredentials(account.Credentials);
+                if (UseDeviceToken) {
+                    // Legacy/channel accounts keep their encrypted credentials as
+                    // history. Device-token login hides them and never sends them.
+                    ShowCredentials=false;
+                    CredentialsStatus=DeviceTokenReaderAvailable
+                        ? "当前使用从模拟器读取令牌；历史账号密码仍加密保留，不会使用或发送，B 服切回账号密码登录后可继续使用。"
+                        : CurrentChannel?.Tip ?? "当前渠道暂不可用，请重新选择服务器。";
+                }
+            } else CredentialsStatus = credentialsDeferred
                 ? "已保留原协议账号。需要查看或编辑时点击“查看”。" : "本账号尚未保存协议凭据。";
-            ShowCredentials=false; credentialsDirty=false; DeleteAccountPending=false;
+            ShowCredentials=false; DeleteAccountPending=false;
             Status=Servers.Any(item=>item.Id==Server) ? "已载入所选账号的黎明界设置。" : "未知服务器，请重新选择服务器并填写凭据。";
             relicPriorityMigrated=HasRelicPriorityNotice;
         } finally { ready=wasReady; switchingAccount=false; }
         FlushRelicPriorityMigration();
         NotifyAccessRoute();
+        if (ready && UseDeviceToken && !UseScreenRoute) BeginRootCheck(); else CancelRootCheck();
     }
     private void NotifyAccessRoute() {
         OnPropertyChanged(nameof(Overview));
@@ -335,6 +505,19 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(RouteSummary));
         OnPropertyChanged(nameof(CanEditCredentials));
         OnPropertyChanged(nameof(AccountSummary));
+        OnPropertyChanged(nameof(UseDeviceToken));
+        OnPropertyChanged(nameof(UsePasswordLogin));
+        OnPropertyChanged(nameof(CurrentChannel));
+        OnPropertyChanged(nameof(AvailableLoginModes));
+        OnPropertyChanged(nameof(SelectedLoginMode));
+        OnPropertyChanged(nameof(TokenSource));
+        OnPropertyChanged(nameof(TokenSources));
+        OnPropertyChanged(nameof(LoginModeTip));
+        OnPropertyChanged(nameof(CanUseDeviceToken));
+        OnPropertyChanged(nameof(CanUsePasswordLogin));
+        OnPropertyChanged(nameof(CanChooseTokenSource));
+        OnPropertyChanged(nameof(DeviceTokenReaderAvailable));
+        OnPropertyChanged(nameof(LoginHint));
     }
     internal void EnsureProtocolCredentials() {
         if (!credentialsDeferred || selectedAccount == null) return;
@@ -348,6 +531,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(AccountSummary));
     }
     private void LoadSettings(JObject d) {
+        LoginMode=(string?)d["token_source"] switch {
+            "device" or PcrAccountChannelCatalog.DeviceToken => PcrAccountChannelCatalog.DeviceToken,
+            _ => PcrAccountChannelCatalog.AccountPassword
+        };
         Difficulty=d["difficulty"]?.ToString() ?? "1"; Reroll=(bool?)d["reroll"] ?? true;
         KeepOldRun=(bool?)d["keep_old_run"] ?? false;
         SkipJoinAnimationSetup=(bool?)d["skip_join_animation_setup"] ?? false;
@@ -495,6 +682,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 or nameof(RosterStatus) or nameof(HasRosterStatus) or nameof(AccountSummary) or nameof(SaveButtonText)
                 or nameof(Overview) or nameof(UseScreenRoute) or nameof(RouteSummary) or nameof(CanEditCredentials)
                 or nameof(SelectedAccount) or nameof(SelectedServer) or nameof(LoginLabel) or nameof(PasswordLabel) or nameof(LoginHint)
+                or nameof(UseDeviceToken) or nameof(UsePasswordLogin) or nameof(CanUseDeviceToken)
+                or nameof(CanUsePasswordLogin) or nameof(CanChooseTokenSource) or nameof(DeviceTokenReaderAvailable)
+                or nameof(LoginMode) or nameof(SelectedLoginMode) or nameof(TokenSource) or nameof(TokenSources)
+                or nameof(AvailableLoginModes) or nameof(CurrentChannel) or nameof(LoginModeTip)
                 or nameof(IsPaused) or nameof(PausePending) or nameof(PauseLabel) or nameof(DeleteAccountPending) or nameof(DeleteAccountText)
                 or nameof(BossFilterStatus) or nameof(HasBossFilterStatus)
                 or nameof(NetworkCheckPending) or nameof(NetworkCheckStatus)
@@ -540,6 +731,55 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         } finally {
             if (ReferenceEquals(networkCheckCancel,cancel)) networkCheckCancel=null;
             NetworkCheckPending=false;
+        }
+    }
+    private void CancelRootCheck() {
+        rootCheckGeneration++;
+        var cancel=rootCheckCancel; rootCheckCancel=null;
+        if (cancel is not null) { try { cancel.Cancel(); } catch { } }
+    }
+    private void BeginRootCheck() {
+        CancelRootCheck();
+        if (!ready || UseScreenRoute || !UseDeviceToken) return;
+        if (!DeviceTokenReaderAvailable) {
+            CredentialsStatus=CurrentChannel?.Tip ?? "当前渠道暂不可用，请重新选择服务器。";
+            return;
+        }
+        if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) return;
+        if (vm.CurrentDevice is not AdbDeviceInfo device
+            || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(device.AdbPath,device.AdbSerial,out var adbPath,out var serial)) {
+            CredentialsStatus="请先在设备栏选择有效的 ADB 目标，再检查模拟器 root 权限；开始任务时仍会再次检查。";
+            return;
+        }
+        var generation=rootCheckGeneration;
+        var startedServer=Server;
+        var startedAccount=SelectedAccount;
+        var cancel=new CancellationTokenSource();
+        rootCheckCancel=cancel;
+        CredentialsStatus="正在检查所选模拟器的 root 权限…";
+        _=CheckRootAsync(generation,adbPath,serial,startedServer,startedAccount,cancel);
+    }
+    private async Task CheckRootAsync(int generation,string adbPath,string serial,string startedServer,
+        PcrLabyrinthAccount? startedAccount,CancellationTokenSource cancel) {
+        try {
+            var result=await rootCheckRunner(adbPath,serial,cancel.Token);
+            if (cancel.IsCancellationRequested || generation!=rootCheckGeneration) return;
+            if (!ready || !UseDeviceToken || Server!=startedServer || !ReferenceEquals(SelectedAccount,startedAccount)) return;
+            if (vm.CurrentDevice is not AdbDeviceInfo current
+                || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(current.AdbPath,current.AdbSerial,out var nowPath,out var nowSerial)
+                || !string.Equals(nowPath,adbPath,StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(nowSerial,serial,StringComparison.Ordinal)) {
+                CredentialsStatus="所选 ADB 目标已更改；开始任务时会重新检查 root 权限。";
+                return;
+            }
+            CredentialsStatus=result.Message;
+        } catch (OperationCanceledException) {
+        } catch {
+            if (cancel.IsCancellationRequested || generation!=rootCheckGeneration || !ready || !UseDeviceToken) return;
+            CredentialsStatus="检查模拟器 root 权限未完成；请稍后重试。开始任务时仍会再次检查。";
+        } finally {
+            if (ReferenceEquals(rootCheckCancel,cancel)) rootCheckCancel=null;
+            cancel.Dispose();
         }
     }
     public void HideCredentials() => ShowCredentials=false;
@@ -724,6 +964,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     }
     public JObject BuildStartRequest(string adbPath,string serial,bool webgpu,bool cpuOnly,bool deferCapture=false) {
         var snapshot=Snapshot();
+        var channel=CurrentChannel;
+        if (channel is not { IsEnabled: true })
+            throw new InvalidOperationException(!string.IsNullOrWhiteSpace(channel?.Tip) ? channel!.Tip : "当前渠道暂不可用，请重新选择渠道。");
         var backend=PcrCaptureScheme.Require(CaptureBackend);
         var request=new JObject { ["version"]=1,["settings"]=snapshot,["server"]=Server,
             ["keep_old_run"]=KeepOldRun,["skip_join_animation_setup"]=SkipJoinAnimationSetup,
@@ -739,7 +982,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             if (!long.TryParse(ExpectedPlayerId,NumberStyles.None,CultureInfo.InvariantCulture,out var accountId) || accountId<=0)
                 throw new InvalidOperationException("请填写游戏玩家 ID（个人简介，非B站 UID），必须为正整数。");
             request["account_id"]=accountId;
-            request["credentials"]=new JObject { ["username"]=Username,["password"]=Password };
+            if (UseDeviceToken || !CanUsePasswordLogin) {
+                // A device request never carries credentials: the worker reads
+                // the signed-in client's SDK token (root) at start.
+                request["token_source"]="device";
+            } else {
+                request["credentials"]=new JObject { ["username"]=Username,["password"]=Password };
+            }
         }
         return request;
     }
@@ -756,6 +1005,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             var data=Snapshot();
             data["keep_old_run"]=KeepOldRun;
             data["skip_join_animation_setup"]=SkipJoinAnimationSetup;
+            data["token_source"]=UseDeviceToken || !CanUsePasswordLogin ? "device" : "password";
             data["capture_backend"]=PcrCaptureScheme.Require(CaptureBackend);
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();
             data["draft_goals"]=new JArray(Goals.Select(g=>new JObject { ["guild_id"]=g.GuildId,["enabled"]=g.Enabled,["clears"]=g.Clears,["mode"]=g.Mode }));

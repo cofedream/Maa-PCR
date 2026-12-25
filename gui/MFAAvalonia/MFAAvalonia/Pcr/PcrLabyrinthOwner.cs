@@ -35,6 +35,7 @@ internal static class PcrLabyrinthOwner
         "ledger"=>TimeSpan.FromSeconds(120),
         // The optional ADB probe has its own 30-second budget. Once the local
         // setting is being changed, allow the bounded commands and readback to finish.
+        "token_probe"=>TimeSpan.FromSeconds(45),
         "animation_probe"=>TimeSpan.FromSeconds(45), "animation_apply"=>TimeSpan.FromSeconds(240),
         "resources" or "ocr_warmup" or "ocr_ready"=>TimeSpan.FromSeconds(120), "connecting"=>TimeSpan.FromSeconds(45),
         "authenticating"=>TimeSpan.FromSeconds(200),
@@ -45,6 +46,7 @@ internal static class PcrLabyrinthOwner
     private static string? StartupLabel(string? stage) => stage switch {
         "validating"=>"校验黎明界配置", "dependencies"=>"加载黎明界执行组件",
         "ledger"=>"核对黎明界账本", "adapters"=>"加载路线与战斗组件",
+        "token_probe"=>"读取模拟器登录令牌",
         "animation_probe"=>"检查角色加入动画设置", "animation_apply"=>"更新并核对角色加入动画设置",
         "local_cache"=>"初始化本地数据库与诊断记录", "resources"=>"加载本地识别资源",
         "connecting"=>"连接所选设备", "ocr_warmup"=>"首次预热文字识别", _=>null };
@@ -122,7 +124,19 @@ internal static class PcrLabyrinthOwner
         "protocol_version_invalid"=>"服务器资源版本信息未通过校验，本次未开始游戏任务。请稍后重试或导出诊断记录。",
         "game_version_unavailable"=>"无法核对所选设备上已安装的游戏版本，本次未开始登录。请确认已安装所选渠道的游戏，并核对设备。",
         "invalid_server"=>"所选游戏渠道无效，本次未开始登录。",
-        "channel_credentials_required"=>"请填写所选渠道的 UID 和 access_key。",
+        "channel_credentials_required"=>"所选渠道仅支持从模拟器读取登录令牌，不再接受渠道 UID 和 access_key。",
+        "channel_credentials_invalid"=>"所选渠道仅支持从模拟器读取登录令牌；仅国服 Bilibili 支持账号密码登录。",
+        "device_token_adb_missing"=>"未找到可用的 ADB 程序，无法从模拟器读取登录令牌；请检查设备绑定。",
+        "device_token_root_unavailable"=>"无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试。",
+        "device_token_database_missing"=>"这台模拟器上没有找到已登录的游戏账号；请先在模拟器里打开游戏并登录一次后再开始。",
+        "device_token_schema_unknown"=>"模拟器里的登录数据格式与本版本不符；请导出本次日志反馈。",
+        "device_token_unreadable"=>"无法读取模拟器的登录数据；请重试。",
+        "device_token_expired"=>"模拟器里的登录令牌已过期；请在游戏里重新登录一次后再开始。",
+        "device_token_ambiguous"=>"模拟器里登录了多个账号，无法确定使用哪一个；请只保留当前游戏账号。",
+        "device_token_timeout"=>"读取模拟器的登录数据超时；请检查模拟器状态后重试。",
+        "device_token_rejected"=>"游戏服务器没有接受从模拟器读取的登录令牌；请在游戏里重新登录一次后再开始。本次没有改用密码登录。",
+        "device_token_exchange_failed"=>"未能用模拟器里的应用宝或 OPPO 登录状态换取渠道登录令牌；请确认网络正常、在游戏里重新登录一次后再开始。",
+        "device_token_channel_unsupported"=>"当前渠道仅支持从模拟器读取登录令牌，但该渠道的令牌读取暂未适配；本次没有登录，也没有回退到账号密码。目前仅国服 Bilibili、应用宝与 OPPO 渠道服已适配设备令牌读取。",
         "channel_client_close_required"=>"所选渠道需要先关闭游戏客户端，关闭状态尚未确认，本次已停止。",
         "login_failed"=>"协议登录未通过校验，本次未开始游戏任务。请检查网络或导出黎明界诊断记录。",
         "sdk_login_failed"=>"账号登录服务未接受本次登录，本次未开始游戏任务。请核对账号资料；若刚完成人工验证码，请稍后重新开始。",
@@ -222,7 +236,9 @@ internal static class PcrLabyrinthOwner
         }
         var released=false;
         var screenMode=(string?)request["access_mode"]=="screen";
-        Trace(vm,screenMode ? "本次按游戏画面运行免协议常规局。" : "本次使用账号协议读取黎明界资料。");
+        Trace(vm,screenMode ? "本次按游戏画面运行免协议常规局。"
+            : (string?)request["token_source"]=="device" ? "本次使用账号协议读取黎明界资料；登录令牌从模拟器读取（需要 root）。"
+            : "本次使用账号协议读取黎明界资料。");
         var cancelled=false;
         var startupTimedOut=false;
         var finished=false;
@@ -274,7 +290,7 @@ internal static class PcrLabyrinthOwner
             var lastLogged=string.Empty;
             var resumeProgress=string.Empty;
             string? lastStage="validating";
-            bool CanRetryCpu() => (request.ContainsKey("credentials") || (string?)request["access_mode"]=="screen") && !request.Value<bool>("cpu_only")
+            bool CanRetryCpu() => (request.ContainsKey("credentials") || (string?)request["token_source"]=="device" || (string?)request["access_mode"]=="screen") && !request.Value<bool>("cpu_only")
                 && !vm.LabyrinthSettings.IsPaused && !vm.LabyrinthSettings.PausePending;
             async Task RetryCpuAsync(string reason) {
                 vm.IsLabyrinthDeviceConnected=false;

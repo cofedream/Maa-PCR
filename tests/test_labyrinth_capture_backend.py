@@ -63,7 +63,10 @@ def test_owner_validates_the_backend_and_rejects_orphan_extras(tmp_path):
 
 
 def test_owner_binds_the_selected_server_package_into_emulator_extras(tmp_path):
-    parsed = parse(request(tmp_path, 'cn-xiaomi') | {
+    value = request(tmp_path, 'cn-xiaomi')
+    value.pop('credentials')
+    value['token_source'] = 'device'
+    parsed = parse(value | {
         'capture_backend': 'emulator-extras', 'capture_extras': mumu_extras(tmp_path)})
     extras = parsed.capture_extras
     assert list(extras) == ['mumu']

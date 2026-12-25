@@ -83,14 +83,28 @@
       <TextBlock Text="账号名称" /><TextBox Name="AccountNameInput" Text="{Binding LabyrinthSettings.AccountName, Mode=TwoWay}" MaxLength="40" />
       <TextBlock Text="服务器" />
       <ComboBox Name="ServerSelector" ItemsSource="{Binding LabyrinthSettings.Servers}" SelectedItem="{Binding LabyrinthSettings.SelectedServer, Mode=TwoWay}" HorizontalAlignment="Stretch">
+       <ComboBox.ItemContainerTheme>
+        <ControlTheme TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+         <Setter Property="IsEnabled" Value="{ReflectionBinding IsEnabled}" />
+         <Setter Property="Opacity" Value="{ReflectionBinding DisplayOpacity}" />
+         <Setter Property="ToolTip.Tip" Value="{ReflectionBinding Tip}" />
+         <Setter Property="ToolTip.ShowOnDisabled" Value="True" />
+        </ControlTheme>
+       </ComboBox.ItemContainerTheme>
        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthServer"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
       </ComboBox>
       <TextBlock Text="{Binding LabyrinthSettings.LoginHint}" TextWrapping="Wrap" FontSize="12" />
+      <TextBlock Text="登录方式（仅国服 Bilibili 支持账号密码登录；渠道服仅从模拟器读取令牌）" TextWrapping="Wrap" FontSize="12" />
+      <ComboBox Name="TokenSourceSelector" ItemsSource="{Binding LabyrinthSettings.AvailableLoginModes}" SelectedItem="{Binding LabyrinthSettings.SelectedLoginMode, Mode=TwoWay}" HorizontalAlignment="Stretch" IsEnabled="{Binding LabyrinthSettings.CanChooseTokenSource}" ToolTip.Tip="{Binding LabyrinthSettings.LoginModeTip}">
+       <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLoginMode"><TextBlock Text="{Binding Label}" ToolTip.Tip="{Binding Tip}" /></DataTemplate></ComboBox.ItemTemplate>
+      </ComboBox>
       <Button Content="{Binding LabyrinthSettings.CredentialsVisibilityText}" Command="{Binding LabyrinthSettings.ToggleCredentialsCommand}" HorizontalAlignment="Left" />
       <TextBlock Text="游戏玩家 ID（个人简介，非 B 站 UID）" TextWrapping="Wrap" />
       <TextBox Name="ExpectedPlayerIdInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.ExpectedPlayerId, Mode=TwoWay}" MaxLength="19" Watermark="请输入个人简介中的数字 ID" />
+      <StackPanel Spacing="8" IsVisible="{Binding LabyrinthSettings.UsePasswordLogin}">
       <TextBlock Text="{Binding LabyrinthSettings.LoginLabel}" /><TextBox Name="UsernameInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Username, Mode=TwoWay}" />
       <TextBlock Text="{Binding LabyrinthSettings.PasswordLabel}" /><TextBox Name="PasswordInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Password, Mode=TwoWay}" />
+      </StackPanel>
       <TextBlock Text="{Binding LabyrinthSettings.CredentialsStatus}" TextWrapping="Wrap" FontSize="12" />
       <StackPanel Orientation="Horizontal" Spacing="8">
        <Button Content="重新保存账号" Command="{Binding LabyrinthSettings.SaveCommand}" />
