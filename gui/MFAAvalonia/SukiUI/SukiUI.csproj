@@ -65,10 +65,6 @@
     <ItemGroup>
         <AvaloniaResource Include="Roboto-Regular.ttf"/>
         <AvaloniaResource Include="Roboto-Medium.ttf"/>
-        <AvaloniaResource Include="CustomFont\NotoSansSC-Bold.otf"/>
-        <AvaloniaResource Include="CustomFont\NotoSansSC-Light.otf"/>
-        <AvaloniaResource Include="CustomFont\NotoSansSC-Medium.otf"/>
-        <AvaloniaResource Include="CustomFont\NotoSansSC-Regular.otf"/>
     </ItemGroup>
 
     <ItemGroup>

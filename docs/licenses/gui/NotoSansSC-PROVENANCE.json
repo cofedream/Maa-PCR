@@ -818,5 +818,10 @@
     600,
     800
   ],
-  "matching_scope": "Existing Avalonia nearest-weight/synthetic matching; source records do not establish runtime rendering."
+  "matching_scope": "Existing Avalonia nearest-weight/synthetic matching; source records do not establish runtime rendering.",
+  "removed_from_embedded_fonts": {
+    "date": "2026-12-25",
+    "reason": "GUI now uses system fonts",
+    "retained_as_historical_record": true
+  }
 }

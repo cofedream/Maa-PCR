@@ -38,7 +38,7 @@ package. The upstream programs and their data retain their own terms.
 | Microsoft Visual C++ runtime | Original x64 app-local redistributable files retained; fixed file mappings and applicable Microsoft Redist references in `licenses/project/COMPONENTS.json`. |
 | Microsoft.Web.WebView2 | 1.0.4314.35; original BSD-style license and NOTICE text retained under `docs/licenses/nuget/Microsoft.Web.WebView2/`. The Evergreen WebView2 runtime is a separately installed Microsoft component and is not bundled; when it is unavailable MAA falls back to the default browser for the human verification page. |
 | Other GUI libraries | Version declarations, original licenses and historical package origins retained with matching source. Actual rebuilt native/runtime bytes are recorded by the R39 package manifest, not assumed unchanged from older releases. |
-| SukiUI and fonts | Original SukiUI MIT, Roboto Apache and Noto Sans SC OFL texts remain under `licenses/project/gui/`. Font bytes are unchanged. |
+| SukiUI and fonts | Original SukiUI MIT, Roboto Apache and historical Noto Sans SC OFL/provenance records remain under `licenses/project/gui/`. Noto Sans SC fonts are no longer embedded; the GUI uses system fonts. Retained embedded Roboto bytes are unchanged. |
 | OCR models | Pinned MaaCommonAssets model identity, MIT repository text and PaddleOCR Apache material retained under `licenses/project/`; actual model bytes unchanged. Historical conversion reproducibility limitations remain documented. |
 
 `third_party/materials/MATERIALS.json` lists 106 added original notice files,

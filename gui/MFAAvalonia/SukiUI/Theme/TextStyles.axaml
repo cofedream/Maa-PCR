@@ -1,15 +1,12 @@
 ﻿<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Styles.Resources>
         <FontFamily x:Key="DefaultFontFamily">
-            avares://SukiUI/CustomFont#Noto Sans SC,
-            <!-- Windows 原生高兼容字体（UI适配优先） -->
-            Microsoft YaHei UI, Microsoft JhengHei UI, Segoe UI, 
+            <!-- Windows 原生 UI 字体：拉丁字符用 Segoe UI，中文由微软雅黑回退 -->
+            Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Microsoft YaHei, Microsoft JhengHei UI,
             <!-- macOS/iOS 原生字体 -->
-            PingFang SC, PingFang TC, SF Pro Text, STHeiti, 
+            PingFang SC, PingFang TC, SF Pro Text, STHeiti,
             <!-- Linux 原生/开源字体 -->
-            Noto Sans CJK SC, WenQuanYi Micro Hei, Ubuntu, 
-            <!-- 跨平台开源兜底（覆盖最全，含生僻字/多语种） -->
-            Noto Sans CJK SC, Noto Sans, 
+            Noto Sans CJK SC, WenQuanYi Micro Hei, Ubuntu, Noto Sans,
             <!-- 终极兜底（避免方框） -->
             SimHei, SimSun, Arial, Helvetica, sans-serif
         </FontFamily>

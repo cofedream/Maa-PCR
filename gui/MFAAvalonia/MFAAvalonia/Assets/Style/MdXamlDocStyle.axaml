@@ -11,7 +11,7 @@
     <!-- ==================== 默认字体资源 ==================== -->
     <!-- 避免中文字符缺失导致的字体加载内存过多 -->
     <Styles.Resources>
-        <FontFamily x:Key="MarkdownDefaultFontFamily">avares://SukiUI/CustomFont#Noto Sans SC,Microsoft YaHei,Microsoft JhengHei,PingFang SC,Noto Sans CJK SC,Ubuntu,Segoe UI</FontFamily>
+        <FontFamily x:Key="MarkdownDefaultFontFamily">Segoe UI Variable,Segoe UI,Microsoft YaHei UI,Microsoft YaHei,Microsoft JhengHei UI,PingFang SC,PingFang TC,SF Pro Text,STHeiti,Noto Sans CJK SC,WenQuanYi Micro Hei,Ubuntu,Noto Sans,SimHei,SimSun,Arial,Helvetica,sans-serif</FontFamily>
     </Styles.Resources>
 
     <!-- ==================== ColorTextBlock 组件字体设置 ==================== -->

@@ -5097,7 +5097,7 @@
     "reviewed_at": "2026-10-01",
     "inventory": "docs/gui-source-files.json",
     "scope": "Local bytes and font name tables; actual project declarations/references; retained official license responses. Embedding is a source-declaration check, not a new binary rebuild.",
-    "declared_embedded_count": 10,
+    "declared_embedded_count": 6,
     "source_only_count": 2,
     "licenses": [
       {
@@ -5119,16 +5119,6 @@
         "upstream_ref": "main",
         "immutable_commit_verified": false,
         "retention": "Exact HTTP response bytes, no reconstruction or edits."
-      },
-      {
-        "path": "docs/licenses/gui/NotoSansSC-OFL.txt",
-        "license": "OFL-1.1",
-        "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
-        "source_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/LICENSE",
-        "retrieved_at": "2026-10-01T10:18:26.4043162Z",
-        "upstream_ref": "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
-        "immutable_commit_verified": true,
-        "retention": "Exact HTTP response bytes; accompanying font copyright retained in notices and provenance."
       }
     ],
     "files": [
@@ -5232,190 +5222,6 @@
             "path": "gui/MFAAvalonia/SukiUI/Theme/ManagedFileChooser.axaml",
             "line": 77,
             "role": "File chooser template image"
-          }
-        ]
-      },
-      {
-        "path": "gui/MFAAvalonia/SukiUI/CustomFont/NotoSansSC-Bold.otf",
-        "size": 8543168,
-        "sha256": "c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0",
-        "source_companion_included": true,
-        "upstream_file_revision_verified": true,
-        "declared_runtime_embedding": true,
-        "component": "Noto Sans SC",
-        "license_status": "original_static_font_and_license_pinned",
-        "declared_license": "OFL-1.1",
-        "license_file": "docs/licenses/gui/NotoSansSC-OFL.txt",
-        "provenance_file": "docs/licenses/gui/NotoSansSC-PROVENANCE.json",
-        "upstream_commit": "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
-        "source_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf",
-        "font_metadata": {
-          "copyright": "© 2014-2021 Adobe (http://www.adobe.com/).",
-          "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
-          "family": "Noto Sans SC",
-          "typographic_family": null,
-          "typographic_style": null,
-          "weight": 700,
-          "name_table_license_text": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
-          "name_table_license_url": "http://scripts.sil.org/OFL"
-        },
-        "project_references": [
-          {
-            "path": "gui/MFAAvalonia/SukiUI/SukiUI.csproj",
-            "role": "AvaloniaResource"
-          },
-          {
-            "path": "gui/MFAAvalonia/SukiUI/Theme/TextStyles.axaml",
-            "line": 4,
-            "role": "Default font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlStyles.axaml",
-            "line": 14,
-            "role": "Markdown font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlDocStyle.axaml",
-            "line": 14,
-            "role": "Markdown document font family"
-          }
-        ]
-      },
-      {
-        "path": "gui/MFAAvalonia/SukiUI/CustomFont/NotoSansSC-Light.otf",
-        "size": 8299104,
-        "sha256": "35cca31cea56b2720c096efaea2cfdffdf1b523bf5de0a80552d16edccfa9c70",
-        "source_companion_included": true,
-        "upstream_file_revision_verified": true,
-        "declared_runtime_embedding": true,
-        "component": "Noto Sans SC",
-        "license_status": "original_static_font_and_license_pinned",
-        "declared_license": "OFL-1.1",
-        "license_file": "docs/licenses/gui/NotoSansSC-OFL.txt",
-        "provenance_file": "docs/licenses/gui/NotoSansSC-PROVENANCE.json",
-        "upstream_commit": "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
-        "source_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/SC/NotoSansSC-Light.otf",
-        "font_metadata": {
-          "copyright": "© 2014-2021 Adobe (http://www.adobe.com/).",
-          "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
-          "family": "Noto Sans SC Light",
-          "typographic_family": "Noto Sans SC",
-          "typographic_style": "Light",
-          "weight": 300,
-          "name_table_license_text": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
-          "name_table_license_url": "http://scripts.sil.org/OFL"
-        },
-        "project_references": [
-          {
-            "path": "gui/MFAAvalonia/SukiUI/SukiUI.csproj",
-            "role": "AvaloniaResource"
-          },
-          {
-            "path": "gui/MFAAvalonia/SukiUI/Theme/TextStyles.axaml",
-            "line": 4,
-            "role": "Default font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlStyles.axaml",
-            "line": 14,
-            "role": "Markdown font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlDocStyle.axaml",
-            "line": 14,
-            "role": "Markdown document font family"
-          }
-        ]
-      },
-      {
-        "path": "gui/MFAAvalonia/SukiUI/CustomFont/NotoSansSC-Medium.otf",
-        "size": 8345436,
-        "sha256": "7633f5a016d4dd95e685a69633d818aabc4644c4b08e26bd35b1b30c45ed5dda",
-        "source_companion_included": true,
-        "upstream_file_revision_verified": true,
-        "declared_runtime_embedding": true,
-        "component": "Noto Sans SC",
-        "license_status": "original_static_font_and_license_pinned",
-        "declared_license": "OFL-1.1",
-        "license_file": "docs/licenses/gui/NotoSansSC-OFL.txt",
-        "provenance_file": "docs/licenses/gui/NotoSansSC-PROVENANCE.json",
-        "upstream_commit": "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
-        "source_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/SC/NotoSansSC-Medium.otf",
-        "font_metadata": {
-          "copyright": "© 2014-2021 Adobe (http://www.adobe.com/).",
-          "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
-          "family": "Noto Sans SC Medium",
-          "typographic_family": "Noto Sans SC",
-          "typographic_style": "Medium",
-          "weight": 500,
-          "name_table_license_text": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
-          "name_table_license_url": "http://scripts.sil.org/OFL"
-        },
-        "project_references": [
-          {
-            "path": "gui/MFAAvalonia/SukiUI/SukiUI.csproj",
-            "role": "AvaloniaResource"
-          },
-          {
-            "path": "gui/MFAAvalonia/SukiUI/Theme/TextStyles.axaml",
-            "line": 4,
-            "role": "Default font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlStyles.axaml",
-            "line": 14,
-            "role": "Markdown font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlDocStyle.axaml",
-            "line": 14,
-            "role": "Markdown document font family"
-          }
-        ]
-      },
-      {
-        "path": "gui/MFAAvalonia/SukiUI/CustomFont/NotoSansSC-Regular.otf",
-        "size": 8331336,
-        "sha256": "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9",
-        "source_companion_included": true,
-        "upstream_file_revision_verified": true,
-        "declared_runtime_embedding": true,
-        "component": "Noto Sans SC",
-        "license_status": "original_static_font_and_license_pinned",
-        "declared_license": "OFL-1.1",
-        "license_file": "docs/licenses/gui/NotoSansSC-OFL.txt",
-        "provenance_file": "docs/licenses/gui/NotoSansSC-PROVENANCE.json",
-        "upstream_commit": "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
-        "source_url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf",
-        "font_metadata": {
-          "copyright": "© 2014-2021 Adobe (http://www.adobe.com/).",
-          "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
-          "family": "Noto Sans SC",
-          "typographic_family": null,
-          "typographic_style": null,
-          "weight": 400,
-          "name_table_license_text": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.",
-          "name_table_license_url": "http://scripts.sil.org/OFL"
-        },
-        "project_references": [
-          {
-            "path": "gui/MFAAvalonia/SukiUI/SukiUI.csproj",
-            "role": "AvaloniaResource"
-          },
-          {
-            "path": "gui/MFAAvalonia/SukiUI/Theme/TextStyles.axaml",
-            "line": 4,
-            "role": "Default font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlStyles.axaml",
-            "line": 14,
-            "role": "Markdown font family"
-          },
-          {
-            "path": "gui/MFAAvalonia/MFAAvalonia/Assets/Style/MdXamlDocStyle.axaml",
-            "line": 14,
-            "role": "Markdown document font family"
           }
         ]
       },
@@ -5545,7 +5351,8 @@
       "Exact upstream revisions/source correspondence for the remaining Roboto and image/audio assets are not established by their metadata.",
       "Historical API retrieval limits and non-pinned retained license sources remain recorded for other components.",
       "The five legacy Alibaba fonts remain in the checkout only, with unresolved origin/terms; they are excluded from new runtime embeddings and source companions.",
-      "WAV, icon, placeholder and documentation-image individual provenance remains to be established."
+      "WAV, icon, placeholder and documentation-image individual provenance remains to be established.",
+      "Noto Sans SC embedded fonts were removed from the GUI on 2026-12-25; the GUI uses system fonts. docs/licenses/gui/NotoSansSC-OFL.txt and NotoSansSC-PROVENANCE.json remain as historical records only."
     ],
     "retained_checkout_only_fonts": [
       {
