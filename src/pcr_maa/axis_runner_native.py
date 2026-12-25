@@ -217,6 +217,16 @@ FORMAL_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[445, 225, 400, 50],
     expected=r'^要消耗挑战次数开始团队战吗[？?]?$')
 FORMAL_CONFIRM_BUTTON = dict(recognition='OCR', roi=[735, 467, 105, 55],
     expected=r'^战斗$')
+# 使用“返还时间”（补偿刀）时“团队战开始确认”换成另一版式：标题相同，提示
+# “要使用返还时间进行团队战吗？”，“战斗”按钮在下方。锚点来自已审核公会战
+# 校准 daily.execution.carry_start_confirmation；2026-12-25 21:57 实机帧命中
+# tests/data/axis-clan-formal-return-time-20261225.png。
+CARRY_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[535, 35, 235, 45],
+    expected=r'^团队战开始确认$')
+CARRY_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[475, 95, 345, 37],
+    expected=r'^要使用返还时间进行团队战吗[？?]?$')
+CARRY_CONFIRM_BUTTON = dict(recognition='OCR', roi=[735, 610, 105, 55],
+    expected=r'^战斗$')
 # 正式战战斗结束后的“获得挑战报酬！”弹窗会盖住 RESULT 页字段和“下一步”。
 # 锚点/点击点取自同一份公会战校准 daily.execution.result_reward；先点弹窗中央
 # 确认露出结果页，再读取结果或继续返回。
@@ -394,6 +404,14 @@ def build_pipeline(calibration):
         'AXFormalConfirmMessage', 'AXActionLabel_formal_confirm'])
     nodes['AXFormalConfirm'] = _custom('action', click=True, timeout=5000,
         action_name='formal_confirm')
+    # 使用返还时间的团队战开始确认（补偿刀版式，提示与“战斗”按钮位置不同）。
+    nodes['AXCarryConfirmTitle'] = _node(CARRY_CONFIRM_TITLE_LABEL)
+    nodes['AXCarryConfirmMessage'] = _node(CARRY_CONFIRM_MESSAGE_LABEL)
+    nodes['AXActionLabel_carry_confirm'] = _node(CARRY_CONFIRM_BUTTON)
+    nodes['AXPage_carry_confirm'] = _group(['AXCarryConfirmTitle',
+        'AXCarryConfirmMessage', 'AXActionLabel_carry_confirm'])
+    nodes['AXCarryConfirm'] = _custom('action', click=True, timeout=5000,
+        action_name='carry_confirm')
     # A clan formation containing a borrowed 支援 character asks 支援角色确认
     # right after 战斗开始 (before 团队战开始确认 in the formal scene).
     nodes['AXSupportConfirmTitle'] = _node(SUPPORT_CONFIRM_TITLE_LABEL)
@@ -1064,7 +1082,7 @@ class AxisCharacters(CustomRecognition):
                 pages = {'challenge': 'boss_detail', 'cancel': 'formation', 'abandon': 'paused',
                          'abandon_confirm': 'abandon', 'character_detail_confirm': 'character_detail',
                          'extension_skip': 'extension', 'formal_confirm': 'formal_confirm',
-                         'support_confirm': 'support_confirm'}
+                         'carry_confirm': 'carry_confirm', 'support_confirm': 'support_confirm'}
                 if name not in pages:
                     return None
                 self._require_page(context, image, pages[name])
@@ -1338,6 +1356,10 @@ class NativeAxisRunner:
     def checkpoint(self):
         native._check_receipt(self.tasker)
 
+    def _check_stop(self):
+        """Raise when the owner stopped; wait() manages its own deadline."""
+        native._check_receipt(self.tasker, deadline=False)
+
     def configure(self):
         nodes = build_pipeline(self.calibration)
         # 开始设置 clan_formal: only this explicitly chosen, unverified scene
@@ -1450,7 +1472,13 @@ class NativeAxisRunner:
         token = native.RUN_DEADLINE.set(end)
         try:
             while time.monotonic() < end:
+                # choose() swallows a RuntimeError from a stopped owner and returns
+                # AXUnknown. Check the boundary too: pressing 停止 during a wait
+                # must leave this loop promptly, otherwise MaaTasker.Stop blocks
+                # on the callback and the GUI reports 停止任务失败.
+                self._check_stop()
                 hit = self.choose(names)
+                self._check_stop()
                 if time.monotonic() >= end:
                     break
                 if hit in names:
@@ -3299,14 +3327,16 @@ class NativeAxisRunner:
                 raise RuntimeError('axis_runner_formal_start_unverified') from None
             # 流程：点“战斗开始”后，带“支援”角色先弹“支援角色确认”；确认后，
             # 若没有关闭“团队战开始确认”，还会弹消费挑战次数提示（要消耗挑战
-            # 次数开始团队战吗？）；关闭后则直接进入战斗。每个弹窗只确认一次，
-            # 已处理的弹窗从等待列表移除：点击后同一弹窗仍在时不再命中、不重发
-            # 输入，由等待其它页面超时停止。训练场没有这两种弹窗。
+            # 次数开始团队战吗？）；使用返还时间（补偿刀）时换成另一版式（要使用
+            # 返还时间进行团队战吗？）；关闭后则直接进入战斗。每个弹窗只确认
+            # 一次，已处理的弹窗从等待列表移除：点击后同一弹窗仍在时不再命中、
+            # 不重发输入，由等待其它页面超时停止。训练场没有这些弹窗。
             targets = ['AXPage_battle']
             if clan:
                 targets.append('AXPage_support_confirm')
                 if self.start_scene == START_SCENE_CLAN_FORMAL:
                     targets.append('AXPage_formal_confirm')
+                    targets.append('AXPage_carry_confirm')
             while True:
                 page = self.wait(targets, seconds=45)
                 if page == 'AXPage_battle':
@@ -3319,6 +3349,9 @@ class NativeAxisRunner:
                 elif page == 'AXPage_formal_confirm':
                     player_log.text('打轴器：检测到“团队战开始确认”（将消耗挑战次数），正在点击“战斗”。')
                     self.run('AXFormalConfirm', click=True)
+                elif page == 'AXPage_carry_confirm':
+                    player_log.text('打轴器：检测到“团队战开始确认：使用返还时间”（要使用返还时间进行团队战吗？），正在点击“战斗”。')
+                    self.run('AXCarryConfirm', click=True)
                 else:
                     raise RuntimeError('axis_runner_page_timeout:' + ','.join(targets))
                 targets.remove(page)

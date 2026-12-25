@@ -373,7 +373,8 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
         'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXNudgeTopClip', 'AXNudgeBottomClip', 'AXResultNext',
-        'AXExtensionSkip', 'AXFormalConfirm', 'AXSupportConfirm', 'AXResultRewardConfirm'}
+        'AXExtensionSkip', 'AXFormalConfirm', 'AXCarryConfirm', 'AXSupportConfirm',
+        'AXResultRewardConfirm'}
     assert set(inputs) == expected
     for name, node in inputs.items():
         if node['action'] in ('Click',):
@@ -409,7 +410,7 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     for name in ('AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                  'AXPage_abandon', 'AXPage_training_list', 'AXPage_training_mode',
                  'AXPage_character_detail', 'AXPage_result', 'AXPage_formal_confirm',
-                 'AXPage_support_confirm', 'AXPage_result_reward'):
+                 'AXPage_carry_confirm', 'AXPage_support_confirm', 'AXPage_result_reward'):
         if name == 'AXPage_result':
             # The plain training-ground result page has no 获得分数 line, so either
             # calibrated result label may identify the page.
@@ -747,6 +748,30 @@ def test_real_support_dialog_clicks_the_confirm_label_centre(maa_axis):
     x, y = controller.clicks[0]
     # OCR box of 确认 on the saved 1280x720 frame is [754,619,60,37].
     assert 754 <= x <= 754 + 60 and 619 <= y <= 619 + 37
+
+
+def test_real_clan_formal_return_time_dialog_frame_is_recognised(maa_axis):
+    """2026-12-25 live: 使用返还时间的团队战开始确认 uses the carry layout."""
+    image = native.read_image(ROOT / 'tests/data/axis-clan-formal-return-time-20261225.png')
+    for name in ('AXCarryConfirmTitle', 'AXCarryConfirmMessage',
+                 'AXActionLabel_carry_confirm', 'AXPage_carry_confirm'):
+        assert node_on(maa_axis, image, name)['native_ok'] is True, name
+    for name in ('AXPage_formal_confirm', 'AXPage_support_confirm', 'AXPage_battle',
+                 'AXPage_formation', 'AXPage_result', 'AXPage_result_reward'):
+        assert node_on(maa_axis, image, name)['native_ok'] is False, name
+
+
+def test_real_return_time_dialog_clicks_the_battle_label_centre(maa_axis):
+    image = native.read_image(ROOT / 'tests/data/axis-clan-formal-return-time-20261225.png')
+    tasker, controller = tasker_for(maa_axis, [[image]])
+    try:
+        receipt = native.run(tasker, 'AXCarryConfirm', reset_hits=('AXCarryConfirm',))
+    finally:
+        tasker.post_stop().wait()
+    assert receipt['native_ok'] is True
+    assert len(controller.clicks) == 1
+    x, y = controller.clicks[0]
+    assert 735 <= x <= 735 + 105 and 610 <= y <= 610 + 55
 
 
 @pytest.mark.parametrize('name', ['formation.png', 'formation-five.png'])
@@ -1865,9 +1890,11 @@ def test_startup_clan_formal_confirms_the_challenge_dialog(calibration, tmp_path
     assert result['outcome'] == 'complete'
     assert events[:5] == ['configure', 'AXChallenge', 'AXStartBattle',
         'AXFormalConfirm', 'AXOpenMenu']
-    formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm')
+    formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm',
+        'AXPage_carry_confirm')
     assert runner.script_waits[2] == formal_targets
-    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_support_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_support_confirm',
+        'AXPage_carry_confirm')
     assert any('团队战开始确认' in message and '战斗' in message for message in messages)
 
 
@@ -1880,6 +1907,11 @@ def test_pipeline_installs_the_formal_confirmation_and_reward_nodes(calibration,
     assert nodes['AXFormalConfirm']['recognition'] == 'Custom'
     assert nodes['AXFormalConfirm']['custom_recognition_param']['action_name'] == \
         'formal_confirm'
+    assert nodes['AXPage_carry_confirm']['all_of'] == ['AXCarryConfirmTitle',
+        'AXCarryConfirmMessage', 'AXActionLabel_carry_confirm']
+    assert nodes['AXCarryConfirm']['recognition'] == 'Custom'
+    assert nodes['AXCarryConfirm']['custom_recognition_param']['action_name'] == \
+        'carry_confirm'
     assert nodes['AXPage_support_confirm']['all_of'] == ['AXSupportConfirmTitle',
         'AXSupportConfirmMessage', 'AXActionLabel_support_confirm']
     assert nodes['AXSupportConfirm']['recognition'] == 'Custom'
@@ -1889,6 +1921,27 @@ def test_pipeline_installs_the_formal_confirmation_and_reward_nodes(calibration,
         'AXRewardLabel_1']
     assert nodes['AXResultRewardConfirm']['action'] == 'Click'
     assert nodes['AXResultRewardConfirm']['target'] == module.RESULT_REWARD_TARGET
+
+
+def test_startup_clan_formal_confirms_the_return_time_dialog(calibration, tmp_path,
+        monkeypatch):
+    """使用返还时间（补偿刀）时确认“要使用返还时间进行团队战吗？”并点战斗。"""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    request = request_from_document(document(), start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_carry_confirm',
+               'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXCarryConfirm']
+    assert 'AXFormalConfirm' not in events
+    assert runner.script_waits[2] == ('AXPage_battle', 'AXPage_support_confirm',
+        'AXPage_formal_confirm', 'AXPage_carry_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_support_confirm',
+        'AXPage_formal_confirm')
+    assert any('返还时间' in message and '战斗' in message for message in messages)
 
 
 def test_startup_clan_formal_confirms_the_support_borrow_dialog(calibration, tmp_path,
@@ -1905,10 +1958,12 @@ def test_startup_clan_formal_confirms_the_support_borrow_dialog(calibration, tmp
     assert result['outcome'] == 'complete'
     assert events[:6] == ['configure', 'AXChallenge', 'AXStartBattle',
         'AXSupportConfirm', 'AXFormalConfirm', 'AXOpenMenu']
-    formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm')
+    formal_targets = ('AXPage_battle', 'AXPage_support_confirm', 'AXPage_formal_confirm',
+        'AXPage_carry_confirm')
     assert runner.script_waits[2] == formal_targets
-    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_formal_confirm')
-    assert runner.script_waits[4] == ('AXPage_battle',)
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_formal_confirm',
+        'AXPage_carry_confirm')
+    assert runner.script_waits[4] == ('AXPage_battle', 'AXPage_carry_confirm')
     assert any('支援角色确认' in message and '要借用这个角色吗' in message
         for message in messages)
 
@@ -1943,7 +1998,8 @@ def test_startup_clan_formal_support_then_battle_when_consume_prompt_suppressed(
     assert result['outcome'] == 'complete'
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXSupportConfirm']
     assert 'AXFormalConfirm' not in events
-    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_formal_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle', 'AXPage_formal_confirm',
+        'AXPage_carry_confirm')
     assert runner.script_waits[4] == ('AXPage_paused',)
 
 
@@ -1959,7 +2015,7 @@ def test_startup_does_not_reclick_a_support_dialog_that_stays(calibration, tmp_p
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'] == (
-        'axis_runner_page_timeout:AXPage_battle,AXPage_formal_confirm')
+        'axis_runner_page_timeout:AXPage_battle,AXPage_formal_confirm,AXPage_carry_confirm')
     assert events.count('AXSupportConfirm') == 1
 
 
@@ -3968,6 +4024,22 @@ def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, mo
     runner._tick = lambda: dict(result=False, remaining_seconds=10)
     with pytest.raises(RuntimeError, match='axis_runner_result_unverified'):
         runner.wait_result(seconds=0)
+
+
+def test_wait_propagates_owner_stop_instead_of_swallowing_it(calibration, tmp_path):
+    """停止 during a wait must leave promptly; choose() returns AXUnknown on stop."""
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    calls = []
+
+    def choose(names, *, timeout=10000):
+        calls.append(tuple(names))
+        runner.tasker.stopping = True
+        return 'AXUnknown'
+
+    runner.choose = choose
+    with pytest.raises(RuntimeError, match='stopped'):
+        runner.wait(['AXPage_battle'], seconds=1)
+    assert len(calls) == 1
 
 
 def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkeypatch):
