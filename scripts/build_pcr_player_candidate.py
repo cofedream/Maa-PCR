@@ -152,7 +152,7 @@ def create_native_entry(output):
     logs.mkdir(parents=True)
     env=dict(os.environ,DOTNET_CLI_TELEMETRY_OPTOUT='1',DOTNET_NOLOGO='1',
         DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1',DOTNET_CLI_HOME=str(logs/'dotnet-home'),
-        MSBUILDDISABLENODEREUSE='1')
+        DOTNET_ADD_GLOBAL_TOOLS_TO_PATH='false',MSBUILDDISABLENODEREUSE='1')
     command=[str(SDK/'dotnet.exe'),'msbuild',str(project),'/t:CreateEntry','/nologo','/v:minimal',
         '/p:SdkTaskAssembly='+str(tasks),'/p:HostTemplate='+str(template),
         '/p:EntryOutput='+str(output/'MFAAvalonia.exe'),'/p:GuiAssembly='+str(output/'MFAAvalonia.dll')]
