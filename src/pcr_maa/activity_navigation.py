@@ -73,14 +73,33 @@ def _frame_key(image):
     return image.shape, image.dtype.str, frame_pixel_sha256(image)
 
 
-def _same_tile_fragment(part, whole):
-    # A second crop can truncate the very same label (e.g. 驾车游 -> 驾车).
-    # Never merge a neighbour, an unrelated OCR guess or two partial readings.
-    if part['text'] == whole['text'] or part['text'] not in whole['text']:
-        return False
+def _inside_tile(part, whole):
     x, y, w, h = part['box']
     left, top, width, height = whole['box']
-    return left <= x and top <= y and x + w <= left + width and y + h <= top + height
+    return left <= x < x + w <= left + width and top <= y < y + h <= top + height
+
+
+def _same_tile_fragment(part, whole):
+    # A second crop can truncate the very same label (e.g. 驾车游 -> 驾车).
+    return (part['text'] != whole['text'] and part['text'] in whole['text']
+            and _inside_tile(part, whole))
+
+
+def _split_story_cue(words):
+    # A pair of adjacent glyphs can veto absence, never authorize an entry click.
+    # OCR order varies. Compare within one pass and exclude the bottom 剧情 tab.
+    letters = [(word['text'].strip(), *word['box']) for word in words
+               if word['text'].strip() in ('剧', '情', '活', '动') and 80 <= word['box'][1] < 655]
+    for left, x, y, w, h in letters:
+        for right, x2, y2, w2, h2 in letters:
+            if left + right not in ('剧情', '情活', '活动'):
+                continue
+            height = min(h, h2)
+            overlap = min(y + h, y2 + h2) - max(y, y2)
+            if (min(w, w2, height) > 0 and overlap >= height / 2
+                    and -min(w, w2) / 2 <= x2 - (x + w) <= height):
+                return True
+    return False
 
 
 def _missing_adventure_entry(context, image, target, *, words=None):
@@ -101,6 +120,8 @@ def _missing_adventure_entry(context, image, target, *, words=None):
         strips.append(strip.raw_detail['all'])
     cue = {'current': r'活动|情活', 'revival': r'复刻|^复$|^刻$', 'abyss': r'深渊|讨伐|深淵'}[target]
     # Check even faint cues in both raw crops before suppressing duplicate labels.
+    if target == 'current' and any(_split_story_cue(group) for group in (words, *strips)):
+        return None
     for word in [*words, *strips[0], *strips[1]]:
         text = re.sub(r'\s+', '', word['text'])
         if (re.search(cue, text) or re.search('确认|确定|取消|关闭|网络错误|通信错误|重试|连接中', text)
@@ -114,6 +135,11 @@ def _missing_adventure_entry(context, image, target, *, words=None):
                 and .9 <= word['score'] <= 1 and re.fullmatch(r'[一-龥]{2,}', word['text']))
 
     crops = [[word for word in strip if readable(word)] for strip in strips]
+    # An unreadable narrow crop is only explained by a clear label at the same
+    # position in the wider crop. A readable neighbour elsewhere is insufficient.
+    if target in EVENT_LABELS and not crops[1] and not any(
+            _inside_tile(part, whole) for part in strips[1] for whole in crops[0]):
+        return None
     labels = {word['text'] for i, crop in enumerate(crops) for word in crop
               if not any(_same_tile_fragment(word, other) for other in crops[1 - i])}
     return tuple(sorted(labels)) or None
