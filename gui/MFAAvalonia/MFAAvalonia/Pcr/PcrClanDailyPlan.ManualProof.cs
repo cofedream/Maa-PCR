@@ -12,7 +12,7 @@ public static partial class PcrClanDailyPlan
     // These labels explain an already chosen lineup. None of the plans assembled for
     // the read-only receipt reader escape this method or confer permission to fight.
     internal static IReadOnlyDictionary<string, string> ManualProofStatus(
-        IReadOnlyList<PcrClanDailyPlanSlot> selected, PcrClanGuideDocument currentGuide,
+        IReadOnlyList<PcrClanDailyPlanSlot> selected, string selectedPhase, PcrClanGuideDocument currentGuide,
         string guideStatePath, string configDirectory, string repository, DateTimeOffset now,
         PcrClanProofReader? readProof = null, CancellationToken cancellationToken = default)
     {
@@ -22,7 +22,8 @@ public static partial class PcrClanDailyPlan
         if (selected.Count == 0) return statuses;
         var references = selected.GroupBy(s => s.BundleSha256 + ":" + s.JobId, StringComparer.Ordinal).ToArray();
         foreach (var group in references) statuses[group.Key] = unverified;
-        if (selected.Count > 3 || currentGuide.Job["period"]?.Type != JTokenType.String) return statuses;
+        if (selected.Count > 3 || selectedPhase is not ("B" or "C" or "D" or "E")
+            || currentGuide.Job["period"]?.Type != JTokenType.String) return statuses;
 
         try
         {
@@ -74,6 +75,15 @@ public static partial class PcrClanDailyPlan
                         statuses[group.Key] = "专武条件未确认 · 核对后建议模拟";
                         continue;
                     }
+                    // A shared BC job is reviewed as BC. Only the private receipt query is
+                    // narrowed to the phase displayed on this row. The ordinary BC reader
+                    // requires BOTH difficulties and reports the lower result.
+                    if ((string?)plan["phase"] != selectedPhase)
+                    {
+                        if ((string?)plan["phase"] != "BC" || selectedPhase is not ("B" or "C")) continue;
+                        plan["phase"] = selectedPhase;
+                        plan["confirmed_for"] = PcrClanGuide.Fingerprint(plan);
+                    }
                     rows.Add(new(group.Key, reference, ((JArray)plan["unit_ids"]!).Values<int>().ToArray(),
                         plan, job, reference.JobId, AuthorDamage(inputs, reference, job), note, noteStamp, gear));
                 }
@@ -116,8 +126,12 @@ public static partial class PcrClanDailyPlan
         if (proof == null || proof.Kind is not ("formal" or "simulation") || proof.Damage < 0
             || proof.FullHpLimit <= 0 || string.IsNullOrWhiteSpace(proof.IntentId))
             return "建议模拟 · 暂无本号同条件记录";
-        var result = Assess(row, proof);
         var kind = proof.Kind == "formal" ? "正式" : "模拟";
+        // A same-condition result is still useful without a benchmark. Only the
+        // formal recommendation needs a qualifying minimum before it can be saved.
+        if (row.AuthorDamage == null && row.Note.MinimumDamage == null)
+            return $"本号{kind}伤害 {proof.Damage:N0}";
+        var result = Assess(row, proof);
         var status = result.Qualified ? "本号实测达标" : result.Status;
         return $"{status} · {kind} {proof.Damage:N0}" + (result.Qualified ? "" : "，建议模拟复核");
     }

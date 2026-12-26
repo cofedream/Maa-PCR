@@ -45,7 +45,7 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
         : "保留当前战斗继承，进战读取 SET／AUTO／速度，只调整与作业不同的项。"
             + "正常流程不例行进入设置页检查继承。"
             + "普通挑战和模拟需校正时，须确认仍在受影响角色首次 UB 前；无法确认或已错过时停止。无战中切换时支持 "
-            + string.Join("／", AutoBattleSpeeds.Order()) + " 倍速。";
+            + string.Join("／", AutoBattleSpeeds.Order()) + " 倍速，具体以所选目标允许的倍速为准。";
 
     public static PcrClanCalibration Read(string repository, string? contentVersion) => Read(repository, contentVersion, IndexSha256);
 

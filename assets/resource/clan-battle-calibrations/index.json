@@ -31,6 +31,20 @@
         "simulation",
         "formal"
       ]
+    },
+    {
+      "calibration_id": "cn-bilibili-202612111840-clan-simulation",
+      "server": "cn-bilibili",
+      "content_version": "202612111840",
+      "frame_size": [
+        1280,
+        720
+      ],
+      "profile_path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/profile.json",
+      "profile_sha256": "61ec67dcece51dcaa95d30c7280bc4b7f495f20751d5bb355af1bceb3638ce91",
+      "capabilities": [
+        "simulation"
+      ]
     }
   ]
 }

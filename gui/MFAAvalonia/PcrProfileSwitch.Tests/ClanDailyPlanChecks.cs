@@ -188,7 +188,8 @@ internal static class ClanDailyPlanChecks
         File.WriteAllText(snapshotPath, partial.ToString()); current.SnapshotSha256 = PcrClanGuide.Stamp(snapshotPath)!; current.ConfirmedFor = null;
         Throws(() => PcrClanGuide.BuildPlan(current, config, root, now), "qsjs_partial_missing_ownership_unknown"); File.WriteAllBytes(snapshotPath, snapshotBytes);
         current.SnapshotSha256 = PcrClanGuide.Hash(snapshotBytes); PcrClanGuide.Select(current, bundlePath, "three"); current.Job["period"] = "2026-10";
-        guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
+        guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true, replaceConflict: true, out _);
+        PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
         Require(!PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Complete && PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Warnings.Any(s => s.Contains("期次必须一致")), "mixed_periods_not_complete");
         Throws(() => Recommend(daily, current, null, guidePath, now), "recommend_only_selected_period");
         File.WriteAllBytes(guidePath, guideBytes); guideStamp = PcrClanGuide.Hash(guideBytes); current = PcrClanGuide.Read(guidePath);
@@ -196,7 +197,8 @@ internal static class ClanDailyPlanChecks
         var other = (JObject)snapshot.DeepClone(); other["account_id"] = "654321"; cache.Save(Encoding.UTF8.GetBytes(other.ToString()), catalog, "654321", now, null);
         var otherPath = PcrClanGuide.SnapshotPaths(config).Single(p => p != snapshotPath);
         PcrClanGuide.Select(current, bundlePath, "other-account"); current.SnapshotPath = otherPath; current.SnapshotSha256 = PcrClanGuide.Stamp(otherPath)!;
-        guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true); PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
+        guideStamp = PcrClanGuide.Save(current, guidePath, guideStamp, config, root, now, true, replaceConflict: true, out _);
+        PcrClanDailyPlan.Assign(daily, 3, current, guidePath, config, root, now);
         Require(!PcrClanDailyPlan.Review(daily, guidePath, config, root, now).Complete, "mixed_accounts_not_complete");
         Throws(() => Recommend(daily, current, null, guidePath, now), "recommend_only_selected_account");
         File.WriteAllBytes(guidePath, guideBytes); current = PcrClanGuide.Read(guidePath);

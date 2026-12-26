@@ -85,9 +85,9 @@ internal static class ClanManualMatchChecks
             && result.Teams.All(t => !t.NeedsReview && t.Source.ConfirmedFor == "")
             && result.Teams.SelectMany(t => t.Units).Distinct().Count() == 15,
             "no_saved_jobs_or_trials_needed__" + result.Summary + result.Exclusions);
-        Check(result.Exclusions.Contains("支援") && result.Exclusions.Contains("星") && result.Exclusions.Contains("期次")
+        Check(result.Exclusions.Contains("支援") && result.Exclusions.Contains("期次")
             && result.Teams[0].Operations.Contains("67 秒") && result.Teams[2].Damage == null,
-            "no_support_or_mismatch_preserves_author_switches");
+            "complete_team_beats_higher_damage_star_mismatch_and_preserves_switches");
         var summary = result.TeamText(false);
         Check(summary.Contains("合成角色100101 5★ · SET 开 / 合成角色100201 5★ · SET 关") && summary.Contains("67 秒")
             && !summary.Contains(result.Account) && !summary.Contains(root) && !summary.Contains("BV1") && !summary.Contains("http"),
@@ -96,6 +96,191 @@ internal static class ClanManualMatchChecks
             && Match(new("B", null, 31)).Teams.Length == 0, "boss_round_and_phase");
         var noBundle = new PcrClanGuideDocument { SnapshotPath = cache, SnapshotSha256 = selected.SnapshotSha256 };
         Check(Match(input: noBundle, additional: new[] { path, path }).Teams.Length == 3, "manual_bundles_without_selection");
+        var genericPath = Path.Combine(root, "generic.json");
+        PcrClanManualMatch Search(PcrClanManualQuery filter, params JObject[] rows)
+        {
+            var bundle = (JObject)material.DeepClone();
+            bundle["jobs"] = new JArray(rows);
+            File.WriteAllText(genericPath, bundle.ToString());
+            var hash = PcrClanGuide.Stamp(genericPath);
+            var match = Match(filter, noBundle, new[] { genericPath });
+            Check(hash == PcrClanGuide.Stamp(genericPath) && selected.SnapshotSha256 == PcrClanGuide.Stamp(cache)
+                && !File.Exists(state), "manual_match_keeps_inputs");
+            return match;
+        }
+        JObject Universal(JObject row, int number)
+        {
+            var job = (JObject)row.DeepClone();
+            job["phase"] = "BC";
+            job["round_min"] = 1;
+            job["round_max"] = 22;
+            job["boss"] = JValue.CreateNull();
+            job["boss_name"] = "";
+            job["team_label"] = "通用队" + number;
+            job["warnings"] = new JArray("原图声明通用队伍，BOSS须明确选择。");
+            return job;
+        }
+        var query = new PcrClanManualQuery("C", 9, 5);
+        var u1 = Universal(first, 1);
+        var u2 = Universal(second, 2);
+        var u3 = Universal(mismatch, 3);
+        u1["unit_ids"]![0] = JValue.CreateNull();
+        u1["set_by_unit"]![ids[0].ToString()]!.Parent!.Remove();
+        u1["stars"]![1] = JValue.CreateNull();
+        var mobile = Search(query, u1, u2, u3);
+        Check(mobile.Teams.Length == 3 && mobile.Teams.SelectMany(t => t.Units).Distinct().Count() == 15
+            && mobile.Teams.All(t => t.NeedsReview && t.Source.ConfirmedFor.Length == 0)
+            && mobile.Summary.Contains("已配齐 3 队，均须对图核对") && mobile.Rounds.Contains("第 9 周目"), "generic_three_reviewable_teams");
+        var flexible = mobile.Teams.Single(t => t.Source.JobId == "first");
+        var variant = mobile.Teams.Single(t => t.HasStarMismatch);
+        Check(flexible.Generic && flexible.Phase == "C" && flexible.SourcePhase == "BC" && flexible.Boss == null
+            && flexible.AllowedBossMask == 5 && flexible.Target.Contains("1、3")
+            && flexible.Roster[0] is { Set: "开", SetProposal: true }
+            && flexible.Roster[1] is { Stars: 5, GuideStars: null, StarMismatch: false }, "unbound_generic_keeps_recognized_set");
+        Check(variant.Roster[0] is { Stars: 5, GuideStars: 3, StarMismatch: true }
+            && mobile.TeamText(true).Contains("本号 5★ / 作业 3★") && mobile.TeamText(true).Contains("先模拟"),
+            "summary_retains_both_stars_and_advice");
+        var bound = flexible.BoundTo(3);
+        Check(bound.Boss == 3 && bound.Target == "C3" && bound.Label.StartsWith("C3 · ")
+            && flexible.Boss == null && bound.Key == flexible.Key && bound.Source.ConfirmedFor == ""
+            && bound.BoundTo(1).Label.StartsWith("C1 · "), "explicit_target_only_on_copy");
+        foreach (var illegal in new[] { 0, 2, 4, 6, 33 })
+        {
+            try { flexible.BoundTo(illegal); throw new Exception("bound_to_unselected_boss"); }
+            catch (InvalidDataException) { count++; }
+        }
+        try { result.Teams[0].BoundTo(3); throw new Exception("rebound_fixed_boss"); }
+        catch (InvalidDataException) { count++; }
+        var swap = query with { ExcludedTeams = new[] { flexible.Units.Reverse().ToArray() } };
+        var secondChoice = Search(swap, u1, u2, u3);
+        Check(secondChoice.Teams.Length == 2 && secondChoice.Teams.All(t => t.Key != flexible.Key)
+            && secondChoice.Exclusions.Contains("排除") && Search(query, u1, u2, u3).Fingerprint == mobile.Fingerprint,
+            "swap_excludes_five_as_a_set_and_restores");
+        var withoutUnavailable = query with { ExcludedTeams = new[] { new[] { 91, 92, 93, 94, 95 } } };
+        Check(Search(withoutUnavailable, u1, u2, u3).Fingerprint != mobile.Fingerprint, "exclusions_bound_in_confirmation");
+        try { Search(query with { ExcludedTeams = new[] { new[] { 1, 2, 2, 3, 4 } } }, u1); throw new Exception("invalid_lineup_accepted"); }
+        catch (InvalidDataException) { count++; }
+        var contradictory = (JObject)u1.DeepClone();
+        contradictory["set_by_unit"]![ids[0].ToString()] = false;
+        Check(Search(query, contradictory).Teams.Single().Roster[0] is { Set: "待核", SetProposal: false },
+            "conflicting_set_never_guessed");
+        contradictory = (JObject)u2.DeepClone();
+        contradictory["set_by_unit"] = new JObject();
+        contradictory["members"]![0]!["proposal_unit_id"] = ids[0];
+        Check(Search(query, contradictory).Teams.Single().Roster[0].Set == "待核", "set_for_a_different_unit_not_reused");
+        contradictory["unit_ids"]![0] = JValue.CreateNull();
+        contradictory["members"]![0]!["unit_id"] = ids[5];
+        Check(Search(query, contradictory).Teams.Length == 0, "conflicting_identity_proposal_rejected");
+        Check(Search(query with { Phase = "B", Round = 1 }, u1).Teams.Length == 1
+            && Search(query with { Round = 22 }, u1).Teams.Length == 1 && Search(query with { Round = 23 }, u1).Teams.Length == 0
+            && Search(query with { Phase = "D" }, u1).Teams.Length == 0, "generic_respects_phase_and_range");
+        var unknown = (JObject)u1.DeepClone();
+        unknown.Remove("warnings");
+        Check(Search(query, unknown).Teams.Length == 0, "missing_boss_alone_is_not_generic");
+        unknown = (JObject)u2.DeepClone();
+        unknown["team_label"] = "未识别";
+        Check(Search(query, unknown).Teams.Length == 0, "missing_team_label_not_generic");
+        unknown = (JObject)u2.DeepClone();
+        unknown["boss_name"] = "某个确定的BOSS";
+        Check(Search(query, unknown).Teams.Length == 0, "named_boss_cannot_be_generic");
+        unknown = (JObject)u2.DeepClone();
+        unknown["boss"] = 0;
+        Check(Search(query, unknown).Teams.Length == 0, "zero_boss_cannot_be_generic");
+        unknown = (JObject)u2.DeepClone();
+        unknown["boss"] = 4;
+        Check(Search(query, unknown).Teams.Length == 0, "generic_label_never_overrides_explicit_boss");
+        var invalidStars = (JObject)u3.DeepClone();
+        invalidStars["stars"]![4] = 7;
+        Check(Search(query, invalidStars).Teams.Length == 0, "invalid_grade_not_a_star_variant");
+        Check(Search(query, Universal(specified, 4)).Teams.Length == 0, "generic_never_borrows");
+        Check(Search(query, Universal(wrong, 4)).Teams.Length == 0, "generic_respects_period");
+        Check(Search(new("D", 23, 31), first, second, mismatch).Teams.Any(t => t.NeedsReview && t.Review.Any(w => w.Contains("模拟"))),
+            "fixed_star_difference_requires_simulation");
+        var alternate = (JObject)u1.DeepClone();
+        alternate["source"]!["job_id"] = "same-five-different-order";
+        alternate["unit_ids"] = new JArray(flexible.Units.Reverse());
+        alternate["round_min"] = 6;
+        Check(Search(swap, u1, alternate, u2, u3).Teams.Length == 2, "swap_also_removes_reordered_duplicates_across_round_ranges");
+        var changedRound = (JObject)u1.DeepClone();
+        changedRound["round_max"] = int.MaxValue;
+        Check(Search(query, changedRound).Teams.Length == 0, "only_null_means_open_ended_rounds");
+        var confirmedGeneric = new PcrClanGuideDocument { SnapshotPath = cache, SnapshotSha256 = selected.SnapshotSha256 };
+        var rawSecond = Search(query, u2).Teams.Single();
+        PcrClanGuide.Select(confirmedGeneric, genericPath, "second");
+        confirmedGeneric.Job["boss"] = 3;
+        confirmedGeneric.Job["phase"] = "C";
+        confirmedGeneric.Job["team_label"] = "已保存的 C3";
+        confirmedGeneric.Job["unit_ids"]![4] = ids[4];
+        ((JObject)confirmedGeneric.Job["set_by_unit"]!).Remove(ids[9].ToString());
+        confirmedGeneric.Job["set_by_unit"]![ids[4].ToString()] = true;
+        confirmedGeneric.Job["set_by_unit"]![ids[5].ToString()] = false;
+        confirmedGeneric.Job["auto"] = !(bool)u2["auto"]!;
+        var fixedState = Path.Combine(root, "fixed-from-generic.json");
+        var fixedHash = PcrClanGuide.Save(confirmedGeneric, fixedState, null, config, repository, now, true);
+        PcrClanManualTeam SavedSource(PcrClanManualQuery filter) =>
+            PcrClanDailyPlan.MatchManual(confirmedGeneric, Array.Empty<string>(), filter, fixedState, config, repository, now).Teams.Single();
+        var savedSecond = SavedSource(query);
+        Check(savedSecond is { Generic: false, FromSavedJob: true, CanRestoreGeneric: true, Boss: 3, NeedsReview: false }
+            && savedSecond.Units[4] == ids[4] && savedSecond.Roster[0].Set == "关" && savedSecond.Source.ConfirmedFor.Length == 64
+            && SavedSource(query with { BossMask = 1 }) is { Generic: true, FromSavedJob: false, Boss: null, AllowedBossMask: 1 }
+            && SavedSource(query with { Phase = "B" }) is { Generic: true, FromSavedJob: false, Boss: null, Phase: "B" }
+            && PcrClanGuide.Stamp(fixedState) == fixedHash, "saved_target_does_not_hide_generic_elsewhere");
+        var restoreSecond = query with { OriginalTeamKeys = new HashSet<string> { savedSecond.Key } };
+        var restored = SavedSource(restoreSecond);
+        Check(restored is { Generic: true, FromSavedJob: false, CanRestoreGeneric: false, NeedsReview: true, Boss: null,
+                AllowedBossMask: 5, SourcePhase: "BC" } && restored.Key == rawSecond.Key && restored.Source.ConfirmedFor == ""
+            && restored.Source.MaterialSha256 == rawSecond.Source.MaterialSha256 && restored.Label == rawSecond.Label
+            && restored.Roster.SequenceEqual(rawSecond.Roster) && restored.Units.SequenceEqual(rawSecond.Units)
+            && restored.Operations == rawSecond.Operations && restored.Operations != savedSecond.Operations
+            && restored.BoundTo(1) is { Target: "C1", Source.ConfirmedFor: "", NeedsReview: true }
+            && SavedSource(query).Source.ConfirmedFor == savedSecond.Source.ConfirmedFor && PcrClanGuide.Stamp(fixedState) == fixedHash,
+            "retarget_restores_only_original_material_and_does_not_overwrite_saved_plan");
+        var excludedOriginal = restoreSecond with { ExcludedTeams = new[] { rawSecond.Units } };
+        Check(PcrClanDailyPlan.MatchManual(confirmedGeneric, Array.Empty<string>(), excludedOriginal, fixedState, config, repository, now)
+            .Teams.Length == 0, "retarget_reapplies_exclusions_to_original_lineup");
+        var changedStars = (JObject)snapshot.DeepClone();
+        changedStars["units"]![5]!["battle_rarity"] = 3;
+        try
+        {
+            File.WriteAllText(cache, changedStars.ToString());
+            confirmedGeneric.SnapshotSha256 = PcrClanGuide.Stamp(cache)!;
+            var expiredReview = SavedSource(query);
+            Check(expiredReview.FromSavedJob && expiredReview.NeedsReview && expiredReview.HasStarMismatch
+                && expiredReview.Source.ConfirmedFor.Length == 0 && PcrClanGuide.Stamp(fixedState) == fixedHash,
+                "saved_star_difference_cannot_reuse_confirmation");
+        }
+        finally { File.Copy(sourceSnapshot, cache, true); }
+        var ordinary = Team(2, 1, "ordinary", null);
+        ordinary["phase"] = "C"; ordinary["round_min"] = 1; ordinary["round_max"] = 22;
+        var mixed = Search(query, Universal(first, 1), u2, ordinary);
+        Check(mixed.Summary.Contains("已配齐 3 队，其中 2 队须对图核对") && !mixed.Summary.Contains("匹配 1/3"),
+            "three_teams_with_two_pending_reviews");
+        var pool = new PcrClanGuideDocument { SnapshotPath = cache, SnapshotSha256 = selected.SnapshotSha256 };
+        var poolState = Path.Combine(root, "three-saved.json");
+        string? poolHash = null;
+        foreach (var jobId in new[] { "first", "second", "ordinary" })
+        {
+            PcrClanGuide.Select(pool, genericPath, jobId);
+            pool.Job["boss"] = jobId == "ordinary" ? 1 : 3;
+            pool.Job["phase"] = "C";
+            poolHash = PcrClanGuide.Save(pool, poolState, poolHash, config, repository, now, true);
+        }
+        PcrClanManualMatch Rematch(params string[] keys) => PcrClanDailyPlan.MatchManual(pool, Array.Empty<string>(),
+            query with { OriginalTeamKeys = keys.ToHashSet(StringComparer.Ordinal) }, poolState, config, repository, now);
+        var beforeRetarget = Rematch();
+        var keySecond = pool.BundleSha256 + ":second";
+        var keyOrdinary = pool.BundleSha256 + ":ordinary";
+        var changed = Rematch(keySecond, keyOrdinary);
+        Check(beforeRetarget.Teams.Count(team => team.CanRestoreGeneric) == 2
+            && changed.Teams.Single(t => t.Source.JobId == "second") is { Generic: true, Boss: null, Source.ConfirmedFor: "" }
+            && changed.Teams.Single(t => t.Source.JobId == "first") is { CanRestoreGeneric: true, Boss: 3, FromSavedJob: true }
+            && changed.Teams.Single(t => t.Source.JobId == "ordinary") is { CanRestoreGeneric: false, Boss: 1, FromSavedJob: true }
+            && changed.Summary.Contains("已配齐 3 队，其中 1 队须对图核对") && PcrClanGuide.Stamp(poolState) == poolHash,
+            "retarget_only_selected_author_declared_generic_job");
+        Check(Rematch(savedSecond.Key).Teams.All(t => t.FromSavedJob) && Rematch(keyOrdinary, keySecond).Fingerprint == changed.Fingerprint
+            && Rematch(keySecond).Fingerprint != changed.Fingerprint, "retarget_keys_include_package_and_bind_confirmation_in_stable_order");
+        try { Rematch("second"); throw new Exception("bare_job_id_accepted"); }
+        catch (InvalidDataException) { count++; }
         try { Match(time: now.AddHours(25)); throw new Exception("expired_account_accepted"); }
         catch (InvalidDataException) { count++; }
         var changedAccount = (JObject)snapshot.DeepClone();
@@ -106,6 +291,25 @@ internal static class ClanManualMatchChecks
         var other = new PcrClanGuideDocument { SnapshotPath = otherCache, SnapshotSha256 = PcrClanGuide.Stamp(otherCache)!,
             BundlePath = path, BundleSha256 = selected.BundleSha256 };
         Check(Match(input: other).Fingerprint != result.Fingerprint, "account_part_of_confirmation");
+        var development = (JObject)changedAccount.DeepClone();
+        development["units"]![10]!["rarity"] = 4;
+        development["units"]![10]!["battle_rarity"] = 4;
+        development["units"]![10]!["unique_equipment"] = new JArray(new JObject { ["slot"] = 1, ["is_equipped"] = false });
+        PcrClanManualMatch WithGrowth()
+        {
+            File.WriteAllText(otherCache, development.ToString());
+            other.SnapshotSha256 = PcrClanGuide.Stamp(otherCache)!;
+            return Match(new("D", 23, 31), other);
+        }
+        var caution = WithGrowth();
+        Check(caution.Teams.Length == 3 && caution.Teams.Single(t => t.HasStarMismatch).GrowthWarnings.Single().Contains("未装备"),
+            "low_unlocked_stars_with_explicit_empty_slot_is_soft_warning");
+        development["unknown_fields"] = new JArray($"units.{ids[10]}.unique_equipment.1");
+        Check(WithGrowth().Teams.All(t => t.GrowthWarnings.Length == 0), "unknown_gear_not_treated_as_empty");
+        development["unknown_fields"] = new JArray($"units.{ids[14]}.battle_rarity");
+        var uncertain = WithGrowth();
+        Check(uncertain.Teams.Length == 2 && uncertain.Exclusions.Contains("缺少出战星级"),
+            "earlier_mismatch_cannot_hide_unknown_account_star");
         ((JArray)changedAccount["units"]!).RemoveAt(14);
         File.WriteAllText(otherCache, changedAccount.ToString());
         other.SnapshotSha256 = PcrClanGuide.Stamp(otherCache)!;
@@ -169,7 +373,7 @@ internal static class ClanManualMatchChecks
                 if (width < 600)
                 {
                     var roleRows = daily.GetLogicalDescendants().OfType<WrapPanel>()
-                        .Where(panel => panel.ItemWidth == 170 && panel.Children.Count == 5).ToArray();
+                        .Where(panel => panel.ItemWidth >= 170 && panel.Children.Count == 5 && panel.Children.All(child => child is Grid)).ToArray();
                     Check(roleRows.Length == 3 && roleRows.All(panel => panel.Children[4].Bounds.Y > panel.Children[0].Bounds.Y
                         && panel.Children.All(child => child.Bounds.Right <= panel.Bounds.Width + 1)), "narrow_wraps_all_three_lineups");
                 }
@@ -232,7 +436,7 @@ internal static class ClanManualMatchChecks
             File.WriteAllText(rawPath, raw.ToString());
             view.LoadBundle(rawPath);
             Click("帮我配三刀");
-            Check(view.StatusText.Contains("匹配 2/3") && Find(Confirm)?.IsEnabled == false
+            Check(view.StatusText.Contains("已配齐 3 队，其中 1 队须对图核对") && Find(Confirm)?.IsEnabled == false
                 && ClanRecommendationViewChecks.Text(daily).Contains("待核对作业"), "proposal_needs_individual_review__" + view.StatusText);
             Screenshot("manual-review.png", height: 1200);
             var review = daily.GetLogicalDescendants().OfType<CheckBox>().Single(check => check.Content?.ToString()?.Contains("核实第 3 刀") == true);
@@ -306,40 +510,48 @@ internal static class ClanManualMatchChecks
         var originalHash = PcrClanGuide.Stamp(library);
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        var reads = 0;
         var daily = new PcrClanDailyPlanView(repository, PcrClanDailyPlan.PathFor(config), config, library, () => selected, () => false)
         {
             ProofReader = (_, plans, _) =>
             {
+                var request = Interlocked.Increment(ref reads);
                 entered.Set();
                 if (!release.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException("manual_test_reader_not_released");
-                return plans.Keys.ToDictionary(key => key, _ => new PcrClanTrialResult(280_000_000, "simulation", "synthetic", 400_000_000));
+                var damage = request == 1 ? 987 : 280_000_000;
+                return plans.Keys.ToDictionary(key => key, _ => new PcrClanTrialResult(damage, "simulation", "synthetic", 400_000_000));
             }
         };
         void Click(string label) => ClanRecommendationViewChecks.Click(daily, daily.GetLogicalDescendants().OfType<Button>()
             .Single(button => Equals(button.Content, label)));
-        void FinishReader()
+        void FinishReader(System.Threading.Tasks.Task? pending = null)
         {
+            pending ??= daily.PendingManualProof;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (!daily.PendingManualProof.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(10))
+            while (!pending.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(10))
             { Dispatcher.UIThread.RunJobs(); Thread.Sleep(1); }
-            if (!daily.PendingManualProof.IsCompleted) throw new TimeoutException("manual_test_reader_did_not_exit");
-            daily.PendingManualProof.GetAwaiter().GetResult();
+            if (!pending.IsCompleted) throw new TimeoutException("manual_test_reader_did_not_exit");
+            pending.GetAwaiter().GetResult();
         }
+        var preview = System.Threading.Tasks.Task.CompletedTask;
         try
         {
             Click("帮我配三刀");
+            preview = daily.PendingManualProof;
             check(entered.Wait(TimeSpan.FromSeconds(5)) && !daily.PendingManualProof.IsCompleted && !daily.IsLoading
                 && daily.StatusText.Contains("匹配 3/3"), "slow_receipt_reader_does_not_block_preview__" + daily.StatusText);
             Click(Confirm);
             check(daily.StatusText.Contains("已确认手动方案") && !release.IsSet, "slow_reader_does_not_block_confirm");
         }
-        finally { release.Set(); FinishReader(); }
-        check(!ClanRecommendationViewChecks.Text(daily).Contains("本号实测达标"), "stale_receipt_ignored");
+        finally { release.Set(); FinishReader(); FinishReader(preview); }
+        var refreshed = ClanRecommendationViewChecks.Text(daily);
+        check(reads == 2 && refreshed.Contains("本号实测达标") && !refreshed.Contains("模拟 987"),
+            "unfinished_receipt_rechecked_after_confirmation_and_stale_response_ignored");
         Click("帮我配三刀");
         FinishReader();
         check(ClanRecommendationViewChecks.Text(daily).Contains("本号实测达标"), "optional_receipt_fills_live_preview");
         Click(Confirm);
-        check(ClanRecommendationViewChecks.Text(daily).Contains("本号实测达标") && PcrClanGuide.Stamp(library) == originalHash
+        check(reads == 3 && ClanRecommendationViewChecks.Text(daily).Contains("本号实测达标") && PcrClanGuide.Stamp(library) == originalHash
             && !File.Exists(PcrClanDailyPlan.PathFor(config)), "manual_keeps_verified_label_without_saving");
         daily.CloseManual();
         var saved = PcrClanGuide.Read(library);
@@ -354,17 +566,27 @@ internal static class ClanManualMatchChecks
         var random = new Random(347);
         for (var round = 0; round < 80; round++)
         {
-            var teams = Enumerable.Range(0, 12).Select(i => seed with
+            var teams = Enumerable.Range(0, 12).Select(i =>
             {
-                Units = Enumerable.Range(0, 32).OrderBy(_ => random.Next()).Take(5).ToArray(),
-                First = random.Next(1, 8), Last = random.Next(7, 14),
-                Review = random.Next(3) == 0 ? new[] { "待核对" } : Array.Empty<string>(),
-                Damage = random.Next(0, 100) * 100_000_000L
+                var review = random.Next(3) == 0 ? Enumerable.Repeat("待核对", random.Next(1, 4)).ToArray() : Array.Empty<string>();
+                var saved = review.Length == 0 && random.Next(2) == 0;
+                var first = random.Next(1, 8);
+                return seed with
+                {
+                    Source = new PcrClanDailyPlanSlot { JobId = "trial-" + i, ConfirmedFor = saved ? new string('b', 64) : "" },
+                    Units = Enumerable.Range(0, 32).OrderBy(_ => random.Next()).Take(5).ToArray(),
+                    First = first, Last = first + random.Next(0, 6), Review = review,
+                    GrowthWarnings = review.Length > 0 && random.Next(2) == 0 ? new[] { "专武未装备" } : Array.Empty<string>(),
+                    Roster = seed.Roster.Select(member => member with { AccountStars = random.Next(2) == 0 }).ToArray(),
+                    Damage = random.Next(0, 100) * 100_000_000L
+                };
             }).ToArray();
-            for (var i = 0; i < teams.Length; i++) teams[i] = teams[i] with { Last = teams[i].First + random.Next(0, 6) };
-            static (int, int, decimal) Score(PcrClanManualTeam[] chosen) =>
-                (chosen.Length, chosen.Count(t => !t.NeedsReview), chosen.Sum(t => (decimal)(t.Damage ?? 0)));
-            var best = (0, 0, 0m);
+            static (int, int, int, int, int, decimal) Score(PcrClanManualTeam[] chosen) =>
+                (chosen.Length, chosen.Count(t => !t.NeedsReview), chosen.Count(t => t.Source.ConfirmedFor.Length > 0),
+                    -chosen.Sum(t => t.GrowthWarnings.Length),
+                    -chosen.Where(t => t.NeedsReview).Sum(t => t.Review.Length + t.Roster.Count(m => m.AccountStars)),
+                    chosen.Sum(t => (decimal)(t.Damage ?? 0)));
+            var best = (0, 0, 0, 0, 0, 0m);
             for (var i = 0; i < teams.Length; i++)
                 for (var j = i; j < teams.Length; j++)
                     for (var k = j; k < teams.Length; k++)

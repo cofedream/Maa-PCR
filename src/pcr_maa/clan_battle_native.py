@@ -330,6 +330,9 @@ def auto_battle_pipeline(calibration, plan):
         all_of=['CBOpeningInputReady', *opening_guards, 'CBOpeningRetryGuard'], action='Click', target=[1204, 31, 6, 6],
         max_hit=1, next=['CBOpeningRead'], timeout=15000, rate_limit=1, pre_delay=0, post_delay=300,
         on_error=['LabyDisconnect6002Observed'])
+    if calibration.get('version') == 2 and not plan.get('switches') and plan.get('support_mode') == 'none':
+        # Don't spend time reading the full HUD until both guarded pause clicks have failed.
+        nodes['CBPauseRetry']['next'].append('CBOpeningMatch')
     if 'inheritance' in spec:
         from .clan_battle_inheritance import inheritance_pipeline
         nodes.update(inheritance_pipeline(spec['inheritance']))
@@ -1162,6 +1165,51 @@ def _detail(receipt):
         return detail
     except (KeyError, IndexError, TypeError, ValueError):
         raise RuntimeError('clan_battle_native_detail_unknown') from None
+
+
+def _static_simulation_result_tail(directory, after, through, started_ns, ended_ns):
+    """Look only at this wait's saved observations. No new capture or game input."""
+    # At most 32 consecutive unknown-page observations, spanning at least 20 s.
+    # File times delimit saved observations, not the emulator's capture clock.
+    count, second = 32, 1_000_000_000
+    if through - after < count:
+        return False
+    reference, newest, later, tasks = None, None, ended_ns, set()
+    try:
+        for number in range(through, through - count, -1):
+            stem = directory / f'{number:03d}-GTChoose'
+            log, frame = stem.with_suffix('.json'), stem.with_suffix('.png')
+            if log.is_symlink() or frame.is_symlink() or not log.is_file() or not frame.is_file():
+                return False
+            logged, saved = log.stat(), frame.stat()
+            stamp = saved.st_mtime_ns
+            if (not started_ns <= logged.st_mtime_ns <= stamp <= later
+                    or later - stamp > 5 * second or not 0 < logged.st_size <= 8192
+                    or not 0 < saved.st_size <= 3 * 1024 * 1024):
+                return False
+            receipt = json.loads(log.read_bytes())
+            task, nodes = receipt['task_id'], receipt['nodes']
+            if (receipt['native_ok'] is not True or receipt['tasker_inited'] is not True
+                    or type(task) is not int or task <= 0 or task in tasks
+                    or [n['name'] for n in nodes] != ['GTChoose', 'GTUnknown']
+                    or any(n['completed'] is not True or n['action']['success'] is not True
+                        or n['action']['name'] != n['name'] for n in nodes)):
+                return False
+            tasks.add(task)
+            data = frame.read_bytes()
+            if reference is None:
+                # Check the 1280x720 PNG header before decoding one representative.
+                if not data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x05\x00\x00\x00\x02\xd0'):
+                    return False
+                native.read_image(frame)
+                reference, newest = data, stamp
+            elif data != reference:
+                return False
+            later = stamp
+        return newest - later >= 20 * second
+    except Exception:
+        # Missing, unreadable or malformed evidence must not mask the timeout.
+        return False
 
 
 def _result_detail(receipt):
@@ -2258,7 +2306,8 @@ class NativeClanBattle(NativeGuideTrial):
         self.characters.begin_opening(token, control_policy=policy, owner_source=binding,
             start_seconds=start_seconds, action_kind=action_kind,
             owner_valid=lambda: self.account_binding_valid(self.plan) and self._account_binding == binding)
-        opening_match = dict(mode='opening_match', opening_start_token=token,
+        opening_match = dict(mode='opening_after_retry' if action_kind == 'simulation' else 'opening_match',
+            opening_start_token=token,
             battle_speed=self.battle_speed, start_seconds=start_seconds if start_seconds is not None else getattr(self, 'start_seconds', 90))
         if not self.tasker.resource.override_pipeline({
                 'CBStart': dict(custom_recognition_param=dict(mode='start', opening_start_token=token)),
@@ -2291,11 +2340,24 @@ class NativeClanBattle(NativeGuideTrial):
         ready = self.verify_team(plan)
         require_timing(self, plan)
         if self.calibration and self.calibration.get('auto_battle') and not plan['switches']:
-            self.arm_opening_start(uuid4().hex, start_seconds=90, action_kind='simulation')
+            start_token = uuid4().hex
+            self.arm_opening_start(start_token, start_seconds=90, action_kind='simulation')
         start = self.run('CBStart', click=True)
         if self.calibration and self.calibration.get('auto_battle') and not plan['switches']:
             initial = start
             opening = _detail(start)
+            if opening.get('opening_retry_readback') is True:
+                native.require_native_input(start, ('CBStart', 'CBPauseOpening', 'CBPauseRetry'))
+                if (start.get('native_ok') is not True or start['nodes'][-1].get('completed') is not True
+                        or [row.get('name') for row in start['nodes']] !=
+                            ['CBStart', 'CBPauseOpening', 'CBPauseRetry', 'CBOpeningMatch']
+                        or opening.get('opening_start_token') != start_token
+                        or (opening.get('initial_hud') or {}).get('opening_start_token') != start_token
+                        or opening.get('paused') is not False or opening.get('opening_direct') is not True
+                        or not self.account_binding_valid(plan)):
+                    raise RuntimeError('clan_battle_opening_not_verified')
+                from . import player_log
+                player_log.text('公会战模拟：未能暂停，已核对开场和当前画面，五人、SET、AUTO 和倍速均与计划一致。')
             self.opening_paused = opening.get('paused') is True
             if not self.opening_paused and opening.get('opening_direct') is not True:
                 raise RuntimeError('clan_battle_opening_not_verified')
@@ -2341,7 +2403,15 @@ class NativeClanBattle(NativeGuideTrial):
         elif (self.calibration and self.calibration.get('auto_battle') and not plan['switches']
                 and opening.get('opening_direct') is True):
             settings['battle_speed'] = self.battle_speed
-        self.wait(['CBPage_result'], seconds=360)
+        after, started_ns = self.sequence, time.time_ns()
+        try:
+            self.wait(['CBPage_result'], seconds=360)
+        except RuntimeError as exc:
+            if type(exc) is not RuntimeError or exc.args != ('guide_trial_page_timeout',):
+                raise
+            static = _static_simulation_result_tail(self.directory, after, self.sequence, started_ns, time.time_ns())
+            raise RuntimeError('clan_battle_simulation_result_static' if static
+                else 'clan_battle_simulation_result_timeout') from exc
         result_receipt = self.last_receipt
         result = _result_detail(result_receipt)
         require_target_identity(plan, result)

@@ -49,6 +49,28 @@ internal static class ClanFormalChecks
         Check(((JObject)request["slot_plans"]!).Count == 3 && ((JObject)request["slot_materials"]!).Count == 3 && (string?)request["confirmed_for"] == PcrClanGuide.Fingerprint(request), "complete_plans_materials_and_canonical_hash");
         var reopened = new PcrClanGuideView(sourceRoot, guide, config);
         Check(reopened.ExecutionMode == PcrClanDailyExecution.FormalDaily && reopened.ExecutionConfirmationForStart == (string?)request["confirmed_for"], "formal_mode_and_confirmation_reopen");
+        var originalGuide = File.ReadAllBytes(guide);
+        var originalMode = File.ReadAllBytes(modePath);
+        var originalSlots = File.ReadAllBytes(PcrClanDailyPlan.PathFor(config));
+        try
+        {
+            var alternate = reopened.Capture();
+            alternate.Job["boss"] = (int?)alternate.Job["boss"] == 5 ? 4 : 5;
+            reopened.Display(alternate);
+            reopened.ConfirmAndSave();
+            Check(reopened.HasCurrentConfirmation && reopened.ExecutionConfirmationForStart == null,
+                "temporary_simulation_does_not_inherit_formal_consent");
+            var resumed = new PcrClanGuideView(sourceRoot, guide, config);
+            Check(resumed.ExecutionMode == PcrClanDailyExecution.FormalDaily && resumed.HasCurrentConfirmation
+                && resumed.ExecutionConfirmationForStart == null && resumed.StartHint.Contains("切换到单次模拟"),
+                "reopened_simulation_cannot_start_preserved_formal");
+            Reject(resumed.ConfirmDaily, "simulation_only_cannot_confirm_formal", "仅供模拟");
+            var preserved = PcrClanDailyExecution.CreatePlan(config, sourceRoot, DateTimeOffset.Now);
+            Check(JToken.DeepEquals(request, preserved) && File.ReadAllBytes(modePath).SequenceEqual(originalMode)
+                && File.ReadAllBytes(PcrClanDailyPlan.PathFor(config)).SequenceEqual(originalSlots),
+                "simulation_preserves_all_three_formal_references");
+        }
+        finally { File.WriteAllBytes(guide, originalGuide); reopened.Reload(); }
         var raw = PcrClanGuide.Read(guide); PcrClanGuide.Select(raw, raw.BundlePath, "BV1Rbh86XEsq-p2-t35-r1"); raw.Job["stars"]![0] = JValue.CreateNull();
         PcrClanGuide.Save(raw, guide, PcrClanGuide.Stamp(guide), config, sourceRoot, DateTimeOffset.Now, true);
         var dailyPath = PcrClanDailyPlan.PathFor(config); var daily = PcrClanDailyPlan.Read(dailyPath, out var dailyStamp);

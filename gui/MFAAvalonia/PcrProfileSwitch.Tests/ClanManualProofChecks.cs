@@ -47,18 +47,85 @@ internal static class ClanManualProofChecks
         }
         string[] Labels(PcrClanProofReader? reader = null, PcrClanGuideDocument? current = null, DateTimeOffset? at = null)
         {
-            var labels = PcrClanDailyPlan.ManualProofStatus(draft.Slots, current ?? guide, library, config, repository,
+            var labels = PcrClanDailyPlan.ManualProofStatus(draft.Slots, "D", current ?? guide, library, config, repository,
                 at ?? now, reader ?? trials.Read);
             return ids.Select(id => labels[id]).ToArray();
         }
         static bool Passed(string value) => value.Contains("本号实测达标");
         Require(Labels().All(label => label.Contains("建议模拟")), "no_trials");
+        CheckPhase();
+        void CheckPhase()
+        {
+            var source = (JObject)bundle.DeepClone();
+            var shared = (JObject)source["jobs"]![0]!;
+            shared["phase"] = "BC";
+            shared["boss"] = 5;
+            shared["round_min"] = 1;
+            shared["round_max"] = 22;
+            source["jobs"] = new JArray(shared);
+            var bcPath = Path.Combine(config, "shared-bc.json");
+            var bcState = Path.Combine(config, "shared-review.json");
+            File.WriteAllText(bcPath, source.ToString());
+            var bc = new PcrClanGuideDocument { SnapshotPath = path, SnapshotSha256 = guide.SnapshotSha256 };
+            PcrClanGuide.Select(bc, bcPath, "one");
+            var stamp = PcrClanGuide.Save(bc, bcState, null, config, repository, now, true);
+            var selected = new PcrClanDailyPlanDocument();
+            PcrClanDailyPlan.Assign(selected, 1, bc, bcState, config, repository, now);
+            var slot = selected.Slots.Single();
+            var key = slot.BundleSha256 + ":" + slot.JobId;
+            var history = new ClanTrialReceiptFixture();
+            JObject ForPhase(string phase)
+            {
+                var plan = PcrClanGuide.BuildPlan(bc, config, repository, now);
+                plan["phase"] = phase;
+                plan["confirmed_for"] = PcrClanGuide.Fingerprint(plan);
+                return plan;
+            }
+            var c = ForPhase("C");
+            var b = ForPhase("B");
+            history.Record(c, 900);
+            var historyReads = 0;
+            string Result(string phase, string? state = null) =>
+                PcrClanDailyPlan.ManualProofStatus(selected.Slots, phase, guide, state ?? bcState, config, repository, now,
+                    (root, requests, speed) =>
+                    {
+                        historyReads++;
+                        var request = requests[key];
+                        Require((string?)request["confirmed_for"] == PcrClanGuide.Fingerprint(request), "valid_lookup_digest");
+                        return history.Read(root, requests, speed);
+                    })[key];
+            Require(Passed(Result("C")) && !Passed(Result("B")), "shared_c_only");
+            history.Record(b, 600);
+            Require(Result("C").Contains("模拟 900") && Result("B").Contains("模拟 600"), "shared_separate_scores");
+            var reads = historyReads;
+            Require(!Passed(Result("D")) && !Passed(Result("BC")) && historyReads == reads, "invalid_phase_not_queried");
+            Require(!PcrClanDailyPlan.ManualProofStatus(draft.Slots, "C", guide, library, config, repository, now,
+                (_, _, _) => { historyReads++; return new Dictionary<string, PcrClanTrialResult>(); }).Values.Any(Passed)
+                && historyReads == reads, "fixed_d_never_retargeted");
+            var stale = PcrClanGuide.Read(bcState);
+            var oldState = Path.Combine(config, "wrong-review.json");
+            // A phase-specific lookup digest must not pass for an original BC review.
+            stale.SavedJobs[key].ConfirmedFor = slot.ConfirmedFor = (string)c["confirmed_for"]!;
+            File.WriteAllText(oldState, JObject.FromObject(stale).ToString());
+            Require(!Passed(Result("C", oldState)) && historyReads == reads, "validate_shared_before_narrowing");
+            Require(PcrClanGuide.Stamp(bcState) == stamp && (string?)bc.Job["phase"] == "BC"
+                && PcrClanGuide.CreatePlan(bcState, config, repository, now)["phase"]!.ToString() == "BC",
+                "shared_review_unchanged");
+        }
         trials.Record(plans[0], 700);
         trials.Record(plans[1], 700);
         trials.Record(plans[2], 500);
         var rows = Labels();
         Require(Passed(rows[0]) && rows[0].Contains("模拟") && rows[1].Contains("未达标")
-            && rows[2].Contains("最低线"), "rounded_threshold_or_personal_minimum");
+            && rows[2] == "本号模拟伤害 500" && !Passed(rows[2]), "no_threshold_shows_verified_damage");
+        var noThresholdFormal = Labels((root, candidates, speed) =>
+        {
+            var matches = trials.Read(root, candidates, speed).ToDictionary(r => r.Key, r => r.Value);
+            matches[ids[2]] = matches[ids[2]] with { Kind = "formal" };
+            return matches;
+        });
+        Require(noThresholdFormal[2] == "本号正式伤害 500" && !Passed(noThresholdFormal[2]),
+            "formal_damage_without_threshold_does_not_qualify");
         trials.Record(plans[1], 600, defeated: true);
         Require(Labels()[1].Contains("足血"), "partial_hp");
         trials.Record(plans[1], 701);
@@ -85,6 +152,33 @@ internal static class ClanManualProofChecks
         different.SnapshotSha256 = PcrClanGuide.Stamp(different.SnapshotPath)!;
         Require(!Labels(current: different).Any(Passed), "wrong_account");
         var first = draft.Slots[0];
+        var prior = first.ConfirmedFor;
+        first.ConfirmedFor = "";
+        var unconfirmed = Labels((root, candidates, speed) =>
+        {
+            Require(!candidates.ContainsKey(ids[0]), "unconfirmed_row_must_not_request_a_receipt");
+            return trials.Read(root, candidates, speed);
+        });
+        Require(!Passed(unconfirmed[0]) && Passed(unconfirmed[1]) && Passed(unconfirmed[2]), "unconfirmed_target_isolated");
+        first.ConfirmedFor = prior;
+        var originalSnapshot = File.ReadAllBytes(path);
+        var starVariant = (JObject)snapshot.DeepClone();
+        var changedId = (int)plans[0]["unit_ids"]![0]!;
+        starVariant["units"]!.OfType<JObject>().Single(unit => (int)unit["unit_id"]! == changedId)["battle_rarity"] = 3;
+        try
+        {
+            accounts.Save(Encoding.UTF8.GetBytes(starVariant.ToString()), catalog, account, now, accounts.Stamp(catalog, account));
+            var updated = view.ToObject<PcrClanGuideDocument>()!;
+            updated.SnapshotSha256 = PcrClanGuide.Stamp(path)!;
+            var requested = false;
+            var variant = Labels((_, candidates, _) =>
+            {
+                requested = candidates.ContainsKey(ids[0]);
+                return candidates.Keys.ToDictionary(k => k, _ => new PcrClanTrialResult(2_000, "simulation", "synthetic", null));
+            }, updated);
+            Require(!requested && !Passed(variant[0]) && Passed(variant[1]) && Passed(variant[2]), "changed_stars_exclude_previous_receipt");
+        }
+        finally { File.WriteAllBytes(path, originalSnapshot); }
         first.BundlePath = Path.Combine(config, "missing.json");
         rows = Labels();
         Require(!Passed(rows[0]) && Passed(rows[1]) && Passed(rows[2]), "missing_original_isolated");
@@ -112,7 +206,7 @@ internal static class ClanManualProofChecks
             "current_snapshot_reverified_without_saving_confirmation");
         try
         {
-            PcrClanDailyPlan.ManualProofStatus(draft.Slots, guide, library, config, repository, now, trials.Read,
+            PcrClanDailyPlan.ManualProofStatus(draft.Slots, "D", guide, library, config, repository, now, trials.Read,
                 new CancellationToken(true));
             throw new InvalidOperationException("clan_manual_proof_cancellation");
         }

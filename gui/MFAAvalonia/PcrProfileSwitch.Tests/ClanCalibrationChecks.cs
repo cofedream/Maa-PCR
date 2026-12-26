@@ -1006,6 +1006,38 @@ internal static class ClanCalibrationChecks
         var october = PcrClanCalibration.Read(sourceRoot, "202610141448");
         Check(october.Supports("simulation"), "shipped_october_simulation_still_available");
         Check(october.Supports("formal"), "shipped_october_formal_without_nameplate_detector");
+        var december = PcrClanCalibration.Read(sourceRoot, "202612111840");
+        Check(december.Error == null && december.Supports("simulation") && december.OwnUnitsOnly
+            && !december.Supports("formal") && !december.Supports("carryover") && !december.Supports("timed"),
+            "shipped_december_only_owned_simulation");
+        foreach (int boss in Enumerable.Range(1, 5))
+        {
+            Check(december.CheckTarget("simulation", "2026-12", "C", boss, 2) == ($"2026-12 C{boss}", null),
+                "december_two_speed_" + boss);
+            Check(december.CheckTarget("simulation", "2026-12", "C", boss, 1).Error != null
+                && december.CheckTarget("simulation", "2026-12", "C", boss, 4).Error != null
+                && december.CheckTarget("simulation", "2026-12", "D", boss, 2).Error != null
+                && december.CheckTarget("simulation", "2026-11", "C", boss, 2).Error != null,
+                "december_speed_and_phase_guard_" + boss);
+        }
+        var local = Path.Combine(root, "speed-choice");
+        var speedView = new PcrClanGuideView(sourceRoot, Path.Combine(local, "guide.json"), local);
+        Field("displayCalibration").SetValue(speedView, december);
+        var speedFields = (Dictionary<string, TextBox>)Field("fields").GetValue(speedView)!;
+        var speedButton = (Button)Field("useCalibratedSpeed").GetValue(speedView)!;
+        speedFields["period"].Text = "2026-12"; speedFields["phase"].Text = "C"; speedFields["boss"].Text = "2";
+        var speedFile = PcrClanDailyExecution.PathFor(local);
+        Check(speedButton.IsVisible && speedButton.IsEnabled && !File.Exists(speedFile) && speedView.BattleSpeed == 1,
+            "suggest_only_does_not_persist");
+        speedFields["phase"].Text = "D";
+        Check(!speedButton.IsVisible && !File.Exists(speedFile), "no_speed_offer_for_invalid_pair");
+        speedFields["phase"].Text = "C";
+        speedButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Check(!speedButton.IsVisible && speedView.BattleSpeed == 2 && PcrClanDailyExecution.Read(speedFile, out _).BattleSpeed == 2
+            && speedView.ExecutionConfirmationForStart == null, "calibrated_speed_click_persists_mode_without_consent");
+        speedView.ChangeBattleSpeed(1);
+        speedView.ChangeExecutionMode(PcrClanDailyExecution.FormalDaily);
+        Check(!speedButton.IsVisible && speedView.ExecutionConfirmationForStart == null, "no_simulation_speed_offer_in_formal");
         var november = PcrClanCalibration.Read(sourceRoot, "202611131613");
         Check(november.Error == null && november.Supports("formal") && november.Supports("simulation"),
             "shipped_november_nameplate_detector_and_capabilities");

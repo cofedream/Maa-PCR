@@ -221,11 +221,31 @@ public static class PcrClanGuide
         if (jobs.Length != 1) throw new InvalidDataException("所选作业不存在或材料读取时发生变化。");
         document.BundlePath = bundlePath; document.BundleSha256 = before!; document.SelectedJobId = jobId;
         document.Job = (JObject)jobs[0].DeepClone(); document.ConfirmedFor = null;
-        if (document.SavedJobs.TryGetValue(before + ":" + jobId, out var saved) && JToken.DeepEquals(saved.Job["source"], jobs[0]["source"]))
+        if (document.SavedJobs.TryGetValue(before + ":" + jobId, out var saved)
+            && CanReuse(saved, document.SnapshotPath) && JToken.DeepEquals(saved.Job["source"], jobs[0]["source"]))
         {
             document.Job = (JObject)saved.Job.DeepClone();
             document.ConfirmedFor = saved.SnapshotPath == document.SnapshotPath && saved.SnapshotSha256 == document.SnapshotSha256 ? saved.ConfirmedFor : null;
         }
+    }
+    // An unbound draft can be completed after choosing an account. A refreshed
+    // snapshot of the same account keeps edits, but never inherits old consent.
+    internal static bool CanReuse(PcrClanGuideSavedJob saved, string snapshotPath) =>
+        string.IsNullOrEmpty(saved.SnapshotPath)
+            ? string.IsNullOrEmpty(saved.SnapshotSha256) && saved.ConfirmedFor == null
+            : string.Equals(saved.SnapshotPath, snapshotPath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    internal static PcrClanGuideSavedJob? SaveConflict(PcrClanGuideDocument document, JObject? target = null)
+    {
+        if (string.IsNullOrEmpty(document.SelectedJobId) || document.BundleSha256 is not { Length: 64 } ||
+            !document.SavedJobs.TryGetValue(document.BundleSha256 + ":" + document.SelectedJobId, out var saved)) return null;
+        if (!CanReuse(saved, document.SnapshotPath)) return saved;
+        target ??= document.Job;
+        var old = saved.Job;
+        bool Changed(string key) => !string.IsNullOrWhiteSpace(old[key]?.ToString()) && !JToken.DeepEquals(old[key], target[key]);
+        return old["boss"]?.Type == JTokenType.Integer && (Changed("boss") || Changed("phase") || Changed("period"))
+            ? saved : null;
     }
     public static PcrGuideCatalog Catalog(string configDirectory, string repository, string version)
     {
@@ -456,13 +476,24 @@ public static class PcrClanGuide
         return plan;
     }
     public static string Save(PcrClanGuideDocument document, string path, string? expectedHash, string configDirectory, string repository, DateTimeOffset now, bool confirm)
+        => Save(document, path, expectedHash, configDirectory, repository, now, confirm, replaceConflict: false, out _);
+
+    internal static string Save(PcrClanGuideDocument document, string path, string? expectedHash, string configDirectory,
+        string repository, DateTimeOffset now, bool confirm, bool replaceConflict, out bool currentOnly)
     {
         document.ConfirmedFor = null;
         if (confirm) document.ConfirmedFor = (string?)BuildPlan(document, configDirectory, repository, now)["confirmed_for"];
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         using var gate = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        if (Stamp(path) != expectedHash) throw new IOException("作业已被其他窗口修改，请重开后核对；原文件未覆盖。");
-        if (!string.IsNullOrEmpty(document.SelectedJobId) && document.BundleSha256.Length == 64)
+        var stored = Read(path, out var actualHash);
+        if (actualHash != expectedHash) throw new IOException("作业已被其他窗口修改，请重开后核对；原文件未覆盖。");
+        // Save the current editor independently of the library row. Never rebuild
+        // other entries from a stale editor or promote a temporary team to a slot.
+        if (actualHash != null) document.SavedJobs = stored.SavedJobs;
+        var conflict = actualHash != null && SaveConflict(document) != null;
+        if (replaceConflict && !conflict) throw new IOException("原作业或目标已变化，请重新核对保存方式。");
+        currentOnly = conflict && !replaceConflict;
+        if (!currentOnly && !string.IsNullOrEmpty(document.SelectedJobId) && document.BundleSha256 is { Length: 64 })
             document.SavedJobs[document.BundleSha256 + ":" + document.SelectedJobId] = new() { BundlePath = document.BundlePath, Job = Material(document.Job), ConfirmedFor = document.ConfirmedFor, SnapshotPath = document.SnapshotPath, SnapshotSha256 = document.SnapshotSha256 };
         var saved = JObject.FromObject(document); saved["Job"] = Material(document.Job);
         var json = saved.ToString(Formatting.Indented); JsonHelper.SaveJsonTextAtomicallyOrThrow(path, json);
