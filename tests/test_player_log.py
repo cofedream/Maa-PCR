@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 import threading
 import time
+import cv2
 
 from pcr_maa import player_log
 
@@ -788,3 +789,68 @@ def test_ocr_measurements_do_not_double_count_recognition():
     trace._record_trace_line('[VisionNS::TemplateMatcher::analyze] [cost=19ms]')
     assert (trace.ocr_count, trace.ocr_ms) == (1, 135)
     assert timings.payload()['recognition']['total_ms'] == 154
+
+
+def test_axis_hud_failure_publishes_bounded_detail_and_failure_frame(tmp_path):
+    rows = []
+    run = 'a' * 32
+    player_log.configure(tmp_path, run, 'axis', rows.append)
+    frame = np.zeros((24, 32, 3), np.uint8)
+    digest = 'b' * 64
+    ok = player_log.axis_hud_failure(
+        code='axis_runner_tick_clock_auto_unknown', missing=['auto', 'clock', 'bogus'],
+        consecutive_failures=7, failure_limit=6, tick_count=24, task_id=200013638,
+        step=1, step_total=12, target_seconds=75, frame=frame,
+        tick=dict(page='battle', paused=False, result=False, remaining_seconds=None,
+                  auto=None, clock_fresh=False, gauges_trusted=True,
+                  frame_pixel_sha256=digest, private='DO_NOT_EXPORT'),
+        attempts=[dict(tick_count=18, task_id=200013626, page='battle',
+                       remaining_seconds=None, auto=False, result=False,
+                       missing=['clock'], private='DO_NOT_EXPORT')])
+    player_log.flush()
+
+    assert ok is True
+    failure, = [row for row in rows if row['event'] == 'axis_failure']
+    assert failure['failure_kind'] == 'hud_unreadable'
+    assert failure['code'] == 'axis_runner_tick_clock_auto_unknown'
+    assert failure['missing'] == ['clock', 'auto']
+    assert failure['consecutive_failures'] == 7 and failure['failure_limit'] == 6
+    assert failure['tick_count'] == 24 and failure['task_id'] == 200013638
+    assert failure['step'] == 1 and failure['step_total'] == 12 and failure['target_seconds'] == 75
+    assert failure['page'] == 'battle' and failure['paused'] is False
+    assert failure['result'] is False
+    assert 'remaining_seconds' not in failure and 'auto' not in failure
+    assert failure['clock_fresh'] is False and failure['gauges_trusted'] is True
+    assert failure['frame_pixel_sha256'] == digest and failure['at_ms'] > 0
+    assert failure['attempts'] == [dict(tick_count=18, task_id=200013626, page='battle',
+        auto=False, result=False, missing=['clock'])]
+    assert 'private' not in json.dumps(failure) and 'DO_NOT_EXPORT' not in json.dumps(rows)
+
+    image, = [row for row in rows if row['event'] == 'image']
+    assert image['role'] == 'failure' and image['task_id'] == 200013638
+    assert image['outcome'] == 'failed'
+    saved = tmp_path / '.runtime/player-logs/axis' / run / image['name']
+    assert saved.is_file()
+    assert np.array_equal(cv2.imdecode(np.fromfile(saved, np.uint8), cv2.IMREAD_COLOR), frame)
+    assert any(row['event'] == 'text' and '打轴器 HUD 失败原帧' in row['text'] for row in rows)
+
+
+def test_axis_hud_failure_is_display_only_and_rejects_invalid_evidence(tmp_path):
+    # Disabled diagnostics and other functions never accept axis evidence.
+    assert player_log.axis_hud_failure(code='axis_runner_tick_clock_unknown',
+        missing=['clock'], consecutive_failures=7, failure_limit=6, tick_count=24) is False
+    rows = []
+    player_log.configure(tmp_path, 'b' * 32, 'daily', rows.append)
+    assert player_log.axis_hud_failure(code='axis_runner_tick_clock_unknown',
+        missing=['clock'], consecutive_failures=7, failure_limit=6, tick_count=24) is False
+    player_log.configure(tmp_path, 'c' * 32, 'axis', rows.append)
+    for values in (
+            dict(code='axis_runner_tick_bogus', missing=['clock']),
+            dict(code='axis_runner_tick_clock_unknown', missing=[]),
+            dict(code='axis_runner_tick_clock_unknown', missing=['clock'], consecutive_failures=0),
+            dict(code='axis_runner_tick_clock_unknown', missing=['clock'], tick_count=-1)):
+        args = dict(consecutive_failures=7, failure_limit=6, tick_count=24)
+        args.update(values)
+        assert player_log.axis_hud_failure(**args) is False
+    player_log.flush()
+    assert rows == []

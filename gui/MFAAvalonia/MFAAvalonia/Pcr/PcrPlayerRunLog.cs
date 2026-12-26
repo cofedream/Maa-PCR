@@ -24,6 +24,15 @@ internal sealed class PcrPlayerRunLog
     private static readonly Regex Id = new("^[0-9a-f]{32}$");
     private static readonly Regex ImageName = new("^image-[0-9a-f]{32}\\.png$");
     private static readonly Regex DiagnosticCode = new(@"^[a-zA-Z0-9_./-]{1,1024}$");
+    private static readonly Regex AxisCode = new(@"\A[a-z][a-z0-9_]{0,127}\z");
+    private static readonly Regex AxisToken = new(@"\A[a-z][a-z0-9_]{0,63}\z");
+    private static readonly Regex AxisDigest = new(@"\A[0-9a-f]{64}\z");
+    private const int MaxAxisAttempts = 8;
+    private const long MaxAxisCount = 1_000_000;
+    private const long MaxAxisTicks = 1_000_000_000;
+    private const long MaxAxisTaskId = 9_007_199_254_740_991;
+    private const long MaxAxisSeconds = 86_400;
+    private const long MaxAxisTimestampMs = 253_402_300_799_999;
     private static readonly HashSet<string> Active = new(StringComparer.OrdinalIgnoreCase);
     // Only closed runs are cached. The worker can publish pictures before the GUI receives their events.
     private static readonly Dictionary<string, long> ClosedRunBytes = new(StringComparer.OrdinalIgnoreCase);
@@ -33,6 +42,7 @@ internal sealed class PcrPlayerRunLog
     private string? outcome;
     private string? summary;
     private JObject? diagnostic;
+    private JObject? axisFailure;
     private readonly JObject imageEvidence = new();
     private long revision;
     internal string Function { get; }
@@ -188,6 +198,7 @@ internal sealed class PcrPlayerRunLog
             ["screenshot_note"] = "截图来源或缺图原因见 events.log，实际随包导出的图片以 ZIP 内文件为准。",
             ["version"] = version };
         if (diagnostic is not null) manifest["diagnostic"] = diagnostic.DeepClone();
+        if (axisFailure is not null) manifest["axis_failure"] = axisFailure.DeepClone();
         if (imageEvidence.HasValues) manifest["image_evidence"] = imageEvidence.DeepClone();
         File.WriteAllText(path, manifest.ToString(), new UTF8Encoding(false));
     }
@@ -207,6 +218,7 @@ internal sealed class PcrPlayerRunLog
         outcome = Text("outcome");
         summary = Limit(Sanitize(Text("summary") ?? ""), 1200).Trim();
         diagnostic = ReadDiagnostic(manifest["diagnostic"] as JObject);
+        axisFailure = ReadAxisFailure(manifest["axis_failure"] as JObject);
         imageEvidence.RemoveAll();
         if (manifest["image_evidence"] is JObject evidence)
             foreach (var image in evidence.Properties().Where(item => ImageName.IsMatch(item.Name)).Take(MaxPictures))
@@ -309,6 +321,18 @@ internal sealed class PcrPlayerRunLog
                 Trim(append: true);
             }
         }
+        if (kind == "axis_failure" && Function == "axis" && ReadAxisFailure(message) is { } receivedFailure)
+        {
+            lock (Gate)
+            {
+                if (IsFinished) return null;
+                RequireRegular();
+                axisFailure = receivedFailure;
+                WriteManifest();
+                Interlocked.Increment(ref revision);
+                Trim(append: true);
+            }
+        }
         if (kind == "image")
         {
             var name = (string?)message["name"] ?? "";
@@ -403,6 +427,87 @@ internal sealed class PcrPlayerRunLog
         if (message["click_point"] is JArray { Count: 2 } point &&
             point.All(p => p.Type == JTokenType.Integer && int.TryParse(p.ToString(), out var n) && n is >= 0 and <= 32767))
             clean["click_point"] = point.DeepClone();
+        return clean.HasValues ? clean : null;
+    }
+
+    // Axis HUD failure evidence is display-only: a closed whitelist copied from the
+    // player-log event, never execution state, and never raw runner detail strings.
+    private static void CopyBoundedNumber(JObject from, JObject to, string key, long max)
+    {
+        if (from[key]?.Type == JTokenType.Integer && long.TryParse(from[key]!.ToString(), out var number)
+            && number >= 0 && number <= max) to[key] = number;
+    }
+
+    private static JArray? ReadAxisMissing(JToken? token)
+    {
+        if (token is not JArray values) return null;
+        var clean = new JArray();
+        foreach (var value in values)
+        {
+            if (value is not JValue { Type: JTokenType.String, Value: string item }) continue;
+            if (item is not ("page" or "clock" or "auto") || clean.Any(existing => (string?)existing == item)) continue;
+            clean.Add(item);
+            if (clean.Count == 3) break;
+        }
+        return clean.Count > 0 ? clean : null;
+    }
+
+    private static bool ReadAxisPage(JObject source, JObject target)
+    {
+        if (source["page"] is not JValue { Type: JTokenType.String, Value: string page }) return false;
+        if (page is not ("battle" or "unknown" or "result")) return false;
+        target["page"] = page;
+        return true;
+    }
+
+    private static JObject ReadAxisAttempt(JObject source)
+    {
+        var row = new JObject();
+        CopyBoundedNumber(source, row, "tick_count", MaxAxisTicks);
+        CopyBoundedNumber(source, row, "task_id", MaxAxisTaskId);
+        ReadAxisPage(source, row);
+        CopyBoundedNumber(source, row, "remaining_seconds", MaxAxisSeconds);
+        foreach (var key in new[] { "auto", "result" })
+            if (source[key]?.Type == JTokenType.Boolean) row[key] = source[key]!.DeepClone();
+        if (ReadAxisMissing(source["missing"]) is { } missing) row["missing"] = missing;
+        return row;
+    }
+
+    private static JObject? ReadAxisFailure(JObject? message)
+    {
+        if (message is null) return null;
+        var clean = new JObject();
+        // The player-log transport wrapper owns `kind` (e.g. "player_log"); evidence uses failure_kind.
+        if (message["failure_kind"] is JValue { Type: JTokenType.String, Value: string kind } && AxisToken.IsMatch(kind))
+            clean["failure_kind"] = kind;
+        if (message["code"] is JValue { Type: JTokenType.String, Value: string code } && AxisCode.IsMatch(code))
+            clean["code"] = code;
+        if (ReadAxisMissing(message["missing"]) is { } missing) clean["missing"] = missing;
+        foreach (var key in new[] { "consecutive_failures", "failure_limit" })
+            CopyBoundedNumber(message, clean, key, MaxAxisCount);
+        CopyBoundedNumber(message, clean, "tick_count", MaxAxisTicks);
+        CopyBoundedNumber(message, clean, "task_id", MaxAxisTaskId);
+        foreach (var key in new[] { "step", "step_total" })
+            CopyBoundedNumber(message, clean, key, MaxAxisCount);
+        CopyBoundedNumber(message, clean, "target_seconds", MaxAxisSeconds);
+        ReadAxisPage(message, clean);
+        foreach (var key in new[] { "paused", "result", "clock_fresh", "gauges_trusted" })
+            if (message[key]?.Type == JTokenType.Boolean) clean[key] = message[key]!.DeepClone();
+        CopyBoundedNumber(message, clean, "remaining_seconds", MaxAxisSeconds);
+        if (message["auto"]?.Type == JTokenType.Boolean) clean["auto"] = message["auto"]!.DeepClone();
+        if (message["frame_pixel_sha256"] is JValue { Type: JTokenType.String, Value: string digest } && AxisDigest.IsMatch(digest))
+            clean["frame_pixel_sha256"] = digest;
+        CopyBoundedNumber(message, clean, "at_ms", MaxAxisTimestampMs);
+        if (message["attempts"] is JArray attempts)
+        {
+            var rows = new JArray();
+            foreach (var attempt in attempts.OfType<JObject>().TakeLast(MaxAxisAttempts))
+            {
+                var row = ReadAxisAttempt(attempt);
+                if (row.HasValues) rows.Add(row);
+            }
+            if (rows.Count > 0) clean["attempts"] = rows;
+        }
         return clean.HasValues ? clean : null;
     }
 
@@ -526,6 +631,8 @@ internal sealed class PcrPlayerRunLog
                     }
                     if (manifest is not null)
                     {
+                        // Export the whitelisted evidence restored from disk, never unknown manifest fields.
+                        if (axisFailure is not null) manifest["axis_failure"] = axisFailure.DeepClone();
                         manifest["exported_images"] = attached;
                         manifest["omitted_images"] = omitted;
                         using var metadata = new StreamWriter(zip.CreateEntry("manifest.json", CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
@@ -622,6 +729,7 @@ internal sealed class PcrPlayerRunLog
                 lines.Add($"任务 {task["task_id"]}　{task["node"]}　{result}　{task["native_ms"]} ms");
             }
         }
+        lines.AddRange(AxisFailureLines());
         lines.Add("附图");
         if (attached.Count == 0) lines.Add("无");
         foreach (var image in attached)
@@ -645,6 +753,69 @@ internal sealed class PcrPlayerRunLog
             else if (Value("stage") != "未记录") lines.Add("复现时请附停住时的画面和当前进度提示。");
         }
         return string.Join("\n", lines);
+    }
+    private static string AxisBool(JToken? token) => token?.Type == JTokenType.Boolean
+        ? ((bool)token! ? "是" : "否") : "未记录";
+    private static string AxisText(JToken? token) => token?.ToString(Formatting.None).Trim('"') ?? "";
+    private static string AxisFailureReason(string code)
+    {
+        var clock = code.Contains("clock", StringComparison.Ordinal);
+        var auto = code.Contains("auto", StringComparison.Ordinal);
+        if (clock && auto) return "战斗时钟（剩余秒数）与 AUTO 状态均无法读取";
+        if (clock) return "战斗时钟（剩余秒数）无法读取";
+        if (auto) return "AUTO 状态无法读取";
+        if (code.Contains("page", StringComparison.Ordinal)) return "战斗 HUD 页面无法识别";
+        return "战斗 HUD 读取异常";
+    }
+    private IEnumerable<string> AxisFailureLines()
+    {
+        if (axisFailure is not { } evidence) yield break;
+        bool Has(string key) => evidence[key] is not null;
+        var code = AxisText(evidence["code"]);
+        yield return "打轴器 HUD 失败诊断";
+        yield return "失败原因：" + AxisFailureReason(code) + (code.Length == 0 ? "" : $"（{code}）");
+        if (Has("consecutive_failures") || Has("failure_limit") || Has("tick_count") || Has("task_id"))
+            yield return (Has("consecutive_failures") ? $"连续读取失败：{AxisText(evidence["consecutive_failures"])} 次" : "连续读取失败：未记录")
+                + (Has("failure_limit") ? $"（上限 {AxisText(evidence["failure_limit"])} 次）" : "")
+                + (Has("tick_count") ? $"　tick：{AxisText(evidence["tick_count"])}" : "")
+                + (Has("task_id") ? $"　任务：{AxisText(evidence["task_id"])}" : "");
+        if (Has("step") || Has("step_total") || Has("target_seconds"))
+            yield return (Has("step") ? $"当前步骤：{AxisText(evidence["step"])}" : "当前步骤：未记录")
+                + (Has("step_total") ? $" / {AxisText(evidence["step_total"])}" : "")
+                + (Has("target_seconds") ? $"　目标秒数：{AxisText(evidence["target_seconds"])} 秒" : "");
+        var frame = new List<string>
+        {
+            "页面 " + (Has("page") ? AxisText(evidence["page"]) : "未记录"),
+            "剩余秒数 " + (Has("remaining_seconds") ? AxisText(evidence["remaining_seconds"]) : "未读到"),
+            "AUTO " + (Has("auto") ? AxisBool(evidence["auto"]) : "未读到")
+        };
+        if (Has("paused")) frame.Add($"已暂停 {AxisBool(evidence["paused"])}");
+        if (Has("result")) frame.Add($"结果页 {AxisBool(evidence["result"])}");
+        if (Has("clock_fresh")) frame.Add($"时钟刚刷新 {AxisBool(evidence["clock_fresh"])}");
+        if (Has("gauges_trusted")) frame.Add($"计量可信 {AxisBool(evidence["gauges_trusted"])}");
+        if (evidence["missing"] is JArray { Count: > 0 } missing)
+            frame.Add("缺少 " + string.Join("、", missing.Select(item => item.ToString())));
+        if (Has("frame_pixel_sha256")) frame.Add($"失败帧像素 SHA-256 {AxisText(evidence["frame_pixel_sha256"])}");
+        yield return "失败帧：" + string.Join("　", frame);
+        if (evidence["attempts"] is JArray { Count: > 0 } attempts)
+        {
+            yield return $"最近失败读取（{attempts.Count} 次，按时间顺序）";
+            foreach (var row in attempts.OfType<JObject>())
+            {
+                var parts = new List<string>
+                {
+                    "tick " + (row["tick_count"]?.ToString() ?? "未记录"),
+                    "任务 " + (row["task_id"]?.ToString() ?? "未记录"),
+                    "页面 " + (row["page"]?.ToString() ?? "未记录"),
+                    "剩余秒数 " + (row["remaining_seconds"]?.ToString() ?? "未读到"),
+                    "AUTO " + (row["auto"] is null ? "未读到" : AxisBool(row["auto"])),
+                    "结果页 " + (row["result"] is null ? "未读到" : AxisBool(row["result"]))
+                };
+                if (row["missing"] is JArray { Count: > 0 } rowMissing)
+                    parts.Add("缺少 " + string.Join("、", rowMissing.Select(item => item.ToString())));
+                yield return string.Join("　", parts);
+            }
+        }
     }
     private static string IssueLabel(string code) => code switch
     {

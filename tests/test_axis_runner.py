@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import cv2
 
-from pcr_maa import axis_calibration, axis_contract, axis_runner_native as module, native
+from pcr_maa import axis_calibration, axis_contract, axis_runner_native as module, native, player_log
 from pcr_maa.replay import SavedImages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -3868,6 +3868,109 @@ def test_poll_tick_treats_unreadable_frames_as_transient_then_stops(calibration,
     assert runner._poll_tick() is None
     with pytest.raises(RuntimeError, match='axis_runner_tick_page_unknown'):
         runner._poll_tick()
+
+
+@pytest.mark.parametrize('tick,reason,missing,words', [
+    (dict(page='unknown', result=False, remaining_seconds=None, auto=None),
+     'axis_runner_tick_page_unknown', ['page'], '无法确认当前是战斗 HUD 页面'),
+    (dict(page='battle', result=False, remaining_seconds=None, auto=False),
+     'axis_runner_tick_clock_unknown', ['clock'], '无法读取战斗 HUD 的剩余秒数'),
+    (dict(page='battle', result=False, remaining_seconds=82, auto=None),
+     'axis_runner_tick_auto_unknown', ['auto'], '无法读取战斗 HUD 的 AUTO 状态'),
+    (dict(page='battle', result=False, remaining_seconds=None, auto=None),
+     'axis_runner_tick_clock_auto_unknown', ['clock', 'auto'],
+     '无法读取战斗 HUD 的剩余秒数和 AUTO 状态'),
+])
+def test_poll_tick_splits_hud_failure_reason_and_evidence(calibration, tmp_path, monkeypatch,
+        tick, reason, missing, words):
+    """The final stop names the missing HUD part and sends that evidence out."""
+    monkeypatch.setattr(module, 'MAX_READ_FAILURES', 1)
+    runner = axis_runner(calibration, axis_request_for([row(75, UNITS[0])]), tmp_path)
+    runner.tick_count = 24
+    runner.axis_total = 12
+    runner.current_pending = dict(index=0, target=75)
+    runner.last_tick_task = 200013638
+    runner._tick = lambda: dict(tick)
+    messages, evidence = [], {}
+    monkeypatch.setattr(module.player_log, 'text', messages.append)
+    def publish(**values):
+        evidence.update(values)
+        return True
+    monkeypatch.setattr(module.player_log, 'axis_hud_failure', publish)
+
+    assert runner._poll_tick() is None
+    with pytest.raises(RuntimeError, match='^' + reason + '$'):
+        runner._poll_tick()
+
+    assert messages[-1] == '打轴器：连续 2 次' + words + '，已停止。'
+    assert evidence['code'] == reason and evidence['missing'] == missing
+    assert evidence['consecutive_failures'] == 2 and evidence['failure_limit'] == 1
+    assert evidence['tick_count'] == 24 and evidence['task_id'] == 200013638
+    assert evidence['step'] == 1 and evidence['step_total'] == 12
+    assert evidence['target_seconds'] == 75
+    assert evidence['tick']['page'] == tick['page']
+    assert len(evidence['attempts']) == 2
+    assert all(item['missing'] == missing for item in evidence['attempts'])
+    assert [item['tick_count'] for item in evidence['attempts']] == [24, 24]
+    saved = json.loads(next(tmp_path.glob('*-tick-unreadable.json')).read_text(encoding='utf-8'))
+    assert saved['reason'] == reason and saved['missing'] == missing
+    assert saved['failure_limit'] == 1 and len(saved['attempts']) == 2
+
+
+def test_poll_tick_resets_failure_history_after_a_usable_read(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(75, UNITS[0])]), tmp_path)
+    ticks = iter([dict(page='unknown', result=False), ready_tick(82), dict(page='unknown', result=False)])
+    runner._tick = lambda: next(ticks)
+    assert runner._poll_tick() is None
+    assert runner.read_failures == 1 and len(runner.read_failure_ticks) == 1
+    assert runner._poll_tick()['remaining_seconds'] == 82
+    assert runner.read_failures == 0 and runner.read_failure_ticks == []
+    assert runner._poll_tick() is None
+    assert runner.read_failures == 1 and len(runner.read_failure_ticks) == 1
+
+
+@pytest.mark.parametrize('reason,fragment', [
+    ('axis_runner_tick_page_unknown', '未能确认当前是战斗 HUD 页面'),
+    ('axis_runner_tick_clock_unknown', '剩余秒数读不到'),
+    ('axis_runner_tick_auto_unknown', 'AUTO 状态读不到'),
+    ('axis_runner_tick_clock_auto_unknown', '剩余秒数和 AUTO 状态读不到'),
+    ('axis_runner_tick_other', '战斗画面读取不明'),
+])
+def test_hud_tick_stop_notice_splits_reason(reason, fragment):
+    notice = module._stop_notice(reason)
+    assert fragment in notice and '请手动暂停并核对画面' in notice
+
+
+def test_poll_tick_publishes_real_failure_frame_to_the_player_log(calibration, tmp_path,
+        monkeypatch):
+    rows = []
+    player_log.configure(tmp_path, 'd' * 32, 'axis', rows.append)
+    try:
+        runner = axis_runner(calibration, axis_request_for([row(75, UNITS[0])]), tmp_path)
+        runner.tick_count = 24
+        runner.axis_total = 12
+        runner.current_pending = dict(index=0, target=75)
+        runner.tasker.controller.cached_image = np.zeros((24, 32, 3), np.uint8)
+        runner._tick = lambda: dict(page='battle', result=False, remaining_seconds=None, auto=False)
+        monkeypatch.setattr(module.player_log, 'text', lambda message: rows.append(dict(event='text', text=message)))
+        for _ in range(6):
+            assert runner._poll_tick() is None
+        with pytest.raises(RuntimeError, match='^axis_runner_tick_clock_unknown$'):
+            runner._poll_tick()
+        player_log.flush()
+    finally:
+        player_log.close()
+
+    failure, = [item for item in rows if item['event'] == 'axis_failure']
+    assert failure['code'] == 'axis_runner_tick_clock_unknown'
+    assert failure['consecutive_failures'] == 7 and failure['failure_limit'] == 6
+    assert failure['step'] == 1 and failure['step_total'] == 12
+    assert len(failure['attempts']) == 7
+    image, = [item for item in rows if item['event'] == 'image']
+    assert image['role'] == 'failure'
+    assert image['sha256'] and image['at_ms'] == failure['at_ms']
+    saved = tmp_path / '.runtime/player-logs/axis' / ('d' * 32) / image['name']
+    assert saved.is_file() and saved.stat().st_size > 0
 
 
 def test_run_classifies_a_tolerated_node_miss_from_its_receipt(calibration, axis_request,

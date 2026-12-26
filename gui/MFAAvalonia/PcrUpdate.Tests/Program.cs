@@ -14,6 +14,7 @@ using SukiUI.MessageBox;
 if (args.Length == 2 && Path.IsPathFullyQualified(args[0]) && args[1] == "--player-logs-only")
 {
     PlayerLogChecks.CheckTransitionExports(args[0]);
+    PlayerLogChecks.CheckAxisFailureExport(args[0]);
     Console.WriteLine("Player feedback export checks passed.");
     return 0;
 }

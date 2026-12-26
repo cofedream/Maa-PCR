@@ -1192,9 +1192,57 @@ def _stop_notice(reason, readback=None):
         return '战斗内倍速超出了可逐秒执行的范围，请手动核对后处理。'
     if reason.startswith('axis_runner_pause_unverified'):
         return '未能及时确认暂停，请核对当前画面，必要时手动暂停。'
+    if reason == 'axis_runner_tick_page_unknown':
+        return '未能确认当前是战斗 HUD 页面，请手动暂停并核对画面。'
+    if reason == 'axis_runner_tick_clock_auto_unknown':
+        return '战斗 HUD 的剩余秒数和 AUTO 状态读不到，请手动暂停并核对画面。'
+    if reason == 'axis_runner_tick_clock_unknown':
+        return '战斗 HUD 的剩余秒数读不到，请手动暂停并核对画面。'
+    if reason == 'axis_runner_tick_auto_unknown':
+        return '战斗 HUD 的 AUTO 状态读不到，请手动暂停并核对画面。'
     if reason.startswith('axis_runner_tick_'):
         return '战斗画面读取不明，请手动暂停并核对画面。'
     return '执行过程中停止，请手动核对并处理。'
+
+
+HUD_TICK_PAGE_UNKNOWN = 'axis_runner_tick_page_unknown'
+HUD_TICK_CLOCK_UNKNOWN = 'axis_runner_tick_clock_unknown'
+HUD_TICK_AUTO_UNKNOWN = 'axis_runner_tick_auto_unknown'
+HUD_TICK_CLOCK_AUTO_UNKNOWN = 'axis_runner_tick_clock_auto_unknown'
+
+
+def _hud_tick_problem(tick):
+    """Name the exact HUD part that made one battle tick unusable.
+
+    A page miss is kept separate from a clock or AUTO miss: the former means
+    the frame is not a readable battle HUD, while the latter two mean the page
+    was present but a required field was not.  The returned list is also the
+    evidence vocabulary shared with the player log and feedback exporter.
+    """
+    if not isinstance(tick, dict) or tick.get('page') != 'battle':
+        return HUD_TICK_PAGE_UNKNOWN, ['page']
+    missing = []
+    if tick.get('remaining_seconds') is None:
+        missing.append('clock')
+    if tick.get('auto') is None:
+        missing.append('auto')
+    if not missing:
+        # This helper is called only for a tick the poll loop rejected.  Keep an
+        # unexpected detail shape fail-closed and name the ambiguity directly.
+        return HUD_TICK_PAGE_UNKNOWN, ['page']
+    if len(missing) == 2:
+        return HUD_TICK_CLOCK_AUTO_UNKNOWN, missing
+    return (HUD_TICK_CLOCK_UNKNOWN if missing == ['clock'] else HUD_TICK_AUTO_UNKNOWN), missing
+
+
+def _hud_problem_words(reason):
+    """Log wording that follows '连续 N 次' for one specific HUD failure."""
+    return {
+        HUD_TICK_PAGE_UNKNOWN: '无法确认当前是战斗 HUD 页面',
+        HUD_TICK_CLOCK_UNKNOWN: '无法读取战斗 HUD 的剩余秒数',
+        HUD_TICK_AUTO_UNKNOWN: '无法读取战斗 HUD 的 AUTO 状态',
+        HUD_TICK_CLOCK_AUTO_UNKNOWN: '无法读取战斗 HUD 的剩余秒数和 AUTO 状态',
+    }.get(reason, '无法读取战斗 HUD')
 
 
 def _readback_mismatch(expected, actual):
@@ -1253,6 +1301,8 @@ class NativeAxisRunner:
         self.tick_times = []
         self.tick_clocks = []
         self.read_failures = 0
+        self.read_failure_ticks = []
+        self.last_tick_task = None
         # Paused-menu speed observed at each battle-time step; the game can change
         # it by itself, so it is evidence rather than a hidden hard requirement.
         self.speed_reads = []
@@ -2196,14 +2246,22 @@ class NativeAxisRunner:
         raise RuntimeError('axis_runner_resume_unverified')
 
     # ---- battle-time axis execution ------------------------------------
+    def _reset_read_failures(self):
+        self.read_failures = 0
+        self.read_failure_ticks = []
+
     def _tick(self):
         started = time.monotonic()
         self.tick_count += 1
         try:
-            detail = _detail(self.run('AXBattleTick', record=False, tolerate_failure=True))
+            receipt = self.run('AXBattleTick', record=False, tolerate_failure=True)
+            detail = _detail(receipt)
+            task_id = receipt.get('task_id') if isinstance(receipt, dict) else None
+            self.last_tick_task = task_id if type(task_id) is int else None
         except AxisBattleFinished:
             self.tick_times.append((time.monotonic() - started) * 1000)
             self.tick_clocks.append(None)
+            self.last_tick_task = None
             raise
         except RuntimeError:
             # A recognition miss on the battle HUD is a transient unreadable frame
@@ -2211,6 +2269,7 @@ class NativeAxisRunner:
             # not block the borrowed context: `_poll_tick` counts a few unresolvable
             # frames and stops with a clear reason instead (2026-11-29 13:58 stop
             # "Callback scope blocked" after one miss).
+            self.last_tick_task = None
             detail = dict(page='unknown', result=False, remaining_seconds=None,
                 auto=None, paused=False, damage=None, same_frame=True, source='maa')
         self.tick_times.append((time.monotonic() - started) * 1000)
@@ -2224,16 +2283,42 @@ class NativeAxisRunner:
         if (tick.get('page') == 'battle' and tick.get('result') is not True
                 and tick.get('remaining_seconds') is not None
                 and tick.get('auto') is not None):
-            self.read_failures = 0
+            self._reset_read_failures()
             return tick
         if tick.get('result') is True:
             raise AxisBattleFinished(tick)
         self.read_failures += 1
+        reason, missing = _hud_tick_problem(tick)
+        attempt = dict(tick_count=self.tick_count, task_id=self.last_tick_task,
+            page=tick.get('page'), remaining_seconds=tick.get('remaining_seconds'),
+            auto=tick.get('auto'), result=tick.get('result'), missing=missing)
+        self.read_failure_ticks = [*self.read_failure_ticks[-7:], attempt]
         if self.read_failures <= MAX_READ_FAILURES:
             return None
-        self.save_frame('tick-unreadable', dict(tick=tick, failures=self.read_failures))
-        player_log.text('打轴器：连续无法读取战斗 HUD（剩余秒数或 AUTO 读不到），已停止。')
-        raise RuntimeError('axis_runner_tick_page_unknown')
+        detail = dict(tick=tick, failures=self.read_failures,
+            failure_limit=MAX_READ_FAILURES, reason=reason, missing=missing,
+            attempts=list(self.read_failure_ticks))
+        self.save_frame('tick-unreadable', detail)
+        player_log.text('打轴器：连续 ' + str(self.read_failures) + ' 次'
+            + _hud_problem_words(reason) + '，已停止。')
+        try:
+            frame = self.tasker.controller.cached_image
+        except Exception:
+            frame = None
+        pending = self.current_pending if isinstance(self.current_pending, dict) else {}
+        pending_index = pending.get('index')
+        try:
+            player_log.axis_hud_failure(code=reason, missing=missing,
+                consecutive_failures=self.read_failures, failure_limit=MAX_READ_FAILURES,
+                tick_count=self.tick_count, task_id=self.last_tick_task,
+                step=(pending_index + 1 if type(pending_index) is int else None),
+                step_total=self.axis_total if self.axis_total else None,
+                target_seconds=pending.get('target'), tick=tick,
+                attempts=self.read_failure_ticks, frame=frame)
+        except Exception:
+            # Display/feedback evidence must never change the fail-closed path.
+            pass
+        raise RuntimeError(reason)
 
     def _param(self, node, params):
         if self.tasker.resource.override_pipeline(
@@ -2680,7 +2765,7 @@ class NativeAxisRunner:
             except AxisBattleFinished:
                 raise
             except RuntimeError:
-                self.read_failures = 0
+                self._reset_read_failures()
                 time.sleep(.1)
                 continue
             if tick is None:
@@ -2708,7 +2793,7 @@ class NativeAxisRunner:
             except AxisBattleFinished:
                 raise
             except RuntimeError:
-                self.read_failures = 0
+                self._reset_read_failures()
                 time.sleep(.1)
                 continue
             if tick is None:
