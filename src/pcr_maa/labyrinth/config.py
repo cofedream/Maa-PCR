@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from types import MappingProxyType
 import math,re
-from .routes import Policy
+from .routes import Policy, SCORE_FIELDS, SMART_MODE
 from .strategies import MARKS, ALIASES
 
 # 黎明界出发公会序号（游戏 2026-11-13 由 5 个增加到 10 个）；opening_rosters /
@@ -57,6 +57,8 @@ class Strategy:
     refresh_min_balance: int = 0
     shop_refresh_limit: int = 0
     area3_shop_min_relic_rarity: int = 0
+    shop_planning: str = 'legacy'
+    use_battle_model: bool = True
 
     def payload(self):
         values={key:getattr(self,key) for key in self.__dataclass_fields__}
@@ -65,6 +67,10 @@ class Strategy:
         for key in ('refresh_min_balance', 'shop_refresh_limit', 'area3_shop_min_relic_rarity'):
             if values[key] == 0:
                 del values[key]
+        if self.shop_planning == 'legacy':
+            del values['shop_planning']
+        if self.use_battle_model:
+            del values['use_battle_model']
         values.update(deployment_weights=list(self.deployment_weights),
             scoring_overrides=dict(self.scoring_overrides),personal_scores=dict(self.personal_scores),
             relic_mark_priority=list(self.relic_mark_priority),
@@ -99,6 +105,9 @@ class Strategy:
                        or not number(x,0,100) for k,x in personal.items())):
             raise ValueError('invalid_personal_scores')
         defaults=cls();extra={}
+        planning=value.get('shop_planning','legacy')
+        if planning not in ('legacy','adaptive'):raise ValueError('invalid_shop_planning')
+        extra['shop_planning']=planning
         equipment=value.get('special_equipment_mode','off')
         battles=value.get('special_equipment_battles',['NORMAL','EX','BOSS'])
         if equipment not in ('off','auto_equip'):raise ValueError('invalid_special_equipment_mode')
@@ -119,7 +128,7 @@ class Strategy:
             item=value.get(key,getattr(defaults,key))
             if type(item) is not int or not lo<=item<=hi:raise ValueError('invalid_'+key)
             extra[key]=item
-        for key in ('attribute_pairing_bonus_enabled','prefer_pure_boss_damage_system',
+        for key in ('attribute_pairing_bonus_enabled','prefer_pure_boss_damage_system','use_battle_model',
                 'single_boss_fallback_to_multi_after_three_failures','reroll_after_three_battle_failures','auto_database_update'):
             item=value.get(key,getattr(defaults,key))
             if type(item) is not bool:raise ValueError('invalid_'+key)
@@ -172,11 +181,16 @@ class Settings:
     strategy: Strategy = field(default_factory=Strategy)
 
     def payload(self):
+        # Omitting zero defaults preserves the exact settings in pre-2.0 READY checkpoints.
+        route_options={key:getattr(self.policy,key) for key in ('target_score','min_ex_battles') if getattr(self.policy,key)}
+        if self.policy.mode == SMART_MODE:
+            route_options.update((key, getattr(self.policy, key)) for key in sorted(SCORE_FIELDS))
+            route_options['target_score'] = self.policy.target_score
         return dict(version=1,goals=[dict(guild_id=g.guild_id,clears=g.clears,**({'mode':g.mode} if g.mode!='clears' else {})) for g in self.goals],
             difficulty=self.difficulty,reroll=self.reroll,max_attempts=self.max_attempts,max_seconds=self.max_seconds,
             buy_relics=self.buy_relics,refresh_shop=self.refresh_shop,strategy=self.strategy.payload(),route=dict(mode=self.policy.mode,
                 perfect_start=self.policy.perfect_start,allowance=self.policy.allowance,third_choice=self.policy.third_choice,
-                area3_bosses=list(self.policy.area3_bosses),area5_bosses=list(self.policy.area5_bosses)))
+                area3_bosses=list(self.policy.area3_bosses),area5_bosses=list(self.policy.area5_bosses),**route_options))
 
     @classmethod
     def parse(cls, v):
@@ -199,8 +213,21 @@ class Settings:
         flags={k:v.get(k,d) for k,d in [('reroll',True),('buy_relics',True),('refresh_shop',True)]}
         if any(type(x) is not bool for x in flags.values()): raise ValueError('invalid_flag')
         r=v.get('route',{})
-        if type(r) is not dict or set(r)-{'mode','perfect_start','allowance','third_choice','area3_bosses','area5_bosses'}:
+        allowed_route = {'mode','perfect_start','allowance','third_choice','area3_bosses','area5_bosses','min_ex_battles','target_score'}
+        if type(r) is not dict:
+            raise ValueError('invalid_route_policy')
+        if r.get('mode') == SMART_MODE:
+            allowed_route.update(SCORE_FIELDS)
+        if set(r) - allowed_route:
             raise ValueError('invalid_route_policy')
         if any(type(x) is not list for k,x in r.items() if k.endswith('_bosses')): raise ValueError('invalid_boss_filter')
         strategy=Strategy.parse(v.get('strategy',{}))
-        return cls(tuple(result),**nums,**flags,strategy=strategy,policy=Policy(**{k:tuple(x) if k.endswith('_bosses') else x for k,x in r.items()}))
+        policy=Policy(**{k:tuple(x) if k.endswith('_bosses') else x for k,x in r.items()})
+        if policy.mode == SMART_MODE:
+            # An old master switch can veto automation, never opt a player in.
+            flags['reroll'] = flags['reroll'] and policy.score_action != 'hint'
+        if policy.mode in ('score', SMART_MODE):
+            from .routes import max_ex_battles
+            if policy.min_ex_battles>max_ex_battles(nums['difficulty']):
+                raise ValueError('invalid_min_ex_battles')
+        return cls(tuple(result),**nums,**flags,strategy=strategy,policy=policy)

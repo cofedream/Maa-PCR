@@ -74,7 +74,7 @@ def test_map_click_rechecks_all_three_slots_on_the_dispatch_frame(tmp_path, monk
     if replacement == 'role_choices':
         stage = Path(os.getenv('MAA_PCR_ROLE_FRAME_DIR', '')) / 'first-role-reward-select-before.png'
         if not stage.is_file():
-            stage = (Path.home() / 'Projects/pcr-agent-maa/.runtime/limingjie-integration-20261003'
+            stage = (Path(__file__).resolve().parents[1] / '.runtime/limingjie-integration-20261003'
                      / 'evidence/client-resume-live/resume-active-after.png')
     else:
         stage = _DIFFERENT if replacement == 'different_relics' else _ANIMATION

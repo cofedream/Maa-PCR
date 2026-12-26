@@ -84,6 +84,7 @@ public sealed partial class PcrClanGuideView : UserControl
     private readonly TextBlock cacheNotice = Note("");
     private readonly TextBlock accountNote = Note("");
     private readonly TabControl workspaceTabs = new() { Name = "ClanWorkspaceTabs", SelectedIndex = 0 };
+    private readonly Control executionControls;
     private readonly StackPanel simulationPanel = new() { Spacing = 8 };
     private readonly TextBlock simulationLineup = Note("");
     private readonly Control simulationSelector;
@@ -93,9 +94,11 @@ public sealed partial class PcrClanGuideView : UserControl
     private readonly StackPanel formalPanel = new() { Spacing = 8 };
     private readonly Button switchToSimulation;
     private bool BrowsingSimulationInFormalMode => workspaceTabs.SelectedIndex == 1 && ExecutionMode == PcrClanDailyExecution.FormalDaily;
-    public string StatusText => status.Text ?? "";
+    public string StatusText => ManualMatchActive ? dailyPlan.StatusText : status.Text ?? "";
     public string ExecutionMode => executionLoaded ? execution.Mode : "unavailable";
-    public string StartHint => BrowsingSimulationInFormalMode ? "当前仍为正式三刀，请先切换到单次模拟" : ExecutionHint;
+    internal bool ManualMatchActive => workspaceTabs.SelectedIndex == 2 && dailyPlan.ManualActive;
+    public string StartHint => ManualMatchActive ? "手动配刀仅供参考，请自行在游戏内模拟或出刀"
+        : BrowsingSimulationInFormalMode ? "当前仍为正式三刀，请先切换到单次模拟" : ExecutionHint;
     private string ExecutionHint => ExecutionMode switch
     {
         PcrClanDailyExecution.Simulation => "模拟当前队伍一局",
@@ -111,7 +114,7 @@ public sealed partial class PcrClanGuideView : UserControl
     {
         get
         {
-            if (!executionLoaded || BrowsingSimulationInFormalMode || !HasCurrentConfirmation) return null;
+            if (!executionLoaded || ManualMatchActive || BrowsingSimulationInFormalMode || !HasCurrentConfirmation) return null;
             if (execution.Mode == PcrClanDailyExecution.Simulation) return Capture().ConfirmedFor;
             try { return (string?)PcrClanDailyExecution.CreatePlan(configDirectory, repository, DateTimeOffset.Now)["confirmed_for"]; }
             catch { return null; }
@@ -140,7 +143,8 @@ public sealed partial class PcrClanGuideView : UserControl
         guide.Children.Add(workspaceTabs);
         Avalonia.Automation.AutomationProperties.SetName(executionMode, "会战执行模式");
         Avalonia.Automation.AutomationProperties.SetName(battleSpeed, "模拟战倍速");
-        guide.Children.Add(Buttons(SectionLabel("执行模式"), executionMode, speedLabel, battleSpeed, formalSpeed));
+        executionControls = Buttons(SectionLabel("执行模式"), executionMode, speedLabel, battleSpeed, formalSpeed);
+        guide.Children.Add(executionControls);
         guide.Children.Add(modeAdvice);
         useLatest = Button("选用最新账号资料", () => _ = UseSelectedAccountAsync());
         ToolTip.SetTip(useLatest, "重新读取所选账号在本机更新后的资料，不会登录游戏。");
@@ -163,6 +167,7 @@ public sealed partial class PcrClanGuideView : UserControl
         simulationPanel.Children.Add(simulationLineup);
         guide.Children.Add(simulationPanel);
         var editorStart = guide.Children.Count;
+        guide.Children.Add(Buttons(Button("按账号配三刀", OpenManualMatch), Note("从本期作业中搭配三队，自己出刀。")));
         var chooseWork = new StackPanel { Spacing = 8 };
         chooseWork.Children.Add(video);
         stopFetch = Button("停止获取", () => fetchCancel?.Cancel()); stopFetch.IsVisible = false;
@@ -216,6 +221,11 @@ public sealed partial class PcrClanGuideView : UserControl
         dailyPlan = new PcrClanDailyPlanView(this.repository, PcrClanDailyPlan.PathFor(this.configDirectory), this.configDirectory,
             this.statePath, Capture, () => HasCurrentConfirmation, LoadReviewed, LoadReviewedAsync, CaptureRecommendationContext)
             { LoadTrial = LoadTrialReviewedAsync };
+        dailyPlan.ManualModeChanged += (_, _) =>
+        {
+            UpdateWorkspace(openPage: true);
+            ExecutionModeChanged?.Invoke(this, EventArgs.Empty);
+        };
         simulationSelector = dailyPlan.CreateSimulationSelector();
         simulationPanel.Children.Add(simulationSelector);
         dailyDetails.Content = dailyPlan;
@@ -226,6 +236,7 @@ public sealed partial class PcrClanGuideView : UserControl
         workspaceTabs.SelectionChanged += (_, args) =>
         {
             if (args.Source != workspaceTabs) return;
+            if (workspaceTabs.SelectedIndex != 2) dailyPlan.CloseManual();
             // Keep editors attached, including unsaved roster values and jobs being loaded.
             // Browsing pages must never persist a mode or start an account read.
             UpdateWorkspace(openPage: true);
@@ -263,6 +274,13 @@ public sealed partial class PcrClanGuideView : UserControl
     {
         Text = text, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, MinWidth = 74
     };
+    private void OpenManualMatch()
+    {
+        if (loading) { status.Text = "正在载入资料，请稍后再配队。"; return; }
+        workspaceTabs.SelectedIndex = 2;
+        dailyDetails.IsExpanded = true;
+        _ = dailyPlan.PreviewManualAsync();
+    }
     private void UpdateWorkspace(bool openPage = false)
     {
         var library = workspaceTabs.SelectedIndex <= 0;
@@ -270,7 +288,10 @@ public sealed partial class PcrClanGuideView : UserControl
         var planning = workspaceTabs.SelectedIndex == 2;
         foreach (var control in editorControls) control.IsVisible = library;
         simulationPanel.IsVisible = simulation;
-        dailyDetails.IsVisible = formalPanel.IsVisible = planning;
+        var manual = ManualMatchActive;
+        dailyDetails.IsVisible = planning;
+        formalPanel.IsVisible = planning && !manual;
+        executionControls.IsVisible = selectionSummary.IsVisible = status.IsVisible = !manual;
         if (openPage && planning) dailyDetails.IsExpanded = true;
         switchToSimulation.IsVisible = BrowsingSimulationInFormalMode;
         simulationSelector.IsEnabled = !loading && ExecutionMode == PcrClanDailyExecution.Simulation;
@@ -279,9 +300,9 @@ public sealed partial class PcrClanGuideView : UserControl
             : planning && ExecutionMode == PcrClanDailyExecution.Simulation
                 ? "当前为单次模拟，可以先配队。准备正式出刀时，请将上方执行模式切换为正式三刀。"
                 : "";
-        modeAdvice.IsVisible = !string.IsNullOrEmpty(modeAdvice.Text);
-        executionSummary.IsVisible = !BrowsingSimulationInFormalMode && (!executionLoaded || execution.Mode == PcrClanDailyExecution.FormalDaily || simulation);
-        calibrationSummary.IsVisible = !BrowsingSimulationInFormalMode && displaySnapshot != null;
+        modeAdvice.IsVisible = !manual && !string.IsNullOrEmpty(modeAdvice.Text);
+        executionSummary.IsVisible = !manual && !BrowsingSimulationInFormalMode && (!executionLoaded || execution.Mode == PcrClanDailyExecution.FormalDaily || simulation);
+        calibrationSummary.IsVisible = !manual && !BrowsingSimulationInFormalMode && displaySnapshot != null;
         if (simulation) UpdateSimulation();
         if (openPage && Content is ScrollViewer scroll) scroll.Offset = default;
     }
@@ -411,7 +432,10 @@ public sealed partial class PcrClanGuideView : UserControl
         BundlePath = document.BundlePath,
         BundleSha256 = document.BundleSha256,
         SelectedJobId = document.SelectedJobId,
-        SnapshotPath = document.SnapshotPath,
+        // A failed asynchronous account change can leave the picker ahead of the document.
+        // Do not match the previous account while the user sees a different selection.
+        SnapshotPath = accounts.SelectedItem is Choice selected && selected.Value == document.SnapshotPath
+            ? document.SnapshotPath : "",
         SnapshotSha256 = document.SnapshotSha256,
         Job = new JObject { ["period"] = fields["period"].Text?.Trim() ?? "" }
     };
@@ -684,7 +708,7 @@ public sealed partial class PcrClanGuideView : UserControl
         dailyDetails.IsExpanded = formalControls.IsVisible || workspaceTabs.SelectedIndex == 2;
         UpdateWorkspace();
         executionSummary.Text = !executionLoaded ? "会战模式保存未完成，执行确认已取消；编辑内容保留，请重新打开后核对实际保存的模式。"
-            : execution.Mode == PcrClanDailyExecution.Simulation ? $"{StartHint}，{execution.BattleSpeed} 倍速。已击败的 BOSS 仍可选择模拟战。"
+            : execution.Mode == PcrClanDailyExecution.Simulation ? $"{ExecutionHint}，{execution.BattleSpeed} 倍速。已击败的 BOSS 仍可选择模拟战。"
             : $"{ExecutionHint}。正式挑战固定 2 倍速，请先核对并保存三目标。"
                 + (execution.BattleSpeed != 2 ? " 旧 1 倍配置尚未重新确认。" : "");
         UpdateCalibrationSummary();

@@ -438,7 +438,24 @@ def detect_grid(frame,viewport,*,card_size=130,pitch=141,row_pitch=141,max_colum
     return tuple(dict.fromkeys(boxes))
 
 
-def scrollbar(frame,page,*,include_geometry=False):
+def _battle_thumb_edge(r,g,b,thumb,bands):
+    """Contact with the actual rail, excluding the pale margins in the crop."""
+    if len(bands)!=1:return None
+    # The 333-pixel crop includes about eight pixels of background at each
+    # end. On a short list the same margin can be over 10% of the travel.
+    grey=((b>130)&(b-r>=7)&(b-r<45)&(g-r>=0)&(g-r<24)&(r>=95)&(r<=200)).mean(axis=1)>=.21
+    track=np.flatnonzero(thumb|grey)
+    start,end=int(track[0]),int(track[-1])+1
+    if not (6<=start<=10 and 5<=len(thumb)-end<=9 and len(track)==end-start):return None
+    first,last=bands[0]
+    at_top,at_bottom=first-start<=1,end-last<=1
+    if at_top and at_bottom:return 'both'
+    if at_top:return 'top'
+    if at_bottom:return 'bottom'
+    return None
+
+
+def scrollbar(frame,page,*,include_geometry=False,effective=False):
     reference=(1825,290,28,562) if page=='opening' else (1825,377,28,349) if page=='boss' else (1825,235,28,500)
     x,y,w,h=(round(v*2/3) for v in reference)
     if page=='roster':
@@ -448,6 +465,8 @@ def scrollbar(frame,page,*,include_geometry=False):
     rows=((b>=140)&(b-r>=45)&(g-r>=15)).mean(axis=1)>=.25
     change=np.diff(np.r_[False,rows,False].astype(int));bands=list(zip(np.flatnonzero(change==1),np.flatnonzero(change==-1)))
     geometry=dict(absolute_top=None) if include_geometry else {}
+    if page=='battle' and effective:
+        geometry['formation_edge']=_battle_thumb_edge(r,g,b,rows,bands)
     if not bands:return dict(visible=False,position=None,can_scroll=None,**geometry)
     first,last=max(bands,key=lambda v:v[1]-v[0]);length=int(last-first)
     if length>=h*.92:return dict(visible=True,position=None,can_scroll=False,**geometry)
@@ -841,7 +860,11 @@ class CharacterRecognizer:
         row_keys=sorted(set(box[1] for box in boxes));column_keys=sorted(set(box[0] for box in boxes))
         slots={box:f'available_row_{row_keys.index(box[1])+1}_{column_keys.index(box[0])+1}' for box in boxes}
         current_filter=current_filter or _selected_filter(frame,page)
-        scroll=scrollbar(frame,page);cards=[];prepared=dict(frame=frame)
+        if page=='battle' and current_filter=='EFFECTIVE_EFFECT':
+            scroll=scrollbar(frame,page,effective=True)
+        else:
+            scroll=scrollbar(frame,page)
+        cards=[];prepared=dict(frame=frame)
         tab=boss_team_index(frame) if page=='boss' else None
         previous_matches, self._card_matches = self._card_matches, {}
         if (page in ('battle','boss') and boxes and type(self.matcher) is IconMatcher

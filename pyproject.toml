@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pcr-agent-maa"
-version = "0.3.4"
+version = "0.4.0"
 description = "PCR CN automation with bounded Maa navigation and labyrinth support"
 requires-python = ">=3.13,<3.14"
 dependencies = [
@@ -18,6 +18,7 @@ dependencies = [
     "maafw==5.16.1",
     "msgpack==1.1.0",
     "numpy==2.4.6",
+    "onnxruntime==1.32.0",
     "opencv-python-headless==5.0.0.93",
     "pillow==12.3.0",
     "pycryptodome==3.20.0",

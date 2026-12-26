@@ -207,6 +207,11 @@ class EncounterRecognition(CustomRecognition):
         try:
             if context.tasker.stopping:return None
             params=json.loads(argv.custom_recognition_param);mode=params.get('mode')
+            if mode=='model_panel' and argv.node_name==self.namespace+'Read':
+                from .battle_enemy import read_panel
+                panel=read_panel(context,argv.image,self.namespace)
+                if context.tasker.stopping:return None
+                return self.AnalyzeResult([0,0,1,1],panel)
             if mode not in ('read','open','close'):return None
             def word(key):
                 result=context.run_recognition(self.namespace+key,argv.image)
@@ -231,8 +236,16 @@ class EncounterRecognition(CustomRecognition):
                 strategy=match_name(name['text']);identity=strategy.id if strategy else None
                 if mode=='close' and (params.get('detail_owned') is not True or params.get('encounter_id')!=identity):return None
                 box=close['box'] if mode=='close' else [0,0,1,1]
+                fields=dict(page='detail',encounter_id=identity,raw_name=name['text'])
+                if (params.get('model_detail') is True and argv.node_name==self.namespace+
+                        ('CloseOnce' if mode=='close' else 'Read')):
+                    # Never turn an optional stat OCR miss into another click or block
+                    # the existing close after the owner's own guard has succeeded.
+                    from .battle_enemy import read_monster_detail
+                    try:fields['profile']=read_monster_detail(context,argv.image,self.namespace)
+                    except Exception:fields['profile']=dict(reason='enemy_panel_unreadable')
                 if context.tasker.stopping:return None
-                return self.AnalyzeResult(box,dict(page='detail',encounter_id=identity,raw_name=name['text']))
+                return self.AnalyzeResult(box,fields)
             if mode not in ('read','open'):return None
             button=context.run_recognition('LabySceneTemplate_BATTLE_CHALLENGE_BUTTON_0',argv.image)
             extreme=context.run_recognition('LabySceneWord_EXTREME',argv.image)
@@ -290,12 +303,14 @@ class MaaEncounter:
         except Exception:restored=False
         if not restored and not input:raise BatchStopped('encounter_guard_restore_failed')
         return detail,receipt
-    def _read(self,batch,page,timeout):
+    def _read(self,batch,page,timeout,*,model=False):
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+timeout)
+        params=dict(mode='read')
+        if model and page=='detail':params['model_detail']=True
         while native.active_now()<deadline:
             batch.checkpoint();token=native.RUN_DEADLINE.set(deadline)
             try:
-                try:value,receipt=self._run('Read',dict(mode='read'))
+                try:value,receipt=self._run('Read',params)
                 except BatchStopped as error:
                     if str(error) not in ('encounter_readback_unknown','game_session_readback_unknown'):raise
                     continue
@@ -304,25 +319,95 @@ class MaaEncounter:
                 if value.get('page')==page:return value,receipt
             finally:native.RUN_DEADLINE.reset(token)
         raise BatchStopped('encounter_readback_unknown')
-    def observe_ex(self,batch,enter_id,block_id):
+    def _panel_ready(self):
+        from .battle_enemy import panel_pipeline
+        from .scene import runtime_resource
+        resource=runtime_resource(self.tasker)
+        if getattr(resource,'_labyrinth_panel_namespace',None)!=self.namespace:
+            if not resource.override_pipeline(panel_pipeline(self.namespace)):return False
+            resource._labyrinth_panel_namespace=self.namespace
+        return True
+    def enemy_panel(self,batch):
+        """One supplementary read. Never invoke an open/close action on a miss."""
+        batch.checkpoint()
+        if not self._panel_ready():return dict(reason='enemy_reader_unavailable'),None
+        try:panel,receipt=self._run('Read',dict(mode='model_panel'))
+        except BatchStopped as error:
+            if str(error) not in ('encounter_readback_unknown','game_session_readback_unknown'):raise
+            panel,receipt=dict(reason='enemy_panel_unreadable'),None
+        batch.checkpoint()
+        return panel,receipt
+
+    def _read_ex_transition(self,batch,page,layout,target,*,model):
+        """Supplement an already confirmed page within its original read budget."""
+        detail=page=='detail'
+        timeout=10 if detail else 5
+        if not model:return self._read(batch,page,timeout)
+        params=dict(mode='read')
+        if detail:params['model_detail']=True
+        with native.bounded(timeout):
+            value,receipt=self._read(batch,page,timeout,model=True)
+            deadline=native.RUN_DEADLINE.get()
+            for _ in range(2):
+                if detail:
+                    # Only a missing OCR reading can be replaced. A disagreement is final.
+                    if value.get('profile')!={'reason':'enemy_panel_unreadable'}:break
+                    guide=BY_ID.get(value.get('encounter_id'))
+                    if (guide not in EX or guide.targets!=(2 if layout=='dual' else 5)
+                            or value.get('raw_name') not in (guide.name,*guide.aliases)):break
+                elif value.get('layout')==layout and value.get('target')==target:
+                    break
+                batch.checkpoint()
+                # Leave room for one complete Read (3000 ms) and a polling interval.
+                if deadline-native.active_now()<=3.25:break
+                try:
+                    fresh,new_receipt=self._run('Read',params)
+                except BatchStopped as error:
+                    batch.checkpoint()
+                    if str(error) not in ('encounter_readback_unknown','game_session_readback_unknown'):raise
+                    break
+                except RuntimeError as error:
+                    batch.checkpoint()
+                    if not native.retry_after_stall(error,self.tasker):raise
+                    break
+                batch.checkpoint()
+                # A changed page or monster invalidates the earlier close guard, even on a late read.
+                if fresh.get('page')!=page:raise BatchStopped('encounter_readback_unknown')
+                if detail and (fresh.get('encounter_id')!=value['encounter_id']
+                               or fresh.get('raw_name')!=value['raw_name']):
+                    raise BatchStopped('encounter_identity_unknown')
+                if native.active_now()>=deadline:break
+                value,receipt=fresh,new_receipt
+            return value,receipt
+
+    def observe_ex(self,batch,enter_id,block_id,*,model=False):
         value,receipt=self._read(batch,'challenge',3);details_opened=False;layout=value['layout']
         strategy=BY_ID.get(value['encounter_id'])
+        collect=model is True and layout in ('dual','multi') and strategy is None
         if strategy is None:
             fields=dict(enter_id=enter_id,block_id=block_id,layout=value['layout'])
             if value.get('target') is None:raise BatchStopped('encounter_identity_unknown')
+            preview=receipt
+            target=value['target']
+            read_stats=collect and self._panel_ready()
             def opened(oid):
                 batch.checkpoint();sent=self._run('OpenOnce',dict(mode='open',layout=value['layout']),input=True)[1]
                 return self.stamp(source='maa',operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True)
             clicked=batch.transaction('ex_detail_open',fields,opened)
-            value,receipt=self._read(batch,'detail',10);details_opened=True
+            opened_native=clicked['input_native']
+            value,receipt=self._read_ex_transition(batch,'detail',layout,target,model=read_stats)
+            details_opened=True
+            detail_native=receipt
             batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,
                 input_native=clicked['input_native'],detail_open_verified=True),**fields)
             identity=value['encounter_id'];strategy=BY_ID.get(identity)
+            close_params=dict(mode='close',detail_owned=True,encounter_id=identity)
+            if read_stats:close_params['model_detail']=True
             def closed(oid):
-                batch.checkpoint();sent=self._run('CloseOnce',dict(mode='close',detail_owned=True,encounter_id=identity),input=True)[1]
+                batch.checkpoint();sent=self._run('CloseOnce',close_params,input=True)[1]
                 return self.stamp(source='maa',operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True)
             clicked=batch.transaction('ex_detail_close',fields,closed)
-            _,receipt=self._read(batch,'challenge',5)
+            _,receipt=self._read_ex_transition(batch,'challenge',layout,target,model=read_stats)
             batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,
                 input_native=clicked['input_native'],detail_close_verified=True),**fields)
         result=dict(strategy=strategy,target_count=strategy.targets if strategy else {'single':1,'dual':2,'multi':5}[layout],encounter_id=strategy.id if strategy else None,
@@ -330,30 +415,225 @@ class MaaEncounter:
         batch.observation(self.stamp(source='maa',enter_id=enter_id,block_id=block_id,encounter_id=result['encounter_id'],
             target_count=result['target_count'],encounter_observed=True,guide_fallback_verified=result['guide_fallback_verified'],native=receipt),
             enter_id=enter_id,block_id=block_id)
+        if collect:
+            from .battle_enemy import DetailEvidence
+            result['model_detail']=DetailEvidence(self,batch,batch.last_frame,enter_id,block_id,
+                (preview,opened_native,detail_native,clicked['input_native'],receipt))
         return result
 
-def scan_effective(characters,batch,stamp,enter_id,block_id,*,page,roster):
+def _effective_grid(view):
+    """A model input needs whole, contiguous rows. A missed card is not an empty slot."""
+    rows = {}
+    cards = view.get('cards', ())
+    for card in cards:
+        box = card.get('box')
+        if (type(box) is not list or len(box) != 4 or not all(type(n) is int for n in box)
+                or box[2:] != [130, 130]):
+            return False
+        rows.setdefault(box[1], []).append(box[0])
+    # Both formation pages use the same eight-column grid, snapped to the
+    # visible card edges. A clipped final row can be shorter than eight.
+    tops = sorted(rows)
+    if not tops or len(tops) > 3 or any(not 125 <= y-x <= 165 for x, y in zip(tops, tops[1:])):
+        return False
+    for y in tops:
+        columns = sorted(rows[y])
+        if len(columns) > 8 or y != tops[-1] and len(columns) != 8:
+            return False
+        if any(abs(x - (82 + 141*i)) > 14 for i, x in enumerate(columns)):
+            return False
+    return True
+
+
+def _effective_edge(view, *, top):
+    bar = view.get('scrollbar', {})
+    if 'formation_edge' in bar:
+        if (view.get('page') != 'battle' or view.get('filter') != 'EFFECTIVE_EFFECT'
+                or view.get('stable') is not True or bar.get('visible') is not True):
+            return False
+        if bar.get('can_scroll') is False:
+            return bar['formation_edge'] == 'both'
+        pos = bar.get('position')
+        return (bar.get('can_scroll') is True and type(pos) in (float, int) and 0 <= pos <= 1
+                and bar['formation_edge'] == ('top' if top else 'bottom'))
+    if bar.get('can_scroll') is not True:
+        return True
+    pos = bar.get('position')
+    return (bar.get('visible') is True and type(pos) in (float, int) and 0 <= pos <= 1
+            and (pos <= .02 if top else pos >= .98))
+
+
+def _boss_row_sweep(initial, views, ids):
+    """Cross-check whole rows when two complete portraits cannot fit vertically.
+
+    Every member needs a trusted, fully visible reading in the downward
+    sweep, in the same tab with the same team. Clipped cards can only
+    corroborate the order of members seen whole.
+    """
+    from .character_recognition import VIEWPORTS, formation_complete
+    _, top, _, height = VIEWPORTS['boss']
+    if len(views) < 3 or not _effective_edge(views[0], top=True) or views[-2] is views[-1]:
+        return False
+    selected = initial.get('selected')
+    if (type(initial.get('boss_tab')) is not int or initial['boss_tab'] not in (1, 2, 3)
+            or not isinstance(selected, list) or len(selected) > 5
+            or not all(isinstance(uid, str) and uid for uid in selected)
+            or len(set(selected)) != len(selected) or type(initial.get('count')) is not int
+            or initial['count'] != len(selected)):
+        return False
+
+    def read_rows(view):
+        bar = view.get('scrollbar', {})
+        pos = bar.get('position')
+        if (view.get('page') != 'boss' or view.get('filter') != 'EFFECTIVE_EFFECT'
+                or view.get('stable') is not True or not _effective_grid(view)
+                or type(view.get('boss_tab')) is not int or type(view.get('count')) is not int
+                or any(view.get(k) != initial[k] for k in ('boss_tab', 'selected', 'count'))
+                or bar.get('can_scroll') is not True or bar.get('visible') is not True
+                or type(pos) not in (float, int) or not 0 <= pos <= 1):
+            return None
+        rows = {}
+        for card in sorted(view['cards'], key=lambda c: (c['box'][1], c['box'][0])):
+            y = card['box'][1]
+            # Match the grid detector's minimum visible fraction for a clipped row.
+            if min(y+130, top+height) - max(y, top) < 130*.68:
+                return None
+            uid = card.get('character_id') if card.get('trusted') is True else None
+            if card.get('trusted') is True and uid not in ids:
+                return None
+            rows.setdefault(y, []).append(uid)
+        if len(rows) > 2:
+            return None
+        return [(y, tuple(row)) for y, row in rows.items()]
+
+    opening = read_rows(initial)
+    if not opening or any(None in row for _, row in opening):
+        return False
+    # With fewer than eight portraits the entire list fits in one row.
+    # The head plus three stationary downward readings can confirm this
+    # even when elastic scrolling crops the top few pixels of that row.
+    if (len(opening) == 1 and len(opening[0][1]) < 8 and len(views) == 4
+            and formation_complete(initial)):
+        row = opening[0][1]
+        sightings = [read_rows(v) for v in views]
+        if any(not rows or len(rows) != 1 or rows[0][1] != row for rows in sightings):
+            return False
+        head, *tail = (rows[0][0] for rows in sightings)
+        if any(y < top for y in tail):
+            frames = [initial, *views]
+            if (not top <= head <= top + height - 130 or len(row) != len(ids)
+                    or set(row) != ids or len({id(v) for v in frames}) != len(frames)
+                    or not all(top - 6 <= y <= top + 6 for y in tail) or max(tail) - min(tail) > 6):
+                return False
+
+            # A card can be assigned to another team. Its marker must be
+            # known and invariant, independently of the current team strip.
+            for v in frames:
+                if v.get('members_only') or 'formation_edge' in v['scrollbar']:
+                    return False
+                if any(type(c.get('selected')) is not bool for c in v['cards']):
+                    return False
+            flags = {tuple(c['selected'] for c in sorted(v['cards'], key=lambda c: c['box'][0]))
+                     for v in frames}
+            # On the short track the settled thumb can be two pixels
+            # short of the end (58/60). Retain the normal movement tolerance.
+            positions = [v['scrollbar']['position'] for v in views[1:]]
+            return (len(flags) == 1 and min(positions) >= .96
+                    and max(positions) - min(positions) <= .02)
+
+    if not all(_effective_edge(v, top=False) for v in views[-2:]):
+        return False
+    full_rows, links = [], []
+    previous = -1
+    consecutive = 0
+    for view in views:
+        rows = read_rows(view)
+        if not rows:
+            return False
+        pos = view['scrollbar']['position']
+        if pos < previous - .02:
+            return False
+        previous = pos
+        whole = [(y, row) for y, row in rows if top <= y and y + 130 <= top + height]
+        if len(whole) != 1 or None in whole[0][1]:
+            return False
+        y, row = whole[0]
+        if not full_rows or row != full_rows[-1]:
+            full_rows.append(row)
+            consecutive = 0
+        consecutive += 1
+        if len(rows) == 2:
+            other, clipped = next(pair for pair in rows if pair[0] != y)
+            links.append((len(full_rows)-1, -1 if other < y else 1, clipped))
+
+    complete = [uid for row in full_rows for uid in row]
+    if (consecutive < 2 or any(len(row) != 8 for row in full_rows[:-1])
+            or len(complete) != len(ids) or set(complete) != ids
+            or [row for _, row in opening] != full_rows[:2]):
+        return False
+    joined = {0} if len(opening) == 2 else set()
+    for i, direction, clipped in links:
+        other = i + direction
+        if not 0 <= other < len(full_rows) or len(clipped) != len(full_rows[other]):
+            return False
+        if None in clipped and (len(clipped) != 8 or clipped.count(None) > 4
+                                or not any(clipped[:4]) or not any(clipped[4:])):
+            return False
+        if any(a is not None and a != b for a, b in zip(clipped, full_rows[other])):
+            return False
+        joined.add(min(i, other))
+    return len(joined) == len(full_rows) - 1
+
+
+def scan_effective(characters,batch,stamp,enter_id,block_id,*,page,roster,with_status=False):
     from .character_recognition import CharacterNavigation,formation_complete
     if page not in ('battle','boss'):raise ValueError('effective_page_required')
     nav=CharacterNavigation(characters,stamp,roster=roster);observation,_=characters.read(batch,page,roster=roster)
     if observation['filter']!='EFFECTIVE_EFFECT':
         observation=nav.move(batch,enter_id,page,observation,filter='EFFECTIVE_EFFECT',block_id=block_id)
     ids=set();skipped=False
-    if observation.get('empty_effective_verified') is not True:
-        if formation_complete(observation):
+    empty = observation.get('empty_effective_verified') is True
+    if not empty:
+        scroll = observation.get('scrollbar', {}).get('can_scroll') is True
+        initial = observation
+        boss_views = [] if with_status and page == 'boss' and scroll else None
+        # A clipped final card can vanish on both sweeps. A trusted identity
+        # from the first viewport must still be present in the verified list.
+        initial_ids = {c.get('character_id') for c in observation['cards']
+                       if c.get('trusted') is True} if with_status and scroll else set()
+        if formation_complete(observation) and not (with_status and scroll):
             views=(observation,)
         else:
             observation=nav.edge(batch,enter_id,page,observation,'up',block_id=block_id,verify_effective_edge=True)
             views=nav.scroll_views(batch,enter_id,page,observation,'down',block_id=block_id,verify_effective_edge=True)
+        if with_status and boss_views is None and not _effective_edge(observation, top=True):
+            skipped = True
+        previous = None
         for observation in views:
             if observation['filter']!='EFFECTIVE_EFFECT':raise BatchStopped('effective_filter_changed')
+            if boss_views is not None:
+                boss_views.append(observation)
+            elif with_status:
+                seen = {c.get('character_id') for c in observation['cards'] if c.get('trusted') is True}
+                if (observation.get('page') != page or not _effective_grid(observation)
+                        or len(seen) != len(observation['cards']) or previous and not previous.intersection(seen)):
+                    skipped = True
+                previous = seen
             for card in observation['cards']:
                 if card.get('trusted') is True and card.get('character_id') in roster:ids.add(card['character_id'])
                 else:skipped=True
+        if boss_views is not None:
+            skipped = not _boss_row_sweep(initial, boss_views, ids)
+        elif with_status and (not _effective_edge(observation, top=False) or not initial_ids <= ids):
+            skipped = True
     elif observation.get('cards'):raise BatchStopped('effective_empty_conflict')
     observation=nav.move(batch,enter_id,page,observation,filter='ALL',block_id=block_id)
     # A completed empty scan stays empty; there is no catalog/old-encounter fallback.
     batch.observation(stamp(source='maa',enter_id=enter_id,block_id=block_id,effective_ids=sorted(ids),
         effective_scan_verified=True,effective_scan_skipped_unsafe=skipped,filter_restored=observation['filter']=='ALL'),
         enter_id=enter_id,block_id=block_id)
-    return tuple(sorted(ids))
+    result = tuple(sorted(ids))
+    if with_status:
+        complete = (empty or bool(result)) and not skipped and observation['filter'] == 'ALL'
+        return result, complete
+    return result

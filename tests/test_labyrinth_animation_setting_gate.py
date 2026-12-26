@@ -12,6 +12,7 @@ import pytest
 from pcr_maa import native
 from pcr_maa.labyrinth import autoplay, batch as batch_module, owned_runtime, scene
 from pcr_maa.labyrinth.batch import Batch, Binding
+from pcr_maa.labyrinth.config import Goal, Settings
 from test_labyrinth_autoplay import receipt
 from test_labyrinth_reward_shop_upstream import Journal, harness
 
@@ -98,7 +99,7 @@ def test_owned_runtime_seeds_the_flag_from_the_pref_result(monkeypatch, status, 
 
     monkeypatch.setattr(batch_module, 'Batch', FakeBatch)
     runtime = owned_runtime.OwnedRuntime.__new__(owned_runtime.OwnedRuntime)
-    runtime.request = NS(settings=NS(goals=()), keep_old_run=False)
+    runtime.request = NS(settings=Settings(goals=(Goal(1, 1),)), keep_old_run=False)
     runtime.port = NS()
     runtime.stop = NS()
     runtime._progress = lambda value: None

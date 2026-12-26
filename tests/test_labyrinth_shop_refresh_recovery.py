@@ -14,7 +14,7 @@ from pcr_maa.labyrinth import shop_execution as shops
 from pcr_maa.labyrinth.batch import BatchStopped
 from pcr_maa.labyrinth.scene import Scene
 from pcr_maa.labyrinth.strategies import MARKS
-from test_labyrinth_reward_shop_upstream import harness, word
+from test_labyrinth_reward_shop_upstream import harness, word, refresh_body
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE_ENABLED = ROOT / '.runtime/ocr-failures/03eb29d9d2044de4aaa7f523176094c5/8e62a522bc8c4661a614653cd2d00636-frame.png'
@@ -235,7 +235,7 @@ def test_refresh_waits_for_post_confirm_balance_without_resending(monkeypatch, o
     shop.stamp, shop.tasker = stamp, NS()
     before = shelf(balance=7860)
     dialog = dict(state='refresh_confirmation',
-        words={'DialogBody': [word('要消耗阿尔法金币×300更新商店')], 'Confirm': [word('确认')]})
+        words={'DialogBody': refresh_body('要消耗阿尔法金币×300更新商店', 7860), 'Confirm': [word('确认')]})
     clock = [100.]
     monkeypatch.setattr(shops.native, 'active_now', lambda: clock[0])
     monkeypatch.setattr(autoplay, '_poll_pause', lambda *a: clock.__setitem__(0, clock[0] + 1))
@@ -278,7 +278,7 @@ def test_refresh_does_not_confirm_until_the_dialog_quote_is_readable(monkeypatch
     incomplete = dict(state='refresh_confirmation',
         words={'DialogBody': [word('要更新商店吗')], 'Confirm': [word('确认')]})
     dialog = dict(state='refresh_confirmation',
-        words={'DialogBody': [word('要消耗阿尔法金币×300更新商店')], 'Confirm': [word('确认')]})
+        words={'DialogBody': refresh_body('要消耗阿尔法金币×300更新商店', 1000), 'Confirm': [word('确认')]})
     frames = iter([incomplete, dialog, shelf(balance=700)])
     clock = [100.]
     monkeypatch.setattr(shops.native, 'active_now', lambda: clock[0])
@@ -301,7 +301,7 @@ def test_late_confirmation_dialog_after_budget_still_completes():
     shop.stamp = stamp
     before = shelf(balance=4790, refresh_price=600, words={'Refresh': [word('用600更新')]})
     dialog = dict(state='refresh_confirmation',
-        words={'DialogBody': [word('要消耗阿尔法金币×600更新商店')], 'Confirm': [word('确认')]})
+        words={'DialogBody': refresh_body('要消耗阿尔法金币×600更新商店', 4790), 'Confirm': [word('确认')]})
     calls = []
     shop._input = lambda state, *a, **k: calls.append(state) or {'native_ok': True}
     shop._probe_state = lambda *a: (None, None)

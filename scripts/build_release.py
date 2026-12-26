@@ -46,7 +46,7 @@ PAYLOAD_SCRIPTS = ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py',
                    'ocr_benchmark.py', 'ocr_inventory.py',
                    'read-guide-snapshot.py', 'prepare-clan-guide.py', 'read-clan-trial-proofs.py',
                    'check-labyrinth-network.py', 'install_labyrinth_decision.py',
-                   'init-character-data.py')
+                   'init-character-data.py', 'prepare_labyrinth_model.py')
 IGNORED = {'__pycache__', '.git', '.runtime', '.venv', 'bin', 'obj', 'tests', 'character-pack'}
 
 
@@ -328,6 +328,17 @@ def require_payload(player, metadata):
         'runtime/python/python' + digits + '.zip', 'runtime/python/python' + digits + '._pth',
         'runtime/dotnet/dotnet.exe', 'runtime/dotnet/host/fxr/' + runtime + '/hostfxr.dll',
         'src/pcr_maa/agent_entry.py', 'src/pcr_maa/labyrinth/owned_runtime.py',
+        *(('src/pcr_maa/labyrinth/' + name + '.py') for name in (
+            'battle_boss', 'battle_catalog', 'battle_difficulty', 'battle_enemy', 'battle_estimator',
+            'battle_inference', 'battle_inventory', 'battle_relics', 'battle_runtime', 'battle_search',
+            'battle_selection', 'battle_update', 'equipment_state', 'route_planning', 'run_statistics', 'score_assets',
+            'score_budget', 'score_economy', 'score_history', 'score_planning', 'score_returns',
+            'score_run', 'score_screening', 'shop_planning')),
+        *(('runtime/python/Lib/site-packages/' + name) for name in (
+            'onnxruntime/__init__.py', 'onnxruntime/capi/onnxruntime_pybind11_state.pyd',
+            'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/LICENSE', 'onnxruntime/ThirdPartyNotices.txt',
+            'flatbuffers/__init__.py', 'google/protobuf/__init__.py', 'packaging/__init__.py',
+            'packaging-26.3.dist-info/licenses/LICENSE.APACHE', 'protobuf-6.33.6.dist-info/LICENSE')),
         'vendor/autopcr_sync/autopcr_sync/__init__.py',
         'assets/labyrinth/protocol-version.json', 'assets/labyrinth/event-recognition.json',
         'assets/labyrinth/labyrinth-event-ocr.json', 'assets/labyrinth/labyrinth-role-decision.json',
@@ -355,6 +366,44 @@ def require_payload(player, metadata):
     missing = sorted(name for name in required if not (player / name).is_file())
     if missing:
         raise ValueError('release_payload_missing: ' + ', '.join(missing))
+
+
+# The packaging interpreter has no NumPy or ONNX dependencies. Authenticate
+# the upstream manifest before using its two weight hashes.
+BATTLE_MODEL = Path('assets/labyrinth/model/r3_v3_a128_b128_dist4_s45')
+BATTLE_ORIGIN = 'https://github.com/Flysky701/LimingjieNN'
+BATTLE_REVISION = '2fd05e149e3619721eaf29cc2920f5f55e08cb13'
+BATTLE_JSON = {
+    'feature_pack.json': 'b8c6d76ae0278cd37daa24fd69bbf2ee7b987625af269642f6dda8b362c4b7de',
+    'golden_io.json': '89f9a04e25dc772d22018e726aa0c068cae12c74c747a82248446f9522d2fb48',
+    'manifest.json': '903851c7e99c86c22613bc1b2145665f09adefb3683710de5ed0ad4285257a93',
+}
+
+
+def require_battle_model(root):
+    """Ship precisely the credited upstream R3 files, never a private catalog."""
+    bundle = root / BATTLE_MODEL
+    names = set(BATTLE_JSON) | {'tower_a.onnx', 'tower_b.onnx'}
+    if (not bundle.is_dir() or bundle.resolve() != root.resolve() / BATTLE_MODEL
+            or set(bundle.parent.iterdir()) != {bundle}
+            or {f.name for f in bundle.iterdir()} != names):
+        raise ValueError('battle_model_inventory_mismatch')
+    for name in sorted(names):
+        path = bundle / name
+        if not path.is_file() or path.resolve() != bundle.resolve() / name:
+            raise ValueError('battle_model_not_regular: ' + name)
+    for name, expected in BATTLE_JSON.items():
+        if digest(bundle / name) != expected:
+            raise ValueError('battle_model_digest_mismatch: ' + name)
+    weights = json.loads((bundle / 'manifest.json').read_bytes())['files']
+    for name in ('tower_a.onnx', 'tower_b.onnx'):
+        if digest(bundle / name) != weights[name]:
+            raise ValueError('battle_model_digest_mismatch: ' + name)
+    notice = (root / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8')
+    if (f'{BATTLE_ORIGIN}/tree/{BATTLE_REVISION}/models/{bundle.name}' not in notice
+            or 'https://creativecommons.org/licenses/by-nc-sa/4.0/' not in notice
+            or 'CITATION.cff' not in notice or '五个模型文件均未修改' not in notice):
+        raise ValueError('battle_model_attribution_missing')
 
 
 def require_boss_payload(player):
@@ -518,6 +567,7 @@ def build(args):
     dotnet = args.dotnet or shutil.which('dotnet')
     if not dotnet or subprocess.check_output([str(dotnet), '--version'], cwd=ROOT, text=True).strip() != SDK_VERSION:
         raise ValueError('dotnet_sdk_requires_' + SDK_VERSION)
+    require_battle_model(ROOT)
     crt = find_crt(args.vc_redist)
     spec = importlib.util.spec_from_file_location('candidate_builder', ROOT / 'scripts/build_pcr_player_candidate.py')
     candidate = importlib.util.module_from_spec(spec)
@@ -608,6 +658,7 @@ def build(args):
     require_payload(player, metadata)
     require_boss_payload(player)
     require_relic_payload(player)
+    require_battle_model(player)
     check_packaged_index(player, workspace, clan_index_digest)
     save(player / 'build-source-manifest.json', {
         'schema_version': 1, 'purpose': 'GUI and capture build input source binding',

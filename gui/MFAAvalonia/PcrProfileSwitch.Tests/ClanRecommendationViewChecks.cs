@@ -51,7 +51,7 @@ internal static class ClanRecommendationViewChecks
             { ProofReader = trials.Read };
         view.Reload();
         var controls = view.GetLogicalDescendants().OfType<Button>().ToArray();
-        var recommend = controls.Single(button => Equals(button.Content, "帮我配三刀"));
+        var recommend = controls.Single(button => Equals(button.Content, "仅看实测达标方案"));
         var save = controls.Single(button => Equals(button.Content, "保存推荐草案"));
         var lockSlot = view.GetLogicalDescendants().OfType<ComboBox>().Single(box =>
             Avalonia.Automation.AutomationProperties.GetName(box) == "配队时保留已有刀位");
@@ -96,7 +96,7 @@ internal static class ClanRecommendationViewChecks
         var daily = guideView.GetLogicalDescendants().OfType<PcrClanDailyPlanView>().Single();
         guideView.GetLogicalDescendants().OfType<TextBox>()
             .Single(box => Avalonia.Automation.AutomationProperties.GetName(box) == "剩余秒数 SET AUTO 切换轴").Text = "未写完";
-        Click(daily, daily.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, "帮我配三刀")));
+        Click(daily, daily.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, "仅看实测达标方案")));
         Require(!daily.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存推荐草案")).IsEnabled
             && daily.StatusText.Contains("缺少公会战实测回执读取程序") && !daily.StatusText.Contains("三列")
             && PcrClanGuide.Stamp(guidePath) == guideHash, "未写完的作业不应妨碍推荐查询；隔离目录缺少读取器时，正常入口应说明原因");
@@ -105,6 +105,7 @@ internal static class ClanRecommendationViewChecks
         var snapshot = PcrClanGuide.Snapshot(current, config, repository, now, out var catalog);
         ClanRecommendationRosterChecks.Run(repository, catalog, current.BundlePath, snapshot, now);
         ClanRecommendationQualificationChecks.Run(repository, catalog, current.BundlePath, snapshot, now);
+        ClanManualProofChecks.Run(repository, catalog, current.BundlePath, snapshot, now);
         ClanRecommendationRequirementsChecks.Run(config);
         ClanRecommendationRequirementsEditorChecks.Run(repository, guidePath, config, current);
         CheckSaveRace(repository, guidePath, config, current, trials, changeGuide: false);
@@ -136,7 +137,7 @@ internal static class ClanRecommendationViewChecks
         };
         view.Reload();
         var buttons = view.GetLogicalDescendants().OfType<Button>().ToArray();
-        Click(view, buttons.Single(button => Equals(button.Content, "帮我配三刀")));
+        Click(view, buttons.Single(button => Equals(button.Content, "仅看实测达标方案")));
         var save = buttons.Single(button => Equals(button.Content, "保存推荐草案"));
         if (!save.IsEnabled) throw new InvalidOperationException("保存并发用例缺少三支合格队伍：" + Text(view));
         Volatile.Write(ref block, 1);

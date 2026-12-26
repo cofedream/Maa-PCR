@@ -673,6 +673,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     private void Toggle()
     {
         if (PcrFormalPreflight.SettingsOnly) return; // no Start in settings diagnostic
+        if (!IsRunning && IsClanManualMatch) return;
         if (!IsRunning && (IsAgentProfile || IsAxisProfile))
         {
             try
@@ -1514,6 +1515,8 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     public bool IsGuideReviewVisible => !IsAgentProfile && !IsAxisProfile;
     internal Func<string?>? PcrClanGuideConfirmation { get; set; }
     internal Func<string?>? PcrClanStartHint { get; set; }
+    internal Func<bool>? PcrClanManualMatch { get; set; }
+    public bool IsClanManualMatch => IsAgentProfile && PcrClanManualMatch?.Invoke() == true;
     internal string PcrClanGuideConfirmationForStart() => PcrClanGuideConfirmation?.Invoke() is { Length: 64 } value
         ? value : throw new InvalidOperationException("会战当前模式的作业尚未确认保存；单队模拟与正式三目标确认不能混用。请核对后保存。");
     // The axis page hands a guard over the same way as the clan confirmation: Start
@@ -1618,7 +1621,12 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         "deep" or "very_hard" or "hard" => "按每关每日目标核对当前剩余次数；已经完成的目标不会重复执行。",
         _ => "在左侧点击模块名称查看设置。勾选框决定本次是否执行。" };
 
-    public void NotifyPcrSelectionChanged() { OnPropertyChanged(nameof(PcrSelectionSummary)); OnPropertyChanged(nameof(PcrRunStatus)); }
+    public void NotifyPcrSelectionChanged()
+    {
+        OnPropertyChanged(nameof(PcrSelectionSummary));
+        OnPropertyChanged(nameof(PcrRunStatus));
+        OnPropertyChanged(nameof(IsClanManualMatch));
+    }
     public string PcrSelectionSummary
     {
         get
@@ -1640,6 +1648,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         get
         {
             if (PcrCleanupPending) return "正在释放执行资源，完成后可以切换功能…";
+            if (!IsRunning && IsClanManualMatch) return "手动配刀 · 不会启动游戏任务";
             if (PcrHasStartError) return PcrStartError;
             if (IsLabyrinthProfile) return LabyrinthSettings.Progress;
             var task = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry");

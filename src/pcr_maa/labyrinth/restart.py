@@ -4,6 +4,7 @@ import re
 
 from .batch import Batch, BatchStopped
 from .config import valid_guild_id
+from .routes import SMART_MODE
 from ..preset_execution import Journal
 
 
@@ -270,7 +271,8 @@ def prepare_restart(request, port, journal, stop, progress, *, retry_target=None
         raise BatchStopped('stopped')
     binding = port.binding
     recovery = Journal(journal.directory / 'restart')
-    if not request.keep_old_run:
+    # Protocol launches always require an empty map before a new opening.
+    if not request.keep_old_run or request.settings.policy.mode == SMART_MODE:
         _fresh_start(request, port, journal, recovery, binding, stop, progress,
             retry_target=retry_target)
         return

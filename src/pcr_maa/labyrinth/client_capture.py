@@ -18,6 +18,64 @@ def _identity(connection, extras, server, logical):
         raise BatchStopped('capture_instance_unverified') from error
 
 
+def prepare_direct_adb(request, checkpoint):
+    """The animation and display probes run before Maa opens its first controller."""
+    from ..mumu_capture import _process_start
+
+    connection = request.connection
+    adb, serial = connection['adb_path'], connection['serial']
+    # Logical 0 is only a placeholder for checking the installation and unique
+    # loopback instance. initial_plan still discovers and verifies the real display.
+    try:
+        *_, pid, started = _identity(connection, request.capture_extras, request.server, 0)
+    finally:
+        checkpoint()
+
+    def check_process():
+        checkpoint()
+        try:
+            if _process_start(pid) != started:
+                raise BatchStopped('capture_instance_unverified')
+        except (OSError, ValueError) as error:
+            raise BatchStopped('capture_instance_unverified') from error
+
+    def run(*args):
+        check_process()
+        try:
+            result = subprocess.run([adb, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=3, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except subprocess.TimeoutExpired:
+            raise BatchStopped('controller_connection_timeout') from None
+        except (OSError, subprocess.SubprocessError):
+            raise BatchStopped('controller_connection_failed') from None
+        finally:
+            checkpoint()
+        return result.returncode, result.stdout.strip(), result.stderr.strip().splitlines()
+
+    def ready(*, allow_missing=False):
+        status, output, errors = run('-s', serial, 'get-state')
+        # A cold ADB daemon can announce its startup before the actual reply.
+        if errors[:2] in ([b'* daemon not running; starting now at tcp:5037', b'* daemon started successfully'],
+                          [b'* daemon not running. starting it now on port 5037 *', b'* daemon started successfully *']):
+            errors = errors[2:]
+        if status == 0 and output == b'device' and not errors:
+            return True
+        missing = f"device '{serial}' not found".encode('ascii')
+        if (allow_missing and status == 1 and not output and len(errors) == 1
+                and errors[0] in (b'error: ' + missing, b'adb.exe: ' + missing, b'adb: ' + missing,
+                                  b'adb.exe: error: ' + missing, b'adb: error: ' + missing)):
+            return False
+        raise BatchStopped('controller_connection_failed')
+
+    if not ready(allow_missing=True):
+        status, output, errors = run('connect', serial)
+        expected = f'connected to {serial}'.encode('ascii')
+        if status or errors or output not in (expected, b'already ' + expected):
+            raise BatchStopped('controller_connection_failed')
+        ready()
+    check_process()
+
+
 def initial_plan(request, checkpoint):
     connection, server = request.connection, request.server
     protocol = request.access_mode == 'protocol'

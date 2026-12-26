@@ -71,7 +71,7 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
     [ObservableProperty] private double _pcrUpdateProgress;
     [ObservableProperty] private bool _pcrUpdateVisible;
     [ObservableProperty] private bool _pcrUpdateIndeterminate;
-    public bool PcrCanCheck => !PcrUpdateChecking && !PcrUpdateDownloading && !PcrProfileRunGate.UpdatePending;
+    public bool PcrCanCheck => !PcrUpdateChecking && !PcrUpdateDownloading && !PcrProfileRunGate.UpdatePending && !PcrLabyrinthModelSetup.IsActive;
     public bool PcrCanInstall => PcrCanCheck && !PcrProfileRunGate.Busy;
     public bool PcrCanInstallOnline => PcrCanInstall && PcrUpdateAvailable && !PcrRecoveryRequired;
     partial void OnPcrCheckStableUpdatesChanged(bool value) => ConfigurationManager.Current.SetValue(PcrSoftwareUpdateService.CheckSetting, value);

@@ -59,7 +59,7 @@ internal static class PcrLabyrinthOwner
     }
     internal static Task StopForExitAsync() {
         lock (PcrProfileRunGate.StartGate) {
-            if (current is not { } run) return Task.CompletedTask;
+            if (current is not { } run) return PcrLabyrinthModelSetup.StopForExitAsync();
             Stop(run.ViewModel);
             return run.Completion.Task;
         }
@@ -89,14 +89,31 @@ internal static class PcrLabyrinthOwner
     private static string SettingsStatusFor(string? outcome) => outcome switch {
         "execution_not_qualified"=>"候选尚未完成地图交接、编组和连续执行验收；本次未连接或操作设备。",
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
-        "mid_run_not_supported" or "kept_existing_run"=>"已保留旧局，当前状态无法续跑。可手动完成旧局，或关闭“保留旧局”后再次开始。",
-        "kept_run_unknown"=>"已保留旧局，上次操作结果尚未确认。可手动处理旧局，或关闭“保留旧局”后再次开始。",
+        "score_time_limit"=>"智能冲分已到本次任务的运行时限。请核对当前进度。",
+        "score_ticket_limit"=>"已达本次任务的开图上限，不代表通行证已用完。请先核对游戏进度。",
+        "score_filter_ticket_limit"=>"已达开图上限，末图不符合条件。可放宽 Boss 或路线条件，重试会放弃旧局。",
+        "score_filter_reroll_limit"=>"已达重刷上限，末图不符合条件。可放宽 Boss 或路线条件，重试会放弃旧局。",
+        "score_filter_goals_reserved"=>"余下开图额度需留给后续目标。可放宽 Boss 或路线条件，重试会放弃旧局。",
+        "score_filter_kept"=>"开局不符合条件。可放宽 Boss、遗物／事件或最低 EX 限制，重试会放弃旧局。",
+        "score_reroll_limit"=>"本次任务已达到重刷上限。可放宽筛图条件后再开始。",
+        "score_budget_unknown"=>"无法确认本次任务已用的开图或重刷额度，已停止。请核对运行记录。",
+        "score_retire_unknown" or "score_retire_unverified"=>"未确认智能冲分的撤退结果，已停止。请先核对游戏进度，不会重复撤退。",
+        "score_old_run_protected"=>"当前局状态无法确认，已停止。请核对游戏进度，账号模式重新开始将放弃旧局。",
+        "mid_run_not_supported" or "kept_existing_run"=>"当前状态无法继续，请核对进度。账号模式重新开始将放弃旧局。",
+        "kept_run_unknown"=>"上次操作结果尚未确认，请先核对进度。账号模式重新开始将放弃旧局。",
         "screen_display_focus_unknown" or "screen_display_activity_unknown"=>
-            "未能确认游戏在前台，已停止。请等 PCR 窗口稳定。如果协议已经开局，先勾选“保留旧局”，保持原设置再开始，程序会核对能否继续。",
+            "未能确认游戏在前台，已停止。请等游戏窗口稳定。账号模式重新开始将放弃旧局。",
         "screen_display_viewport_unknown" or "screen_display_read_failed"=>
-            "无法确认游戏窗口与输入屏幕对应，已停止。请检查模拟器和设备连接。协议已开局时，请先勾选“保留旧局”并核对进度。",
+            "无法确认游戏窗口与输入屏幕对应，已停止。请检查模拟器和设备连接。账号模式重新开始将放弃旧局。",
         "opening_changed"=>"两次核对的开局信息不一致，已停止。请保留原记录，确认账号、设备和游戏进度。",
-        "restart_retire_unknown"=>"撤退结果尚未确认，已停止自动重试。请先核对游戏进度。要保留当前局，请勾选“保留旧局”。关闭该选项再次开始，可能会撤退当前局。",
+        "game_session_unknown"=>"无法确认本局对应的设备或进度，已停止。请保留现场，核对账号、模拟器和当前关卡。",
+        "battle_model_context_changed"=>"战前信息已变化或过期，模型选队已停止。请保留现场，核对当前关卡和队伍。",
+        "model_selection_stopped"=>"无法确认当前队伍仍与模型方案一致，已停止。请保留现场，核对出战角色和队伍顺序。",
+        "model_inventory_busy"=>"上一次遗物读取尚未结束，已停止。请保留现场，核对是否有其他任务在操作游戏。",
+        "model_inventory_input_unknown"=>"遗物页操作结果未确认，已停止。请保留现场，核对当前页面，不要重复点击或滑动。",
+        "model_inventory_panel_unknown"=>"无法确认遗物面板，已停止。请保留现场，核对当前标签页和弹窗。",
+        "model_inventory_return_unknown"=>"无法确认已回到原地图，已停止。请保留现场，核对地图区域和遗物数量。",
+        "restart_retire_unknown"=>"撤退结果尚未确认，已停止自动重试。请核对游戏进度，账号模式重新开始将放弃旧局。",
         "restart_state_unknown"=>"旧局状态未确认，本次没有开新局。请检查网络和游戏状态后再次开始。",
         "restart_state_changed"=>"准备期间出现了新的活动局，本次没有再次撤退。请确认没有其他人或程序在操作，再次开始。",
         "restart_target_mismatch"=>"上次未结束任务属于其他账号或设备。请切回对应账号和设备后再次开始。",
@@ -145,14 +162,25 @@ internal static class PcrLabyrinthOwner
         "captcha_failed" or "captcha_rejected" or "captcha_network_failed" or "captcha_network_or_protocol_failed"=>"人工验证码未通过或加载失败，本次已停止。",
         "captcha_response_invalid" or "captcha_proof_invalid" or "captcha_request_invalid"=>"人工验证码数据或验证结果不完整，本次已停止。请重新开始验证；仍失败时导出本次日志。",
         "captcha_type_unsupported"=>"登录服务要求的验证码类型暂不支持，本次已停止。请导出本次日志反馈。",
-        "game_session_readback_unknown"=>"未识别到游戏页面，助手已停止。请检查是否有弹窗或持续黑屏。若已开局并希望继续，请先勾选“保留旧局”再启动。仍无法进入时请导出诊断记录。",
-        "battle_timeout"=>"开战后未能及时确认结算。请先查看游戏进度，如需继续当前局，请勾选“保留旧局”再启动，并导出本次诊断记录。",
+        "game_session_readback_unknown"=>"未识别到游戏页面，已停止。请检查弹窗或黑屏，仍无法进入时请导出诊断记录。账号模式重新开始将放弃旧局。",
+        "battle_timeout"=>"未能及时确认战斗结算。请核对进度并导出本次诊断记录。账号模式重新开始将放弃旧局。",
         "role_reward_readback_unknown"=>"选人后未能确认角色奖励。若卡在动画，请在黎明界右上角「菜单 → 设定」将「角色加入动画」设为「不播放」，再试一次。",
         "sdk_login_timeout" or "protocol_login_timeout"=>"协议账号登录网络超时，本次已停止；不会自动重试。请检查网络后重新点击开始。",
         "complete"=>"已完成本次目标。",
         _=>"本次未确认完成，请查看独立黎明界运行记录。" };
 
     // 实时日志里的原因：补充更具体的原因；未列出的沿用设置区文案并带上原因代码。
+    private static string? SmartStopHint(string? outcome) => outcome switch {
+        "mid_run_not_supported" or "kept_existing_run" => SettingsStatusFor("score_old_run_protected"),
+        "kept_run_unknown" => "上次操作结果未确认。请先核对游戏进度，不会自动重发操作。",
+        "opening_not_matching" => SettingsStatusFor("score_filter_kept"),
+        "failed_max_retry" => "已确认战败，当前设置不允许自动重刷。请先手动处理本局。",
+        "screen_display_focus_unknown" or "screen_display_activity_unknown" or "screen_display_viewport_unknown" or "screen_display_read_failed"
+            => "无法确认游戏是否在所选设备的前台。请核对模拟器和游戏画面，账号模式重新开始将放弃旧局。",
+        "restart_retire_unknown" => SettingsStatusFor("score_retire_unknown"),
+        _ => null
+    };
+
     private static string StatusFor(string? outcome) => outcome switch {
         "opening_not_matching"=>"当前开局候选不符合路线计划，且未开启“重新开局(REROLL)”，本次已停止。可开启“重新开局”后再次开始。",
         "reroll_attempt_limit"=>"已达到开局重试次数上限，本次已停止。请放宽路线条件或提高上限后再次开始。",
@@ -169,6 +197,11 @@ internal static class PcrLabyrinthOwner
         "character_readback_unknown" or "character_count_unknown" or "character_page_unknown"=>"选人界面未通过校验，本次已停止。",
         "battle_result_unknown" or "battle_wait_restore_failed"=>"战斗结果未确认，本次已停止；不会重复进入战斗。请核对本局后再次开始。",
         "team_identity_unknown" or "team_readback_unknown" or "team_selection_changed"=>"编组页面未通过校验，本次已停止。",
+        "special_equipment_result_unknown" or "special_equipment_input_unknown"=>"已尝试操作特别装备，结果未确认。请核对游戏中的装备和编队，程序已停止，不会补点。",
+        "special_equipment_dialog_unresolved" or "special_equipment_unowned_dialog" or "special_equipment_timeout"
+            or "special_equipment_guard_failed" or "special_equipment_readback_unknown" or "special_equipment_already_attempted"
+            =>"无法确认特别装备页面或原编队，已停止。请保留现场，核对当前队伍和装备。",
+        "special_equipment_install_failed" or "special_equipment_resources_invalid"=>"特别装备识别资源加载失败，请检查安装文件。",
         "observation_unknown"=>"页面观察结果未通过校验，本次已停止。",
         "native_input_not_sent"=>"本次输入没有发出，已停止。",
         "shop_blocked" or "shop_readback_unknown"=>"商店页面未通过校验，本次已停止。",
@@ -434,12 +467,14 @@ internal static class PcrLabyrinthOwner
                         "complete"=>"目标次数已全部完成。",
                         "screen_external_clear"=>"已完成接手的这一局。",
                         _=>"本次任务已停止。" };
-                    vm.LabyrinthSettings.Status=SettingsStatusFor(outcome);
+                    var smartHint=(string?)request["settings"]?["route"]?["mode"]=="smart_score"
+                        ? SmartStopHint(outcome) : null;
+                    vm.LabyrinthSettings.Status=smartHint ?? SettingsStatusFor(outcome);
                     // 固定运行栏与日志复用同一原因；设置卡片保持原内容。
                     lastLogged=vm.LabyrinthSettings.Progress+ProgressCount(value,request);
                     vm.LabyrinthSettings.Progress=lastLogged;
                     Trace(vm,lastLogged);
-                    var reason=StatusFor(outcome);
+                    var reason=smartHint is null ? StatusFor(outcome) : $"{smartHint}（原因代码：{outcome}）";
                     if (outcome is "complete" or "screen_external_clear") Trace(vm,reason);
                     else vm.ShowPcrStartError(feedbackRun,reason);
                     break; // Terminal receipt; the owned Job closes descendant pipes in finally.

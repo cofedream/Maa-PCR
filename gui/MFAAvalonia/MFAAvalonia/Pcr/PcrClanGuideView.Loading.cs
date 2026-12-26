@@ -157,6 +157,7 @@ public sealed partial class PcrClanGuideView
     }
     private void SetLoading(bool value, bool changeJob = false)
     {
+        dailyPlan.SetGuideLoading(value);
         loading = value;
         replacingJob = value && changeJob;
         // Detach the previous bitmap and invalidate pending callbacks even if the new job fails.
@@ -194,6 +195,7 @@ public sealed partial class PcrClanGuideView
                     if (version != loadVersion) return;
                     document.ConfirmedFor = null; execution.ConfirmedFor = null;
                     SetVideoStatus("作业不可用，尚未确认：" + ex.Message);
+                    dailyPlan.ShowManualInputError(ex.Message);
                 });
             }
             finally
@@ -285,7 +287,13 @@ public sealed partial class PcrClanGuideView
     }
     private Task UseSelectedAccountAsync()
     {
-        if (accounts.SelectedItem is not Choice choice) { status.Text = "请先选择账号资料。"; return Task.CompletedTask; }
+        if (accounts.SelectedItem is not Choice choice)
+        {
+            dailyPlan.CancelPendingLoad();
+            status.Text = "请先选择账号资料。";
+            dailyPlan.ShowManualInputError(status.Text);
+            return Task.CompletedTask;
+        }
         var value = Clone(document); var selected = choice.Value;
         return QueueDisplay(() =>
         {

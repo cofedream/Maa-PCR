@@ -29,6 +29,7 @@ Application.Current!.Styles.Add(new SukiUI.SukiTheme());
 if (args.Length == 3 || args[3] == "--clan-daily-only") ClanTrialCalculatorChecks.Run(args[0], args[1]);
 CaptchaOverlayChecks.Run();
 PcrCharacterDataStartupChecks.Run();
+if (args.Length == 3) LabyrinthModelSetupChecks.Run(args[1], args[2]);
 LabyrinthBossFilterChecks.Run(args[0]);
 // The fourth fixed profile owns only saved data; check it before the interactive fixtures.
 AxisRunnerChecks.Run(args[0], args[1]);

@@ -22,6 +22,9 @@ public static class PcrSoftwareUpdateService
 {
     public const string CheckSetting = "PcrCheckStableUpdates";
     private static int operation;
+    // Share one reservation with software checks, downloads and local update installation.
+    internal static bool TryReserveModelSetup() => Interlocked.CompareExchange(ref operation, 2, 0) == 0;
+    internal static void ReleaseModelSetup() => Interlocked.CompareExchange(ref operation, 0, 2);
     private static CancellationTokenSource? downloadCancellation;
     private static readonly CancellationTokenSource shutdown = new();
     private static string Player => Path.GetFullPath(AppContext.BaseDirectory);

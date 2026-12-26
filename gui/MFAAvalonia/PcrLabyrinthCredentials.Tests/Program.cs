@@ -94,12 +94,14 @@ try
         "installed_title_has_no_development_suffix");
     SettingsUxChecks.Run(args[1], root, Owner, Require);
     var settings = new PcrLabyrinthSettings(firstOwner);
-    Require(!settings.KeepOldRun, "keep_old_run_defaults_off_for_old_and_new_config");
-    settings.KeepOldRun = true;
-    Require(Reload().KeepOldRun, "keep_old_run_switch_is_persisted");
+    Require(settings.IsSmartScoreRoute && settings.ScoreAction == "开局自动筛图"
+        && settings.ScorePreset == "跟随难度" && settings.TargetScore == "0"
+        && (bool?)settings.Snapshot()["reroll"] == true,
+        "new_smart_route_protects_the_existing_game_and_screens_only_at_opening");
+    settings.SelectedRoute = "稳定通关";
+    Require(!settings.IsSmartScoreRoute && !settings.Reroll,
+        "switching_to_stable_never_authorizes_discarding_current_progress");
     Require(!settings.Snapshot().ContainsKey("keep_old_run"), "restart_policy_does_not_change_old_batch_goal_snapshot");
-    settings.KeepOldRun = false;
-    Require(!Reload().KeepOldRun, "keep_old_run_can_be_saved_off");
     Require(!settings.ShowCredentials && settings.CredentialMask == '*', "fresh_credentials_masked");
     const string player = "98765432123456789", username = "fixture-CRED-username", password = "fixture-CRED-password";
     settings.ExpectedPlayerId = player;
@@ -182,16 +184,7 @@ try
     var liveOwner = Owner(new InstanceConfiguration(fixtureId));
     var liveView = new PcrLabyrinthView { DataContext = liveOwner };
     Dispatcher.UIThread.RunJobs();
-    var keepToggle = liveView.GetLogicalDescendants().OfType<CheckBox>().Single(control => control.Name == "KeepOldRunToggle");
-    Require(keepToggle.IsChecked == false && (string?)keepToggle.Content == "保留旧局", "real_keep_old_run_control_defaults_off_with_accessible_label");
-    keepToggle.SetCurrentValue(CheckBox.IsCheckedProperty, true);
-    Dispatcher.UIThread.RunJobs();
-    Require(liveOwner.LabyrinthSettings.KeepOldRun && Reload().KeepOldRun, "real_switch_control_change_updates_and_persists_policy");
-    liveOwner.LabyrinthSettings.KeepOldRun = false;
-    Dispatcher.UIThread.RunJobs();
-    Require(keepToggle.IsChecked == false, "real_switch_model_update_restores_off: " + keepToggle.IsChecked);
-    Require(!Reload().KeepOldRun, "real_switch_restart_restores_off: " + liveOwner.LabyrinthSettings.Status);
-    Require(liveOwner.LabyrinthSettings.Status == "已自动保存黎明界设置。", "real_switch_persistence_verified_at_actual_profile_path");
+    Require(!liveView.GetLogicalDescendants().OfType<CheckBox>().Any(control => control.Name == "KeepOldRunToggle"), "restart_toggle_removed");
     var skipAnimationToggle = liveView.GetLogicalDescendants().OfType<CheckBox>()
         .Single(control => control.Name == "SkipJoinAnimationSetupToggle");
     Require(skipAnimationToggle.IsChecked == false, "skip_join_animation_setup_defaults_off");

@@ -76,6 +76,10 @@ def test_owned_acquisition_explicit_map_successor_remains_valid_without_input(mo
 
 def word(text):return dict(text=text,box=[1,1,10,10],score=1)
 
+def refresh_body(text,balance):
+ return [word(text),dict(word('持有阿尔法金币'),box=[360,405,155,27]),
+         dict(word(f'{balance:,}'),box=[858,405,60,22])]
+
 @pytest.mark.parametrize('text,choice,role',[("攻击型职能的随机印记",False,'攻击者'),("治疗型职能的选择印记",True,'治疗者'),("全体选择印记",True,None),("攻击型識能的選擇印記",True,'攻击者')])
 def test_exact_imprint_titles_are_real_purchase_candidates(text,choice,role):
  identity=shops.imprint_identity(text)
@@ -220,7 +224,7 @@ def test_role_reward_waits_through_map_within_transition_timeout(monkeypatch,rem
 def test_refresh_quote_and_result_are_separate_new_intents_unknown_never_repeats():
  batch,stamp=harness();shop=shops.MaaShop.__new__(shops.MaaShop);shop.stamp=stamp
  before=dict(balance=900,refresh_allowed=True,refresh_enabled=True,refresh_price=300,stock_state='exhausted',items=[],words={'Refresh':[word('用300更新')]})
- dialog=dict(state='refresh_confirmation',words={'DialogBody':[word('要消耗阿尔法金币×300更新商店')],'Confirm':[word('确认')]})
+ dialog=dict(state='refresh_confirmation',words={'DialogBody':refresh_body('要消耗阿尔法金币×300更新商店',900),'Confirm':[word('确认')]})
  calls=[];shop._probe_state=lambda *a:(dialog,{});shop._capture=lambda:(dict(state='shop',balance=600,items=[]),{})
  shop._input=lambda state,*a,**k:calls.append(state) or dict(native_ok=True)
  result=shop._refresh(batch,1,30601,before,0)

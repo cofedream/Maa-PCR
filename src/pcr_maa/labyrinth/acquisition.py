@@ -5,13 +5,33 @@ Explicit SDK phase restoration never retries or replays a labyrinth operation.
 A concrete game adapter must qualify restore_opening before GUI execution.
 """
 import asyncio,re
-from dataclasses import dataclass
-from .routes import Node
+from dataclasses import dataclass,replace
+from .routes import Node,SMART_MODE
 from .batch import BatchStopped,current_position_basis
 from .snapshots import OpeningSnapshot,canonical_map
 from .handoff import match_current_marker_consensus,VisibleBindingFailure
 from .portrait_cache import joined_portrait_readback
 from .interrupted_launch import InterruptedLaunch, interrupted_launch
+
+def _score_enhancements(before, after):
+    """Optional, same-session TOP evidence only. A missing list is not empty."""
+    def nodes(row):
+        values = row.get('labyrinth_enhance_node_list')
+        if type(values) is not list or len(values) > 256:
+            return None
+        found = set()
+        for value in values:
+            if type(value) is str and re.fullmatch('[1-9][0-9]{0,9}', value):
+                value = int(value)
+            if type(value) is not int or not 0 < value <= 2_147_483_647:
+                return None
+            found.add(value)
+        return found
+    first, second = nodes(before), nodes(after)
+    if first is None or first != second:
+        return None
+    return tuple(sorted(first.intersection((11, 21, 31, 41))))
+
 
 @dataclass(frozen=True)
 class _CreationAck:
@@ -35,6 +55,17 @@ class _ObservedOpening:
     source_record:dict
     launch:InterruptedLaunch|None=None
 
+@dataclass(frozen=True)
+class _ScorePermit:
+    """Single handoff from a verified map boundary to one matching retirement."""
+    client:object
+    game:object
+    binding:object
+    generation:object
+    snapshot:OpeningSnapshot
+    block_id:int
+    frame:int
+
 class ProtocolAcquisitionPort:
     def __init__(self,client,game,binding,*,stopped=lambda:False):
         self.client,self.game,self.binding=client,game,binding
@@ -46,6 +77,8 @@ class ProtocolAcquisitionPort:
         self._prior_launch=None
         self._play_started=False;self._play_finished=False
         self._resume_after_clear=False;self._resume_after_defeat=False
+        self._score_resume=None;self._score_retire=None;self._score_retired=False
+        self._score_nodes=None
         self._handoff_receipt=None
 
     def _fail(self,code):
@@ -78,6 +111,9 @@ class ProtocolAcquisitionPort:
         return value
 
     def _call(self,method,*args):
+        # Once the matching TOP/RESUME/TOP was read, only retire may consume
+        # that proof. An intervening endpoint revokes it.
+        if self._score_retire is not None or self._score_resume is not None:self._fail('score_retire_unverified')
         self._protocol()
         value=self._run(method,*args)
         self._protocol()
@@ -141,6 +177,7 @@ class ProtocolAcquisitionPort:
             except (KeyError,TypeError,ValueError):self._fail('opening_ack_unknown')
             self._creation_acks[top['enter_id']]=_CreationAck(self.client,generation,self.binding.account_id,
                 top['enter_id'],top['guild_id'],top['difficulty'],oid,nodes,self.creations[top['enter_id']])
+        self._score_retired=False
         return created
 
     def remember_interrupted_launch(self,journal,top,settings):
@@ -183,6 +220,7 @@ class ProtocolAcquisitionPort:
         if policy is not None:
             from .routes import select_route
             if select_route(enter,snapshot.nodes,difficulty,policy,source='protocol') is None:return None
+        self._score_nodes=snapshot,_score_enhancements(before,after)
         receipt=self.stamp(**dict(snapshot.payload(),operation_id=oid,source='protocol',opening_origin='observed_existing'))
         if launch is not None:receipt.update(launch.fields())
         source_record=dict(receipt)
@@ -291,10 +329,23 @@ class ProtocolAcquisitionPort:
         except ValueError as error:self._fail(str(error))
         self.openings[enter_id]=snapshot
         if ack:self._created_snapshots[enter_id]=snapshot
+        self._score_nodes=snapshot,_score_enhancements(before,after)
         receipt=self.stamp(**snapshot.payload());self._opening_receipts[enter_id]=receipt
         return receipt
 
+    def score_enhancements(self,enter_id):
+        if self._score_nodes and self.openings.get(enter_id) is self._score_nodes[0]:
+            return self._score_nodes[1]
+        return None
+
     def retire(self,enter_id,oid):
+        if self._score_retired:self._fail('score_retire_unverified')
+        if self._score_retire is not None:
+            permit,self._score_retire=self._score_retire,None
+            self._check_score_permit(permit,enter_id)
+            if type(oid) is not str or not oid:self._fail('score_retire_unverified')
+            self._score_retired=True
+            self._game_enter_id=None
         if self._call(self.client.retire,enter_id) is not True:self._fail('retire_result_unknown')
         self.openings.pop(enter_id,None)
         self.creations.pop(enter_id,None)
@@ -478,16 +529,110 @@ class ProtocolAcquisitionPort:
         if self._game_enter_id!=route.enter_id or snapshot is None or self._play_started:
             self._fail('game_handoff_unknown')
         self._play_started=True
-        result=self._game(self._invoke_game(self.game.play,route,batch),enter_id=route.enter_id,
-            guild_id=snapshot.guild_id,difficulty=snapshot.difficulty)
+        raw=self._invoke_game(self.game.play,route,batch)
+        if (type(raw) is dict and raw.get('outcome')=='score_retire_requested'
+                and ('game_frame' in raw or raw.get('frame')!=self.sequence or type(raw.get('binding')) is not dict
+                     or type(raw['binding'].get('account_id')) is not int)):
+            self._fail('score_retire_unverified')
+        result=self._game(raw,enter_id=route.enter_id,guild_id=snapshot.guild_id,difficulty=snapshot.difficulty)
         self._play_finished=True
         self._resume_after_clear=result.get('clear_verified') is True and result.get('outcome')=='cleared'
         self._resume_after_defeat=result.get('outcome')=='defeated' and result.get('failure_verified') is True
-        if not self._resume_after_clear and not self._resume_after_defeat:
+        if result.get('outcome')=='score_retire_requested':
+            try:
+                self._grant_score_resume(route,batch,snapshot,result)
+            except BaseException:
+                self.close()
+                raise
+        elif not self._resume_after_clear and not self._resume_after_defeat:
             # Partial or unknown can be reported to Batch, but can never
             # grant a reconnect or another opening from this invocation.
             self.close()
         return result
+
+    def _grant_score_resume(self,route,batch,snapshot,result):
+        # A result payload alone is never a retreat request. It must match
+        # the batch's retained decision and this owner's own fresh ENTER.
+        validate=getattr(batch,'validate_score_retire',None)
+        settings=getattr(batch,'settings',None)
+        policy=getattr(settings,'policy',None)
+        block=result.get('score_retire_block_id')
+        visited=result.get('confirmed_nodes')
+        if (getattr(policy,'mode',None)!=SMART_MODE or policy.score_action!='continuous'
+                or not policy.target_score or settings.reroll is not True
+                or policy.score_max_rerolls<1 or policy.score_ticket_limit<2
+                or result.get('score_retire_reason')=='probability_low' and policy.score_screening!='strict'
+                or result.get('source')!='maa'
+                or result.get('score_retire_reason') not in ('upper_below','probability_low')
+                or result.get('clear_verified') is not False or result.get('failure_verified') is not False
+                or any(type(result.get(k)) is not int for k in ('enter_id','guild_id','difficulty','current_block_id'))
+                or type(block) is not int or block!=result['current_block_id']
+                or not any(node.block_id==block and node.block_type!=8 for node in snapshot.nodes)
+                or result.get('final_boss_won',False) is not False
+                or result.get('terminal_clear_observed',False) is not False
+                or 'confirmed_nodes' in result and (type(visited) is not list or not visited
+                    or type(visited[-1]) is not int or visited[-1]!=block)
+                or self._created_snapshots.get(route.enter_id) is not snapshot
+                or route.enter_id in self._observed_openings or self._handoff_receipt is None
+                or self._handoff_receipt.get('protocol_map_sha256')!=snapshot.fingerprint
+                or result['game_frame']<=batch.last_frame or not callable(validate)):
+            self._fail('score_retire_unverified')
+        self.require_created_opening(snapshot,batch=batch)
+        if validate(route,result) is not True:self._fail('score_retire_unverified')
+        self._score_resume=_ScorePermit(self.client,self.game,self.binding,
+            self.client.session_generation,snapshot,block,result['frame'])
+
+    def _check_score_permit(self,permit,enter_id):
+        if (type(permit) is not _ScorePermit or permit.client is not self.client
+                or permit.game is not self.game or permit.binding is not self.binding
+                or permit.generation is None or getattr(self.client,'session_generation',None) is not permit.generation
+                or type(enter_id) is not int or enter_id!=self._game_enter_id
+                or self.openings.get(enter_id) is not permit.snapshot
+                or self._created_snapshots.get(enter_id) is not permit.snapshot
+                or permit.snapshot.enter_id!=enter_id or permit.frame!=self.sequence):
+            self._fail('score_retire_unverified')
+
+    def resume_score_run(self,enter_id,block_id):
+        """Consume a single score decision, then qualify the precise active run.
+
+        RESUME normally omits enter_id and difficulty. The surrounding TOPs
+        provide those facts in the same fresh authenticated generation.
+        """
+        self._game_phase()
+        permit,self._score_resume=self._score_resume,None
+        self._check_score_permit(permit,enter_id)
+        self.require_created_opening(permit.snapshot)
+        if type(block_id) is not int or block_id!=permit.block_id:
+            self._fail('score_retire_unverified')
+        if self._run(self.client.resume_protocol) is not True:self._fail('protocol_resume_failed')
+        self._protocol()
+        generation=getattr(self.client,'session_generation',None)
+        if generation is None or generation is permit.generation:self._fail('score_retire_unverified')
+        permit=replace(permit,generation=generation)
+        snapshot=permit.snapshot
+        identity=dict(enter_id=enter_id,guild_id=snapshot.guild_id,difficulty=snapshot.difficulty)
+
+        def checked_top():
+            value=self._call(self.client.top)
+            self._check_score_permit(permit,enter_id)
+            if (type(value) is not dict
+                    or any(type(value.get(k)) is not int or value[k]!=v for k,v in identity.items())):
+                self._fail('score_retire_unverified')
+
+        checked_top()
+        resumed=self._call(self.client.resume,enter_id)
+        self._check_score_permit(permit,enter_id)
+        if (type(resumed) is not dict or type(resumed.get('block_id')) is not int
+                or resumed['block_id']!=block_id or 'guild_id' not in resumed
+                or any(type(resumed[k]) is not int or resumed[k]!=v for k,v in identity.items() if k in resumed)):
+            self._fail('score_retire_unverified')
+        try:
+            if canonical_map(resumed.get('map_list'))!=canonical_map([n.payload() for n in snapshot.nodes]):
+                self._fail('score_retire_unverified')
+        except ValueError:self._fail('score_retire_unverified')
+        checked_top()
+        self._score_retire=permit
+        return True
 
     def resume_failed_run(self,enter_id):
         self._game_phase()
@@ -505,11 +650,13 @@ class ProtocolAcquisitionPort:
     def close(self):
         if not self.closed:
             self.closed=True
+            self._score_nodes=None
             self.openings.clear()
             self.creations.clear()
             self._creation_acks.clear();self._opening_receipts.clear();self._created_snapshots.clear();self._observed_openings.clear()
             self._prior_launch=None
-            self._resume_after_clear=False
+            self._resume_after_clear=False;self._resume_after_defeat=False
+            self._score_resume=None;self._score_retire=None
             self._handoff_receipt=None
             self._game_enter_id=None
             try:self.client.close()

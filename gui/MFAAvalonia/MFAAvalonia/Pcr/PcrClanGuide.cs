@@ -41,7 +41,7 @@ public static class PcrClanGuide
     private static readonly string[] JobFields = { "period", "phase", "round_min", "round_max", "boss", "boss_name", "package", "team_label", "unit_ids", "stars", "auto", "set_by_unit", "switches", "support_mode", "support_unit_id", "reference_damage", "source" };
     public static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     public static string? Stamp(string path) => File.Exists(path) ? Hash(PcrGuideData.ReadLocal(Path.GetFullPath(path))) : null;
-    private static JObject Material(JObject job) => new(JobFields.Select(key => new JProperty(key, job[key]?.DeepClone() ?? JValue.CreateNull())));
+    internal static JObject Material(JObject job) => new(JobFields.Select(key => new JProperty(key, job[key]?.DeepClone() ?? JValue.CreateNull())));
     public static JObject ReadJson(string path) => ParseJson(PcrGuideData.ReadLocal(Path.GetFullPath(path)));
     // One review owns these bytes; every source is rechecked before the result escapes.
     internal sealed class PlanInputs
@@ -268,13 +268,13 @@ public static class PcrClanGuide
     internal sealed class AccountStars
     {
         private readonly Dictionary<int, JObject> units;
-        private readonly string[] unknown;
+        private readonly HashSet<string> unknown;
         private readonly IReadOnlyDictionary<int, string>? names;
 
         internal AccountStars(JObject snapshot, IReadOnlyDictionary<int, string>? names = null)
         {
             units = ((JArray)snapshot["units"]!).OfType<JObject>().ToDictionary(unit => (int)unit["unit_id"]!);
-            unknown = ((JArray)snapshot["unknown_fields"]!).Values<string>().OfType<string>().ToArray();
+            unknown = ((JArray)snapshot["unknown_fields"]!).Values<string>().OfType<string>().ToHashSet(StringComparer.Ordinal);
             this.names = names;
         }
 
@@ -290,7 +290,7 @@ public static class PcrClanGuide
                 var role = names?.GetValueOrDefault(id) ?? (string?)unit?["name"] ?? id.ToString(CultureInfo.InvariantCulture);
                 var key = $"units.{id}.battle_rarity";
                 if (unit?["battle_rarity"] is not JToken actual || actual.Type != JTokenType.Integer
-                    || (int)actual is < 1 or > 6 || unknown.Any(field => key == field || key.StartsWith(field + ".", StringComparison.Ordinal)))
+                    || (int)actual is < 1 or > 6 || unknown.Contains("units") || unknown.Contains($"units.{id}") || unknown.Contains(key))
                     return $"{role}：账号资料缺少出战星级。[clan_battle_account_stars_unknown]";
                 if (useAccountForUnspecified && expected[index].Type == JTokenType.Null) continue;
                 if (!JToken.DeepEquals(actual, expected[index]))
@@ -298,6 +298,7 @@ public static class PcrClanGuide
             }
             return null;
         }
+        internal bool OwnershipUnknown(int id) => IsOwnershipUnknown(unknown, id);
     }
 
     internal static void RequireAccountStars(JObject plan, JObject snapshot)
@@ -305,6 +306,12 @@ public static class PcrClanGuide
         if (new AccountStars(snapshot).Difference(plan) is { } reason) throw new InvalidOperationException(reason);
     }
 
+    private static bool IsOwnershipUnknown(HashSet<string> fields, int id)
+    {
+        var unit = "units." + id.ToString(CultureInfo.InvariantCulture);
+        return fields.Contains("units") || fields.Contains("unit_list") || fields.Contains("ownership")
+            || fields.Contains("units.ownership") || fields.Contains(unit) || fields.Contains(unit + ".ownership");
+    }
     internal static int? SupportRequirement(JObject job, JObject snapshot)
     {
         var mode = (string?)job["support_mode"];
@@ -316,10 +323,8 @@ public static class PcrClanGuide
         if (mode == "specified" && (!required.HasValue || !ids.Contains(required.Value)))
             throw new InvalidDataException("指定支援必须是本队角色。");
         var owned = ((JArray)snapshot["units"]!).Select(row => (int)row["unit_id"]!).ToHashSet();
-        var unknown = ((JArray)snapshot["unknown_fields"]!).Values<string>().ToArray();
-        bool Unknown(int id) => new[] { "units", "unit_list", "ownership", "units.ownership", "units." + id.ToString(CultureInfo.InvariantCulture) + ".ownership" }
-            .Any(path => unknown.Any(field => field == path || path.StartsWith(field + ".", StringComparison.Ordinal)));
-        if (ids.Any(id => id != required && Unknown(id))) throw new InvalidDataException("本队自有角色的持有资料标为未知，不能推断持有或缺少。");
+        var unknown = ((JArray)snapshot["unknown_fields"]!).Values<string>().OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (ids.Any(id => id != required && IsOwnershipUnknown(unknown, id))) throw new InvalidDataException("本队自有角色的持有资料标为未知，不能推断持有或缺少。");
         var absent = ids.Where(id => !owned.Contains(id)).ToArray();
         if (required.HasValue)
         {
@@ -331,7 +336,7 @@ public static class PcrClanGuide
         if (mode == "qsjs" && absent.Length == 1) return absent[0];
         throw new InvalidDataException("本队缺少的角色超出所选支援方式，不能替换其他角色。");
     }
-    private static void ValidateVideoSource(JObject source)
+    internal static void ValidateVideoSource(JObject source)
     {
         var url = Text(source["url"], "视频链接", max: 2000);
         var bvid = Text(source["bvid"], "BV 编号");
@@ -344,6 +349,14 @@ public static class PcrClanGuide
             throw new InvalidDataException("视频链接与作业分 P 不一致。");
         _ = LongNumber(source["cid"], "视频分集", 1, long.MaxValue);
         _ = Number(source["at_seconds"], "原图时间", 0, 86400); _ = Text(source["job_id"], "作业标识");
+    }
+    internal static void RequireCaptureMatch(JObject original, JObject job, JObject source)
+    {
+        var locked = new[] { "period", "phase", "round_min", "round_max", "boss", "reference_damage", "unit_ids", "stars" };
+        var opening = (string?)source["settings_origin"] == "author"
+            ? new[] { "auto", "set_by_unit", "switches" } : Array.Empty<string>();
+        if (locked.Concat(opening).Any(key => !JToken.DeepEquals(job[key], original[key])))
+            throw new InvalidDataException("队伍、参考伤害或作者开场设置与原件不符，请重新对图核对。");
     }
     public static JObject BuildPlan(PcrClanGuideDocument document, string configDirectory, string repository, DateTimeOffset now)
     {
@@ -366,11 +379,7 @@ public static class PcrClanGuide
             var bytes = inputs.Read(image);
             if (bytes.Length < 8 || !bytes.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
                 throw new InvalidDataException("截图原件不是有效的 PNG 文件。");
-            var locked = new[] { "period", "phase", "round_min", "round_max", "boss", "reference_damage", "unit_ids", "stars" };
-            var opening = (string?)source["settings_origin"] == "author"
-                ? new[] { "auto", "set_by_unit", "switches" } : Array.Empty<string>();
-            if (locked.Concat(opening).Any(key => !JToken.DeepEquals(job[key], original[key])))
-                throw new InvalidDataException("队伍、参考伤害或作者开场设置与原件不符，请重新对图核对。");
+            RequireCaptureMatch(original, job, source);
         }
         if (inputs.Stamp(image) != Text(source["image_sha256"], "原图摘要")) throw new InvalidDataException("阵容原图已改变，请重新载入核对。");
         var snapshot = Snapshot(document, configDirectory, repository, now, inputs, out var catalog);
@@ -422,13 +431,22 @@ public static class PcrClanGuide
             throw new InvalidDataException("指定支援必须是本队角色，其他支援方式不填写指定角色。");
         _ = SupportRequirement(job, snapshot);
         if (job["reference_damage"]?.Type != JTokenType.Null) _ = LongNumber(job["reference_damage"], "参考伤害", 1, long.MaxValue);
-        var plan = new JObject { ["version"] = 1, ["server"] = "cn-bilibili", ["account_id"] = snapshot["account_id"]!.DeepClone(), ["content_version"] = snapshot["content_version"]!.DeepClone() };
-        foreach (var key in JobFields) plan[key] = job[key]?.DeepClone() ?? JValue.CreateNull();
-        plan["stars"] = resolvedStars;
-        plan["snapshot"] = new JObject { ["path"] = Local(document.SnapshotPath), ["sha256"] = document.SnapshotSha256 };
+        var plan = BoundMaterial(job, snapshot, resolvedStars, document.SnapshotPath, document.SnapshotSha256);
         plan["confirmed_for"] = Fingerprint(plan);
         return plan;
     }
+    private static JObject BoundMaterial(JObject job, JObject snapshot, JArray resolvedStars, string path, string sha256)
+    {
+        var plan = new JObject { ["version"] = 1, ["server"] = "cn-bilibili", ["account_id"] = snapshot["account_id"]!.DeepClone(), ["content_version"] = snapshot["content_version"]!.DeepClone() };
+        foreach (var key in JobFields) plan[key] = job[key]?.DeepClone() ?? JValue.CreateNull();
+        plan["stars"] = resolvedStars;
+        plan["snapshot"] = new JObject { ["path"] = Local(path), ["sha256"] = sha256 };
+        return plan;
+    }
+    // Recheck an old review against the same account and the original file digest.
+    // Only its material is compared; this does not grant a new execution confirmation.
+    internal static bool MatchesSavedReview(PcrClanGuideSavedJob saved, JObject snapshot, JArray resolvedStars) =>
+        Fingerprint(BoundMaterial(saved.Job, snapshot, resolvedStars, saved.SnapshotPath, saved.SnapshotSha256)) == saved.ConfirmedFor;
     public static JObject CreatePlan(string? repository = null) => CreatePlan(StatePath, AppPaths.ConfigDirectory, repository ?? PcrAlphaOwner.Repository, DateTimeOffset.Now);
     public static JObject CreatePlan(string statePath, string configDirectory, string repository, DateTimeOffset now)
     {
