@@ -110,6 +110,14 @@ public sealed class PcrLiveLogView : UserControl
         Avalonia.Automation.AutomationProperties.SetName(button, text);
         button.Click += (_, _) => action(); return button;
     }
+    internal static (string Path, CheckBox Box)[] ScreenshotChoices(PcrPlayerRunLog log) =>
+        log.Screenshots().Select(path =>
+        {
+            var review = log.ScreenshotNeedsReview(path);
+            var label = log.ScreenshotLabel(path);
+            return (Path: path, Box: new CheckBox { Content = review ? $"{label}（请先预览）" : label, IsChecked = !review });
+        }).ToArray();
+
     internal void ShowExport(bool feedback)
     {
         if (DataContext is not TaskQueueViewModel vm || !vm.CanExportPlayerLog) return;
@@ -123,7 +131,10 @@ public sealed class PcrLiveLogView : UserControl
         if (log.Function == "labyrinth" && log.Source == "task")
             panel.Children.Add(new TextBlock { Text = "最多附六张截图。取消勾选后，日志文字仍可能包含本局角色编号和队伍信息。",
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-        var choices = log.Screenshots().Select(path => (Path: path, Box: new CheckBox { Content = log.ScreenshotLabel(path), IsChecked = true })).ToArray();
+        var choices = ScreenshotChoices(log);
+        if (choices.Any(choice => choice.Box.IsChecked == false))
+            panel.Children.Add(new TextBlock { Text = "未识别的画面可能含个人信息，默认不勾选。请先预览，确认后再勾选要附上的截图。",
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         foreach (var choice in choices)
         {
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

@@ -118,6 +118,21 @@ def test_picture_rotation_preserves_business_files_and_atomic_images(tmp_path):
     assert ledger.read_text(encoding='utf-8') == 'original unknown operation\n'
 
 
+def test_quota_rotation_only_removes_managed_png_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(player_log, 'QUOTA', 2048)
+    player_log.configure(tmp_path, '7'*32, 'labyrinth', lambda row: None)
+    directory = tmp_path / '.runtime/player-logs/labyrinth' / ('7'*32)
+    directory.mkdir(parents=True, exist_ok=True)
+    extra = directory / 'image-note.png'
+    extra.write_bytes(b'keep')
+    old = directory / ('image-' + 'a'*32 + '.png')
+    old.write_bytes(bytes(2048))
+    import os
+    os.utime(extra, (1000000000, 1000000000))
+    assert player_log._save_picture(player_log._state, np.zeros((16,16,3), np.uint8), 'failed', '', '')
+    assert extra.read_bytes() == b'keep' and not old.exists()
+
+
 def test_failed_observation_cannot_reuse_previous_safe_page(tmp_path):
     rows=[]
     player_log.configure(tmp_path,'e'*32,'daily',rows.append)
@@ -287,6 +302,272 @@ def test_labyrinth_unapproved_current_scene_falls_back_to_confirmed_picture(tmp_
     saved, = tmp_path.rglob('*.png')
     assert np.array_equal(cv2.imdecode(np.fromfile(saved, np.uint8), cv2.IMREAD_COLOR), previous)
     assert any('前序业务画面（shop' in r.get('text', '') and saved.name in r['text'] for r in rows)
+
+
+def _scene_sample(kind, task_id):
+    from pcr_maa.frame_recognition import frame_pixel_sha256
+
+    node = 'LabySceneObserved'
+    frame = np.full((720, 1280, 3), task_id, np.uint8)
+    detail = dict(kind=kind, payload=dict(source='maa', same_frame=True,
+                                         frame_pixel_sha256=frame_pixel_sha256(frame)))
+    proof = dict(source='native_task_events', entry=node, task_id=task_id, complete=True,
+                 started=True, finished=True, action_started=False, recognition_failed=False, failed=False)
+    receipt = dict(native_ok=True, tasker_inited=True, task_id=task_id, native_evidence=proof,
+                   nodes=[dict(name=node, completed=True, recognition=detail)])
+    row = dict(task_id=task_id, entry=node, node=node, hit=True, reco_id=task_id+100,
+               owner='labyrinth', run_id='c'*32, recognition=detail, algorithm='Custom',
+               image_status='pending', image_reason=None)
+    return receipt, row, frame
+
+
+def _observe_scene(kind, task_id):
+    receipt, row, frame = _scene_sample(kind, task_id)
+    player_log.observe(receipt, 'LabySceneObserved', [(row, frame)])
+
+
+def _finish_scene_wait(rows, task_id, *, tasker=None, **details):
+    player_log.wait_failure(stage='page_readback', last_task=task_id, last_page='unknown', **details)
+    player_log.capture(tasker if tasker is not None else NS(), 'stopped')
+    player_log.flush()
+    return [row for row in rows if row['event'] == 'image']
+
+
+def test_animation_timeout_keeps_anchor_and_last_two_observations(tmp_path):
+    import cv2
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    for task in range(11, 19):
+        _observe_scene('character_animation' if task == 11 else 'unknown', task)
+    player_log.wait_failure(stage='page_readback', last_task=18, last_page='unknown', timeout_task=19)
+    player_log.capture(NS(), 'stopped')
+    player_log.flush()
+    images = [row for row in rows if row.get('role') == 'reference']
+    assert [row['task_id'] for row in images] == [11, 17, 18]
+    assert 'requires_review' not in images[0]
+    assert all(r.get('requires_review') is True and r['name'].startswith('image-0badf00d') for r in images[1:])
+    assert len(list(tmp_path.rglob('*.png'))) == 3
+    for row in images:
+        path, = tmp_path.rglob(row['name'])
+        assert np.all(cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR) == row['task_id'])
+
+
+@pytest.mark.parametrize('boundary', ['guard_miss', 'started', 'stop', 'login', 'other_task', 'missing_anchor'])
+def test_only_proven_unsent_animation_can_collect_new_scene_references(tmp_path, boundary):
+    rows = []
+    player_log.configure(tmp_path, '3'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    _observe_scene('character_animation', 10)
+    _observe_scene('unknown', 11)
+    node = 'LabySceneActionOnce' if boundary != 'login' else 'LabyLogin'
+    proof = dict(source='native_task_events', entry=node, task_id=13 if boundary == 'other_task' else 12,
+                 complete=True, started=True, finished=True, action_started=boundary == 'started',
+                 recognition_failed=True, failed=True)
+    if boundary == 'stop':
+        proof['stop_action'] = 'StopTask'
+    player_log.observe(dict(native_ok=False, task_id=12, tasker_inited=True, nodes=[], native_evidence=proof), node)
+    if boundary != 'missing_anchor':
+        _observe_scene('character_animation', 13)
+    _observe_scene('unknown', 14)
+    images = _finish_scene_wait(rows, 14)
+    expected = [(13, None), (14, True)] if boundary == 'guard_miss' else []
+    assert [(r['task_id'], r.get('requires_review')) for r in images] == expected
+
+
+@pytest.mark.parametrize('diagnostic', [True, False])
+def test_unclassified_scene_guard_failure_attachment_needs_explicit_choice(tmp_path, diagnostic):
+    rows = []
+    player_log.configure(tmp_path, '9'*32, 'labyrinth', rows.append)
+    node = 'LabySceneActionOnce'
+    frame = np.zeros((720,1280,3), np.uint8)
+    evidence = dict(task_id=21, entry=node, node=node, hit=False, reco_id=801)
+    player_log.observe(dict(native_ok=False, task_id=21, nodes=[]), node, [(evidence, frame)])
+    if diagnostic:
+        player_log.wait_failure(stage='page_readback', last_page='unknown', last_task=21)
+    player_log.capture(NS(), 'stopped')
+    player_log.flush()
+    image, = [row for row in rows if row['event'] == 'image']
+    assert image['requires_review'] is True and image['name'].startswith('image-0badf00d')
+
+
+@pytest.mark.parametrize('boundary', [
+    'login', 'home', 'date_changed', 'disconnected', 'connecting', 'success', 'new_wait',
+    'wrong_task', 'complete', 'stopped', 'unrelated_capture',
+])
+def test_scene_references_do_not_cross_boundaries(tmp_path, boundary):
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', lambda row: None)
+    player_log.begin_scene_wait()
+    receipt, row, frame = _scene_sample('character_animation', 10)
+    if boundary == 'wrong_task':
+        row['task_id'] = 99
+    player_log.observe(receipt, 'LabySceneObserved', [(row, frame)])
+    if boundary == 'login':
+        player_log.observe(dict(native_ok=True, nodes=[dict(name='Login')]), 'Login')
+    elif boundary in ('home', 'date_changed', 'disconnected', 'connecting'):
+        _observe_scene(boundary, 11)
+    elif boundary == 'unrelated_capture':
+        player_log.capture(NS(), 'stopped')
+    elif boundary == 'success':
+        player_log.clear_wait_failure()
+    elif boundary == 'new_wait':
+        player_log.begin_scene_wait()
+    _observe_scene('unknown', 12)
+    player_log.wait_failure(stage='page_readback', last_task=12, last_page='unknown', timeout_task=13,
+                            reason='stopped' if boundary == 'stopped' else 'scene_readback_unknown')
+    player_log.capture(NS(), 'complete' if boundary == 'complete' else 'stopped')
+    player_log.flush()
+    assert not list(tmp_path.rglob('*.png'))
+
+
+def test_connecting_requires_fresh_confirmed_page_in_the_same_wait(tmp_path):
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    for task_id, kind in enumerate(('character_animation', 'unknown', 'connecting', 'unknown',
+                                   'event_animation', 'unknown'), start=10):
+        _observe_scene(kind, task_id)
+    images = _finish_scene_wait(rows, 15)
+    assert [(r['task_id'], r.get('requires_review')) for r in images] == [(14, None), (15, True)]
+
+
+@pytest.mark.parametrize('invalid', [
+    'digest', 'missing_digest', 'unverified_anchor', 'reused_frame', 'spoofed_detail', 'owner',
+    'wrong_run', 'task_id', 'reco_id', 'reused_id', 'entry', 'node', 'incomplete', 'no_proof',
+    'stale', 'foreign_source', 'not_same_frame', 'wrong_last', 'timeout_id', 'stop_action',
+    'node_reco_id', 'unavailable', 'other_algorithm',
+])
+def test_unknown_reference_requires_matching_native_observation(tmp_path, invalid):
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    receipt, row, frame = _scene_sample('character_animation', 10)
+    if invalid == 'unverified_anchor':
+        frame[0, 0] = 99
+    player_log.observe(receipt, 'LabySceneObserved', [(row, frame)])
+    receipt, row, frame = _scene_sample('unknown', 11)
+    payload = receipt['nodes'][0]['recognition']['payload']
+    frames = [(row, frame)]
+    if invalid == 'digest':
+        frame[0, 0] = 44
+    elif invalid == 'missing_digest':
+        del payload['frame_pixel_sha256']
+    elif invalid == 'spoofed_detail':
+        row['recognition'] = {'kind': 'shop', 'payload': {}}
+    elif invalid == 'owner':
+        row['owner'] = 'daily'
+    elif invalid == 'wrong_run':
+        row['run_id'] = 'd'*32
+    elif invalid in ('task_id', 'reco_id'):
+        row[invalid] = True
+    elif invalid == 'reused_id':
+        row['reco_id'] = 110
+    elif invalid == 'node_reco_id':
+        receipt['nodes'][0]['reco_id'] = 222
+    elif invalid == 'unavailable':
+        row['image_status'] = 'missing'
+    elif invalid == 'other_algorithm':
+        row['algorithm'] = 'OCR'
+    elif invalid in ('entry', 'node'):
+        row[invalid] = 'LabySceneActionOnce'
+    elif invalid == 'no_proof':
+        del receipt['native_evidence']
+    elif invalid == 'incomplete':
+        receipt['native_evidence']['complete'] = False
+    elif invalid == 'stale':
+        frames.append((dict(row, task_id=99), frame))
+    elif invalid == 'foreign_source':
+        payload['source'] = 'other'
+    elif invalid == 'not_same_frame':
+        payload['same_frame'] = False
+    elif invalid == 'stop_action':
+        receipt['native_evidence']['stop_action'] = 'HomeDisconnect6002Stop'
+    player_log.observe(receipt, 'LabySceneObserved', frames)
+    if invalid == 'reused_frame':
+        frame[0, 0] = 22
+    images = _finish_scene_wait(rows, 12 if invalid == 'wrong_last' else 11,
+                                timeout_task=11 if invalid == 'timeout_id' else 13)
+    assert all(r['task_id'] == 10 for r in images)
+    assert not list(tmp_path.rglob('image-0badf00d*.png'))
+
+
+def test_corrupt_business_frame_cannot_become_a_fallback_reference(tmp_path):
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    receipt, row, frame = _scene_sample('map', 10)
+    frame[0, 0] = 99
+    player_log.observe(receipt, 'LabySceneObserved', [(row, frame)])
+    _observe_scene('unknown', 11)
+    assert _finish_scene_wait(rows, 11) == []
+    assert not list(tmp_path.rglob('*.png'))
+
+
+@pytest.mark.parametrize('boundary', ['Login', 'Captcha', 'Home', 'LabyStopOnce'])
+def test_private_page_cancels_all_references_until_a_new_wait(tmp_path, boundary):
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    _observe_scene('character_animation', 10)
+    _observe_scene('unknown', 11)
+    player_log.observe(dict(native_ok=True, nodes=[dict(name=boundary)]), boundary)
+    _observe_scene('character_animation', 12)
+    _observe_scene('unknown', 13)
+    assert _finish_scene_wait(rows, 13) == []
+    assert not list(tmp_path.rglob('*.png'))
+
+
+def test_real_diagnostics_bind_reference_to_saved_images_without_new_capture(tmp_path, monkeypatch):
+    import cv2
+    from pathlib import Path
+    from pcr_maa import native
+    from pcr_maa.labyrinth.scene import MaaSceneRuntime
+    from pcr_maa.ocr_diagnostics import FailureDiagnostics
+    from pcr_maa.replay import SavedImages
+
+    monkeypatch.setattr(native, 'RUNTIME', tmp_path/'native')
+    rows = []
+    player_log.configure(tmp_path, 'a'*32, 'labyrinth', rows.append)
+    shop = native.read_image(Path(__file__).parent/'data/labyrinth-shop-relics-20261108.png')
+    unknown = np.zeros_like(shop)
+    controller = SavedImages([[shop], [unknown]])
+    resource = native.load_resource(cpu_only=True)
+    tasker = native.bind(resource, controller)
+    diagnostics = FailureDiagnostics(tmp_path/'ocr', 'c'*32, 'labyrinth', {}).attach(tasker)
+    try:
+        runtime = MaaSceneRuntime(tasker)
+        player_log.begin_scene_wait()
+        first = runtime.observe(probe_kinds=('shop',))
+        controller.stage = 1
+        controller.frame = 0
+        last = runtime.observe(probe_kinds=('shop',))
+        assert (first.kind, last.kind) == ('shop', 'unknown')
+        assert not list((tmp_path/'.runtime/player-logs').rglob('*.png'))
+        captures = controller.frame
+        images = _finish_scene_wait(rows, last.native['task_id'], tasker=tasker)
+        assert controller.frame == captures and not controller.clicks and not controller.swipes
+        assert [(r['task_id'], r.get('requires_review')) for r in images] == [
+            (first.native['task_id'], None), (last.native['task_id'], True)]
+        for row, expected in zip(images, (shop, unknown)):
+            assert row['role'] == 'reference'
+            saved, = (tmp_path/'.runtime/player-logs').rglob(row['name'])
+            assert np.array_equal(cv2.imdecode(np.fromfile(saved, np.uint8), cv2.IMREAD_COLOR), expected)
+    finally:
+        diagnostics.finish(False)
+        native.stop_tasker(tasker)
+
+
+def test_scene_reference_does_not_duplicate_last_observation(tmp_path):
+    rows = []
+    player_log.configure(tmp_path, 'b'*32, 'labyrinth', rows.append)
+    player_log.begin_scene_wait()
+    _observe_scene('map', 10)
+    _observe_scene('shop', 11)
+    player_log.wait_failure(stage='page_readback', last_task=11, last_page='shop')
+    player_log.capture(NS(), 'stopped')
+    player_log.flush()
+    assert [(row['role'], row['task_id']) for row in rows if 'role' in row] == [
+        ('failure', 11), ('reference', 10)]
 
 
 @pytest.mark.parametrize('failure_available', [True, False])
