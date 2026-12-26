@@ -1391,11 +1391,11 @@ public sealed partial class PcrAxisView : UserControl
         ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
         ToolTip.SetTip(row.Seconds, string.Join("\n", new[]
         {
-            "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 91～119",
-            "也可直接输入 91～119（时钟）自动换回 61～89",
-            "保存为倒计时 0～89",
+            "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 101～129",
+            "也可直接输入 101～129（时钟）自动换回 61～89",
+            "保存为倒计时 0～89（时钟最大 129），其它数字压回上限 89",
             "从大到小，同一秒可多行，按行顺序执行",
-            "开局后实际可执行的最大秒数为 85，90（时钟 120）不能保存，会压到上限 89（显示 119）"
+            "开局后实际可执行的最大秒数为 85（显示 125），更长的步开始前会拒绝"
         }));
         for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
         row.Delete.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
@@ -1403,8 +1403,8 @@ public sealed partial class PcrAxisView : UserControl
         ToolTip.SetTip(row.Delete, "删除这一步");
         row.OperationCell = TableCell(row.Delete, false, new Thickness(4, 3));
         // Stored seconds stay 0..89 (a 90 second battle). The field shows clock
-        // notation above 60: stored 61..89 displays as 91..119 while 1..60 stays
-        // unchanged. Typing 91..119 converts back to 61..89. Normalize on commit
+        // notation above 60: stored 61..89 displays as 101..129 while 1..60 stays
+        // unchanged. Typing 101..129 converts back to 61..89. Normalize on commit
         // and after a valid edit; the rewrite is posted because changing Text
         // inside TextChanged would be dropped by the control's own text update.
         row.Seconds.TextChanged += (_, _) =>
@@ -1793,19 +1793,17 @@ public sealed partial class PcrAxisView : UserControl
     }
 
     // Remaining seconds are stored as 0..89 (a 90 second battle). The field shows
-    // clock notation for values above 60: 61..89 -> 91..119, while 0..60 stays
-    // unchanged. Typing either 61..89 or 91..119 stores 61..89; 90 (which would
-    // be clock 120) is not saveable.
+    // clock notation for values above 60: 61..89 -> 101..129, while 0..60 stays
+    // unchanged. Typing either 61..89 or 101..129 stores 61..89; values above 89
+    // outside 101..129 are not saveable and clamp to 89.
     private static int SecondsForDisplay(int seconds)
-        => seconds is > 60 and <= 89 ? seconds + 30 : seconds;
+        => seconds is > 60 and <= 89 ? seconds + 40 : seconds;
 
     private static int ParseSecondsInput(int typed)
     {
         if (typed < 0) return 0;
-        if (typed <= 60) return typed;
         if (typed <= 89) return typed;
-        if (typed == 90) return 89;
-        if (typed is >= 91 and <= 119) return typed - 30;
+        if (typed is >= 101 and <= 129) return typed - 40;
         return 89;
     }
 
