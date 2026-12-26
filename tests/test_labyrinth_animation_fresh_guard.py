@@ -121,6 +121,46 @@ def test_slow_reward_guard_grants_only_a_bounded_joined_read(monkeypatch, source
         native.RUN_DEADLINE.reset(token)
 
 
+@pytest.mark.parametrize('case', ['link', 'not_sent', 'other_wait', 'other_source',
+                                  'no_block', 'invalid_enter', 'wrong_owner'])
+def test_long_name_probe_needs_a_confirmed_advance_in_this_link_wait(monkeypatch, case):
+    batch, stamp = harness()
+    clock, observations, attempts = [0.0], [], []
+    pages = iter(['character_animation', 'joined', 'joined'])
+    fields = dict(source='maa', enter_id=148, block_id=10302)
+    if case == 'no_block':
+        fields.pop('block_id')
+    if case == 'invalid_enter':
+        fields['enter_id'] = True
+    if case == 'wrong_owner':
+        fields['source'] = 'replay'
+
+    def observe(**options):
+        observations.append(options)
+        return scene.Scene(next(pages), receipt(), {})
+
+    def perform(current, action):
+        attempts.append(action)
+        if case == 'not_sent':
+            raise failed_animation('proven_unsent')
+        return receipt(action=True)
+
+    runtime = NS(tasker=NS(), stamp=stamp, observe=observe, perform=perform)
+    monkeypatch.setattr(native, 'active_now', lambda: clock[0])
+    monkeypatch.setattr(autoplay, '_poll_pause', lambda *args: clock.__setitem__(0, clock[0] + 1))
+    for _ in range(2):
+        result = scene.MaaSceneRuntime.wait_for(runtime, batch, {'joined', 'item_reward', 'map', 'area_transition'},
+            source='role_reward' if case == 'other_source' else 'character_animation', timeout=20,
+            reason='role_reward_readback_unknown' if case == 'other_wait' else 'link_result_unknown',
+            acquisition_fields=fields)
+        assert result.kind == 'joined' and runtime._scene_probe_kinds is None
+    # Only the next read of the same active wait can ask for the wider search.
+    assert [r.get('expect_link_entrance', False) for r in observations] == [False, case == 'link', False]
+    if case == 'link':
+        assert observations[1]['probe_kinds'] == sorted(scene._RULES)
+    assert attempts == ['advance_character_animation']
+
+
 @pytest.mark.parametrize('status', ['proven_unsent', 'uncertain', 'unproven_unsent'])
 def test_autoplay_animation_recovery_preserves_input_evidence(tmp_path, status):
     route = route_for([1, 5])
