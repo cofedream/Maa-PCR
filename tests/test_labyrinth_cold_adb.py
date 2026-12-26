@@ -118,10 +118,9 @@ def test_connected_target_does_not_reconnect(direct):
 def test_legacy_daemon_banner_and_simultaneous_connect_still_require_device_readback(direct):
     banner = b'* daemon not running. starting it now on port 5037 *\r\n* daemon started successfully *\r\n'
     direct.replies = [(1, b'', banner + b'adb.exe: ' + ABSENT[2]), (0, b'already ' + CONNECTED[1], b''), READY]
-    direct.owned.request.skip_join_animation_setup = True
     stopped(direct, 'stopped')
     assert direct.commands == [STATE, CONNECT, STATE]
-    assert 'animation' not in direct.calls and 'batch' in direct.calls
+    assert 'animation' in direct.calls and 'batch' in direct.calls
 
 
 @pytest.mark.parametrize('reply, reason', [
