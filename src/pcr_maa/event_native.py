@@ -505,7 +505,7 @@ class NativeEvent(NativePreset):
                 self.preparation = prepare_home(self.tasker)
                 if not completed(self.preparation, 'ObserveHome'):
                     return dict(native_ok=False, rows=[], incomplete_reason='activity_start_unknown')
-            with absent_entry(self.tasker, 'event', self.target):
+            with absent_entry(self.tasker, 'event', self.target) as absence:
                 navigation = native.run(self.tasker, 'EventFromHome' if self.start == 'home' else 'EventFromEvent',
                     reset_hits=('EventAdventure', 'EventEnter', 'EventLoginRewardClose',
                                 'EventOpenQuests', 'EventOpenList', 'EventSwitchHard',
@@ -528,9 +528,17 @@ class NativeEvent(NativePreset):
                                 hard_locked_map=self.hard_locked_map,
                                 navigation=navigation, daily_complete=False)
             if not completed(navigation, 'EventListReady'):
-                return dict(native_ok=False, event_verified=False, list_complete=False, rows=[],
-                            incomplete_reason='entry_unknown_or_not_supported', navigation=navigation,
-                            daily_complete=False)
+                result = dict(native_ok=False, event_verified=False, list_complete=False, rows=[],
+                              incomplete_reason='entry_unknown_or_not_supported', navigation=navigation,
+                              daily_complete=False)
+                if (self.target is not None and absence is not None and absence.checks
+                        and not any(n['name'] == 'EventEnter' for n in navigation.get('nodes', []))):
+                    from . import player_log
+                    result['entry_check'] = dict(checks=absence.checks, best_streak=absence.best_streak,
+                                                 required=absence.absence.required)
+                    player_log.text(f'活动入口核对了 {absence.checks} 次，最多连续 {absence.best_streak} 次'
+                                    '读到未开放的画面。入口仍未确认，已停止，请保留冒险页截图。')
+                return result
             if not self._bind_story_identity(navigation):
                 # A late login reward can interrupt the first map reading.
                 node = next((n for n in reversed(navigation['nodes'])
