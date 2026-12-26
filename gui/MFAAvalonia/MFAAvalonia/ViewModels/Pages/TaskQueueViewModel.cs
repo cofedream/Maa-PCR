@@ -168,7 +168,11 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
 
     partial void OnIsRunningChanged(bool value)
     {
-        if (value) _pcrDiscovery.Cancel();
+        if (value)
+        {
+            InvalidateAxisAdbStatus();
+            _pcrDiscovery.Cancel();
+        }
         if (MaaProcessorManager.IsInstanceCreated) PcrProfileRunGate.Notify();
         OnPropertyChanged(nameof(CanEditPcrTarget));
         OnPropertyChanged(nameof(PcrRunStatus));
@@ -1545,6 +1549,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
 
     internal long BeginPcrRunFeedback()
     {
+        InvalidateAxisAdbStatus();
         var run = Interlocked.Increment(ref _pcrFeedbackRun);
         PcrRunSummary = "";
         PcrStartError = "";
@@ -1819,6 +1824,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         if (PcrFormalPreflight.SettingsOnly) return; // no device discovery
         if (!PcrAlphaPolicy.Enabled || !CanEditPcrTarget || _pcrDiscovery.IsBusy) return;
         PcrTargetBusy = true;
+        InvalidateAxisAdbStatus();
         PcrSearching = true;
         PcrDiscoveryStatus = "正在搜索：Finder 可能查询/连接 ADB 或启动 ADB 服务。";
         try
@@ -2122,11 +2128,58 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsDeviceConnected), nameof(ShowPcrDeviceHint))]
     private bool _isLabyrinthDeviceConnected;
 
-    public bool IsDeviceConnected => IsConnected || IsLabyrinthDeviceConnected;
+    // Only a live controller can drive the preview. A completed axis may still
+    // have an online ADB transport after its tasker and agent have been released.
+    private bool _axisAdbOnline;
+    private long _axisAdbStatusGeneration;
+    private const string AxisAdbOnlineHint = "打轴结束时设备在线，预览已关闭。可直接开始下一轴，或点击连接查看画面。";
+    internal long AxisAdbStatusGeneration => Interlocked.Read(ref _axisAdbStatusGeneration);
+    internal Func<AdbDeviceInfo, Task<bool>> PcrAxisAdbOnlineProbe { get; set; } =
+        device => Task.Run(() => PcrAdbDiscovery.ProbeOnlineAsync(device));
+
+    internal void InvalidateAxisAdbStatus()
+    {
+        Interlocked.Increment(ref _axisAdbStatusGeneration);
+        if (!_axisAdbOnline) return;
+        _axisAdbOnline = false;
+        if (PcrDiscoveryStatus == AxisAdbOnlineHint) PcrDiscoveryStatus = PcrAdbSelectedStatus;
+        OnPropertyChanged(nameof(IsDeviceConnected));
+        OnPropertyChanged(nameof(ShowPcrDeviceHint));
+    }
+
+    internal async Task RefreshAxisAdbStatusAsync(long run, AdbDeviceInfo target)
+    {
+        var generation = AxisAdbStatusGeneration;
+        var hint = PcrDiscoveryStatus;
+        bool StillCurrent() => generation == AxisAdbStatusGeneration && run == CurrentPcrFeedbackRun
+            && _isDisposed == 0 && IsAxisProfile && !IsConnected && !PcrHasStartError
+            && !PcrFormalPreflight.Enabled && !PcrFormalPreflight.SettingsOnly && !PcrAlphaOwner.HasOfflineConstruction
+            && CanEditPcrTarget && PcrDiscoveryStatus == hint
+            && (!MaaProcessorManager.IsInstanceCreated || ReferenceEquals(MaaProcessorManager.Instance.Current, Processor))
+            && PcrAdbDiscovery.SameTarget(target, CurrentDevice as AdbDeviceInfo);
+
+        if (!StillCurrent()) return;
+        try
+        {
+            if (!await PcrAxisAdbOnlineProbe(target) || !StillCurrent()) return;
+        }
+        catch (Exception)
+        {
+            // A status check has no bearing on the task result or the next run.
+            return;
+        }
+        _axisAdbOnline = true;
+        PcrDiscoveryStatus = AxisAdbOnlineHint;
+        OnPropertyChanged(nameof(IsDeviceConnected));
+        OnPropertyChanged(nameof(ShowPcrDeviceHint));
+    }
+
+    public bool IsDeviceConnected => IsConnected || IsLabyrinthDeviceConnected || _axisAdbOnline;
     public bool ShowPcrDeviceHint => !IsRunning || !IsDeviceConnected;
 
     public void SetConnected(bool connected)
     {
+        InvalidateAxisAdbStatus();
         IsConnected = connected;
         if (!connected)
         {
