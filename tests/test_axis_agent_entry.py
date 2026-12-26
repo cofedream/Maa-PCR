@@ -373,6 +373,7 @@ def test_run_axis_scope_failure_keeps_the_unknown_outcome(env, monkeypatch):
     ('axis_runner_axis_timeout', '战斗内执行超时'),
     ('axis_runner_tick_page_unknown', '战斗 HUD 读取不明'),
     ('axis_runner_result_unverified', '未能确认战斗结果页'),
+    ('axis_runner_result_reward_unverified', '获得挑战报酬'),
     ('axis_runner_return_unverified', '未能确认“下一步”后的返回页面'),
     ('axis_runner_disconnected_6002', '断线')])
 def test_axis_failure_summary_maps_player_reason(reason, fragment):

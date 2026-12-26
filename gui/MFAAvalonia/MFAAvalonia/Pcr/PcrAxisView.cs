@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -259,6 +260,9 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器配置已在其他窗口切换：页面显示“" + name + "”，配置列表当前启用的是“"
                 + (current.ActiveName ?? "另一个配置") + "”。请在打轴器页点“还原”刷新后再开始任务。");
+        if (!PcrAxisRunner.IsStartScene(current.StartScene))
+            throw new InvalidOperationException(
+                "打轴器尚未选择开始场景，任务尚未开始。请先在打轴器页的“开始设置”里手动选择场景（训练模式、公会战模拟战、公会战正式战或大家的训练场），再重新开始。");
         if ((startPageSelector.SelectedItem as Choice)?.Value != current.StartPage
             || (startSceneSelector.SelectedItem as Choice)?.Value != current.StartScene
             || (endModeSelector.SelectedItem as Choice)?.Value != current.EndMode)
@@ -314,13 +318,14 @@ public sealed partial class PcrAxisView : UserControl
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(24)
+            Margin = new Thickness(12)
         };
         dialogCard.Bind(Border.BackgroundProperty, new DynamicResourceExtension("SukiCardBackground"));
         dialogCard.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
         var dim = new Border { Background = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0)) };
         var centre = new Grid { Children = { dialogCard } };
         dialogOverlay = new Grid { IsVisible = false, Children = { dim, centre } };
+        SizeChanged += (_, _) => { if (dialogOverlay.IsVisible) FitExchangeDialog(); };
         var layout = new Grid();
         layout.Children.Add(pageScroll);
         layout.Children.Add(dialogOverlay);
@@ -330,10 +335,15 @@ public sealed partial class PcrAxisView : UserControl
     private StackPanel BuildContent()
     {
         var root = new StackPanel { Spacing = 10 };
+        var captureScheme = new PcrCaptureSchemeSelector { Name = "PcrAxisScreenshotSchemeSelector" };
+        captureScheme.Bind(PcrCaptureSchemeSelector.BackendProperty,
+            new Binding("PcrSettings.ScreenshotBackend") { Mode = BindingMode.TwoWay });
+        AutomationProperties.SetName(captureScheme, "打轴器截图方案");
+        root.Children.Add(captureScheme);
         root.Children.Add(BuildSettingsRow());
         root.Children.Add(BuildConfigBar());
         root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置、新建配置或导入前如果有未保存的修改，会先弹窗询问是否核对保存；删除配置前会要求确认。"));
-        root.Children.Add(Note("选择五人和轴表，核对保存后开始。开始前按“开始设置”把游戏停在对应页面（魔物详情页面或队伍编组页面）。"));
+        root.Children.Add(Note("核对并保存五人和轴表后，把游戏停在“开始设置”对应的页面。启动任务后，请等配队完成，再按提示操作。"));
         root.Children.Add(Heading("五人队伍"));
         root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
@@ -342,12 +352,6 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(roster);
         root.Children.Add(BuildCharacterPicker());
         root.Children.Add(Heading("轴顺序编辑器"));
-        AutomationProperties.SetName(battleSpeed, "战斗倍速");
-        // WrapPanel 会把每个子元素拉到行高，标签不垂直居中的话文字会贴顶，
-        // 和下拉框里的文字不在同一条水平线上。
-        var speedLabel = Note("战斗倍速");
-        speedLabel.VerticalAlignment = VerticalAlignment.Center;
-        root.Children.Add(Buttons(speedLabel, battleSpeed));
         root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。"));
         axisFrame.Child = axisTable;
         axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
@@ -362,6 +366,14 @@ public sealed partial class PcrAxisView : UserControl
         var revertButton = Button("还原", Reload);
         ToolTip.SetTip(revertButton, "放弃当前未保存的修改，重新读取磁盘上的配置和开始／结束设置");
         actions.Children.Add(revertButton);
+        AutomationProperties.SetName(battleSpeed, "战斗倍速");
+        // WrapPanel 会把每个子元素拉到行高，标签不垂直居中的话文字会贴顶，
+        // 和下拉框里的文字不在同一条水平线上。战斗倍速放在“还原”右侧。
+        var speedLabel = Note("战斗倍速");
+        speedLabel.VerticalAlignment = VerticalAlignment.Center;
+        var speedGroup = Buttons(speedLabel, battleSpeed);
+        speedGroup.Margin = new Thickness(8, 0, 0, 0);
+        actions.Children.Add(speedGroup);
         root.Children.Add(actions);
         root.Children.Add(summary);
         root.Children.Add(status);
@@ -568,15 +580,16 @@ public sealed partial class PcrAxisView : UserControl
             MinWidth = 150, VerticalAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetName(startPageSelector, "打轴器开始页面");
-        ToolTip.SetTip(startPageSelector, "开始任务时游戏所在的页面；选择后立即保存，下次开始任务时生效");
+        ToolTip.SetTip(startPageSelector, "选择启动时游戏所在的页面。设置会立即保存，下次启动任务时生效。");
         startPageSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startPageSelector);
         startSceneSelector = new ComboBox
         {
-            MinWidth = 170, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0)
+            MinWidth = 170, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0),
+            PlaceholderText = "请选择场景"
         };
         AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "开始任务时期望的场景；选择后立即保存，下次开始任务时生效");
+        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择。设置会立即保存，每次正式战仍需在游戏内手动开战。");
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
         var label = new TextBlock
@@ -703,16 +716,16 @@ public sealed partial class PcrAxisView : UserControl
     // to the still-loaded values.
     private void OnStartSettingsSelectionChanged()
     {
-        if (startPageSelector.SelectedItem is not Choice page || startSceneSelector.SelectedItem is not Choice scene)
-            return;
+        if (startPageSelector.SelectedItem is not Choice page) return;
+        var scene = (startSceneSelector.SelectedItem as Choice)?.Value ?? PcrAxisRunner.StartSceneUnset;
         if (library == null)
         {
             status.Text = "配置列表尚未载入，开始设置未保存。";
             ResetStartSettingsSelectors();
             return;
         }
-        if (page.Value == library.StartPage && scene.Value == library.StartScene) return;
-        try { library.SetStartSettings(page.Value, scene.Value); }
+        if (page.Value == library.StartPage && scene == library.StartScene) return;
+        try { library.SetStartSettings(page.Value, scene); }
         catch (Exception ex)
         {
             status.Text = "开始设置保存失败：" + ex.Message;
@@ -720,7 +733,7 @@ public sealed partial class PcrAxisView : UserControl
             return;
         }
         status.Text = "开始设置已保存为“" + PcrAxisRunner.StartPageLabel(page.Value) + " · "
-            + PcrAxisRunner.StartSceneLabel(scene.Value) + "”。";
+            + (scene == PcrAxisRunner.StartSceneUnset ? "尚未选择场景" : PcrAxisRunner.StartSceneLabel(scene)) + "”。";
         RefreshConfigBar();
     }
 
@@ -1167,7 +1180,7 @@ public sealed partial class PcrAxisView : UserControl
         try
         {
             var seconds = Math.Clamp(step.RemainingSeconds, 0, 89);
-            row.Seconds.Text = seconds.ToString(CultureInfo.InvariantCulture);
+            row.Seconds.Text = SecondsForDisplay(seconds).ToString(CultureInfo.InvariantCulture);
             row.LastValidSeconds = seconds;
             // New rows start from the previous row's SET/AUTO so the user only edits
             // what actually changes; the opening row is the seed for the first row.
@@ -1376,30 +1389,36 @@ public sealed partial class PcrAxisView : UserControl
         AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
         AutomationProperties.SetName(row.Auto, "轴 AUTO 切换");
         ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
-        ToolTip.SetTip(row.Seconds, "本步剩余秒数（0～89，从大到小；同一秒可多行，按行顺序执行；开局后实际可执行的最大秒数为 85）");
+        ToolTip.SetTip(row.Seconds, string.Join("\n", new[]
+        {
+            "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 91～119",
+            "也可直接输入 91～119（时钟）自动换回 61～89",
+            "保存为倒计时 0～89",
+            "从大到小，同一秒可多行，按行顺序执行",
+            "开局后实际可执行的最大秒数为 85，90（时钟 120）不能保存，会压到上限 89（显示 119）"
+        }));
         for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
         row.Delete.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
         AutomationProperties.SetName(row.Delete, "删除轴步骤");
         ToolTip.SetTip(row.Delete, "删除这一步");
         row.OperationCell = TableCell(row.Delete, false, new Thickness(4, 3));
-        // The remaining seconds live in 0..89 (a 90 second battle). Clamp while typing
-        // and normalize again on commit so an out-of-range value can never stay.
-        // The clamp is posted because rewriting Text inside TextChanged would be
-        // dropped by the control's own text update.
+        // Stored seconds stay 0..89 (a 90 second battle). The field shows clock
+        // notation above 60: stored 61..89 displays as 91..119 while 1..60 stays
+        // unchanged. Typing 91..119 converts back to 61..89. Normalize on commit
+        // and after a valid edit; the rewrite is posted because changing Text
+        // inside TextChanged would be dropped by the control's own text update.
         row.Seconds.TextChanged += (_, _) =>
         {
             if (displaying) return;
             if (int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var typed))
             {
-                if (typed is < 0 or > 89)
-                {
-                    Dispatcher.UIThread.Post(() => { if (!displaying) ClampStepSeconds(row); });
-                }
-                else
-                {
-                    if (typed == row.LastValidSeconds) return;
-                    row.LastValidSeconds = typed;
-                }
+                var value = ParseSecondsInput(typed);
+                if (value == row.LastValidSeconds
+                    && row.Seconds.Text == SecondsForDisplay(value).ToString(CultureInfo.InvariantCulture))
+                    return;
+                row.LastValidSeconds = value;
+                if (row.Seconds.Text != SecondsForDisplay(value).ToString(CultureInfo.InvariantCulture))
+                    Dispatcher.UIThread.Post(() => { if (!displaying) NormalizeStepSeconds(row); });
             }
             Invalidate();
         };
@@ -1773,32 +1792,35 @@ public sealed partial class PcrAxisView : UserControl
         return 1;
     }
 
-    // Remaining seconds are 0..89 (a 90 second battle). Text is clamped immediately
-    // when it parses to an out-of-range number, and normalized again on commit so an
-    // empty or malformed entry falls back to the last valid value.
-    private static bool ClampStepSeconds(StepRow row)
+    // Remaining seconds are stored as 0..89 (a 90 second battle). The field shows
+    // clock notation for values above 60: 61..89 -> 91..119, while 0..60 stays
+    // unchanged. Typing either 61..89 or 91..119 stores 61..89; 90 (which would
+    // be clock 120) is not saveable.
+    private static int SecondsForDisplay(int seconds)
+        => seconds is > 60 and <= 89 ? seconds + 30 : seconds;
+
+    private static int ParseSecondsInput(int typed)
     {
-        if (!int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) return false;
-        var clamped = Math.Clamp(parsed, 0, 89);
-        if (clamped == parsed) return false;
-        row.Seconds.Text = clamped.ToString(CultureInfo.InvariantCulture);
-        row.LastValidSeconds = clamped;
-        return true;
+        if (typed < 0) return 0;
+        if (typed <= 60) return typed;
+        if (typed <= 89) return typed;
+        if (typed == 90) return 89;
+        if (typed is >= 91 and <= 119) return typed - 30;
+        return 89;
     }
 
     private static void NormalizeStepSeconds(StepRow row)
     {
-        var value = int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-            ? Math.Clamp(parsed, 0, 89)
-            : Math.Clamp(row.LastValidSeconds, 0, 89);
+        var value = int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture,
+            out var raw) ? ParseSecondsInput(raw) : Math.Clamp(row.LastValidSeconds, 0, 89);
         row.LastValidSeconds = value;
-        var text = value.ToString(CultureInfo.InvariantCulture);
+        var text = SecondsForDisplay(value).ToString(CultureInfo.InvariantCulture);
         if (row.Seconds.Text != text) row.Seconds.Text = text;
     }
 
     private static int ReadSeconds(StepRow row)
-        => int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
-            ? Math.Clamp(seconds, 0, 89)
+        => int.TryParse(row.Seconds.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw)
+            ? ParseSecondsInput(raw)
             : Math.Clamp(row.LastValidSeconds, 0, 89);
     private static int ReadStars(UnitCard card) => (int)Math.Clamp(card.Stars.Value ?? 5m, 1m, 6m);
     private static string UnitKey(int unitId) => unitId.ToString(CultureInfo.InvariantCulture);

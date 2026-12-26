@@ -441,9 +441,9 @@ public sealed class PcrAxisLibrarySession
                 throw new InvalidDataException("打轴器配置列表的结束设置无效，请保留原文件。");
             endMode = PcrAxisRunner.RequireEndMode((string?)endModeToken, "打轴器配置列表的结束设置");
         }
-        // The starting page/scene are optional in the index too: an old library without
-        // them reads as 魔物详情页面 + 自动识别 (the old behavior), while a present field
-        // must be one of the known values.
+        // The starting page/scene are optional in the index too. A missing scene or
+        // the legacy "auto" value migrates to "not selected"; the player must pick a
+        // concrete scene before Start. Other unexpected strings still fail closed.
         var startPage = PcrAxisRunner.DefaultStartPage;
         var startPageToken = root["start_page"];
         if (startPageToken != null)
@@ -458,7 +458,11 @@ public sealed class PcrAxisLibrarySession
         {
             if (startSceneToken.Type != JTokenType.String)
                 throw new InvalidDataException("打轴器配置列表的开始场景无效。");
-            startScene = PcrAxisRunner.RequireStartScene((string?)startSceneToken, "打轴器配置列表的开始场景");
+            var rawScene = (string?)startSceneToken;
+            startScene = rawScene == PcrAxisRunner.StartSceneUnset
+                || rawScene == PcrAxisRunner.LegacyStartSceneAuto
+                ? PcrAxisRunner.StartSceneUnset
+                : PcrAxisRunner.RequireStartScene(rawScene, "打轴器配置列表的开始场景");
         }
         if (root["configs"] is not JArray rows || rows.Count > MaxConfigs)
             throw new InvalidDataException("打轴器配置列表无效。");
@@ -572,7 +576,9 @@ public sealed class PcrAxisLibrarySession
                 { ["id"] = config.Id, ["name"] = config.Name })),
             ["end_mode"] = PcrAxisRunner.RequireEndMode(endMode),
             ["start_page"] = PcrAxisRunner.RequireStartPage(startPage),
-            ["start_scene"] = PcrAxisRunner.RequireStartScene(startScene)
+            ["start_scene"] = startScene == PcrAxisRunner.StartSceneUnset
+                ? PcrAxisRunner.StartSceneUnset
+                : PcrAxisRunner.RequireStartScene(startScene)
         };
         var json = JsonConvert.SerializeObject(root, Formatting.Indented);
         var path = IndexPath(configDirectory);
@@ -736,7 +742,9 @@ public sealed class PcrAxisLibrarySession
     public void SetStartSettings(string? page, string? scene)
     {
         var pageValue = PcrAxisRunner.RequireStartPage(page);
-        var sceneValue = PcrAxisRunner.RequireStartScene(scene);
+        var sceneValue = scene == PcrAxisRunner.StartSceneUnset
+            ? PcrAxisRunner.StartSceneUnset
+            : PcrAxisRunner.RequireStartScene(scene);
         using var gate = AcquireLock();
         var latest = Materialize(ReloadUnderLock());
         state = latest;
@@ -779,13 +787,18 @@ public static class PcrAxisRunner
     // sent explicitly in the request; they never enter a document or its fingerprint.
     public const string StartPageBossDetail = "boss_detail";
     public const string StartPageFormation = "formation";
-    public const string StartSceneAuto = "auto";
+    // Older indexes stored "auto"; Load migrates it to StartSceneUnset. The value
+    // is no longer a selectable scene or a valid request field.
+    public const string LegacyStartSceneAuto = "auto";
+    public const string StartSceneUnset = "";
     public const string StartSceneTraining = "training";
     public const string StartSceneClanSimulation = "clan_simulation";
     public const string StartSceneClanFormal = "clan_formal";
     public const string StartSceneTrainingGround = "training_ground";
     public const string DefaultStartPage = StartPageBossDetail;
-    public const string DefaultStartScene = StartSceneAuto;
+    // No implicit scene: the dropdown starts empty and Start refuses until the
+    // player picks one of the concrete scenes.
+    public const string DefaultStartScene = StartSceneUnset;
     public const string UbAction = "ub";
     // 0 is not a player unit id: it marks a 跳秒 row whose trigger is the per-row
     // delay_ms instead of a character UB confirmation.
@@ -835,9 +848,9 @@ public static class PcrAxisRunner
     private static readonly HashSet<string> StartPageValues = new(StringComparer.Ordinal)
         { StartPageFormation, StartPageBossDetail };
     private static readonly string[] StartSceneOrder =
-        { StartSceneAuto, StartSceneTraining, StartSceneClanSimulation, StartSceneClanFormal, StartSceneTrainingGround };
+        { StartSceneTraining, StartSceneClanSimulation, StartSceneClanFormal, StartSceneTrainingGround };
     private static readonly HashSet<string> StartSceneValues = new(StringComparer.Ordinal)
-        { StartSceneAuto, StartSceneTraining, StartSceneClanSimulation, StartSceneClanFormal, StartSceneTrainingGround };
+        { StartSceneTraining, StartSceneClanSimulation, StartSceneClanFormal, StartSceneTrainingGround };
 
     public static IReadOnlyList<string> EndModes => EndModeOrder;
     public static IReadOnlyList<string> StartPages => StartPageOrder;
@@ -874,33 +887,31 @@ public static class PcrAxisRunner
     };
     public static string StartSceneLabel(string scene) => scene switch
     {
-        StartSceneAuto => "自动识别",
         StartSceneTraining => "训练模式",
         StartSceneClanSimulation => "公会战模拟战",
         StartSceneClanFormal => "公会战正式战",
         StartSceneTrainingGround => "大家的训练场",
-        _ => throw new InvalidDataException("打轴器开始场景无效，只能为自动识别、训练模式、公会战模拟战、公会战正式战或大家的训练场。")
+        _ => throw new InvalidDataException("打轴器开始场景无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。")
     };
-    // The explanation always explains the current page+scene combination only; the
-    // formal battle carries the unverified/real-challenge-ticket warning.
+    // A saved scene determines who starts the battle. It never grants a challenge or carry.
     public static string StartDescription(string page, string scene)
     {
         var pageValue = RequireStartPage(page);
+        if (scene is StartSceneUnset or LegacyStartSceneAuto)
+            return "开始前必须手动选择与游戏画面一致的场景。";
         var sceneValue = RequireStartScene(scene);
-        var opening = pageValue == StartPageFormation
-            ? "从队伍编组页面开始（不点“挑战”，直接核对编队）。"
-            : "从魔物详情页面开始（点“挑战”进入编队）。";
-        var sceneText = sceneValue switch
+        var formation = pageValue == StartPageFormation;
+        var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
+        const string support = "如已选用支援，程序识别到借用弹窗后会自动确认一次，可能消耗玛那。";
+        return sceneValue switch
         {
-            StartSceneAuto => "场景自动识别：训练模式或公会战模拟战。",
-            StartSceneTraining => "场景为团队战训练模式，页面不应有“行会模式”。",
-            StartSceneClanSimulation => "场景为公会战模拟战，页面应有“行会模式”，编队页需为模拟战。",
-            StartSceneClanFormal => "场景为公会战正式战（未实机验证，可能消耗真实挑战次数）。",
-            StartSceneTrainingGround => "场景为“大家的训练场”。",
-            _ => throw new InvalidDataException(
-                "打轴器开始场景无效，只能为自动识别、训练模式、公会战模拟战、公会战正式战或大家的训练场。")
+            StartSceneClanFormal => opening + "公会战正式战仅支持 90 秒普通刀。配队后，请在游戏内核对目标和次数，手动点“战斗开始”。如提示消耗挑战次数，请自行确认。"
+                + Environment.NewLine + "暂不支持补偿刀。程序识别到返还时间确认框会停止，请勿确认。" + support,
+            StartSceneClanSimulation => opening + "程序确认是公会战模拟战后自动开战。" + Environment.NewLine + support,
+            _ => StartSceneLabel(sceneValue) + " · " + opening + (formation
+                ? "配队后，请在游戏内确认当前是训练，再手动点“战斗开始”。"
+                : "识别到训练专属标记后自动开战。若提示手动开战，请先核实当前是训练，再点“战斗开始”。")
         };
-        return opening + sceneText;
     }
     public static string RequireStartPage(string? page, string label)
     {
@@ -911,7 +922,9 @@ public static class PcrAxisRunner
     public static string RequireStartScene(string? scene, string label)
     {
         if (scene != null && StartSceneValues.Contains(scene)) return scene;
-        throw new InvalidDataException(label + "无效，只能为自动识别、训练模式、公会战模拟战、公会战正式战或大家的训练场。");
+        if (string.IsNullOrEmpty(scene))
+            throw new InvalidDataException(label + "尚未选择，请手动选择训练模式、公会战模拟战、公会战正式战或大家的训练场。");
+        throw new InvalidDataException(label + "无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。");
     }
     public static string RequireStartScene(string? scene) => RequireStartScene(scene, "打轴器开始场景");
 
@@ -1139,11 +1152,11 @@ public static class PcrAxisRunner
 
     // The ending is an explicit request field with a default: the Start path passes
     // the mode stored in the library index, and every direct caller keeps "full".
-    // The starting page/scene are explicit request fields with defaults: the Start path
-    // passes the values stored in the library index, and every direct caller keeps the
-    // old behavior (boss detail page, automatic scene recognition).
+    // The starting page/scene are explicit request fields: the Start path passes the
+    // values stored in the library index (where an unselected scene blocks Start);
+    // direct callers that pass no scene use an explicit training scene, never auto.
     public static JObject CreateRequest(PcrAxisDocument document, PcrAxisCatalog catalog,
-        string endMode = EndModeFull, string startPage = DefaultStartPage, string startScene = DefaultStartScene)
+        string endMode = EndModeFull, string startPage = DefaultStartPage, string startScene = StartSceneTraining)
     {
         Validate(document, catalog);
         var ending = RequireEndMode(endMode);

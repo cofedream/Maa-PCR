@@ -34,7 +34,8 @@ def document():
                    set_by_unit={str(units[0]): True}, delay_ms=200)])
 
 
-def request_from_document(doc, *, end_mode='full', start_page='boss_detail', start_scene='auto'):
+def request_from_document(doc, *, end_mode='full', start_page='boss_detail',
+        start_scene='training'):
     names = {str(unit): '角色' + str(unit) for unit in doc['units']}
     request = dict(version=1, kind='axis_runner',
         units=[dict(unit_id=unit, name=names[str(unit)]) for unit in doc['units']],
@@ -113,7 +114,7 @@ def test_request_fixture_recomputes_confirmation():
     req = request_from_document(doc)
     assert req['confirmed_for'] == axis_contract.fingerprint(doc)
     assert req['end_mode'] == 'full'
-    assert req['start_page'] == 'boss_detail' and req['start_scene'] == 'auto'
+    assert req['start_page'] == 'boss_detail' and req['start_scene'] == 'training'
     assert axis_contract.slots_of(req) == list(reversed(TEAM))
     assert axis_contract.units_of(req) == TEAM
 
@@ -130,7 +131,7 @@ def test_request_summary_carries_the_end_mode(axis_request):
 def test_request_summary_carries_the_start_settings(axis_request):
     from pcr_maa.axis_runner import request_summary
     summary = request_summary(axis_request)
-    assert summary['start_page'] == 'boss_detail' and summary['start_scene'] == 'auto'
+    assert summary['start_page'] == 'boss_detail' and summary['start_scene'] == 'training'
     for page in axis_contract.START_PAGES:
         for scene in axis_contract.START_SCENES:
             value = request_summary(request_from_document(document(), start_page=page,
@@ -164,7 +165,7 @@ def test_run_owned_announces_the_configured_start_page(tmp_path, calibration, mo
         assert messages == ['打轴器：' + fragment + '。']
         assert report['outcome'] == 'stopped'
         assert report['request']['start_page'] == page
-        assert report['request']['start_scene'] == 'auto'
+    assert report['request']['start_scene'] == 'training'
     # A non-executable speed is still refused before the page check.
     four = document()
     four['battle_speed'] = 4
@@ -373,7 +374,8 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
         'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXNudgeTopClip', 'AXNudgeBottomClip', 'AXResultNext',
-        'AXExtensionSkip'}
+        'AXExtensionSkip', 'AXSupportConfirm',
+        'AXResultRewardConfirm'}
     assert set(inputs) == expected
     for name, node in inputs.items():
         if node['action'] in ('Click',):
@@ -382,8 +384,14 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             assert node['recognition'] == 'And' and node['target'] == [1204, 31, 6, 6]
         elif name == 'AXResultNext':
             # Only the calibrated result page may press 下一步, at the calibrated point.
-            assert node['recognition'] == 'And' and node['all_of'] == ['AXPage_result']
+            assert node['recognition'] == 'And' and node['all_of'] == ['AXPage_result_clear']
+            assert nodes['AXPage_result_clear']['custom_recognition_param'] == dict(mode='result_clear')
+            assert nodes['AXPage_result_clear']['action'] == 'DoNothing'
             assert node['target'] == calibration['pages']['result']['next_step']
+        elif name == 'AXResultRewardConfirm':
+            # Only the reviewed reward overlay (获得挑战报酬 + 伤害报告) may confirm it.
+            assert node['recognition'] == 'And' and node['all_of'] == ['AXPage_result_reward']
+            assert node['target'] == module.RESULT_REWARD_TARGET
         elif node['action'] == 'Swipe':
             # Short slow gutter swipes: one matchable step or the small recovery nudge.
             spec = {'AXScrollTop': ('characters_top', 'distance', 1),
@@ -404,7 +412,8 @@ def test_pipeline_keeps_every_input_guarded(calibration):
             assert node['target'] is True
     for name in ('AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused',
                  'AXPage_abandon', 'AXPage_training_list', 'AXPage_training_mode',
-                 'AXPage_character_detail', 'AXPage_result'):
+                 'AXPage_character_detail', 'AXPage_result', 'AXPage_formal_confirm',
+                 'AXPage_carry_confirm', 'AXPage_support_confirm', 'AXPage_result_reward'):
         if name == 'AXPage_result':
             # The plain training-ground result page has no 获得分数 line, so either
             # calibrated result label may identify the page.
@@ -707,6 +716,8 @@ def test_real_clan_simulation_detail_is_an_accepted_start_page(maa_axis, calibra
     training = sample(calibration, 'boss_detail', 'boss-detail.png')
     assert node_on(maa_axis, training, 'AXPage_boss_detail')['native_ok'] is True
     assert node_on(maa_axis, training, 'AXClanMode')['native_ok'] is False
+    assert node_on(maa_axis, training, 'AXPage_training_detail')['native_ok'] is True
+    assert node_on(maa_axis, image, 'AXPage_training_detail')['native_ok'] is False
 
 
 def test_real_clan_simulation_formation_shows_the_markers(maa_axis):
@@ -717,6 +728,63 @@ def test_real_clan_simulation_formation_shows_the_markers(maa_axis):
     assert node_on(maa_axis, image, 'AXTrainingStart')['native_ok'] is False
     # The start label accepts the guild-battle 模拟战开始 text in the same ROI.
     assert node_on(maa_axis, image, 'AXActionLabel_start')['native_ok'] is True
+
+
+def _private_dialog_frame(kind):
+    # Player nicknames and wallet balances do not belong in the public test data.
+    path = ROOT / '.runtime/pr137-private' / f'axis-clan-formal-{kind}-20261225.png'
+    if not path.exists():
+        pytest.skip('Private clan dialog screenshot not distributed')
+    return path
+
+
+@pytest.mark.private_replay
+def test_real_clan_formal_support_dialog_frame_is_recognised(maa_axis):
+    """2026-12-25 live: 支援角色确认 overlays the boss detail after 战斗开始."""
+    image = native.read_image(_private_dialog_frame('support'))
+    for name in ('AXSupportConfirmTitle', 'AXSupportConfirmMessage',
+                 'AXActionLabel_support_confirm', 'AXPage_support_confirm'):
+        assert node_on(maa_axis, image, name)['native_ok'] is True, name
+    for name in ('AXPage_battle', 'AXPage_formation', 'AXPage_formal_confirm',
+                 'AXPage_result', 'AXPage_result_reward', 'AXPage_paused'):
+        assert node_on(maa_axis, image, name)['native_ok'] is False, name
+
+
+@pytest.mark.private_replay
+def test_real_support_dialog_clicks_the_confirm_label_centre(maa_axis):
+    image = native.read_image(_private_dialog_frame('support'))
+    tasker, controller = tasker_for(maa_axis, [[image]])
+    try:
+        receipt = native.run(tasker, 'AXSupportConfirm', reset_hits=('AXSupportConfirm',))
+    finally:
+        tasker.post_stop().wait()
+    assert receipt['native_ok'] is True
+    assert len(controller.clicks) == 1
+    x, y = controller.clicks[0]
+    # OCR box of 确认 on the saved 1280x720 frame is [754,619,60,37].
+    assert 754 <= x <= 754 + 60 and 619 <= y <= 619 + 37
+
+
+@pytest.mark.private_replay
+def test_real_clan_formal_return_time_dialog_frame_is_recognised(maa_axis):
+    """2026-12-25 live: 使用返还时间的团队战开始确认 uses the carry layout."""
+    image = native.read_image(_private_dialog_frame('return-time'))
+    for name in ('AXCarryConfirmTitle', 'AXCarryConfirmMessage',
+                 'AXActionLabel_carry_confirm', 'AXPage_carry_confirm'):
+        assert node_on(maa_axis, image, name)['native_ok'] is True, name
+    for name in ('AXPage_formal_confirm', 'AXPage_support_confirm', 'AXPage_battle',
+                 'AXPage_formation', 'AXPage_result', 'AXPage_result_reward'):
+        assert node_on(maa_axis, image, name)['native_ok'] is False, name
+
+
+def test_both_challenge_dialogs_are_read_only(calibration):
+    nodes = module.build_pipeline(calibration)
+    for k in ('formal', 'carry'):
+        assert nodes['AXPage_' + k + '_confirm']['action'] == 'DoNothing'
+        assert nodes['AXActionLabel_' + k + '_confirm']['action'] == 'DoNothing'
+        assert 'AX' + k.capitalize() + 'Confirm' not in nodes
+        assert not any(v.get('custom_action_param', {}).get('action_name') == k + '_confirm'
+                       for v in nodes.values() if isinstance(v.get('custom_action_param'), dict))
 
 
 @pytest.mark.parametrize('name', ['formation.png', 'formation-five.png'])
@@ -914,6 +982,10 @@ def test_tick_does_not_cache_an_unreadable_clock(calibration, axis_request):
 
 
 def test_result_read_decodes_both_calibrated_result_pages(maa_axis, calibration):
+    for name in ('result.png', 'result-win.png'):
+        image = sample(calibration, 'result', name)
+        assert node_on(maa_axis, image, 'AXPage_result_clear')['native_ok'] is True
+        assert node_on(maa_axis, image, 'AXPage_result_reward')['native_ok'] is False
     lost = module._detail(node_on(maa_axis, sample(calibration, 'result', 'result.png'), 'AXResultRead'))
     assert lost['title'] == 'RESULT' and lost['victory'] is None
     assert lost['damage'] == 94985771 and lost['score'] == 427435969
@@ -931,6 +1003,42 @@ def test_result_read_degrades_unconfirmed_fields(calibration, axis_request):
     assert detail['damage'] == 123456
     assert detail['title'] is None and detail['victory'] is None and detail['score'] is None
     assert set(detail['unconfirmed']) == {'title', 'score', 'ratio'}
+
+
+@pytest.mark.parametrize('reward_title', [True, False, None])
+def test_result_next_requires_a_clear_foreground_on_the_input_frame(calibration, reward_title):
+    characters = module.AxisCharacters(request_from_document(document(), start_scene='clan_formal'), calibration)
+    image = sample(calibration, 'result', 'result.png')
+    context = FrameContext(hits={'AXPage_result', 'AXResultTitleResult'})
+    if reward_title is True:
+        context.hits.add('AXRewardLabel_0')
+    if reward_title is None:
+        recognize = context.run_recognition
+        context.run_recognition = lambda name, frame: (
+            None if name == 'AXRewardLabel_0' else recognize(name, frame))
+    for mode in ('result_clear', 'result_read'):
+        hit = characters.analyze(context, argv(dict(mode=mode), image))
+        assert (hit is not None) is (reward_title is False)
+
+
+def test_shared_damage_report_alone_proves_neither_reward_nor_clear_formal_result(calibration):
+    characters = module.AxisCharacters(request_from_document(document(), start_scene='clan_formal'), calibration)
+    image = sample(calibration, 'result', 'result.png')
+    context = FrameContext(hits={'AXPage_result', 'AXLabel_result_1', 'AXRewardLabel_1'})
+    assert characters.analyze(context, argv(dict(mode='result_clear'), image)) is None
+    assert characters.analyze(context, argv(dict(mode='result_read'), image)) is None
+    nodes = module.build_pipeline(calibration)
+    assert nodes['AXPage_result_reward']['all_of'] == ['AXRewardLabel_0', 'AXRewardLabel_1']
+    assert '获得挑战报酬' in nodes['AXRewardLabel_0']['expected']
+    assert '伤害报告' in nodes['AXRewardLabel_1']['expected']
+
+
+def test_formal_tick_recognises_reward_even_when_the_plain_result_label_misses(calibration):
+    image = sample(calibration, 'result', 'result.png')
+    for scene in ('training', 'clan_simulation', 'clan_formal'):
+        characters = module.AxisCharacters(request_from_document(document(), start_scene=scene), calibration)
+        tick = characters.read_tick(FrameContext(hits={'AXPage_result_reward'}), image)
+        assert tick['result'] is (scene == 'clan_formal')
 
 
 def test_tick_node_only_reads_the_hud(calibration, axis_request):
@@ -1172,6 +1280,8 @@ def test_startup_does_not_send_a_second_unconfirmed_pause(
         return prelude_wait(names, seconds=seconds)
 
     def choose(names, *, timeout=10000):
+        if 'AXPage_training_detail' in names:
+            return 'AXPage_training_detail'
         if 'AXTrainingStart' in names:
             return 'AXTrainingStart'
         if 'AXPage_result' in names:
@@ -1430,7 +1540,7 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkey
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result['supported_chain_complete'] is True
     assert result['pause_seconds'] == 89 and result['battle_start'] == 'sent'
-    assert result['start_scene'] == 'auto' and result['start_page'] == 'AXPage_boss_detail'
+    assert result['start_scene'] == 'training' and result['start_page'] == 'AXPage_boss_detail'
     assert result['start_variant'] == 'training' and result['return_page'] == 'AXPage_training_list'
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
     assert events[-2:] == ['axis', 'return']
@@ -1438,15 +1548,16 @@ def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkey
     assert result['returned_to_list'] is True and result['cleanup'] is None
     assert result['paused_for_user'] is False and result['pause'] is None
     # The player log names each startup stage at the moment it happens.
-    for fragment in ('已确认起始页（训练场魔物详情页）', '正在点击“挑战”，进入队伍编组页',
+    for fragment in ('已确认起始页（团队战训练模式魔物详情页）。', '正在点击“挑战”，进入队伍编组页',
             '已进入队伍编组页，正在核对编队', '已开战（剩余 89 秒），正在暂停并设置开局',
             '开局设置完成：倍速 1→2；读回 ⑤④③②① ○○○○○，AUTO 开。',
             '开局设置已生效，开始按轴执行', '轴已执行完，等待战斗结束'):
         assert any(fragment in message for message in messages), fragment
 
 
-def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, tmp_path):
-    runner = runner_for(calibration, axis_request, tmp_path)
+def test_startup_runs_from_the_guild_simulation_page(calibration, tmp_path):
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner = runner_for(calibration, request, tmp_path)
     events = []
 
     def choose(names, *, timeout=10000):
@@ -1468,9 +1579,9 @@ def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, 
     runner.run = run
     pages = iter(['AXPage_boss_detail', 'AXPage_formation', 'AXPage_battle', 'AXPage_paused'])
     runner.wait = lambda names, *, seconds=30: next(pages)
-    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(axis_request))
+    runner.form_team = lambda: dict(member_count=5, unit_ids=axis_contract.slots_of(request))
     runner.read_clock = lambda: 89
-    opening = dict(unit_ids=axis_contract.slots_of(axis_request), sets=[True] * 5, auto=True,
+    opening = dict(unit_ids=axis_contract.slots_of(request), sets=[True] * 5, auto=True,
         battle_speed=2)
     runner._read_opening = lambda: dict(opening, sets=[False] * 5, auto=False, battle_speed=1)
     runner._apply_opening = lambda state: (opening, [])
@@ -1488,8 +1599,9 @@ def test_startup_runs_from_the_guild_simulation_page(calibration, axis_request, 
     assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
 
 
-def test_startup_refuses_a_formal_clan_battle_formation(calibration, axis_request, tmp_path):
-    runner = runner_for(calibration, axis_request, tmp_path)
+def test_startup_refuses_a_formal_clan_battle_formation(calibration, tmp_path):
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner = runner_for(calibration, request, tmp_path)
     events = []
 
     def choose(names, *, timeout=10000):
@@ -1519,6 +1631,10 @@ FORMATION_PAGES = ['AXPage_formation', 'AXPage_battle', 'AXPage_paused']
 def scene_choose(**hits):
     """A choose stub keyed by the first requested node name."""
     def choose(names, *, timeout=10000):
+        # Scripts with a known training formation normally start on the verified
+        # training detail. Tests can explicitly model an ambiguous detail instead.
+        if names[0] == 'AXPage_training_detail' and hits.get('AXTrainingStart') == 'AXTrainingStart':
+            return hits.get(names[0], 'AXPage_training_detail')
         return hits.get(names[0], 'AXUnknown')
     return choose
 
@@ -1582,7 +1698,8 @@ def test_startup_boss_detail_training_scenes_confirm_their_page(calibration, tmp
     assert any('已确认起始页（' + page_word + '）。' in message for message in messages)
     assert not any('公会战模拟战编队' in message for message in messages)
     assert calls[-1] == ('AXTrainingStart',)
-    assert all(names[0] == 'AXClanMode' for names in calls[:-1])
+    assert calls[-2] == ('AXPage_training_detail',)
+    assert all(names[0] == 'AXClanMode' for names in calls[:-2])
 
 
 @pytest.mark.parametrize('scene,expected', [
@@ -1635,29 +1752,44 @@ def test_startup_boss_detail_clan_simulation_scene_rejects_a_training_page(calib
         for message in messages)
 
 
-def test_startup_boss_detail_clan_formal_scene_warns_and_runs(calibration, tmp_path,
-        monkeypatch):
+@pytest.mark.parametrize('page,prefix,nav', [
+    ('boss_detail', BOSS_PAGES[:2], ['AXChallenge']),
+    ('formation', FORMATION_PAGES[:1], []),
+])
+@pytest.mark.parametrize('dialogs', [
+    [], ['AXPage_formal_confirm'], ['AXPage_support_confirm'],
+    ['AXPage_support_confirm', 'AXPage_formal_confirm'],
+])
+def test_formal_start_observes_player_without_sending_spend_inputs(calibration, tmp_path,
+        monkeypatch, page, prefix, nav, dialogs):
     messages = []
-    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_scene='clan_formal')
-    runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode',
-            AXActionLabel_start='AXActionLabel_start'))
+    monkeypatch.setattr(module.player_log, 'text', messages.append)
+    request = request_from_document(document(), start_page=page, start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=[*prefix, *dialogs, 'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode', AXTrainingStart='AXTrainingStart'))
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
-    assert result['start_scene'] == 'clan_formal'
     assert result['start_variant'] == 'clan_formal'
-    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXOpenMenu']
-    assert any('已确认起始页（公会战正式战魔物详情页，未实机验证）。' in message
-        for message in messages)
-    assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # 正式战 skips the simulation gate but must read its own formal-formation
-    # evidence (the formal start label) before any party input; the warning
-    # replaces the confirmation line.
-    assert any(names[0] == 'AXClanMode' for names in calls)
-    assert any(names[0] == 'AXSimulationMarker' for names in calls)
-    assert any(names[0] == 'AXActionLabel_start' for names in calls)
-    assert not any('已确认是公会战模拟战编队。' in message for message in messages)
+    assert result['player_start_required'] and result['battle_start'] == 'player_observed'
+    support = ['AXSupportConfirm'] if 'AXPage_support_confirm' in dialogs else []
+    assert events == ['configure', *nav, *support, 'AXOpenMenu']
+    assert module.FORMAL_START_WARNING in messages
+    assert any('手动开始普通刀' in msg for msg in messages)
+    if 'AXPage_formal_confirm' in dialogs:
+        assert 'AXPage_support_confirm' not in runner.script_waits[-2]
+
+
+@pytest.mark.parametrize('scene', ['training', 'training_ground'])
+def test_training_detail_miss_cannot_authorize_automatic_start(calibration, tmp_path, scene):
+    request = request_from_document(document(), start_scene=scene)
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=BOSS_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart',
+            AXPage_training_detail='AXUnknown'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert result['player_start_required'] and result['battle_start'] == 'player_observed'
+    assert events == ['configure', 'AXChallenge', 'AXOpenMenu']
 
 
 def test_startup_formation_start_does_not_click_challenge_or_wait_formation(calibration,
@@ -1673,31 +1805,34 @@ def test_startup_formation_start_does_not_click_challenge_or_wait_formation(cali
     assert result['start_scene'] == 'training' and result['start_variant'] == 'training'
     assert runner.script_waits[0][0] == 'AXPage_formation'
     assert 'AXChallenge' not in events
-    assert events[:2] == ['configure', 'AXStartBattle']
+    assert events == ['configure', 'AXOpenMenu']
+    assert result['player_start_required'] and result['battle_start'] == 'player_observed'
     assert any('已确认起始页（队伍编组页：训练模式）。' in message for message in messages)
     assert any('已进入队伍编组页，正在核对编队。' in message for message in messages)
     assert not any('正在点击“挑战”' in message for message in messages)
 
 
-def test_startup_formation_auto_detects_the_simulation(calibration, tmp_path, monkeypatch):
+def test_startup_formation_clan_simulation_scene_confirms_the_simulation(calibration, tmp_path,
+        monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_page='formation')
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_simulation')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
     returns = []
     runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
-    assert result['start_scene'] == 'auto' and result['start_variant'] == 'clan_simulation'
+    assert result['start_scene'] == 'clan_simulation' and result['start_variant'] == 'clan_simulation'
     assert returns == [dict(clan=True)]
-    assert any('已确认起始页（队伍编组页，自动识别：训练模式／公会战模拟战）。' in message
+    assert any('已确认起始页（队伍编组页：公会战模拟战）。' in message
         for message in messages)
 
 
-def test_startup_formation_auto_confirms_training(calibration, tmp_path, monkeypatch):
+def test_startup_formation_training_scene_confirms_training(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module.player_log, 'text', lambda message: None)
-    request = request_from_document(document(), start_page='formation')
+    request = request_from_document(document(), start_page='formation', start_scene='training')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=FORMATION_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     returns = []
@@ -1745,34 +1880,22 @@ def test_startup_formation_clan_simulation_scene_uses_the_existing_gate(calibrat
     assert result['inputs'] == [] and failing_events == ['configure']
 
 
-def test_startup_formation_clan_formal_scene_needs_formal_formation_evidence(
-        calibration, tmp_path, monkeypatch):
-    messages = []
-    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_page='formation',
-        start_scene='clan_formal')
-    runner, events, calls = start_script_runner(calibration, request, tmp_path,
-        pages=FORMATION_PAGES, choose=scene_choose(AXSimulationMarker='AXUnknown',
-            AXActionLabel_start='AXActionLabel_start'))
+def test_formal_formation_ocr_failure_does_not_edit_or_start(calibration, tmp_path):
+    request = request_from_document(document(), start_page='formation', start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation'], choose=scene_choose())
+    runner.form_team = lambda: pytest.fail('Unknown formation cannot be edited')
     result = runner.run_startup()
-    assert result['outcome'] == 'complete'
-    assert result['start_scene'] == 'clan_formal'
-    assert result['start_variant'] == 'clan_formal'
-    assert events[:3] == ['configure', 'AXStartBattle', 'AXOpenMenu']
-    assert any('已确认起始页（队伍编组页：公会战正式战，未实机验证）。' in message
-        for message in messages)
-    assert any(module.FORMAL_START_WARNING in message for message in messages)
-    # Generic formation-page evidence alone is not enough for 正式战: the formal
-    # start label is read (read-only) before any party input.
-    assert any('AXSimulationMarker' in names for names in calls)
-    assert any(names[0] == 'AXActionLabel_start' for names in calls)
+    assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
+    assert result['battle_start'] == 'not_sent'
+    assert events == ['configure']
 
 
 @pytest.mark.parametrize(('start_page', 'pages', 'navigation'), [
     ('formation', FORMATION_PAGES, []),
     ('boss_detail', BOSS_PAGES, ['AXChallenge']),
 ])
-@pytest.mark.parametrize('scene', ['auto', 'training', 'training_ground'])
+@pytest.mark.parametrize('scene', ['training', 'training_ground'])
 @pytest.mark.parametrize('start_label', ['', '挑战', '实战', '消耗挑战次数', '模拟战开始'])
 def test_startup_requires_positive_training_evidence_before_any_formation_edit(
         calibration, tmp_path, start_page, pages, navigation, scene, start_label):
@@ -1792,29 +1915,92 @@ def test_startup_requires_positive_training_evidence_before_any_formation_edit(
     assert events == ['configure', *navigation]
 
 
-@pytest.mark.parametrize(('start_page', 'pages', 'navigation'), [
-    ('formation', FORMATION_PAGES, []),
-    ('boss_detail', BOSS_PAGES, ['AXChallenge']),
-])
-@pytest.mark.parametrize('start_label', ['', '挑战'])
-def test_startup_clan_formal_stops_on_generic_formation_evidence(
-        calibration, tmp_path, monkeypatch, start_page, pages, navigation, start_label):
-    """Both entrances refuse a generic button before editing or starting the team."""
-    messages = []
-    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_page=start_page,
-        start_scene='clan_formal')
-    expected = configure_nodes(calibration, request, tmp_path)['AXActionLabel_start']['expected']
-    start_hit = 'AXActionLabel_start' if re.fullmatch(expected, start_label) else 'AXUnknown'
+@pytest.mark.parametrize('prefix', [[], ['AXPage_support_confirm'], ['AXPage_formal_confirm']])
+def test_carry_prompt_stops_before_combat_for_any_duration(calibration, tmp_path, prefix):
+    request = request_from_document(document(), start_page='formation', start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=pages, choose=scene_choose(AXClanMode='AXClanMode', AXActionLabel_start=start_hit))
-    runner.form_team = lambda: pytest.fail('Unverified formal formation must not call form_team')
+        pages=['AXPage_formation', *prefix, 'AXPage_carry_confirm'],
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+    runner.read_clock = lambda: pytest.fail('Duration is not known before confirming carry')
+    runner.pause_for_user = lambda: pytest.fail('Do not touch a spending dialog')
+    runner.inputs.append('AXEditTeam')
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
-    assert result['error'] == 'axis_runner_start_scene_unverified:clan_formal:unknown'
-    assert result['inputs'] == [] and result['battle_start'] == 'not_sent'
-    assert events == ['configure', *navigation]
-    assert any('无法从编队页确认是公会战正式战编队' in message for message in messages)
+    assert result['error'] == 'axis_runner_carry_time_unverified'
+    assert result['battle_start'] == 'awaiting_player'
+    assert events == ['configure'] + (['AXSupportConfirm'] if 'AXPage_support_confirm' in prefix else [])
+
+
+@pytest.mark.parametrize('prefix,unexpected', [
+    (['AXPage_support_confirm'], 'AXPage_support_confirm'),
+    (['AXPage_formal_confirm'], 'AXPage_formal_confirm'),
+    (['AXPage_formal_confirm'], 'AXPage_support_confirm'),
+])
+def test_formal_dialog_never_reuses_permission(calibration, tmp_path, prefix, unexpected):
+    request = request_from_document(document(), start_page='formation', start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation', *prefix, unexpected],
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+    result = runner.run_startup()
+    assert result['error'] == 'axis_runner_start_dialog_unexpected'
+    assert events == ['configure'] + (['AXSupportConfirm'] if 'AXPage_support_confirm' in prefix else [])
+
+
+@pytest.mark.parametrize('scene', ['training_ground', 'clan_formal'])
+def test_manual_start_timeout_and_owner_stop_do_not_fall_through(calibration, tmp_path, scene):
+    for reason in ('axis_runner_page_timeout:AXPage_battle', 'owner_stopped'):
+        request = request_from_document(document(), start_page='formation', start_scene=scene)
+        runner, events, _ = start_script_runner(calibration, request, tmp_path,
+            pages=['AXPage_formation'], choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+        original = runner.wait
+        def wait(names, *, seconds):
+            if 'AXPage_formation' in names:
+                return original(names, seconds=seconds)
+            assert 0 < seconds <= module.PLAYER_START_TIMEOUT
+            raise RuntimeError(reason)
+        runner.wait = wait
+        runner.inputs.append('AXEditTeam')
+        runner.pause_for_user = lambda: pytest.fail('No observed battle')
+        result = runner.run_startup()
+        assert result['error'] == ('axis_runner_manual_start_timeout' if 'timeout' in reason else reason)
+        assert events == ['configure']
+
+
+def test_training_never_confirms_a_formal_prompt(calibration, tmp_path):
+    request = request_from_document(document(), start_page='formation', start_scene='training')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation', 'AXPage_formal_confirm'],
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+    assert runner.run_startup()['error'] == 'axis_runner_training_formal_dialog'
+    assert events == ['configure']
+
+
+def test_startup_clan_simulation_also_confirms_the_support_borrow_dialog(calibration,
+        tmp_path, monkeypatch):
+    """模拟战编队带支援角色时同样会弹“支援角色确认”。"""
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    request = request_from_document(document(), start_scene='clan_simulation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_boss_detail', 'AXPage_formation', 'AXPage_support_confirm',
+               'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXClanMode='AXClanMode',
+            AXSimulationMarker='AXSimulationMarker'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete'
+    assert events[:4] == ['configure', 'AXChallenge', 'AXStartBattle', 'AXSupportConfirm']
+    assert runner.script_waits[2] == ('AXPage_battle', 'AXPage_support_confirm')
+    assert runner.script_waits[3] == ('AXPage_battle',)
+
+
+def test_manual_start_is_also_guarded_at_dispatch(calibration, tmp_path):
+    for scene in ('training', 'training_ground', 'clan_formal'):
+        request = request_from_document(document(), start_page='formation', start_scene=scene)
+        runner = runner_for(calibration, request, tmp_path)
+        runner.checkpoint = lambda: None
+        with pytest.raises(RuntimeError, match='^axis_runner_manual_start_required$'):
+            runner.run('AXStartBattle', click=True)
+        assert runner.battle_start == 'not_sent'
+        assert runner.inputs == []
 
 
 def test_startup_formation_formal_scene_rejects_a_confirmed_simulation_formation(
@@ -1883,50 +2069,15 @@ def configure_nodes(calibration, request, tmp_path):
     return captured[0]
 
 
-@pytest.mark.parametrize('scene', ['auto', 'training', 'clan_simulation', 'training_ground'])
-def test_pipeline_keeps_the_reviewed_start_label_for_non_formal_scenes(calibration, tmp_path,
-        scene):
+@pytest.mark.parametrize('scene', ['training', 'training_ground', 'clan_simulation', 'clan_formal'])
+def test_action_label_is_scoped_to_selected_scene(calibration, tmp_path, scene):
     request = request_from_document(document(), start_scene=scene)
     nodes = configure_nodes(calibration, request, tmp_path)
-    assert nodes['AXActionLabel_start']['expected'] == module.START_LABEL
-    assert re.fullmatch(nodes['AXActionLabel_start']['expected'], '实战') is None
-
-
-def test_pipeline_installs_the_formal_start_label_only_for_the_formal_scene(calibration,
-        tmp_path):
-    request = request_from_document(document(), start_scene='clan_formal')
-    nodes = configure_nodes(calibration, request, tmp_path)
-    assert nodes['AXActionLabel_start']['expected'] == module.FORMAL_START_LABEL
-    assert re.fullmatch(module.FORMAL_START_LABEL, '实战')
-    assert re.fullmatch(module.FORMAL_START_LABEL, '消耗挑战次数')
-    assert re.fullmatch(module.FORMAL_START_LABEL, '挑战') is None
-    assert re.fullmatch(module.FORMAL_START_LABEL, '战斗开始') is None
-    assert re.fullmatch(module.FORMAL_START_LABEL, '模拟战开始') is None
-    assert re.fullmatch(module.FORMAL_START_LABEL, '开始模拟战') is None
-
-
-def test_startup_formal_start_button_unrecognised_has_its_own_error(calibration, tmp_path,
-        monkeypatch):
-    messages = []
-    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
-    request = request_from_document(document(), start_scene='clan_formal')
-    runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=BOSS_PAGES, choose=scene_choose(AXClanMode='AXClanMode',
-            AXActionLabel_start='AXActionLabel_start'))
-
-    def run(node, *, click=False, record=True, tolerate_failure=False):
-        events.append(node)
-        if node == 'AXStartBattle':
-            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
-        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
-
-    runner.run = run
-    result = runner.run_startup()
-    assert result['outcome'] == 'stopped'
-    assert result['error'] == 'axis_runner_formal_start_unverified'
-    assert result['battle_start'] == 'not_sent' and result['inputs'] == []
-    assert 'AXOpenMenu' not in events
-    assert any(module.FORMAL_START_UNVERIFIED in message for message in messages)
+    expected = nodes['AXActionLabel_start']['expected']
+    assert bool(re.fullmatch(expected, '战斗开始')) is (scene != 'clan_simulation')
+    assert bool(re.fullmatch(expected, '模拟战开始')) is (scene == 'clan_simulation')
+    assert not any(re.fullmatch(expected, s) for s in ['挑战', '实战', '消耗挑战次数'])
+    assert 'AXFormalConfirm' not in nodes and 'AXCarryConfirm' not in nodes
 
 
 def test_startup_non_formal_start_button_unrecognised_keeps_the_raw_error(calibration,
@@ -1957,7 +2108,7 @@ def test_startup_formation_start_closure_returns_to_the_clan_lobby(calibration, 
         start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=FORMATION_PAGES,
-        choose=scene_choose(AXActionLabel_start='AXActionLabel_start'))
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     returns = []
     runner.return_to_list = lambda **kwargs: returns.append(kwargs) or 'AXPage_clan_lobby'
     result = runner.run_startup()
@@ -3777,12 +3928,130 @@ def test_wait_result_next_step_false_logs_the_result_page_ending(calibration, tm
     assert messages == ['打轴器：已读取战斗结果页，按结束设置停在结果页，不点击“下一步”。']
 
 
+def formal_result_runner(calibration, tmp_path):
+    request = request_from_document(document(), start_scene='clan_formal')
+    return axis_runner(calibration, request, tmp_path)
+
+
+@pytest.mark.parametrize('next_step', [True, False])
+def test_wait_result_confirms_a_clan_reward_popup_before_reading(calibration, tmp_path,
+        monkeypatch, next_step):
+    """“获得挑战报酬！”盖住 RESULT 页：先确认弹窗，再读取字段。"""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = formal_result_runner(calibration, tmp_path)
+    runner._tick = lambda: dict(result=True)
+    detail = result_page_detail()
+    events = []
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        return receipt_detail(detail) if node == 'AXResultRead' else dict(
+            native_ok=True, nodes=[])
+
+    runner.run = run
+    hits = iter(['AXPage_result_reward', 'AXUnknown', 'AXPage_result_clear'])
+    seen = []
+
+    def choose(names, timeout=1500):
+        seen.append(tuple(names))
+        return next(hits)
+
+    runner.choose = choose
+    assert runner.wait_result(seconds=5, next_step=next_step) == detail
+    assert events == ['AXResultRewardConfirm', 'AXResultRead']
+    assert seen == [('AXPage_result_reward', 'AXPage_result_clear'),
+                    ('AXPage_result_clear',), ('AXPage_result_clear',)]
+    assert runner._pending_transition is None
+    assert any('获得挑战报酬' in message for message in messages)
+
+
+def test_wait_result_does_not_touch_reward_nodes_on_a_plain_result_page(calibration,
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    runner._tick = lambda: dict(result=True)
+    detail = result_page_detail()
+    events = []
+    runner.run = lambda node, **kwargs: events.append(node) or receipt_detail(detail)
+    runner.choose = lambda *a, **kw: pytest.fail('Training must never confirm a clan reward')
+    assert runner.wait_result(seconds=5) == detail
+    assert events == ['AXResultRead']
+
+
+def test_formal_result_wait_moves_on_only_after_positive_readback(calibration, tmp_path):
+    runner = formal_result_runner(calibration, tmp_path)
+    runner._tick = lambda: dict(result=True)
+    events = []
+    runner.run = lambda name, **kw: events.append(name) or dict(native_ok=True)
+    runner.choose = lambda names, **kw: ('AXPage_result_reward'
+        if 'AXPage_result_reward' in names else 'AXUnknown')
+    with pytest.raises(RuntimeError, match='axis_runner_result_reward_unverified'):
+        runner.wait_result(seconds=.25)
+    assert runner._pending_transition == 'AXResultRewardConfirm'
+    runner.cleanup(battle_ended=True)
+    assert events == ['AXResultRewardConfirm']
+
+
+@pytest.mark.parametrize('stop_after_reward', [True, False])
+def test_result_wait_propagates_stop_without_clicking_again(calibration, tmp_path, stop_after_reward):
+    runner = formal_result_runner(calibration, tmp_path)
+    runner._tick = lambda: dict(result=True)
+    events = []
+    runner.run = lambda name, **kw: events.append(name) or dict(native_ok=True)
+
+    def choose(names, **kw):
+        if stop_after_reward and not events:
+            return 'AXPage_result_reward'
+        runner.tasker.stopping = True
+        return names[0]
+
+    runner.choose = choose
+    with pytest.raises(RuntimeError, match='stopped'):
+        runner.wait_result(seconds=5)
+    assert events == (['AXResultRewardConfirm'] if stop_after_reward else [])
+
+
+def test_result_wait_cannot_retry_a_reward_with_an_unknown_receipt(calibration, tmp_path):
+    runner = formal_result_runner(calibration, tmp_path)
+    runner._tick = lambda: dict(result=True)
+    runner.choose = lambda names, **kw: 'AXPage_result_reward'
+    events = []
+
+    def run(name, **kwargs):
+        events.append(name)
+        raise RuntimeError('axis_runner_input_outcome_unknown:' + name)
+
+    runner.run = run
+    with pytest.raises(RuntimeError, match='input_outcome_unknown'):
+        runner.wait_result(seconds=5)
+    runner.cleanup(battle_ended=True)
+    assert runner._pending_transition == 'AXResultRewardConfirm'
+    assert events == ['AXResultRewardConfirm']
+
+
 def test_wait_result_stops_when_no_result_page_appears(calibration, tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'RESULT_SECONDS', 0)
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     runner._tick = lambda: dict(result=False, remaining_seconds=10)
     with pytest.raises(RuntimeError, match='axis_runner_result_unverified'):
         runner.wait_result(seconds=0)
+
+
+def test_wait_propagates_owner_stop_instead_of_swallowing_it(calibration, tmp_path):
+    """停止 during a wait must leave promptly; choose() returns AXUnknown on stop."""
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    calls = []
+
+    def choose(names, *, timeout=10000):
+        calls.append(tuple(names))
+        runner.tasker.stopping = True
+        return 'AXUnknown'
+
+    runner.choose = choose
+    with pytest.raises(RuntimeError, match='stopped'):
+        runner.wait(['AXPage_battle'], seconds=1)
+    assert len(calls) == 1
 
 
 def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkeypatch):
@@ -3797,6 +4066,89 @@ def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkey
     assert runner.return_to_list() == 'AXPage_training_list'
     assert events == ['AXResultNext']
     assert messages == ['打轴器：已确认“下一步”返回训练场列表。']
+
+
+@pytest.mark.parametrize('restored_result', [True, False])
+def test_return_to_list_only_repeats_next_after_a_verified_clear_result(
+        calibration, tmp_path, monkeypatch, restored_result):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
+    runner = formal_result_runner(calibration, tmp_path)
+    events = []
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: \
+        events.append(node) or dict(native_ok=True, nodes=[])
+    hits = iter(['AXPage_result_reward', 'AXPage_result_reward', 'AXUnknown',
+                 *(['AXPage_result_clear', 'AXPage_result_clear'] if restored_result else []),
+                 'AXPage_clan_lobby'])
+    seen = []
+
+    def choose(names, timeout=4000):
+        seen.append(tuple(names))
+        hit = next(hits)
+        if hit == 'AXUnknown':
+            assert events == ['AXResultNext', 'AXResultRewardConfirm']
+        return hit
+
+    runner.choose = choose
+    assert runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
+    assert events == ['AXResultNext', 'AXResultRewardConfirm'] + ['AXResultNext'] * int(restored_result)
+    assert seen[0][0] == 'AXPage_result_reward' and 'AXPage_result_clear' in seen[0]
+    assert 'AXPage_result' not in seen[0]
+    assert runner._pending_transition is None
+    assert any('获得挑战报酬' in message for message in messages)
+
+
+@pytest.mark.parametrize('feedback', ['AXUnknown', 'AXPage_result_reward', 'AXPage_result'])
+def test_late_reward_stuck_or_unknown_does_not_replay_next_in_cleanup(calibration, tmp_path, feedback):
+    runner = formal_result_runner(calibration, tmp_path)
+    events = []
+    runner.run = lambda node, **kw: events.append(node)
+    runner.choose = lambda names, **kw: ('AXPage_result_reward' if len(events) == 1 else feedback)
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(seconds=.3, clan=True)
+    runner.cleanup(battle_ended=True)
+    assert runner._pending_transition == 'AXResultRewardConfirm'
+    assert events == ['AXResultNext', 'AXResultRewardConfirm']
+
+
+@pytest.mark.parametrize('pending', ['AXResultNext', 'AXResultRewardConfirm'])
+def test_unresolved_result_transition_cannot_be_reentered(calibration, tmp_path, pending):
+    runner = formal_result_runner(calibration, tmp_path)
+    runner._pending_transition = pending
+    runner.run = lambda *a, **kw: pytest.fail('No input after an unresolved result transition')
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(clan=True)
+    assert runner._pending_transition == pending
+
+
+def test_late_reward_owner_stop_after_clear_observation_does_not_send_next(calibration, tmp_path):
+    runner = formal_result_runner(calibration, tmp_path)
+    events = []
+    runner.run = lambda name, **kw: events.append(name)
+
+    def choose(names, **kw):
+        if len(events) == 1:
+            return 'AXPage_result_reward'
+        runner.tasker.stopping = True
+        return 'AXPage_result_clear'
+
+    runner.choose = choose
+    with pytest.raises(RuntimeError, match='stopped'):
+        runner.return_to_list(seconds=5, clan=True)
+    assert events == ['AXResultNext', 'AXResultRewardConfirm']
+
+
+def test_single_reward_attempt_is_shared_across_result_and_return(calibration, tmp_path):
+    runner = formal_result_runner(calibration, tmp_path)
+    runner._tick = lambda: dict(result=True)
+    events = []
+    runner.run = lambda name, **kw: events.append(name) or receipt_detail(result_page_detail())
+    hits = iter(['AXPage_result_reward', 'AXPage_result_clear', 'AXPage_result_reward',
+                 'AXPage_result_clear', 'AXPage_clan_lobby'])
+    runner.choose = lambda names, **kw: next(hits)
+    runner.wait_result(seconds=5)
+    assert runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
+    assert events == ['AXResultRewardConfirm', 'AXResultRead', 'AXResultNext']
 
 
 @pytest.mark.parametrize('clan', [False, True])
@@ -3859,7 +4211,10 @@ def test_return_to_list_accepts_the_clan_lobby_only_for_the_clan_variant(calibra
         runner.return_to_list(seconds=.05)
     assert 'AXPage_clan_lobby' not in seen[0]
     assert 'AXPage_training_mode' in seen[0]
-    assert runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
+    # A new run owns its own result transition. The previous one is unresolved.
+    clan_runner = formal_result_runner(calibration, tmp_path)
+    clan_runner.run, clan_runner.choose = runner.run, choose
+    assert clan_runner.return_to_list(seconds=5, clan=True) == 'AXPage_clan_lobby'
     assert 'AXPage_clan_lobby' in seen[-1]
     assert 'AXPage_training_mode' not in seen[-1]
 
@@ -3937,7 +4292,8 @@ def test_cleanup_leaves_the_result_page_for_the_result_endings(calibration, axis
     assert evidence == dict(attempted=True, page='AXPage_result')
     assert events == [('choose', ('AXPage_boss_detail', 'AXPage_training_list',
         'AXPage_formation', 'AXPage_battle', 'AXPage_paused', 'AXPage_abandon',
-        'AXPage_character_detail', 'AXPage_result', 'AXPage_extension'))]
+        'AXPage_character_detail', 'AXPage_result',
+        'AXPage_extension'))]
 
 
 def test_open_pause_freezes_immediately_and_waits_only_on_retry(calibration, axis_request, tmp_path):
