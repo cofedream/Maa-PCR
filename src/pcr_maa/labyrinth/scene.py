@@ -91,6 +91,11 @@ _OCR={
 _BATTLE_WORDS=('WIN','LOSE','DEFEAT')
 _BOSS_STRIP=[81,502,74,30]
 _BOSS_STRIP_SCORE=.90
+# Long names can move the left ornament. The wider search is reserved for
+# an already advanced link entrance and needs its own same-frame name check.
+_LINK_PLATE_ROI = [705, 532, 240, 95]
+_LINK_NAME_ROI = [810, 532, 465, 95]
+_LINK_PLATE_SCORE = .93
 # Large, centered total between RESULT and the three small reward counters.
 # The first read must find a single text box; the second reads the whole line.
 _TOTAL_ROIS = ((487, 130, 307, 70), (502, 128, 276, 77))
@@ -187,6 +192,10 @@ def scene_pipeline():
             nodes[f'LabySceneTemplate_{key}_{i}']=dict(recognition='TemplateMatch',template=spec['template'],roi=roi,method=5,threshold=spec['threshold'],count=1,action='DoNothing',next=[],pre_delay=0,post_delay=0)
     for key,(pattern,roi) in _OCR.items():
         nodes['LabySceneWord_'+key]=dict(recognition='OCR',expected=pattern,roi=roi,threshold=.8,action='DoNothing',next=[],pre_delay=0,post_delay=0)
+    nodes['LabyLinkEntrancePlate'] = dict(nodes['LabySceneTemplate_CHARACTER_ENTRANCE_PLATE_0'],
+        roi=_LINK_PLATE_ROI.copy(), threshold=_LINK_PLATE_SCORE)
+    nodes['LabyLinkEntranceName'] = dict(nodes['LabySceneWord_MOVE_DESCRIPTION'],
+        roi=_LINK_NAME_ROI.copy(), expected=r'.+', threshold=.90)
     nodes['LabySceneBattleWords']=dict(nodes['LabySceneWord_WIN'],
         expected=[_OCR[key][0] for key in _BATTLE_WORDS])
     nodes['LabySceneBossMemberStrip']=dict(nodes['LabySceneWord_BOSS_MEMBER'],
@@ -267,6 +276,45 @@ def _settled_score(context, image, anchors, stopped=None):
         # A failed optional read must not suppress or repeat the settlement action.
         return None
     return None
+
+def _link_entrance(context, image):
+    """Recognize one displaced ornament plus the complete Overload variant."""
+    plate = _primitive(context.run_recognition('LabyLinkEntrancePlate', image), 'LINK_ENTRANCE_PLATE')
+    if (not plate or type(plate['reco_id']) is not int or plate['reco_id'] <= 0
+            or plate['score'] < _LINK_PLATE_SCORE or not _inside(plate['box'], _LINK_PLATE_ROI)
+            or plate['box'][2:] != [110, 75]):
+        return None
+    detail = context.run_recognition('LabyLinkEntranceName', image)
+    if (not detail or detail.hit is not True or type(detail.reco_id) is not int
+            or detail.reco_id <= 0 or detail.reco_id == plate['reco_id']):
+        return None
+    raw = detail.raw_detail
+    words = raw.get('filtered') if type(raw) is dict else None
+    if (type(words) is not list or len(words) not in (1, 2) or raw.get('all') != words
+            or raw.get('best') not in words
+            or any(type(w) is not dict or not _inside(w.get('box'), _LINK_NAME_ROI)
+                   or not _score(w.get('score')) or w['score'] < .90
+                   or type(w.get('text')) is not str for w in words)):
+        return None
+    words = sorted(words, key=lambda w: w['box'][0])
+    parts = [unicodedata.normalize('NFKC', w['text']).strip() for w in words]
+    # Maa also reads the first glyph as 拉 or drops it. Require the entire
+    # variant including both brackets even for these exact OCR spellings.
+    if ''.join(parts) not in ('菈比莉斯塔(超负荷)', '拉比莉斯塔(超负荷)', '比莉斯塔(超负荷)'):
+        return None
+    x, y, width, height = plate['box']
+    left, top, w, h = words[0]['box']
+    if not -4 <= left-(x+width) <= 64 or abs(top+h/2-(y+height/2)) > 22:
+        return None
+    if len(words) == 2:
+        right, top2, _, h2 = words[1]['box']
+        if (parts[1] != '(超负荷)' or abs(top2+h2/2-(top+h/2)) > 10
+                or not -4 <= right-(left+w) <= max(h, h2)+4):
+            return None
+    return dict(character_id='1212', plate_box=plate['box'], name_boxes=[w['box'] for w in words],
+                plate_reco_id=plate['reco_id'], name_reco_id=detail.reco_id,
+                score=min(plate['score'], *(w['score'] for w in words)))
+
 
 def _move_description(detail):
     if detail is None or detail.hit is not True:
@@ -604,6 +652,20 @@ class SceneRecognition(CustomRecognition):
         for kinds,key in _ACTIONS.values():
             if kind in kinds and (key in self.specs or key in _OCR):read(key)
         if kind=='battle_defeat' and 'RETRY' in anchors:read('END')
+        link_entrance = None
+        if (guard.get('expect_link_entrance') is True and full_probe
+                and kind == 'unknown' and not anchors and idle_home is None):
+            link_entrance = _link_entrance(context, argv.image)
+            if link_entrance:
+                # The normal page scan can stop at a missing title. Reject even
+                # a lone confirmation or close control over this entrance.
+                for key in ('CONFIRM', 'CANCEL', 'JOINED_CLOSE', 'JOINED_CLOSE_STANDARD',
+                            'ITEM_CLOSE', 'ITEM_REWARD_CLOSE', 'RELIC_EFFECT_RESULT_CLOSE'):
+                    read(key)
+                if anchors:
+                    link_entrance = None
+                else:
+                    kind, score = 'character_animation', link_entrance['score']
         recognition_scope='full_scene' if scope is None else 'owned_transition'
         if joined_proven:recognition_scope='joined_modal'
         elif observed_modal:recognition_scope='item_reward_modal' if observed_modal=='item_reward' else 'shop_modal'
@@ -619,6 +681,7 @@ class SceneRecognition(CustomRecognition):
         elif guard.get('expect_idle_home') is True and kind in ('home','unknown'):
             payload['check_home_foreground']=True
         if event is not None:payload['event']=event
+        if link_entrance is not None:payload['link_entrance']=link_entrance
         if kind == 'final_clear' and passive_observation:
             total = _settled_score(context, argv.image, anchors, self.stopped)
             if total is not None:
@@ -648,6 +711,9 @@ class SceneRecognition(CustomRecognition):
         if guard.get('control_logical') is not None:
             actual=payload['controls'].get(guard['control_logical'])
             if type(actual) is not dict:return self.AnalyzeResult(None,detail)
+        if (guard.get('character_advance') and guard.get('expect_link_entrance')
+                and link_entrance is None):
+            return self.AnalyzeResult(None,detail)
         if guard.get('character_advance') and _victory_reward_transition(kind, anchors):
             return self.AnalyzeResult(None,detail)
         if guard.get('final_settlement') and any(k in anchors for k in
@@ -683,7 +749,7 @@ def scene_readback(receipt):
     if kind not in _RULES and kind not in ('unknown','connecting','date_changed','disconnected'):raise BatchStopped('scene_unknown')
     return Scene(kind,receipt,payload)
 
-def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False):
+def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False,expect_link_entrance=False):
     _checkpoint(tasker,stopped)
     if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=90:raise ValueError('scene_timeout_invalid')
     timings=timings or Timings()
@@ -697,6 +763,7 @@ def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT
             if expect_idle_home:params['expect_idle_home']=True
             if expect_shop_modal:params['expect_shop_modal']=expect_shop_modal
             if expect_item_reward:params['expect_item_reward']=True
+            if expect_link_entrance is True:params['expect_link_entrance']=True
             scoped=dict(previous,recognition=dict(recognition,param=dict(recognition['param'],custom_recognition_param=params)))
             if not resource.override_pipeline({NODE:scoped}):raise BatchStopped('scene_probe_install_failed')
         with timings.measure('page_wait'):
@@ -715,9 +782,16 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
         if final and target not in ([640,520,1,1],[1093,660,1,1]):
             raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_target_unknown'))
         # The animation may finish before input; recheck the current frame.
+        params = dict(kind=scene.kind, probe_kinds=sorted(_RULES))
+        if final:
+            params['final_settlement'] = True
+        else:
+            params['character_advance'] = True
+            if 'link_entrance' in scene.payload:
+                # An ordinary entrance on the fresh frame may be a different character.
+                params['expect_link_entrance'] = True
         nodes={'LabySceneActionOnce':dict(recognition='Custom',custom_recognition=NAME,
-            custom_recognition_param=dict(kind=scene.kind,probe_kinds=sorted(_RULES),
-                **({'final_settlement':True} if final else {'character_advance':True})),roi=[0,0,1280,720],action='Click',
+            custom_recognition_param=params,roi=[0,0,1280,720],action='Click',
             # Once the animation is gone, return to the caller's page reader immediately.
             target=target if final else [640,520,1,1],max_hit=1,next=[],timeout=0,pre_delay=0,post_delay=0)}
         if not tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_install_failed'))
@@ -826,11 +900,12 @@ class MaaSceneRuntime:
     def __init__(self,tasker,stamp=None,*,timings=None,stopped=None):
         self.tasker=tasker;self.stamp=stamp;self.timings=timings or Timings();self.stopped=stopped
         self.observer=install_scene(runtime_resource(tasker),stopped=stopped)
-    def observe(self,*,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False):
+    def observe(self,*,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False,expect_link_entrance=False):
         scope=probe_kinds if probe_kinds is not None else getattr(self,'_scene_probe_kinds',None)
         return observe_scene(self.tasker,stopped=self.stopped,timings=self.timings,timeout=timeout,
                              probe_kinds=scope,expect_joined=expect_joined,expect_idle_home=expect_idle_home,
-                             expect_shop_modal=expect_shop_modal,expect_item_reward=expect_item_reward)
+                             expect_shop_modal=expect_shop_modal,expect_item_reward=expect_item_reward,
+                             expect_link_entrance=expect_link_entrance)
     def perform(self,scene,action,*,target=None):return perform_scene_action(self.tasker,scene,action,stopped=self.stopped,timings=self.timings,target=target)
     def wait_for(self,batch,allowed,*,source=None,accept=None,timeout=30,reason='scene_readback_unknown',
                  acquisition_fields=None,final_fields=None,confirm_team_entry=False):
@@ -849,6 +924,11 @@ class MaaSceneRuntime:
         stalls = 0
         role_connection=('role_reward' in sources or 'free_role_reward' in sources) and acquisition_fields is not None
         animation_off=bool(getattr(batch,'animation_setting_off',False))
+        late_link = (source == 'character_animation' and reason == 'link_result_unknown'
+                     and final_fields is None and type(acquisition_fields) is dict
+                     and acquisition_fields.get('source') == 'maa'
+                     and all(type(acquisition_fields.get(k)) is int and acquisition_fields[k] > 0
+                             for k in ('enter_id', 'block_id')))
         connection_deadline=min(parent_deadline,started+max(timeout,REWARD_CONNECTION_TIMEOUT_SECONDS)) if role_connection else deadline
         joined_read_deadline=None
         token=native.RUN_DEADLINE.set(deadline);acquisition_clicks=0;last_acquisition=-float('inf')
@@ -892,6 +972,8 @@ class MaaSceneRuntime:
                 anchors = sorted(last_observed.payload.get('anchors', {}))
                 if anchors:
                     last += '，命中标记=' + '/'.join(anchors[:8])
+            if late_link and not retrying:
+                last += f'，已确认推进 {acquisition_clicks} 次角色动画。如仍停在加入画面，请附上遮挡账号信息后的截图'
             transcript = native.stall_transcript(error)
             pending = getattr(error, 'native_task', None)
             native_detail = f'，{transcript}' if transcript else ''
@@ -925,7 +1007,11 @@ class MaaSceneRuntime:
                     # One frame keeps the product's single-page budget so that a
                     # hung dispatch cannot spend the whole business wait; the
                     # caller's shorter timeout and the parent deadline still win.
-                    after=self.observe(timeout=min(OBSERVATION_TIMEOUT_SECONDS,timeout,remaining))
+                    budget = min(OBSERVATION_TIMEOUT_SECONDS, timeout, remaining)
+                    if late_link and acquisition_clicks:
+                        after = self.observe(timeout=budget, probe_kinds=sorted(_RULES), expect_link_entrance=True)
+                    else:
+                        after = self.observe(timeout=budget)
                 except RuntimeError as error:
                     if str(error) not in _NATIVE_WAIT_DEADLINES:raise
                     batch.checkpoint()
