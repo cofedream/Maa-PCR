@@ -296,7 +296,7 @@ def test_only_carry_after_start_omits_opening_age_while_start_stays_fresh(formal
 
 @pytest.fixture
 def october_carry_scenario(plan):
-    from pcr_maa.clan_battle_calibration import load_calibration
+    from clan_october_replay import load_calibration
     plan = dict(plan, period='2026-10', content_version='202610141448')
     value = load_calibration(plan, capability='carryover')
     assert value['daily']['execution']['formation_mode']['carryover'] is None

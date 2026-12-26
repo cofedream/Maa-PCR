@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 
 from pcr_maa import native
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_daily_native import daily_pipeline
 from pcr_maa.replay import SavedImages
 from test_clan_opening import sampled_plan

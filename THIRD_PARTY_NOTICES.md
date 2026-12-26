@@ -14,6 +14,11 @@ sources and notices accompany the package. See
 wheel hash, and original MaaDeps v3.0.2 notices and DLL matches. The table
 below describes the historical R39 candidate.
 
+The clan battle calibration samples come from the Chinese game client.
+Maintainers masked identifying details outside the areas needed for
+recognition. Rights to the underlying game artwork remain with the
+respective rights holders. The project source license excludes that artwork.
+
 The optional PCRCalculator v2.11.0 and PCR Labyrinth Decision System run as
 separate local programs. Their original license texts, pinned upstream sources
 and file checksums are in [licenses/local-services](licenses/local-services/SOURCES.json).

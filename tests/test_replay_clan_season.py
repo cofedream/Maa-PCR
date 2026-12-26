@@ -7,7 +7,7 @@ import pytest
 from scripts import replay_clan_season as replay
 from scripts.replay_clan_season import summarize
 from pcr_maa import clan_battle_native as battle
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from test_clan_battle_native import calibration, context_for, plan
 from test_clan_opening import sampled_plan
 

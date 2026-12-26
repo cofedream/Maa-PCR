@@ -634,8 +634,10 @@ internal static class ClanCalibrationChecks
         Reject(() => regularLegacyIndex.Require(Plan(), "formal", 2), "v1_regular_cannot_run_formal", "capability_missing:formal");
         var noTp = Profile(); ((JObject)noTp["daily"]!["execution"]!["opening"]!).Remove("empty_tp");
         Check(Load(Index(2, noTp, "formal", "carryover")).FormalOpening, "formal_opening_does_not_require_empty_tp");
-        Check(Load(Index(2, AutoProfile(), "simulation")).AutoBattleSpeeds?.SetEquals(new[] { 1, 2 }) == true,
+        var withInheritance = Load(Index(2, AutoProfile(), "simulation"));
+        Check(withInheritance.AutoBattleSpeeds?.SetEquals(new[] { 1, 2 }) == true,
             "dynamic_pause_clock_without_zero_damage_or_empty_tp");
+        Check(withInheritance.ManageInheritance, "simulation_opening_with_inheritance_controls");
         Check(Load(Index(2, AutoProfile(true), "simulation")).Supports("simulation"), "legacy_pause_clock_and_tp_key_remain_readable");
         var pausedName = AutoProfile();
         pausedName["auto_battle"]!["paused_boss_roi"] = new JArray(760, 157, 178, 40);
@@ -1004,8 +1006,11 @@ internal static class ClanCalibrationChecks
         Reject(() => autoCalibration.Require(Plan(), "formal", 2), "simulation_opening_does_not_enable_formal", "daily_opening_calibration_missing");
         Reject(() => new PcrClanCalibration(2, new HashSet<string> { "simulation" }, null).Require(Plan(), "simulation", 4), "old_profile_no_fast_speed", "auto_speed_uncalibrated");
         var october = PcrClanCalibration.Read(sourceRoot, "202610141448");
-        Check(october.Supports("simulation"), "shipped_october_simulation_still_available");
-        Check(october.Supports("formal"), "shipped_october_formal_without_nameplate_detector");
+        Unavailable(october, "archived_october_not_available_in_production");
+        Check(october.Error?.Contains("[clan_battle_calibration_missing]") == true, "october_not_in_bundled_index");
+        foreach (var capability in new[] { "simulation", "formal", "carryover" })
+            Reject(() => october.Require(Plan(), capability), "archived_october_start_" + capability,
+                "clan_battle_calibration_capability_missing:" + capability);
         var december = PcrClanCalibration.Read(sourceRoot, "202612111840");
         Check(december.Error == null && december.Supports("simulation") && december.OwnUnitsOnly
             && !december.Supports("formal") && !december.Supports("carryover") && !december.Supports("timed"),
@@ -1044,14 +1049,16 @@ internal static class ClanCalibrationChecks
         speedView.ChangeExecutionMode(PcrClanDailyExecution.FormalDaily);
         Check(!speedButton.IsVisible && speedView.ExecutionConfirmationForStart == null, "no_simulation_speed_offer_in_formal");
         var november = PcrClanCalibration.Read(sourceRoot, "202611131613");
-        Check(november.Error == null && november.Supports("formal") && november.Supports("simulation"),
+        Check(november.Error == null && november.Supports("formal") && november.Supports("simulation")
+            && !november.Supports("carryover") && !november.Supports("timed"),
             "shipped_november_nameplate_detector_and_capabilities");
-        Check(october.Error == null && october.AutoBattleSpeeds?.SetEquals(new[] { 1, 2 }) == true, "shipped_opening_and_speed_dependencies_verified");
-        Check(october.ManageInheritance && october.AutoBattleSummary.Contains("保留当前战斗继承")
-            && october.AutoBattleSummary.Contains("只调整与作业不同的项")
-            && october.AutoBattleSummary.Contains("正常流程不例行进入设置页检查继承")
-            && october.AutoBattleSummary.Contains("受影响角色首次 UB 前")
-            && !october.AutoBattleSummary.Contains("临时关闭"), "shipped_inheritance_preserved_and_first_ub_boundary");
+        Check(november.FormalOpening && november.AutoBattleSpeeds?.SetEquals(new[] { 1, 2 }) == true,
+            "shipped_opening_and_speed_dependencies_verified");
+        Check(!november.ManageInheritance && november.AutoBattleSummary.Contains("保留当前战斗继承")
+            && november.AutoBattleSummary.Contains("只调整与作业不同的项")
+            && november.AutoBattleSummary.Contains("正常流程不例行进入设置页检查继承")
+            && november.AutoBattleSummary.Contains("受影响角色首次 UB 前")
+            && !november.AutoBattleSummary.Contains("临时关闭"), "shipped_inheritance_preserved_and_first_ub_boundary");
         Console.WriteLine($"clan_calibration_checks={count}; shipped and synthetic profiles, game input=0");
     }
 }

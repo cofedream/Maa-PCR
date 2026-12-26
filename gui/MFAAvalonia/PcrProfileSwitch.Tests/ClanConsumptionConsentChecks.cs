@@ -46,12 +46,15 @@ internal static class ClanConsumptionConsentChecks
         var plans = new JObject();
         for (var slot = 1; slot <= 3; slot++) plans[slot.ToString()] = new JObject
         {
-            ["server"] = "cn-bilibili", ["account_id"] = "999000001", ["period"] = "2026-10", ["phase"] = "C", ["boss"] = slot,
-            ["round_min"] = 1, ["round_max"] = JValue.CreateNull(), ["support_mode"] = "none", ["content_version"] = "202610141448",
+            ["server"] = "cn-bilibili", ["account_id"] = "999000001", ["period"] = "2026-11", ["phase"] = "D", ["boss"] = slot,
+            ["round_min"] = 1, ["round_max"] = JValue.CreateNull(), ["support_mode"] = "none", ["content_version"] = "202611131613",
             ["unit_ids"] = new JArray(Enumerable.Range(1, 5).Select(uid => uid + 10 * slot)), ["confirmed_for"] = new string((char)('0' + slot), 64)
         };
         var actualCalibrationHash = (string)Invoke(codeType, "CalibrationHash", sourceRoot, plans);
         Check(actualCalibrationHash.Length == 64, "actual_calibration_files_verified_before_hash");
+        var mixedPlans = (JObject)plans.DeepClone();
+        mixedPlans["3"]!["content_version"] = "202610141448";
+        Reject(() => Invoke(codeType, "CalibrationHash", sourceRoot, mixedPlans), "archived_calibration_cannot_bind_new_batch");
         Console.WriteLine("clan_consent_source_sha256=" + (string)Invoke(codeType, "SourceHash", sourceRoot));
         Console.WriteLine("clan_consent_calibration_sha256=" + actualCalibrationHash);
         var dailyHash = new string('d', 64);
@@ -60,20 +63,20 @@ internal static class ClanConsumptionConsentChecks
         {
             var now = DateTimeOffset.UtcNow.AddSeconds(-1);
             var day = now.ToOffset(TimeSpan.FromHours(8)).AddHours(-5).ToString("yyyy-MM-dd");
-            var binding = new JObject { ["server"] = "cn-bilibili", ["account_id"] = "999000001", ["period"] = "2026-10", ["game_day"] = day,
+            var binding = new JObject { ["server"] = "cn-bilibili", ["account_id"] = "999000001", ["period"] = "2026-11", ["game_day"] = day,
                 ["daily_plan_hash"] = dailyHash, ["slot_confirmations"] = new JObject(plans.Properties().Select(p => new JProperty(p.Name, p.Value["confirmed_for"]!.DeepClone()))) };
             var actions = new JArray();
             for (var slot = 1; slot <= (carry ? 1 : 3); slot++) actions.Add(new JObject
             {
                 ["kind"] = carry ? "carryover" : "regular", ["slot"] = slot, ["stock_index"] = carry ? new JValue(0) : JValue.CreateNull(),
-                ["boss"] = slot, ["round"] = 16, ["phase"] = "C", ["instance_id"] = "instance-" + slot, ["start_seconds"] = carry ? 35 : 90,
+                ["boss"] = slot, ["round"] = 23, ["phase"] = "D", ["instance_id"] = "instance-" + slot, ["start_seconds"] = carry ? 35 : 90,
                 ["source_intent_id"] = carry ? new JValue(new string('e', 64)) : JValue.CreateNull(),
                 ["source_instance_id"] = carry ? new JValue("previous-instance") : JValue.CreateNull(),
                 ["using_unit"] = plans[slot.ToString()]!["unit_ids"]!.DeepClone(), ["support_unit"] = JValue.CreateNull(), ["support_owner_viewer_id"] = JValue.CreateNull()
             });
             return new JObject { ["kind"] = "clan_consumption", ["request_id"] = Guid.NewGuid().ToString("N"), ["root_task_id"] = 7,
                 ["controller_uuid"] = "synthetic-controller", ["invocation_id"] = Guid.NewGuid().ToString("N"), ["daily_plan_hash"] = dailyHash, ["timeout_seconds"] = 120,
-                ["preview"] = new JObject { ["server"] = "cn-bilibili", ["account_id"] = "999000001", ["period"] = "2026-10", ["game_day"] = day,
+                ["preview"] = new JObject { ["server"] = "cn-bilibili", ["account_id"] = "999000001", ["period"] = "2026-11", ["game_day"] = day,
                     ["batch_id"] = PcrClanGuide.Fingerprint(binding), ["source_sha256"] = new string('a', 64), ["calibration_sha256"] = new string('b', 64),
                     ["owner_core_sha256"] = new string('c', 64), ["kind"] = carry ? "carryover" : "regular", ["max_count"] = actions.Count,
                     ["observed_at"] = now.ToString("O"), ["remaining_count"] = 3, ["cp"] = 900, ["actions"] = actions } };

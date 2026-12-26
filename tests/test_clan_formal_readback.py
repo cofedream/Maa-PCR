@@ -8,7 +8,7 @@ import hashlib
 import pytest
 
 from pcr_maa import native
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_daily_native import ClanBattleDailyPage, PATTERNS
 from pcr_maa.clan_battle_native import _node, _detail
 from pcr_maa.labyrinth.game_session import game_session_pipeline
@@ -50,7 +50,7 @@ def read_sample(sample, page, boss=5, *, simulation=False, health_only=False):
     entry='CBDailyPage_'+page
     nodes[entry] = dict(recognition='Custom',custom_recognition='ClanBattleDailyPage',custom_recognition_param=dict(page=page),
         action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
-    directory=native.ROOT/'assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/samples'
+    directory=native.ROOT/'tests/data/clan-formal'
     path=(next(row['path'] for row in profile['samples'] if row['page']=='target')
           if simulation else directory/f'formal-readback-{sample}.png')
     if not simulation:

@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from clan_october_replay import october_entry
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts' / 'prepare_clan_season.py'
@@ -50,8 +52,7 @@ def change_db(root, sql):
 @pytest.fixture
 def season(tmp_path):
     # A private copy allows the tests to exercise stale metadata and edited candidates.
-    index = read(ROOT / INDEX)
-    entry = next(row for row in index['entries'] if row['content_version'] == OLD_VERSION)
+    entry = october_entry()
     old = tmp_path / entry['profile_path']
     old.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / entry['profile_path'], old)

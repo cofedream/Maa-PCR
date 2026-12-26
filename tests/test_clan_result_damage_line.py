@@ -8,6 +8,7 @@ import pytest
 from pcr_maa import clan_battle_native as module
 from pcr_maa import clan_battle_calibration as registry
 from test_clan_battle_native import calibration, calibration_v2, plan, v2_context
+from clan_october_replay import load_calibration as load_october_calibration
 from test_clan_battle_calibration import bundle
 
 
@@ -65,7 +66,7 @@ def test_unreviewed_device_layout_is_not_inferred_from_matching_roi(calibration_
 
 def test_october_legacy_damage_layout_does_not_authorize_november(plan):
     october = dict(plan, content_version="202610141448")
-    installed = registry.load_calibration(october)
+    installed = load_october_calibration(october)
     assert installed["evidence_kind"] == "device_saved_frame"
     assert installed["calibration_id"] == "cn-bilibili-202610141448-clan-simulation"
     assert installed["pages"]["result"]["fields"]["damage"] == [88, 47, 162, 38]

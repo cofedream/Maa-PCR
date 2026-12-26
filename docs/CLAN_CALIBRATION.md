@@ -23,7 +23,17 @@
 
 例如，`"simulation_targets": [{"period":"2026-11","phase":"C","boss":1}]` 只允许 2026 年 11 月的 C1 模拟。BC1 作业优先选已登记的 B1，否则选已登记的 C1。这个示例选中 C1。GUI 显示当前作业能用的目标，Python 在准备时复核，并在进入编队前核对画面上的实际阶段和 Boss。导航可从存活的入口进入，识别五个 Boss 的详情页并翻到 C1。
 
-国服 B 服内容版本 `202610141448` 已登记 `simulation`、`formal` 和 `carryover`。D5 → D4 → D1 三队已完成正常 GUI 自动模拟，均为全部自有、指定 SET、AUTO 开和 2 倍速。补偿候选仅覆盖全自有队伍和 1 条非空库存，库存数量不符时停止；`timed` 尚未登记，具体范围见[分项验收](CLAN_ACCEPTANCE.md)。
+## 发布包保留范围
+
+国服 B 服按当前和上一期维护正式索引。v0.4.0 包含 12 月（`202612111840`，单次模拟）和 11 月（`202611131613`，模拟和普通正式挑战）。不同版本的目标和权限分别核对。12 月的正式刀和补偿刀请在游戏内手动操作。
+
+构建时从正式索引逐层核对校准文件、样本和模板的路径与摘要。玩家包只带正式校准引用的样本。11 月仍引用 10 月目录中的 18 张图，按原路径保留一份，不能按月份整目录删除。只供回放的 10 月索引和四张局部测试图分别放在 `tests/data/clan-october-index.json` 和 `tests/data/clan-formal/`。匹配源码包保留历史回放材料。
+
+换期工具会保留原条目。发布前按区服和画面尺寸复核仍需支持的期次，将退役条目移出正式索引，保留历史回放所需的原始材料。运行 `python scripts/sync_clan_calibration_index.py --write` 同步 Python 与 GUI 的摘要，再检查两期校准及跨期引用的回放结果。构建时会再次核对玩家包中的文件清单。
+
+## 10 月历史验收
+
+当时国服 B 服内容版本 `202610141448` 已登记 `simulation`、`formal` 和 `carryover`。D5 → D4 → D1 三队已完成正常 GUI 自动模拟，均为全部自有、指定 SET、AUTO 开和 2 倍速。补偿候选仅覆盖全自有队伍和 1 条非空库存，库存数量不符时停止；`timed` 尚未登记，具体范围见[分项验收](CLAN_ACCEPTANCE.md)。
 
 D5 普通正式挑战已通过正常 GUI 全程自动验收，伤害为 188,475,474。D4 自动完成战斗和 147,864,443 伤害读回，返回时因重复大厅读取失败停止；随后按原证据补记 `settled`，原 `stopped` 报告保留。三刀整批未连续全自动完成。
 
@@ -64,7 +74,7 @@ profile 保留既有页面、动作、编队、支援和保存帧字段。版本
 
 CP 字段接受明确的 `N / 900` 或同帧的“已达今天的上限”，满额对应游戏日上限 900。国服实机 OCR 将这句文字读成过“已达今无的上限”和“己达今无的上限”。检测和解析使用同一完整句模式 `[已己]达今[天无]的上限`。数字读数须在 0 至 900 之间，两种读法都要通过同帧页面检查和 0.9 的 OCR 门限。
 
-`daily` 的只读页面校准不能单独授予正式出刀资格。正式及补偿分别要求对应能力和完整执行校准；当前已登记 `formal` 和 `carryover`，补偿限全自有队伍和 1 条非空库存。已用角色来自当日已结算 Journal，不恢复个人记录前置；额外样本同样由安装内路径和摘要绑定。
+`daily` 的只读页面校准不能单独授予正式出刀资格。普通正式挑战和补偿挑战分别要求对应能力和完整执行校准。10 月的补偿验收只覆盖全自有队伍和 1 条非空库存。已用角色来自当日已结算 Journal，不恢复个人记录前置；额外样本同样由安装内路径和摘要绑定。
 
 普通 90 秒、全自有且实际补偿库存为空时，执行一次 `observe → prepare → execute`。同一有效 Owner、连接、账号和游戏日内，期间未发生消费、状态未知或重连时，可复用原库存收据及 `observed_at`。实际目标页核对 CP、次数、Boss 和阶段，编队末尾核对实际五人、星级及模式。
 
@@ -82,7 +92,7 @@ python scripts/prepare_clan_season.py --output .runtime/clan-new/auto
 # 指定另一个 pcr-data 数据目录（其下含 db/）
 python scripts/prepare_clan_season.py --master-cache D:/PCRData --output .runtime/clan-new/auto
 # 重验历史日期，指定上期登记版和拟试跑目标
-python scripts/prepare_clan_season.py 202611131613.db --manifest manifest.json --date 2026-11-26 --previous-version 202610141448 --target C1 --output .runtime/clan-nov/auto
+python scripts/prepare_clan_season.py 202612111840.db --manifest manifest.json --date 2026-12-25 --previous-version 202611131613 --target C1 --output .runtime/clan-dec/auto
 ```
 
 工具按活动日期查期次、轮次范围和每阶段的五个 Boss，从 `enemy_parameter` 与 `unit_enemy_data` 核对名称，并读取敌人编号和等级。默认选择已登记的最近校准作为页面底稿。`turnover.json` 列出所有主库阶段、轮次、变更字段和未覆盖的阶段。现有难度菜单覆盖 B 至 E。遇到 A 或未来未知阶段时，报告仍保留其主库数据。若同阶段不同轮次的名称或所需等级无法用一套布局表示，或目标阶段与当前五个 Boss 的名称不同，报告写明原因。指定的目标有任何一个无法表示时，命令退出码为 2，保留完整报告和空目标清单。
