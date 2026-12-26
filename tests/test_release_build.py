@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -19,6 +20,19 @@ from build_pcr_player_candidate import startup_launcher
 from assemble_release import require_acceptance, seal, owned_payload_sha256
 import release_ci
 from test_player_patch_builder import case, save_manifest
+
+
+def test_build_environment_disables_dotnet_global_tool_path_registration(tmp_path, monkeypatch):
+    monkeypatch.setenv('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'true')
+    seen = {}
+    def fake_run(command, **kwargs):
+        seen.update(kwargs['env'])
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(builder.subprocess, 'run', fake_run)
+    builder.run(['dotnet', '--version'], cwd=tmp_path, log=tmp_path / 'dotnet.log')
+    assert seen['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH'] == 'false'
+    assert builder.build_environment(EXTRA='1')['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH'] == 'false'
+    assert builder.build_environment(EXTRA='1')['EXTRA'] == '1'
 
 
 def test_capture_worker_is_optional_and_built_from_a_fresh_snapshot(tmp_path, monkeypatch):
