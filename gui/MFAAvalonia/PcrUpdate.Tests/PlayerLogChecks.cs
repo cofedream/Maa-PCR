@@ -600,7 +600,9 @@ internal static class PlayerLogChecks
             && (bool)gate.GetProperty("Busy",Hidden)!.GetValue(null)!,"unconfirmed_cleanup_keeps_owner_and_switch_lock");
         sessionType.GetField("CleanupUnconfirmed")!.SetValue(retained,false);
         PcrAlphaOwner.Release(failedProcessor);
-        typeof(MaaProcessor).GetMethod("EndTaskRun",Hidden)!.Invoke(failedProcessor,null); Dispatcher.UIThread.RunJobs();
+        typeof(MaaProcessor).GetMethod("EndTaskRun",Hidden)!.Invoke(failedProcessor,[Property(failedVm,"CurrentPcrFeedbackRun"),null]);
+        Dispatcher.UIThread.RunJobs();
+        Check(!failedProcessor.IsTaskRunActive && !failedVm.PcrCleanupPending,"released_failed_run_ends_without_device_probe");
     }
 }
 

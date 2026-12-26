@@ -31,7 +31,14 @@ def route_for(types,areas=None):
 class Runtime:
     def __init__(self,pages):
         self.pages=pages;self.i=0;self.inputs=[];self.reads=0
-    def observe(self,timeout=OBSERVATION_TIMEOUT_SECONDS):
+        self.link_probes=[]
+    def observe(self,timeout=OBSERVATION_TIMEOUT_SECONDS,*,probe_kinds=None,expect_link_entrance=False):
+        if expect_link_entrance:
+            from pcr_maa.labyrinth.scene import _RULES
+            assert probe_kinds==sorted(_RULES)
+            self.link_probes.append(self.i)
+        else:
+            assert probe_kinds is None
         self.reads+=1
         kind,payload=self.pages[self.i]
         return Scene(kind,receipt(self.reads),dict(frame_pixel_sha256=str(self.i),**payload))
@@ -197,10 +204,12 @@ def test_delayed_character_entrance_after_map_requires_owned_link(tmp_path,monke
         assert runtime.inputs.count('advance_character_animation')==1
         assert len(navigator.previews)==2
         assert actions.calls.count(('link_reward',4))==1
+        assert runtime.link_probes==[4]
     else:
         with pytest.raises(BatchStopped,match='scene_unhandled'):
             runner.play(route,batch)
         assert 'advance_character_animation' not in runtime.inputs and len(navigator.previews)==1
+        assert not runtime.link_probes
 
 @pytest.mark.parametrize('kind,payload,reason',[
     ('move_confirmation',dict(node_type=7),'node_type_conflict'),

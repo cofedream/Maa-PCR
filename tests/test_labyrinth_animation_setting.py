@@ -3,6 +3,8 @@ from pathlib import Path
 from subprocess import TimeoutExpired
 from types import SimpleNamespace as NS
 
+import pytest
+
 from pcr_maa.labyrinth import animation_setting as setting
 
 PKG = 'com.bilibili.priconne'
@@ -181,6 +183,7 @@ def test_enabled_with_root_closes_client_and_writes_off():
     assert result == 'fixed'
     assert any('已关闭' in line for line in logs)
     assert setting.state(adb.xml) == 'off'
+    assert adb.root and all(call[0] not in ('root', 'unroot') for call in adb.calls)
     assert ['shell', 'am', 'force-stop', PKG] in adb.calls
     assert any(args[0] == 'push' for args in adb.calls)
     assert any(args[0] == 'shell' and args[1].startswith('cp -p ')
@@ -212,33 +215,54 @@ def test_no_root_reads_then_logs_hint_and_keeps_the_task_running():
     result = setting.ensure_animation_off('C:/adb.exe', 'serial', PKG,
         log=logs.append, stopped=lambda: False, runner=adb)
     assert result == 'no_root'
-    assert any('未获得 root' in line for line in logs)
+    assert any('root' in line and '地图' in line for line in logs)
+    assert adb.calls == [['exec-out', 'cat', PREF], ['shell', 'id']]
     assert ['shell', 'am', 'force-stop', PKG] not in adb.calls
     assert not any(args[0] == 'push' for args in adb.calls)
 
 
-def test_read_after_root_when_shell_cannot_see_app_data():
-    adb = Adb(root=False, root_works=True, read_requires_root=True)
+@pytest.mark.parametrize('readable', [True, False])
+def test_animation_check_leaves_normal_adb_alone_even_if_root_would_succeed(readable):
+    from pcr_maa.labyrinth.animation_ui import needs_ui_fallback
+    adb = Adb(root=False, root_works=True, read_requires_root=not readable)
     logs = []
     result = setting.ensure_animation_off('C:/adb.exe', 'serial', PKG,
-        log=logs.append, stopped=lambda: False, runner=adb)
-    assert result == 'fixed'
-    assert adb.root is True
-    assert adb.calls[:3] == [['exec-out', 'cat', PREF], ['shell', 'id'], ['root']]
-    assert setting.state(adb.xml) == 'off'
-    assert any('已关闭' in line for line in logs)
+        log=logs.append, runner=adb)
+    assert result == 'no_root' and needs_ui_fallback(result)
+    assert not adb.root and adb.xml == XML
+    assert adb.calls == [['exec-out', 'cat', PREF], ['shell', 'id']]
+    assert len(logs) == 1 and '地图' in logs[0] and '手动' not in logs[0]
+
+
+@pytest.mark.parametrize('output,code', [('error uid=0', 0), ('uid=0(root)', 1), ('', 0)])
+def test_unconfirmed_adb_identity_never_stops_or_changes_the_game(output, code):
+    calls = []
+
+    def run(args, *, timeout):
+        calls.append(args[:2])
+        return NS(returncode=0, stdout=XML) if args[0] == 'exec-out' else NS(returncode=code, stdout=output)
+
+    assert setting.ensure_animation_off('unused', 'serial', PKG, runner=run) == 'no_root'
+    assert calls == [['exec-out', 'cat'], ['shell', 'id']]
+
+
+def test_cancellation_after_reading_identity_preserves_existing_root():
+    adb = Adb(root=True)
+    result = setting.ensure_animation_off('unused', 'serial', PKG, runner=adb,
+        stopped=lambda: ['shell', 'id'] in adb.calls)
+    assert result == 'stopped' and adb.root and adb.xml == XML
+    assert adb.calls == [['exec-out', 'cat', PREF], ['shell', 'id']]
 
 
 def test_denied_exec_out_is_not_mistaken_for_a_prefs_document():
-    # adb exec-out exits 0 for a remote permission error; only a real <map>
-    # document may skip the root escalation.
+    # A remote permission error can still have a successful adb exit code.
     adb = Adb(root=False, root_works=False, read_requires_root=True)
     logs = []
     result = setting.ensure_animation_off('C:/adb.exe', 'serial', PKG,
         log=logs.append, stopped=lambda: False, runner=adb)
     assert result == 'no_root'
-    assert ['root'] in adb.calls
-    assert any('未获得 root' in line for line in logs)
+    assert adb.calls == [['exec-out', 'cat', PREF], ['shell', 'id']]
+    assert any('root' in line and '地图' in line for line in logs)
 
 
 def test_already_off_skips_client_and_write():
@@ -329,7 +353,8 @@ def test_missing_entry_logs_unknown_without_stopping_the_client():
     result = setting.ensure_animation_off('C:/adb.exe', 'serial', PKG,
         log=logs.append, stopped=lambda: False, runner=adb)
     assert result == 'unknown'
-    assert any('无法识别' in line for line in logs)
+    assert any('无法识别' in line and '地图' in line and '手动' not in line for line in logs)
+    assert adb.root and all(call[0] not in ('root', 'unroot') for call in adb.calls)
     assert ['shell', 'am', 'force-stop', PKG] not in adb.calls
 
 

@@ -46,7 +46,8 @@ internal static class ClanUiFlowChecks
         selector.SelectedIndex = 1;
         Check(view.ExecutionMode == PcrClanDailyExecution.FormalDaily && formal.IsVisible,
             "actual_selector_reveals_formal_review_controls");
-        Check(view.StartHint.StartsWith("准备正式三刀") && view.StartHint.Contains("另行确认") && view.ExecutionSummaryText.Contains(view.StartHint)
+        Check(view.StartHint.Contains("自行出刀") && view.StartHint.Contains("保存预设") && view.ExecutionSummaryText.Contains(view.StartHint)
+            && !view.ExecutionSummaryText.Contains("另行确认")
             && (Field<TextBlock>(view, "calibrationSummary").Text ?? "").Contains("不可用"),
             "formal_mode_does_not_claim_capability_from_mode_selection");
         Check(PcrClanDailyExecution.Read(modePath, out _).Mode == PcrClanDailyExecution.FormalDaily
@@ -56,6 +57,26 @@ internal static class ClanUiFlowChecks
         var reopened = new PcrClanGuideView(root, state, config);
         Check(reopened.ExecutionMode == PcrClanDailyExecution.FormalDaily && Field<StackPanel>(reopened, "formalControls").IsVisible,
             "reopen_displays_saved_formal_mode");
+        var persistedMode = File.ReadAllBytes(modePath);
+        void ShowCapabilities(params string[] capabilities)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var current = new PcrClanCalibration(2, capabilities.ToHashSet(StringComparer.Ordinal), null,
+                FormalOpening: capabilities.Contains("formal"));
+            typeof(PcrClanGuideView).GetField("displayCalibration", flags)!.SetValue(reopened, current);
+            typeof(PcrClanGuideView).GetMethod("UpdateCalibrationSummary", flags)!.Invoke(reopened, null);
+        }
+        ShowCapabilities("simulation", "formal", "carryover");
+        Check(reopened.StartHint.Contains("另行确认普通挑战和补偿") && reopened.ExecutionSummaryText.Contains(reopened.StartHint),
+            "formal_and_carryover_still_require_consent");
+        ShowCapabilities("simulation", "formal");
+        Check(reopened.StartHint.Contains("另行确认普通挑战") && reopened.ExecutionSummaryText.Contains("补偿刀请自行操作"),
+            "formal_only_does_not_offer_carryover_execution");
+        ShowCapabilities("simulation");
+        Check(reopened.StartHint.Contains("本期未开放自动出刀") && reopened.ExecutionSummaryText.Contains("自行出刀")
+            && !reopened.ExecutionSummaryText.Contains("另行确认") && Field<StackPanel>(reopened, "formalControls").IsVisible
+            && File.ReadAllBytes(modePath).SequenceEqual(persistedMode),
+            "simulation_only_keeps_preset_controls_without_changing_saved_mode");
         selector.SelectedIndex = 0;
         Check(!formal.IsVisible && view.StartHint == "模拟当前队伍一局" && PcrClanDailyExecution.Read(modePath, out _).Mode == PcrClanDailyExecution.Simulation,
             "simulation_hides_formal_controls_and_persists");

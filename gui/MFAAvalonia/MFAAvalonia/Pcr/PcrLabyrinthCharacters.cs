@@ -155,7 +155,7 @@ public sealed class PcrLabyrinthCharacterCatalog {
         }
         return ids;
     }
-    private static Dictionary<string, string[]> ReadIconIndex(JObject icons) {
+    internal static Dictionary<string, string[]> ReadIconIndex(JObject icons) {
         var result=new Dictionary<string, string[]>(StringComparer.Ordinal);
         if (!(icons["characterIcons"] is JArray rows)) return result;
         var grouped=rows.OfType<JObject>()

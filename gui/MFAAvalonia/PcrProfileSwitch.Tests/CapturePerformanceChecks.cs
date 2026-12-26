@@ -18,7 +18,7 @@ internal static class CapturePerformanceChecks
         var status = type.Assembly.GetType("MFAAvalonia.Pcr.PcrLabyrinthOwner")!.GetMethod("SettingsStatusFor", hidden)!;
         foreach (var code in new[] { "screen_display_focus_unknown", "screen_display_activity_unknown",
                                      "screen_display_viewport_unknown", "screen_display_read_failed" })
-            Check(((string)status.Invoke(null, [code])!).Contains("保留旧局"), "display stop preserves the opening");
+            Check(((string)status.Invoke(null, [code])!).Contains("放弃旧局"), "display stop warns about a fresh start");
         Check(((string)status.Invoke(null, ["opening_changed"])!).Contains("不一致"), "opening changed guidance");
         const int pid = 1234;
         string Create(int process = pid, int requested = 6) => $"[2026-10-16 02:42:49.958][DBG][Px{process}][Tx1][MaaAdbController.cpp][L25][MaaAdbControllerCreate] [address=fixture] [screencap_methods={requested}] [input_methods=1] [config={{}}] | enter \n";

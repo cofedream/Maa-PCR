@@ -145,6 +145,8 @@ cd <仓库>
 New-Item -ItemType Directory -Force .runtime | Out-Null
 @'
 $ErrorActionPreference = 'Stop'
+# .NET SDK 首次运行默认会把工具目录写进当前用户 PATH；本地启动脚本不需要这项迁移。
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
 $root = Split-Path -Parent (Split-Path -Parent $PSCommandPath)   # 本脚本需放在 <仓库>\.runtime\
 $app  = Join-Path $root 'gui\MFAAvalonia\bin\x64\Release'
 

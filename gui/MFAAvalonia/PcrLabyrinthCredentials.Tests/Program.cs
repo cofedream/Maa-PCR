@@ -94,12 +94,14 @@ try
         "installed_title_has_no_development_suffix");
     SettingsUxChecks.Run(args[1], root, Owner, Require);
     var settings = new PcrLabyrinthSettings(firstOwner);
-    Require(!settings.KeepOldRun, "keep_old_run_defaults_off_for_old_and_new_config");
-    settings.KeepOldRun = true;
-    Require(Reload().KeepOldRun, "keep_old_run_switch_is_persisted");
+    Require(settings.IsSmartScoreRoute && settings.ScoreAction == "开局自动筛图"
+        && settings.ScorePreset == "跟随难度" && settings.TargetScore == "0"
+        && (bool?)settings.Snapshot()["reroll"] == true,
+        "new_smart_route_protects_the_existing_game_and_screens_only_at_opening");
+    settings.SelectedRoute = "稳定通关";
+    Require(!settings.IsSmartScoreRoute && !settings.Reroll,
+        "switching_to_stable_never_authorizes_discarding_current_progress");
     Require(!settings.Snapshot().ContainsKey("keep_old_run"), "restart_policy_does_not_change_old_batch_goal_snapshot");
-    settings.KeepOldRun = false;
-    Require(!Reload().KeepOldRun, "keep_old_run_can_be_saved_off");
     Require(!settings.ShowCredentials && settings.CredentialMask == '*', "fresh_credentials_masked");
     const string player = "98765432123456789", username = "fixture-CRED-username", password = "fixture-CRED-password";
     settings.ExpectedPlayerId = player;
@@ -182,28 +184,9 @@ try
     var liveOwner = Owner(new InstanceConfiguration(fixtureId));
     var liveView = new PcrLabyrinthView { DataContext = liveOwner };
     Dispatcher.UIThread.RunJobs();
-    var keepToggle = liveView.GetLogicalDescendants().OfType<CheckBox>().Single(control => control.Name == "KeepOldRunToggle");
-    Require(keepToggle.IsChecked == false && (string?)keepToggle.Content == "保留旧局", "real_keep_old_run_control_defaults_off_with_accessible_label");
-    keepToggle.SetCurrentValue(CheckBox.IsCheckedProperty, true);
-    Dispatcher.UIThread.RunJobs();
-    Require(liveOwner.LabyrinthSettings.KeepOldRun && Reload().KeepOldRun, "real_switch_control_change_updates_and_persists_policy");
-    liveOwner.LabyrinthSettings.KeepOldRun = false;
-    Dispatcher.UIThread.RunJobs();
-    Require(keepToggle.IsChecked == false, "real_switch_model_update_restores_off: " + keepToggle.IsChecked);
-    Require(!Reload().KeepOldRun, "real_switch_restart_restores_off: " + liveOwner.LabyrinthSettings.Status);
-    Require(liveOwner.LabyrinthSettings.Status == "已自动保存黎明界设置。", "real_switch_persistence_verified_at_actual_profile_path");
-    var skipAnimationToggle = liveView.GetLogicalDescendants().OfType<CheckBox>()
-        .Single(control => control.Name == "SkipJoinAnimationSetupToggle");
-    Require(skipAnimationToggle.IsChecked == false, "skip_join_animation_setup_defaults_off");
-    skipAnimationToggle.SetCurrentValue(CheckBox.IsCheckedProperty, true);
-    Dispatcher.UIThread.RunJobs();
-    Require(liveOwner.LabyrinthSettings.SkipJoinAnimationSetup && Reload().SkipJoinAnimationSetup,
-        "skip_join_animation_setup_ui_persists");
-    Require(!liveOwner.LabyrinthSettings.Snapshot().ContainsKey("skip_join_animation_setup"),
-        "skip_join_animation_setup_keeps_old_batch_snapshot_compatible");
-    skipAnimationToggle.SetCurrentValue(CheckBox.IsCheckedProperty, false);
-    Dispatcher.UIThread.RunJobs();
-    Require(!Reload().SkipJoinAnimationSetup, "skip_join_animation_setup_can_be_saved_off");
+    Require(!liveView.GetLogicalDescendants().OfType<CheckBox>().Any(control => control.Name == "KeepOldRunToggle"), "restart_toggle_removed");
+    Require(!liveView.GetLogicalDescendants().OfType<CheckBox>().Any(control => control.Name == "SkipJoinAnimationSetupToggle")
+        && !liveOwner.LabyrinthSettings.Snapshot().ContainsKey("skip_join_animation_setup"), "animation_setup_automatic");
     var liveInputs = liveView.GetLogicalDescendants().OfType<TextBox>()
         .Where(input => new[] { player, username, password }.Contains(input.Text)).ToArray();
     Require(liveInputs.Length == 3 && liveInputs.All(input => input.PasswordChar == '*'),
@@ -270,6 +253,16 @@ try
         && deviceSettings.DeviceTokenReaderAvailable, "bilibili_defaults_to_optional_password_login");
     var adbFixture = Path.Combine(root, "device-adb.exe");
     File.WriteAllBytes(adbFixture, Array.Empty<byte>());
+    var animationConfig = new InstanceConfiguration("pcr-legacy-animation-check");
+    var legacyAnimation = deviceSettings.Snapshot();
+    legacyAnimation["skip_join_animation_setup"] = true;
+    legacyAnimation["difficulty"] = 5;
+    animationConfig.SetValueAndPersist(PcrLabyrinthSettings.Key, legacyAnimation.ToString(Newtonsoft.Json.Formatting.None));
+    var automaticAnimation = new PcrLabyrinthSettings(Owner(animationConfig));
+    automaticAnimation.Save();
+    Require(automaticAnimation.Difficulty == "5"
+        && !JObject.Parse(animationConfig.GetValue(PcrLabyrinthSettings.Key, "")).ContainsKey("skip_join_animation_setup"),
+        "legacy_skip_removed_on_save_without_resetting_difficulty");
     deviceSettings.ExpectedPlayerId = player;
     deviceSettings.Username = username;
     deviceSettings.Password = password;
@@ -281,6 +274,8 @@ try
         && deviceSettings.Username == username && deviceSettings.Password == password,
         "device_token_switch_preserves_plaintext_credentials");
     var deviceRequest = deviceSettings.BuildStartRequest(adbFixture, "127.0.0.1:5555", false, false);
+    Require(!passwordRequest.ContainsKey("skip_join_animation_setup") && !deviceRequest.ContainsKey("skip_join_animation_setup"),
+        "account_requests_do_not_forward_skip_animation");
     Require((string?)deviceRequest["token_source"] == "device" && deviceRequest["credentials"] == null
         && (long?)deviceRequest["account_id"] == long.Parse(player),
         "device_request_has_no_credentials_and_keeps_player_id");

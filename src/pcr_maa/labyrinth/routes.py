@@ -1,7 +1,7 @@
 """Adapted from wbero/limingjie-assistant RouteSearch.kt (CC BY-NC-SA 4.0).
 Pinned provenance is recorded in docs/LABYRINTH_SOURCES.json.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 AREA_REQUIREMENTS = {
@@ -9,6 +9,24 @@ AREA_REQUIREMENTS = {
  3: (1,2,6,4,3,7,8), 4: (1,4,3,5,3,2,4,7), 5: (1,2,6,3,6,3,7,8)}
 BOSSES = {3: (301206,303306,319604,312505,306604),
           5: (302501,301701,310103,315004,319401)}
+PLANNED_MODES = ('stable', 'fast', 'score')
+SMART_MODE = 'smart_score'
+SCORE_LIMITS = {
+    'score_min_probability': (1, 100),
+    'score_max_rerolls': (0, 9999),
+    'score_time_limit': (60, 86_400),
+    'score_ticket_limit': (1, 10000),
+}
+SCORE_FIELDS = frozenset(('score_action', 'score_screening', 'score_estimate_filter', *SCORE_LIMITS))
+
+
+def max_ex_battles(difficulty):
+    """Loose structural cap for today's layouts, not a promise of a possible roll."""
+    if type(difficulty) is not int or not 1 <= difficulty <= 5:
+        raise ValueError('invalid_difficulty')
+    areas = (1, 2, 3) if difficulty == 1 else (1, 2, 3, 4, 5)
+    # The starting block and each area's mandatory Boss cannot be an EX.
+    return sum(len(AREA_REQUIREMENTS[area]) - 1 - (area in BOSSES) for area in areas)
 
 @dataclass(frozen=True)
 class Node:
@@ -46,13 +64,36 @@ class Policy:
     third_choice: str = 'relic'
     area3_bosses: tuple[int,...] = (312505,319604)
     area5_bosses: tuple[int,...] = (310103,)
+    min_ex_battles: int = 0
+    target_score: int = 0
+    score_action: str = 'hint'
+    score_screening: str = 'normal'
+    score_estimate_filter: bool = False
+    score_min_probability: int = 5
+    score_max_rerolls: int = 2
+    score_time_limit: int = 5400
+    score_ticket_limit: int = 3
 
     def __post_init__(self):
         if type(self.perfect_start) is not bool: raise ValueError('invalid_route_flag')
-        if self.mode not in ('value','template') or self.third_choice not in ('relic','event','either'):
+        if self.mode not in ('value','template', SMART_MODE, *PLANNED_MODES) or self.third_choice not in ('relic','event','either'):
             raise ValueError('invalid_route_policy')
         if type(self.allowance) is not int or not 0 <= self.allowance <= 3:
             raise ValueError('invalid_route_allowance')
+        if type(self.min_ex_battles) is not int or not 0 <= self.min_ex_battles <= 36:
+            raise ValueError('invalid_route_min_ex_battles')
+        if type(self.target_score) is not int or not 0 <= self.target_score <= 999_999:
+            raise ValueError('invalid_route_target_score')
+        if self.score_action not in ('hint', 'opening', 'continuous'):
+            raise ValueError('invalid_score_action')
+        if type(self.score_estimate_filter) is not bool:
+            raise ValueError('invalid_score_estimate_filter')
+        if self.score_screening not in ('normal', 'strict', 'smart'):
+            raise ValueError('invalid_score_screening')
+        for key, (low, high) in SCORE_LIMITS.items():
+            value = getattr(self, key)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError('invalid_' + key)
         for area,ids in ((3,self.area3_bosses),(5,self.area5_bosses)):
             if type(ids) is not tuple or len(set(ids))!=len(ids) or any(type(x) is not int or x not in BOSSES[area] for x in ids):
                 raise ValueError('invalid_boss_filter')
@@ -88,7 +129,10 @@ class Route:
                     map_list=[n.payload() for n in self.full_map],source=self.source,complete=True)
 
 def select_route(enter_id, nodes, difficulty, policy=Policy(), *, source='protocol', current_block_id=None,
-                 enforce_allowance=True,require_terminal_boss=False):
+                 enforce_allowance=True,require_terminal_boss=False,diagnostics=None,score_state=None,history=None):
+    if diagnostics is not None:
+        if type(diagnostics) is not dict: raise ValueError('invalid_route_diagnostics')
+        diagnostics.clear()
     if type(enforce_allowance) is not bool or type(require_terminal_boss) is not bool:raise ValueError('invalid_route_flag')
     if type(enter_id) is not int or enter_id<=0 or type(difficulty) is not int or not 1<=difficulty<=5:
         raise ValueError('invalid_opening')
@@ -110,11 +154,30 @@ def select_route(enter_id, nodes, difficulty, policy=Policy(), *, source='protoc
             if child is None: raise ValueError('missing_map_link')
             if child.area==n.area and child.column<=n.column or child.area<n.area:
                 raise ValueError('map_cycle_or_regression')
+    if policy.mode in PLANNED_MODES or policy.mode == SMART_MODE:
+        from .route_planning import plan_route
+        if policy.mode in ('score', SMART_MODE) and policy.min_ex_battles > max_ex_battles(difficulty):
+            raise ValueError('invalid_route_min_ex_battles')
+        # Establish a valid connected fallback with the same hard constraints
+        # before comparing uncertain rewards, even when no history is available.
+        baseline = replace(policy, mode='score') if policy.mode == SMART_MODE else policy
+        path = plan_route(by_id, areas, baseline, diagnostics=diagnostics)
+        if not path:
+            return None
+        route = Route(enter_id, path, nodes, source)
+        if policy.mode == SMART_MODE:
+            from .score_planning import plan_score
+            route, forecast = plan_score(route, difficulty, policy, state=score_state, history=history)
+            if diagnostics is not None:
+                diagnostics['smart_score'] = forecast
+        return route
     selected=[]
     for area in areas:
         area_nodes=sorted((n for n in nodes if n.area==area),key=lambda n:(n.column,n.row,n.block_id))
         last=max(n.column for n in area_nodes) if policy.mode=='value' else len(AREA_REQUIREMENTS[area])
-        if set(n.column for n in area_nodes)!=set(range(1,last+1)):
+        # OpeningSnapshot also uses this legacy validation before any policy
+        # is applied. Never size a collection from an unchecked wire column.
+        if last > len(area_nodes) or set(n.column for n in area_nodes)!=set(range(1,last+1)):
             raise ValueError('incomplete_map')
         valuable={}
         for col in range(1,last+1):

@@ -5,6 +5,7 @@
 ## 许可边界
 
 - 本项目原始 Python、pipeline 和工具代码使用根目录 `LICENSE` 的 MIT 许可。
+- 黎明界战斗模型引用 Flysky701 的 [LimingjieNN](https://github.com/Flysky701/LimingjieNN)。已获作者许可内置 R3 原版文件，模型文件未修改。上游标注为 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)，来源、提交号及引用信息见[第三方说明](../THIRD_PARTY_NOTICES.md)。
 - 修改后的 MFAAvalonia 界面遵守 GPL-3.0，原文为 `gui/MFAAvalonia/LICENSE`，对应源码在源码包 `gui/MFAAvalonia/`。
 - MaaFramework 原生库和 C# binding 遵守 LGPL-3.0；MaaAgentBinary 项目与其内部各组件分别保留原许可，不能用一个许可证覆盖它们。
 - 字体、OCR 模型、GUI 第三方库、Python 包和 native vendor 库保留原始许可证及版权信息。旧来源审计是历史材料；本版新增来源和 notice 以 `third_party/materials/MATERIALS.json` 为准。人工验证窗口使用 Microsoft.Web.WebView2，原始许可和 NOTICE 保留在 `docs/licenses/nuget/Microsoft.Web.WebView2/`；WebView2 Evergreen 运行时由系统单独安装，不随包分发。

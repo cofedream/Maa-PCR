@@ -94,6 +94,25 @@ def _stage_identity(path, *, directory=False):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _remove_stage_directory(folder, folders):
+    """Allow Windows to finish a pending delete without touching new entries."""
+    for attempt in range(3):
+        try:
+            folder.rmdir()
+            return
+        except OSError as exc:
+            if attempt == 2 or getattr(exc, 'winerror', None) not in (5, 32, 145):
+                raise
+            time.sleep((.02, .05)[attempt])
+            # Removing the known files changed the directory timestamp. Recheck
+            # the original volume and file IDs, including the stage parent.
+            for path in (folder.parent, folder):
+                if path in folders and _stage_identity(path, directory=True)[:2] != folders[path][:2]:
+                    raise
+            if any(folder.iterdir()):
+                raise
+
+
 def _discard_stage(stage, stopped=lambda: False):
     """Recognize our download and validate the entire layout before unlinking anything."""
     owner = stage / UPDATE_STAGE_OWNER
@@ -140,9 +159,12 @@ def _discard_stage(stage, stopped=lambda: False):
             path.unlink()
     for folder in reversed(folders):
         if folder != stage:
-            folder.rmdir()
+            _remove_stage_directory(folder, folders)
+    if (_stage_identity(stage, directory=True)[:2] != folders[stage][:2]
+            or _stage_identity(owner) != files[owner] or set(stage.iterdir()) != {owner}):
+        return
     owner.unlink()
-    stage.rmdir()
+    _remove_stage_directory(stage, folders)
 
 
 @contextmanager

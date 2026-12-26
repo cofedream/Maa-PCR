@@ -168,7 +168,11 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
 
     partial void OnIsRunningChanged(bool value)
     {
-        if (value) _pcrDiscovery.Cancel();
+        if (value)
+        {
+            InvalidateAxisAdbStatus();
+            _pcrDiscovery.Cancel();
+        }
         if (MaaProcessorManager.IsInstanceCreated) PcrProfileRunGate.Notify();
         OnPropertyChanged(nameof(CanEditPcrTarget));
         OnPropertyChanged(nameof(PcrRunStatus));
@@ -673,6 +677,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     private void Toggle()
     {
         if (PcrFormalPreflight.SettingsOnly) return; // no Start in settings diagnostic
+        if (!IsRunning && IsClanManualMatch) return;
         if (!IsRunning && (IsAgentProfile || IsAxisProfile))
         {
             try
@@ -1514,6 +1519,8 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     public bool IsGuideReviewVisible => !IsAgentProfile && !IsAxisProfile;
     internal Func<string?>? PcrClanGuideConfirmation { get; set; }
     internal Func<string?>? PcrClanStartHint { get; set; }
+    internal Func<bool>? PcrClanManualMatch { get; set; }
+    public bool IsClanManualMatch => IsAgentProfile && PcrClanManualMatch?.Invoke() == true;
     internal string PcrClanGuideConfirmationForStart() => PcrClanGuideConfirmation?.Invoke() is { Length: 64 } value
         ? value : throw new InvalidOperationException("会战当前模式的作业尚未确认保存；单队模拟与正式三目标确认不能混用。请核对后保存。");
     // The axis page hands a guard over the same way as the clan confirmation: Start
@@ -1542,6 +1549,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
 
     internal long BeginPcrRunFeedback()
     {
+        InvalidateAxisAdbStatus();
         var run = Interlocked.Increment(ref _pcrFeedbackRun);
         PcrRunSummary = "";
         PcrStartError = "";
@@ -1618,14 +1626,19 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         "deep" or "very_hard" or "hard" => "按每关每日目标核对当前剩余次数；已经完成的目标不会重复执行。",
         _ => "在左侧点击模块名称查看设置。勾选框决定本次是否执行。" };
 
-    public void NotifyPcrSelectionChanged() { OnPropertyChanged(nameof(PcrSelectionSummary)); OnPropertyChanged(nameof(PcrRunStatus)); }
+    public void NotifyPcrSelectionChanged()
+    {
+        OnPropertyChanged(nameof(PcrSelectionSummary));
+        OnPropertyChanged(nameof(PcrRunStatus));
+        OnPropertyChanged(nameof(IsClanManualMatch));
+    }
     public string PcrSelectionSummary
     {
         get
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.UsesLegacyAttemptTarget ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? "正在读取会战执行模式";
-            if (IsAxisProfile) return "本次：打轴器 · 按“开始设置”的页面与场景开始→编队→开战→开局设置→按轴战斗内执行→按“结束设置”结束（只支持 1/2 倍速；公会战正式战未实机验证）";
+            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 正式战只接 90 秒普通刀，请在游戏内手动开战并确认。借用支援可能消耗玛那。";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;
@@ -1640,6 +1653,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         get
         {
             if (PcrCleanupPending) return "正在释放执行资源，完成后可以切换功能…";
+            if (!IsRunning && IsClanManualMatch) return "手动配刀 · 不会启动游戏任务";
             if (PcrHasStartError) return PcrStartError;
             if (IsLabyrinthProfile) return LabyrinthSettings.Progress;
             var task = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry");
@@ -1810,6 +1824,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         if (PcrFormalPreflight.SettingsOnly) return; // no device discovery
         if (!PcrAlphaPolicy.Enabled || !CanEditPcrTarget || _pcrDiscovery.IsBusy) return;
         PcrTargetBusy = true;
+        InvalidateAxisAdbStatus();
         PcrSearching = true;
         PcrDiscoveryStatus = "正在搜索：Finder 可能查询/连接 ADB 或启动 ADB 服务。";
         try
@@ -2113,11 +2128,58 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsDeviceConnected), nameof(ShowPcrDeviceHint))]
     private bool _isLabyrinthDeviceConnected;
 
-    public bool IsDeviceConnected => IsConnected || IsLabyrinthDeviceConnected;
+    // Only a live controller can drive the preview. A completed axis may still
+    // have an online ADB transport after its tasker and agent have been released.
+    private bool _axisAdbOnline;
+    private long _axisAdbStatusGeneration;
+    private const string AxisAdbOnlineHint = "打轴结束时设备在线，预览已关闭。可直接开始下一轴，或点击连接查看画面。";
+    internal long AxisAdbStatusGeneration => Interlocked.Read(ref _axisAdbStatusGeneration);
+    internal Func<AdbDeviceInfo, Task<bool>> PcrAxisAdbOnlineProbe { get; set; } =
+        device => Task.Run(() => PcrAdbDiscovery.ProbeOnlineAsync(device));
+
+    internal void InvalidateAxisAdbStatus()
+    {
+        Interlocked.Increment(ref _axisAdbStatusGeneration);
+        if (!_axisAdbOnline) return;
+        _axisAdbOnline = false;
+        if (PcrDiscoveryStatus == AxisAdbOnlineHint) PcrDiscoveryStatus = PcrAdbSelectedStatus;
+        OnPropertyChanged(nameof(IsDeviceConnected));
+        OnPropertyChanged(nameof(ShowPcrDeviceHint));
+    }
+
+    internal async Task RefreshAxisAdbStatusAsync(long run, AdbDeviceInfo target)
+    {
+        var generation = AxisAdbStatusGeneration;
+        var hint = PcrDiscoveryStatus;
+        bool StillCurrent() => generation == AxisAdbStatusGeneration && run == CurrentPcrFeedbackRun
+            && _isDisposed == 0 && IsAxisProfile && !IsConnected && !PcrHasStartError
+            && !PcrFormalPreflight.Enabled && !PcrFormalPreflight.SettingsOnly && !PcrAlphaOwner.HasOfflineConstruction
+            && CanEditPcrTarget && PcrDiscoveryStatus == hint
+            && (!MaaProcessorManager.IsInstanceCreated || ReferenceEquals(MaaProcessorManager.Instance.Current, Processor))
+            && PcrAdbDiscovery.SameTarget(target, CurrentDevice as AdbDeviceInfo);
+
+        if (!StillCurrent()) return;
+        try
+        {
+            if (!await PcrAxisAdbOnlineProbe(target) || !StillCurrent()) return;
+        }
+        catch (Exception)
+        {
+            // A status check has no bearing on the task result or the next run.
+            return;
+        }
+        _axisAdbOnline = true;
+        PcrDiscoveryStatus = AxisAdbOnlineHint;
+        OnPropertyChanged(nameof(IsDeviceConnected));
+        OnPropertyChanged(nameof(ShowPcrDeviceHint));
+    }
+
+    public bool IsDeviceConnected => IsConnected || IsLabyrinthDeviceConnected || _axisAdbOnline;
     public bool ShowPcrDeviceHint => !IsRunning || !IsDeviceConnected;
 
     public void SetConnected(bool connected)
     {
+        InvalidateAxisAdbStatus();
         IsConnected = connected;
         if (!connected)
         {

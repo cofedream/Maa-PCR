@@ -44,7 +44,7 @@ internal static class ClanRecommendationRosterChecks
             { ProofReader = trials.Read };
         view.Reload();
         var buttons = view.GetLogicalDescendants().OfType<Button>().ToArray();
-        var preview = buttons.Single(b => Equals(b.Content, "帮我配三刀"));
+        var preview = buttons.Single(b => Equals(b.Content, "仅看实测达标方案"));
         var save = buttons.Single(b => Equals(b.Content, "保存推荐草案"));
         var lockSlot = view.GetLogicalDescendants().OfType<ComboBox>().Single(box =>
             Avalonia.Automation.AutomationProperties.GetName(box) == "配队时保留已有刀位");

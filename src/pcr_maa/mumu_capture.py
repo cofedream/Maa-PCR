@@ -159,6 +159,7 @@ def _trusted_component(path, known_digests):
         raise ValueError('Windows system directory unavailable')
     powershell = Path(system.value) / 'WindowsPowerShell/v1.0/powershell.exe'
     verification = (
+        r'$env:PSModulePath = "$PSHOME\Modules"; '
         '$s = Get-AuthenticodeSignature -LiteralPath $env:PCR_MUMU_COMPONENT; '
         'if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch '
         '"(?:^|, )SERIALNUMBER=91330000788831167A(?:,|$)") { exit 1 }; '

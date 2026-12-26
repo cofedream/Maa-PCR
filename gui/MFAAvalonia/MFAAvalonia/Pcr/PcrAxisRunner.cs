@@ -869,7 +869,7 @@ public static class PcrAxisRunner
     {
         EndModePause01 => "轴结束后等到战斗倒计时为 01 秒时点“菜单”暂停，记录当时的伤害合计后结束（战斗保持暂停）。",
         EndModeResult => "读取战斗结算页后停在结算页，不点“下一步”。",
-        EndModeFull => "读取结算结果后点“下一步”，确认回到训练场列表。",
+        EndModeFull => "读取结算结果后点“下一步”，按场景确认返回训练场列表、训练模式弹窗、魔物详情页或会战页面。",
         _ => throw new InvalidDataException("打轴器结束设置无效。")
     };
     public static string RequireEndMode(string? mode, string label)
@@ -893,27 +893,25 @@ public static class PcrAxisRunner
         StartSceneTrainingGround => "大家的训练场",
         _ => throw new InvalidDataException("打轴器开始场景无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。")
     };
-    // The explanation always explains the current page+scene combination only; the
-    // formal battle carries the unverified/real-challenge-ticket warning.
+    // A saved scene determines who starts the battle. It never grants a challenge or carry.
     public static string StartDescription(string page, string scene)
     {
         var pageValue = RequireStartPage(page);
-        if (scene == StartSceneUnset)
-            return "尚未选择开始场景，必须手动选择场景后才能开始任务。";
+        if (scene is StartSceneUnset or LegacyStartSceneAuto)
+            return "开始前必须手动选择与游戏画面一致的场景。";
         var sceneValue = RequireStartScene(scene);
-        var opening = pageValue == StartPageFormation
-            ? "从队伍编组页面开始（不点“挑战”，直接核对编队）。"
-            : "从魔物详情页面开始（点“挑战”进入编队）。";
-        var sceneText = sceneValue switch
+        var formation = pageValue == StartPageFormation;
+        var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
+        const string support = "如已选用支援，程序识别到借用弹窗后会自动确认一次，可能消耗玛那。";
+        return sceneValue switch
         {
-            StartSceneTraining => "场景为团队战训练模式，页面不应有“行会模式”。",
-            StartSceneClanSimulation => "场景为公会战模拟战，页面应有“行会模式”，编队页需为模拟战。",
-            StartSceneClanFormal => "场景为公会战正式战（未实机验证，可能消耗真实挑战次数）。",
-            StartSceneTrainingGround => "场景为“大家的训练场”。",
-            _ => throw new InvalidDataException(
-                "打轴器开始场景无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。")
+            StartSceneClanFormal => opening + "公会战正式战仅支持 90 秒普通刀。配队后，请在游戏内核对目标和次数，手动点“战斗开始”。如提示消耗挑战次数，请自行确认。"
+                + Environment.NewLine + "暂不支持补偿刀。程序识别到返还时间确认框会停止，请勿确认。" + support,
+            StartSceneClanSimulation => opening + "程序确认是公会战模拟战后自动开战。" + Environment.NewLine + support,
+            _ => StartSceneLabel(sceneValue) + " · " + opening + (formation
+                ? "配队后，请在游戏内确认当前是训练，再手动点“战斗开始”。"
+                : "识别到训练专属标记后自动开战。若提示手动开战，请先核实当前是训练，再点“战斗开始”。")
         };
-        return opening + sceneText;
     }
     public static string RequireStartPage(string? page, string label)
     {

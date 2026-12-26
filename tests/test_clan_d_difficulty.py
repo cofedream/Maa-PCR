@@ -1,7 +1,7 @@
 """Fourth-stage simulation uses saved real menu and target frames."""
 import pytest
 
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_native import ClanBattlePage, _detail
 from test_clan_difficulty import read_saved
 from test_clan_opening import sampled_plan

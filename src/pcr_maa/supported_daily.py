@@ -1062,7 +1062,9 @@ def summary(report, *, player=False):
             'clan_battle_account_stars_mismatch': '账号当前出战星级与作业不符，请在游戏调整后重新同步。',
             'clan_battle_timing_not_calibrated': '尚未核定秒数读取和操作耗时，此切换轴不可执行。',
             'clan_battle_timing_window_unproven': '同一秒内的全部操作和读回无法确认完成，此切换轴不可执行。',
-            'clan_battle_previous_result_unknown': '上次模拟结果仍未决，已阻止再次开战。',
+            'clan_battle_previous_result_unknown': '上次模拟结果仍未决，已阻止再次开战。重启不会解除保护，请保留游戏画面和日志并反馈。',
+            'clan_battle_simulation_result_timeout': '等待模拟结算超时，请核对游戏画面并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。',
+            'clan_battle_simulation_result_static': '等待模拟结算超时，连续多次读取到相同画面。请检查游戏和模拟器并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。',
             'clan_battle_switch_missed': '已错过目标秒数，停止且不补点。',
             'clan_battle_controls_unknown': 'SET／AUTO 状态不明，停止且不补点。',
             'clan_battle_disconnected_6002': ('6002 后已重新连接并核对账号；原战斗结果仍未核实，程序不会补点或重开。'
@@ -1135,6 +1137,14 @@ def summary(report, *, player=False):
                 }.get(reason)
                 if message:
                     messages.append(message)
+                if step['name'] in ('event', 'event_current', 'event_revival') and result.get('consumption_sent') is False:
+                    reading = result.get('reading')
+                    if reason == 'closed_home_unverified':
+                        messages.append('已确认活动未开放，但返回主页未能确认。后续任务已停止。')
+                    elif isinstance(reading, dict) and reading.get('entry_check'):
+                        messages.append('无法确认所选活动是否开放。请检查冒险页是否有弹窗，反馈时请附上冒险页截图。')
+                    elif isinstance(reading, dict) and reading.get('incomplete_reason') == 'activity_start_unknown':
+                        messages.append('进入活动前未能确认主页。请检查游戏当前页面和弹窗。')
             items = result.get('items')
             if step['name'] in REWARD_STEPS and isinstance(items, dict):
                 for key, label in (('missions', '每日任务'), ('gifts', '礼物')):

@@ -72,6 +72,24 @@ def test_public_tags_match_original_manifests_and_next_update_has_a_real_base():
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.2'
     elif releases.RELEASE_VERSION == 'v0.3.4':
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.3'
+    elif releases.RELEASE_VERSION == 'v0.4.0':
+        assert releases.RELEASE_REVISION == 4000
+        assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.4'
+
+
+def test_minor_update_only_uses_a_patch_for_the_exact_published_manifest():
+    raw = (ROOT / releases.baseline_filename(3004)).read_bytes()
+    digest = 'c604bebeefc96e9d2ce985f63ab9dfaa87c4c38c4d78b44bc05a999c6d5481c7'
+    assert hashlib.sha256(raw).hexdigest() == releases.PUBLISHED_MANIFESTS['v0.3.4'] == digest
+    index = dict(schema_version=1, product=maintenance.PRODUCT, platform='win-x64',
+                 tag='v0.4.0', version='v0.4.0', revision=4000, target_manifest_sha256='a' * 64,
+                 full=dict(name='full.zip', sha256='b' * 64, size=500),
+                 patches=[dict(name='patch.zip', sha256='c' * 64, size=100,
+                               base_revision=3004, base_manifest_sha256=digest)])
+    assert player_update.validate_index(index, raw)['asset']['name'] == 'patch.zip'
+    assert player_update.validate_index(index, raw + b'\n')['asset']['name'] == 'full.zip'
+    previous = (ROOT / releases.baseline_filename(3003)).read_bytes()
+    assert player_update.validate_index(index, previous)['asset']['name'] == 'full.zip'
 
 
 def test_update_index_and_manifest_reject_stale_or_inflated_compatibility():

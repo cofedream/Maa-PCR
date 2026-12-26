@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 
 from pcr_maa import native
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_inheritance import InheritancePage, inheritance_pipeline
 from pcr_maa.clan_battle_native import ClanBattlePage, _detail
 from pcr_maa.replay import SavedImages

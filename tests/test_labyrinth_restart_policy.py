@@ -429,7 +429,7 @@ def test_owned_request_policy_defaults_off_and_accepts_only_boolean(tmp_path, ke
     if keep is not None: value['keep_old_run'] = keep
     if keep is None or type(keep) is bool:
         parsed = parse_request(value)
-        assert parsed.keep_old_run is (False if keep is None else keep)
+        assert parsed.keep_old_run is False
         assert parsed.settings.payload() == request().settings.payload()
     else:
         with pytest.raises(ConfigurationError): parse_request(value)

@@ -104,6 +104,35 @@ def test_native_entry_missing_tool_preserves_existing_exe(tmp_path,monkeypatch):
     assert entry.read_bytes()==b'preserve prior entry'
 
 
+def test_native_entry_disables_dotnet_global_tool_path_registration(tmp_path,monkeypatch):
+    import subprocess
+    output=tmp_path/'output'
+    output.mkdir()
+    (output/'MFAAvalonia.dll').write_bytes(b'gui')
+    project=tmp_path/'scripts/create_pcr_apphost.proj'
+    project.parent.mkdir(parents=True)
+    project.write_text('<Project/>',encoding='utf-8')
+    monkeypatch.setattr(candidate,'ROOT',tmp_path)
+    sdk=tmp_path/'sdk'
+    for relative in (
+        'sdk/10.0.101/Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll',
+        'packs/Microsoft.NETCore.App.Host.win-x64/'+candidate.RUNTIME_VERSION+'/runtimes/win-x64/native/apphost.exe',
+    ):
+        path=sdk/relative
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(b'x')
+    monkeypatch.setattr(candidate,'SDK',sdk)
+    monkeypatch.setenv('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','true')
+    seen={}
+    def fake_run(command,**kwargs):
+        seen.update(kwargs['env'])
+        return subprocess.CompletedProcess(command,0)
+    monkeypatch.setattr(candidate.subprocess,'run',fake_run)
+    candidate.create_native_entry(output)
+    assert seen['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH']=='false'
+    assert Path(seen['DOTNET_CLI_HOME']).name=='dotnet-home'
+
+
 def test_native_entry_uses_bundled_runtime(tmp_path):
     """Verify bundled .NET takes priority and missing .NET uses the system installation."""
     import os
@@ -171,7 +200,7 @@ def crt_build_inputs(tmp_path, monkeypatch):
                  'scripts/init-character-data.py', 'src/pcr_maa/character/dataset.py',
                  'src/pcr_maa/character/overrides.json',
                  'scripts/prepare-clan-guide.py', 'scripts/read-clan-trial-proofs.py',
-                 'scripts/install_labyrinth_decision.py',
+                 'scripts/install_labyrinth_decision.py', 'scripts/prepare_labyrinth_model.py',
                  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/REUSE.md',
                  'docs/CLAN_CALCULATOR.md', 'docs/LABYRINTH_INTEGRATION.md',
                  'docs/SOURCE_AND_LICENSES.md',
@@ -409,7 +438,7 @@ def test_local_service_bridges_resources_and_terms_match_source(crt_build_inputs
     inventory = {row['path']: row['sha256'] for row in report['files']}
     for name in ('scripts/read-clan-trial-proofs.py', 'scripts/prepare-clan-guide.py',
                  'scripts/read-guide-snapshot.py', 'scripts/start-labyrinth-owned-agent.py',
-                 'scripts/install_labyrinth_decision.py',
+                 'scripts/install_labyrinth_decision.py', 'scripts/prepare_labyrinth_model.py',
                  'src/pcr_maa/clan_trial_proof.py', 'src/pcr_maa/clan_calculator.py',
                  'src/pcr_maa/labyrinth/screen_run.py', 'src/pcr_maa/labyrinth/decision_client.py',
                  'assets/labyrinth/labyrinth-role-decision.json', 'docs/CLAN_CALCULATOR.md',

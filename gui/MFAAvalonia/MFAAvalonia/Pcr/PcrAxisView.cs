@@ -343,7 +343,7 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(BuildSettingsRow());
         root.Children.Add(BuildConfigBar());
         root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置、新建配置或导入前如果有未保存的修改，会先弹窗询问是否核对保存；删除配置前会要求确认。"));
-        root.Children.Add(Note("选择五人和轴表，核对保存后开始。开始前按“开始设置”把游戏停在对应页面（魔物详情页面或队伍编组页面）。"));
+        root.Children.Add(Note("核对并保存五人和轴表后，把游戏停在“开始设置”对应的页面。启动任务后，请等配队完成，再按提示操作。"));
         root.Children.Add(Heading("五人队伍"));
         root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
         root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
@@ -580,7 +580,7 @@ public sealed partial class PcrAxisView : UserControl
             MinWidth = 150, VerticalAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetName(startPageSelector, "打轴器开始页面");
-        ToolTip.SetTip(startPageSelector, "开始任务时游戏所在的页面；选择后立即保存，下次开始任务时生效");
+        ToolTip.SetTip(startPageSelector, "选择启动时游戏所在的页面。设置会立即保存，下次启动任务时生效。");
         startPageSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startPageSelector);
         startSceneSelector = new ComboBox
@@ -589,7 +589,7 @@ public sealed partial class PcrAxisView : UserControl
             PlaceholderText = "请选择场景"
         };
         AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "开始任务时期望的场景；必须手动选择，选择后立即保存，下次开始任务时生效");
+        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择。设置会立即保存，每次正式战仍需在游戏内手动开战。");
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
         var label = new TextBlock

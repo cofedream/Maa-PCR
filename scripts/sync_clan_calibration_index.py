@@ -11,6 +11,7 @@ from pcr_maa.clan_battle_calibration_data import INDEX_PATH, _path, parse_index,
 
 PYTHON_PIN = 'src/pcr_maa/_clan_calibration_pin.py'
 GUI_PIN = 'gui/MFAAvalonia/MFAAvalonia/Pcr/PcrClanCalibrationPin.g.cs'
+CALIBRATION_DIR = Path(INDEX_PATH).parent
 
 
 def generated_sources(digest):
@@ -26,25 +27,29 @@ def generated_sources(digest):
     }
 
 
-def verified_index(root):
+def verified_index(root, *, files=None):
     root = Path(root).resolve()
     index = _path(root, INDEX_PATH)
     if not index.is_file() or not 0 < index.stat().st_size <= 1024 * 1024:
         raise ValueError('clan_battle_calibration_index_missing_or_invalid_size')
     data = index.read_bytes()
     manifest = parse_index(root, data)
+    referenced = {index}
     for entry in manifest['entries']:
         profile = read_profile(root, entry)
+        referenced.add(root / entry['profile_path'])
         capabilities = entry.get('capabilities', ['simulation'])
         if profile['version'] == 1 and set(capabilities) - {'simulation'}:
             raise ValueError('clan_battle_calibration_legacy_capability_invalid')
-        resolve_profile_files(root, profile, capabilities)
+        referenced.update(resolve_profile_files(root, profile, capabilities))
+    if files is not None:
+        files.update(referenced)
     return data
 
 
-def sync(root, *, write=False):
+def sync(root, *, write=False, files=None):
     root = Path(root).resolve()
-    data = verified_index(root)
+    data = verified_index(root, files=files)
     digest = hashlib.sha256(data).hexdigest()
     outputs = generated_sources(digest)
     pending = {}
@@ -74,8 +79,13 @@ def sync(root, *, write=False):
 
 def check_packaged_index(player, gui_source, digest):
     """Check the data and both generated sources actually used to assemble the release."""
-    if hashlib.sha256(verified_index(player)).hexdigest() != digest:
+    player = Path(player).resolve()
+    files = set()
+    if hashlib.sha256(verified_index(player, files=files)).hexdigest() != digest:
         raise ValueError('packaged calibration index differs from build preflight')
+    for path in (player / CALIBRATION_DIR).rglob('*'):
+        if path.is_file() and path not in files:
+            raise ValueError('unreferenced packaged calibration file: ' + path.relative_to(player).as_posix())
     for relative, content in generated_sources(digest).items():
         root = gui_source if relative == GUI_PIN else player
         if _path(root, relative).read_bytes() != content:

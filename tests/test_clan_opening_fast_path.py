@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import clan_battle, clan_battle_native as backend, clan_battle_daily_native as daily, native
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_characters import ClanBattleCharacters
 from pcr_maa.replay import SavedImages
 from test_clan_formal_opening import formal_reader

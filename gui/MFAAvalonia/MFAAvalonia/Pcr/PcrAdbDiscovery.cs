@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Text;
 using MFAAvalonia.Helper;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,6 +39,57 @@ internal sealed class PcrAdbDiscovery
         left != null && right != null
         && string.Equals(left.AdbPath.Replace('/', '\\'), right.AdbPath.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase)
         && string.Equals(left.AdbSerial, right.AdbSerial, StringComparison.Ordinal);
+
+    internal static bool IsOnlineState(int exitCode, string output) =>
+        exitCode == 0 && output is "device" or "device\n" or "device\r\n";
+
+    // Check just the completed run's transport, without discovering or reconnecting devices.
+    internal static async Task<bool> ProbeOnlineAsync(AdbDeviceInfo device)
+    {
+        if (device == null || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(
+                device.AdbPath, device.AdbSerial, out var path, out var serial)
+            || !string.Equals(device.AdbPath, path, StringComparison.OrdinalIgnoreCase)
+            || device.AdbSerial != serial) return false;
+
+        using var client = new Process
+        {
+            StartInfo = new ProcessStartInfo(path)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { "-s", serial, "get-state" }
+            }
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            if (!client.Start()) return false;
+            var token = deadline.Token;
+            // One byte more than "device\r\n" is enough to reject any extra output.
+            var bytes = new byte[9];
+            var output = client.StandardOutput.BaseStream.ReadAtLeastAsync(
+                bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken: token).AsTask();
+            var drain = client.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+            await Task.WhenAll(output, drain, client.WaitForExitAsync(token)).WaitAsync(token).ConfigureAwait(false);
+            return IsOnlineState(client.ExitCode, Encoding.ASCII.GetString(bytes, 0, output.Result));
+        }
+        catch
+        {
+            // A failed optional check must never stop an ADB server shared by other clients.
+            try
+            {
+                if (!client.HasExited)
+                {
+                    client.Kill(entireProcessTree: false);
+                    await client.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
+                }
+            }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (TimeoutException) { }
+            return false;
+        }
+    }
 
     public static AdbDeviceInfo? AutoSelect(IReadOnlyList<AdbDeviceInfo> devices, object? selected) =>
         selected == null && devices.Count == 1 && PcrAlphaPolicy.IsSupportedAdbTarget(devices[0])

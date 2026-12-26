@@ -42,13 +42,39 @@ internal static class ClanFormalChecks
         Reject(() => PcrClanDailyExecution.CreatePlan(config, sourceRoot, DateTimeOffset.Now), "unconfirmed_formal_request");
         view.PreviewDaily(); Check(view.ExecutionSummaryText.Contains("第 1 刀") && view.ExecutionSummaryText.Contains("第 2 刀") && view.ExecutionSummaryText.Contains("第 3 刀")
             && view.ExecutionSummaryText.Contains("实际次数、日界与补偿未知"), "preview_exact_three_with_unknown_actual_state");
+        Check(view.ExecutionSummaryText.Contains("自行出刀") && !view.ExecutionSummaryText.Contains("开始时从游戏核对"),
+            "uncalibrated_preview_does_not_offer_auto_execution");
         if (checkSaveFailures) DailyConfirmationReadbackFailure(view, sourceRoot, root, config, guide, Check);
         view.ConfirmDaily(); var request = PcrClanDailyExecution.CreatePlan(config, sourceRoot, DateTimeOffset.Now);
+        Check(view.StatusText.Contains("预设已保存") && view.StatusText.Contains("自行出刀"),
+            "uncalibrated_formal_preset_is_saved_for_manual_play");
         Check(view.ExecutionConfirmationForStart == (string?)request["confirmed_for"] && view.ExecutionConfirmationForStart != view.Capture().ConfirmedFor, "independent_batch_confirmation");
         Check(request.Properties().Select(p => p.Name).Order().SequenceEqual(new[] { "confirmed_for", "daily_plan", "slot_materials", "slot_plans", "version" }), "strict_daily_request_schema");
         Check(((JObject)request["slot_plans"]!).Count == 3 && ((JObject)request["slot_materials"]!).Count == 3 && (string?)request["confirmed_for"] == PcrClanGuide.Fingerprint(request), "complete_plans_materials_and_canonical_hash");
         var reopened = new PcrClanGuideView(sourceRoot, guide, config);
         Check(reopened.ExecutionMode == PcrClanDailyExecution.FormalDaily && reopened.ExecutionConfirmationForStart == (string?)request["confirmed_for"], "formal_mode_and_confirmation_reopen");
+        var originalGuide = File.ReadAllBytes(guide);
+        var originalMode = File.ReadAllBytes(modePath);
+        var originalSlots = File.ReadAllBytes(PcrClanDailyPlan.PathFor(config));
+        try
+        {
+            var alternate = reopened.Capture();
+            alternate.Job["boss"] = (int?)alternate.Job["boss"] == 5 ? 4 : 5;
+            reopened.Display(alternate);
+            reopened.ConfirmAndSave();
+            Check(reopened.HasCurrentConfirmation && reopened.ExecutionConfirmationForStart == null,
+                "temporary_simulation_does_not_inherit_formal_consent");
+            var resumed = new PcrClanGuideView(sourceRoot, guide, config);
+            Check(resumed.ExecutionMode == PcrClanDailyExecution.FormalDaily && resumed.HasCurrentConfirmation
+                && resumed.ExecutionConfirmationForStart == null && resumed.StartHint.Contains("切换到单次模拟"),
+                "reopened_simulation_cannot_start_preserved_formal");
+            Reject(resumed.ConfirmDaily, "simulation_only_cannot_confirm_formal", "仅供模拟");
+            var preserved = PcrClanDailyExecution.CreatePlan(config, sourceRoot, DateTimeOffset.Now);
+            Check(JToken.DeepEquals(request, preserved) && File.ReadAllBytes(modePath).SequenceEqual(originalMode)
+                && File.ReadAllBytes(PcrClanDailyPlan.PathFor(config)).SequenceEqual(originalSlots),
+                "simulation_preserves_all_three_formal_references");
+        }
+        finally { File.WriteAllBytes(guide, originalGuide); reopened.Reload(); }
         var raw = PcrClanGuide.Read(guide); PcrClanGuide.Select(raw, raw.BundlePath, "BV1Rbh86XEsq-p2-t35-r1"); raw.Job["stars"]![0] = JValue.CreateNull();
         PcrClanGuide.Save(raw, guide, PcrClanGuide.Stamp(guide), config, sourceRoot, DateTimeOffset.Now, true);
         var dailyPath = PcrClanDailyPlan.PathFor(config); var daily = PcrClanDailyPlan.Read(dailyPath, out var dailyStamp);

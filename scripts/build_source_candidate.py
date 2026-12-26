@@ -153,6 +153,8 @@ GUI_EXTRA_TEXT_FILES.update({
 GUI_EXTRA_BINARY_FILES = set()
 GUI_SERVICE_FILES = {
     "scripts/read-clan-trial-proofs.py", "scripts/install_labyrinth_decision.py",
+    "scripts/compare_labyrinth_routes.py", "scripts/evaluate_labyrinth_battles.py",
+    "scripts/prepare_labyrinth_model.py",
     "scripts/inspect_clan_targets.py", "scripts/sync_clan_calibration_index.py",
     "scripts/init-character-data.py",
     "docs/CLAN_CALCULATOR.md", "docs/CLAN_ACCEPTANCE.md", "docs/LABYRINTH_SOURCES.json",

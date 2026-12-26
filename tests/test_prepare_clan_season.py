@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from clan_october_replay import october_entry
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts' / 'prepare_clan_season.py'
@@ -50,8 +52,7 @@ def change_db(root, sql):
 @pytest.fixture
 def season(tmp_path):
     # A private copy allows the tests to exercise stale metadata and edited candidates.
-    index = read(ROOT / INDEX)
-    entry = next(row for row in index['entries'] if row['content_version'] == OLD_VERSION)
+    entry = october_entry()
     old = tmp_path / entry['profile_path']
     old.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / entry['profile_path'], old)
@@ -160,6 +161,134 @@ def test_turnover_reads_all_laps_and_reuses_reviewed_geometry(season):
         assert any(all(re.fullmatch(pattern, name) for name in NAMES)
                    and not re.fullmatch(pattern, '乙任鸟') for pattern in patterns)
     assert {path: digest(season / path) for path in before} == before
+
+
+def test_adjustments_change_only_requested_regions_and_keep_modes_separate(season):
+    initial = run(season)
+    before = read(initial / 'profile.json')
+    layout = read(initial / 'layout-adjustments.json')
+    assert layout['period'] == '2026-11'
+    assert layout['content_version'] == NEW_VERSION
+    assert layout['master_sha256'] == digest(season / 'master #1.db')
+    assert layout['previous_profile_sha256'] == read(season / INDEX)['entries'][0]['profile_sha256']
+    assert layout['simulation']['rounds'][2] == before['pages']['lobby']['boss_slots']['3']['round']
+    del layout['formal']['rounds']
+    layout['simulation']['rounds'][2] = [602, 289, 116, 44]
+    layout['simulation']['damage_verify'] = [88, 47, 253, 38]
+    layout['formal']['damage_verify'] = [88, 47, 256, 38]
+    count = layout['formal']['carry_count']
+    count[2] -= 1
+    path = season / 'edits.json'
+    write(path, layout)
+    out = run(season, '--layout-adjustments', path, output='edited')
+    after = read(out / 'profile.json')
+    updates = read(out / 'turnover.json')['layout_adjustments']
+    assert updates['sha256'] == digest(path)
+    assert set(updates['changed_fields']) == {
+        'pages.lobby.boss_slots.3.round', 'pages.result.damage_line.verify_roi',
+        'daily.execution.pages.result.damage_line.verify_roi', 'daily.pages.lobby.fields.carry_count'}
+    before['pages']['lobby']['boss_slots']['3']['round'] = [602, 289, 116, 44]
+    before['pages']['result']['damage_line']['verify_roi'] = [88, 47, 253, 38]
+    before['daily']['execution']['pages']['result']['damage_line']['verify_roi'] = [88, 47, 256, 38]
+    before['daily']['pages']['lobby']['fields']['carry_count'] = count
+    assert after == before
+    assert read(out / 'index-entry.json')['capabilities'] == []
+    assert not after.get('simulation_targets') and not after.get('formal_targets')
+    assert not after.get('carryover_targets')
+    repeated = run(season, '--layout-adjustments', out / 'layout-adjustments.json', output='repeated')
+    assert (repeated / 'profile.json').read_bytes() == (out / 'profile.json').read_bytes()
+    assert not run(season, '--layout-profile', initial / 'profile.json', '--layout-adjustments', path,
+                   output='ambiguous-edit', check=False).exists()
+
+
+def test_adjustments_reject_unbound_malformed_or_out_of_bounds_changes(season):
+    template = run(season) / 'layout-adjustments.json'
+    path = season / 'edits.json'
+    invalid = [
+        ('period', '2026-12'), ('version', True), ('content_version', OLD_VERSION),
+        ('master_sha256', '0' * 64),
+        ('previous_profile_sha256', 'a' * 64), ('capabilities', ['formal']),
+        ('simulation', {'targets': []}), ('formal', {'damage_verify': [80, 45, 332, 42]}),
+        ('simulation', {'damage_verify': [88, 47, 325, 38]}),
+        ('formal', {'damage_verify': [80, 45, True, 4]}), ('simulation', {'rounds': [[1, 2, 3, 4]]}),
+        ('formal', {'rounds': [[1, 2, 3, 4]] * 5}), ('simulation', {'rounds': [[1240, 1, 100, 1]] * 5}),
+        ('formal', {'carry_count': [541, 527, 28, 25]}), ('simulation', {'carry_count': [751, 527, 28, 25]}),
+    ]
+    for key, bad in invalid:
+        edit = read(template)
+        edit[key] = bad
+        write(path, edit)
+        assert not run(season, '--layout-adjustments', path, output='invalid', check=False).exists()
+    path.write_bytes(b'{"version":1,' + template.read_bytes()[1:])
+    assert not run(season, '--layout-adjustments', path, output='invalid', check=False).exists()
+    # A corrected master carrying the same version still needs a new review.
+    change_db(season, 'UPDATE enemy_parameter SET level=304 WHERE enemy_id=31')
+    assert not run(season, '--layout-adjustments', template, output='wrong-master', check=False).exists()
+
+
+def test_december_geometry_only_amends_the_two_independent_sets_of_readers():
+    from scripts.prepare_clan_season import compare_layout, layout_adjustments
+    path = ROOT / 'scripts/clan_layouts/cn-bilibili-202612111840.json'
+    edits = read(path)
+    previous = ROOT / INDEX.parent / 'cn-bilibili-202611131613/profile.json'
+    original, profile = read(previous), read(previous)
+    database = dict(content_version='202612111840', sha256=edits['master_sha256'])
+    assert re.fullmatch(r'[a-f0-9]{64}', database['sha256'])
+    template, fingerprint = layout_adjustments(profile, '2026-12', database, digest(previous), path)
+    assert template == edits and fingerprint == digest(path)
+    expected = {'daily.pages.lobby.fields.carry_count', 'pages.result.damage_line.verify_roi',
+                'daily.execution.pages.result.damage_line.verify_roi'}
+    for key in '12345':
+        expected.update({f'pages.lobby.boss_slots.{key}.round', f'daily.execution.boss_slots.{key}.round'})
+    assert set(compare_layout(original, profile)) == expected
+    # A following season can inherit a limited, simulation-only package.
+    del profile['daily']['execution']
+    template, _ = layout_adjustments(profile, '2027-01', database, digest(previous), None)
+    assert template['formal'] == {'carry_count': edits['formal']['carry_count']}
+
+
+@pytest.mark.parametrize('next_version', [NEW_VERSION, '202612111840'])
+def test_next_period_defaults_to_latest_read_only_daily_layout_without_promoting_it(season, next_version):
+    reviewed = run(season, '--target', 'C1', output='reviewed')
+    index = read(reviewed / 'index.json')
+    entry = index['entries'][-1]
+    entry['capabilities'] = ['simulation']
+    installed = season / entry['profile_path']
+    installed.parent.mkdir(parents=True)
+    profile = read(reviewed / 'profile.json')
+    profile['daily']['version'] = 1
+    del profile['daily']['execution']
+    for key in ['period', 'phase']:
+        del profile['daily']['pages']['lobby']['fields'][key]
+    write(installed, profile)
+    entry['profile_sha256'] = digest(installed)
+    write(season / INDEX, index)
+    change_db(season, """UPDATE clan_battle_period SET start_time='2026/12/25 5:00:00',
+                         end_time='2026/12/29 23:59:59'""")
+    manifest = read(season / 'manifest.json')
+    write(season / 'manifest.json', dict(manifest, db_version=next_version))
+    out = run(season, day='2026-12-26', previous=None)
+    report, current = read(out / 'turnover.json'), read(out / 'profile.json')
+    assert report['previous']['profile_sha256'] == entry['profile_sha256']
+    assert report['index_update']['action'] == ('replace' if next_version == NEW_VERSION else 'append')
+    assert current['daily'] == profile['daily'] and current['simulation_targets'] == []
+    assert read(out / 'index-entry.json')['capabilities'] == []
+    changes = read(out / 'layout-adjustments.json')
+    assert set(changes['formal']) == {'carry_count'}
+    changes['formal']['carry_count'][2] -= 1
+    edited = season / 'edits.json'
+    write(edited, changes)
+    revised = run(season, '--layout-adjustments', edited, '--target', 'C2', day='2026-12-26',
+                  previous=None, output='revised')
+    candidate = read(revised / 'profile.json')
+    assert candidate['simulation_targets'] == [dict(period='2026-12', phase='C', boss=2)]
+    assert candidate['daily']['pages']['lobby']['fields']['carry_count'] == changes['formal']['carry_count']
+    assert 'execution' not in candidate['daily'] and read(revised / 'index-entry.json')['capabilities'] == []
+    changes['formal']['damage_verify'] = [88, 47, 253, 38]
+    write(edited, changes)
+    assert not run(season, '--layout-adjustments', edited, day='2026-12-26', previous=None,
+                   output='attempt-to-add-execution', check=False).exists()
+    assert read(season / INDEX) == index and digest(installed) == entry['profile_sha256']
 
 
 def test_repeat_is_identical_and_new_output_does_not_replace_an_existing_candidate(season):

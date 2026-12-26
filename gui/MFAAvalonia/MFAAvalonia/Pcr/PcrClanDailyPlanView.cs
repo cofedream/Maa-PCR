@@ -12,7 +12,7 @@ using Newtonsoft.Json;
 
 namespace MFAAvalonia.Pcr;
 
-public sealed class PcrClanDailyPlanView : UserControl
+public sealed partial class PcrClanDailyPlanView : UserControl
 {
     private readonly string repository, statePath, configDirectory, guideStatePath;
     private readonly Func<PcrClanGuideDocument> capture;
@@ -41,7 +41,7 @@ public sealed class PcrClanDailyPlanView : UserControl
     internal PcrClanProofReader? ProofReader { get; init; }
     internal Func<PcrClanGuideDocument, string?, Func<bool>, Task>? LoadTrial { get; init; }
     private PcrClanDailyPlanDocument? candidate;
-    public string StatusText => status.Text ?? "";
+    public string StatusText => (ManualActive ? manualStatus.Text : status.Text) ?? "";
     public string[] SlotTexts => slots.Select(s => s.Text ?? "").ToArray();
     public PcrClanDailyPlanView(string repository, string statePath, string configDirectory, string guideStatePath, Func<PcrClanGuideDocument> capture, Func<bool> hasCurrentConfirmation, Action<PcrClanGuideDocument, string?>? loadCurrent = null, Func<PcrClanGuideDocument, string?, Func<bool>, Task>? loadCurrentAsync = null)
         : this(repository, statePath, configDirectory, guideStatePath, capture, hasCurrentConfirmation, loadCurrent, loadCurrentAsync, capture) { }
@@ -52,10 +52,12 @@ public sealed class PcrClanDailyPlanView : UserControl
         this.guideStatePath = Path.GetFullPath(guideStatePath); this.capture = capture; this.hasCurrentConfirmation = hasCurrentConfirmation; this.loadCurrent = loadCurrent; this.loadCurrentAsync = loadCurrentAsync;
         this.recommendationContext = recommendationContext;
         var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(CreateManualSearch());
+        var presetsStart = panel.Children.Count;
         var recommendations = new WrapPanel();
         Avalonia.Automation.AutomationProperties.SetName(lockSlot, "配队时保留已有刀位");
         recommendations.Children.Add(lockSlot);
-        recommend = Button("帮我配三刀", () => _ = PreviewRecommendationAsync(lockSlot.SelectedIndex > 0 ? lockSlot.SelectedIndex : null));
+        recommend = Button("仅看实测达标方案", () => _ = PreviewRecommendationAsync(lockSlot.SelectedIndex > 0 ? lockSlot.SelectedIndex : null));
         recommendations.Children.Add(recommend);
         saveCandidate = Button("保存推荐草案", () => _ = SaveRecommendationAsync());
         saveCandidate.IsEnabled = false;
@@ -97,8 +99,9 @@ public sealed class PcrClanDailyPlanView : UserControl
         panel.Children.Add(new Expander
         {
             Header = "补偿刀的处理方式",
-            Content = Note("游戏显示补偿可用且同号 BOSS 已刷新时，才考虑继续挑战。同号目标未出现则保留。确认三次主刀都已结算后，才提醒仍有未用补偿。BOSS 死亡不能证明已获得补偿，这里不会生成出刀或补偿记录。")
+            Content = Note("正式预设只在游戏确认有补偿、同号 BOSS 已刷新时考虑继续挑战，否则保留补偿。手动配队可按返还时间查看原队挑战下一只 BOSS 的建议，需在游戏内自行确认。击杀不代表已获得补偿。")
         });
+        presetControls = panel.Children.Skip(presetsStart).ToArray();
         Content = panel;
     }
     internal Control CreateSimulationSelector()
@@ -291,6 +294,7 @@ public sealed class PcrClanDailyPlanView : UserControl
     }
     private int BeginOperation()
     {
+        ClearManualResult();
         previewCancellation?.Cancel();
         previewCancellation = null;
         candidate = null;
@@ -304,7 +308,7 @@ public sealed class PcrClanDailyPlanView : UserControl
     {
         var hadRecommendation = !recommend.IsEnabled || !string.IsNullOrEmpty(candidateSummary.Text) || (recommendationSaveVersion == loadVersion && IsLoading);
         BeginOperation();
-        if (hadRecommendation) status.Text = "配队条件已改变，请重新点击“帮我配三刀”。";
+        if (hadRecommendation) status.Text = "配队条件已改变，请重新点击“仅看实测达标方案”。";
     }
     public Task PreviewRecommendationAsync(int? lockedSlot)
     {
@@ -316,7 +320,7 @@ public sealed class PcrClanDailyPlanView : UserControl
     public Task SaveRecommendationAsync()
     {
         var proposed = candidate;
-        if (proposed == null) { status.Text = "请先点击“帮我配三刀”预览候选。"; return Task.CompletedTask; }
+        if (proposed == null) { status.Text = "请先点击“仅看实测达标方案”预览候选。"; return Task.CompletedTask; }
         var selectedGuide = recommendationContext();
         return CommitChangeAsync(value =>
         {

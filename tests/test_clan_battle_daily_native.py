@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import clan_battle_daily_native as daily
+from clan_october_replay import load_calibration as load_october_calibration, october_profile
 from test_clan_battle_native import calibration, calibration_v2, context_for, plan, Registry, receipt, result_page_receipt
 from test_clan_battle_batch import daily_request, Port
 from test_agent_callbacks import registry, FakeContext
@@ -196,13 +197,8 @@ def executable(profile):
         samples=[dict(value['samples'][0], page=page) for page in daily.EXECUTION_FIELDS])
     daily_spec['execution']['formation_mode'] = dict(regular=deepcopy(label), carryover=deepcopy(label),
         stock_index=[600, 550, 100, 30], time=[720, 550, 100, 30])
-    from pathlib import Path
     from pcr_maa import native
-    index = json.loads((native.ROOT / 'assets/resource/clan-battle-calibrations/index.json').read_text(encoding='utf-8'))
-    october = next(entry for entry in index['entries']
-                   if entry['server'] == 'cn-bilibili' and entry['content_version'] == '202610141448')
-    shipped = json.loads((native.ROOT / october['profile_path']).read_text(encoding='utf-8'))
-    inheritance = deepcopy(shipped['auto_battle']['inheritance'])
+    inheritance = october_profile()['auto_battle']['inheritance']
     for sample in inheritance['samples']:
         sample['path'] = str(native.ROOT / sample['path'])
     daily_spec['execution']['opening'] = dict(battle_speed=2,
@@ -560,9 +556,9 @@ def test_formal_slot_excludes_simulation_opening_without_changing_shared_calibra
     from pcr_maa import clan_battle, clan_battle_calibration
     from pcr_maa.clan_battle_native import calibration_pipeline
     from test_clan_opening import sampled_plan
-    shipped = clan_battle_calibration.load_calibration(sampled_plan())
-    executable['auto_battle'] = deepcopy(shipped['auto_battle'])
-    executable['pages']['battle']['speed_two'] = deepcopy(shipped['pages']['battle']['speed_two'])
+    archived = load_october_calibration(sampled_plan())
+    executable['auto_battle'] = deepcopy(archived['auto_battle'])
+    executable['pages']['battle']['speed_two'] = deepcopy(archived['pages']['battle']['speed_two'])
     original = deepcopy(executable)
     plan = dict(plan, confirmed_for='synthetic-reviewed-plan')
     monkeypatch.setattr(clan_battle, 'load_snapshot', lambda _: dict(ownership_complete=True,

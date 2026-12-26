@@ -29,18 +29,13 @@ KEY = ('KXlybzR%2FK2x4aSFzMWdleC9iOnl%2Bfyt3MXF%2FeDllLnFg'
        'B1IEVg0DD1UPUgkHDw%3D%3D')
 ON = 'TEFCWQUCAGnZ1gg%3D'
 OFF = 'TUFCWQUCAJN2u%2FM%3D'
-ROOT_HINT = ('未获得 root 权限，无法修改黎明界角色加入动画；建议在黎明界迷宫右上角'
-             '“菜单 → 设定”中手动关闭“角色加入动画”，任务继续。')
-UNKNOWN_HINT = ('无法识别黎明界角色加入动画配置；建议在黎明界迷宫右上角'
-                '“菜单 → 设定”中手动关闭该选项，任务继续。')
-STOP_FAILED_HINT = ('客户端未完全关闭，跳过修改黎明界角色加入动画；建议在黎明界迷宫右上角'
-                    '“菜单 → 设定”中手动关闭，任务继续。')
-STOP_QUERY_FAILED_HINT = ('无法确认客户端是否已关闭（进程查询超时或失败）；已跳过修改黎明界角色加入动画；'
-                          '建议在黎明界迷宫右上角“菜单 → 设定”中手动关闭，任务继续。')
-WRITE_FAILED_HINT = ('写入黎明界角色加入动画失败，原配置未改动；建议在黎明界迷宫右上角'
-                     '“菜单 → 设定”中手动关闭，任务继续。')
-ERROR_HINT = ('检查黎明界角色加入动画时出错；建议在黎明界迷宫右上角'
-              '“菜单 → 设定”中手动关闭，任务继续。')
+MAP_HINT = '任务继续，进入地图后会尝试在游戏内将角色加入动画设为“不播放”。'
+ROOT_HINT = '当前 ADB 没有可确认的 root 权限，已跳过本地修改。' + MAP_HINT
+UNKNOWN_HINT = '无法识别黎明界角色加入动画配置，已保留原设置。' + MAP_HINT
+STOP_FAILED_HINT = '客户端未完全关闭，已跳过本地修改。' + MAP_HINT
+STOP_QUERY_FAILED_HINT = '进程查询超时或失败，无法确认客户端是否已关闭，已跳过本地修改。' + MAP_HINT
+WRITE_FAILED_HINT = '写入黎明界角色加入动画失败，原配置未改动。' + MAP_HINT
+ERROR_HINT = '检查黎明界角色加入动画时出错。' + MAP_HINT
 STOP_STOPPED = 'stopped'
 STOP_RUNNING = 'running'
 STOP_QUERY_FAILED = 'query_failed'
@@ -106,21 +101,7 @@ def _stdout(result):
 
 def _rooted(run):
     result = _call(run, ['shell', 'id'], timeout=10)
-    return result.returncode == 0 and re.search(r'\buid=0\b', _stdout(result)) is not None
-
-
-def _ensure_root(run, stopped):
-    if stopped():
-        return False
-    if _rooted(run):
-        return True
-    if stopped():
-        return False
-    result = _call(run, ['root'], timeout=20)
-    if result.returncode != 0 or stopped():
-        return False
-    _call(run, ['wait-for-device'], timeout=20)
-    return not stopped() and _rooted(run)
+    return result.returncode == 0 and re.match(r'uid=0(?:\(|\s|$)', _stdout(result).strip()) is not None
 
 
 def _read(run, pref):
@@ -216,11 +197,10 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
                          stopped=lambda: False, runner=None, before_apply=lambda: None):
     """Try to turn the Labyrinth join animation off; never fail the task.
 
-    The client is read first.  Root is only requested when the setting is
-    readable and ON, or when the pref cannot be read at all.  A rooted device
-    is stopped before the file is replaced so Unity cannot overwrite it from
-    memory.  The game is deliberately not restarted here: the Labyrinth client
-    launch later in the same run starts it.
+    Read with the current ADB privileges only.  This optional setting must
+    never restart adbd or leave it elevated.  If the option cannot be
+    confirmed locally, the first map offers the same switch in the game UI.
+    Stop the client before writing so Unity cannot overwrite the file.
     """
     if stopped():
         return 'stopped'
@@ -247,6 +227,8 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
     pref = pref_path(package)
     try:
         xml = _read(probe, pref)
+        if stopped():
+            return 'stopped'
         if xml is not None:
             status = state(xml)
             if status == 'off':
@@ -255,32 +237,15 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
             if status != 'on':
                 log(UNKNOWN_HINT)
                 return 'unknown'
-            if not _ensure_root(probe, stopped):
-                if stopped():
-                    return 'stopped'
-                log(ROOT_HINT)
-                return 'no_root'
-        else:
-            if not _ensure_root(probe, stopped):
-                if stopped():
-                    return 'stopped'
-                log(ROOT_HINT)
-                return 'no_root'
-            if stopped():
-                return 'stopped'
-            xml = _read(probe, pref)
-            if xml is None:
-                log(UNKNOWN_HINT)
-                return 'unknown'
-            status = state(xml)
-            if status == 'off':
-                log('黎明界角色加入动画已是“不播放”。')
-                return 'already_off'
-            if status != 'on':
-                log(UNKNOWN_HINT)
-                return 'unknown'
+        rooted = _rooted(probe)
         if stopped():
             return 'stopped'
+        if not rooted:
+            log(ROOT_HINT)
+            return 'no_root'
+        if xml is None:
+            log(UNKNOWN_HINT)
+            return 'unknown'
         before_apply()
         stop = _stop(run, package, stopped)
         if stop != STOP_STOPPED:
@@ -315,7 +280,7 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
     except _ProbeTimeout:
         if stopped():
             return 'stopped'
-        log('检查角色加入动画已用完 30 秒，跳过本地修改，任务继续。')
+        log('检查角色加入动画已用完 30 秒，跳过本地修改。' + MAP_HINT)
         return 'probe_timeout'
     except Exception:
         log(ERROR_HINT)

@@ -557,6 +557,7 @@
                         IsVisible="{Binding PcrHasStartError}" IsEnabled="{Binding CanEditPcrTarget}"
                         VerticalAlignment="Center" Padding="10,6" />
                 <Button x:Name="PcrStartStopButton" Grid.Column="3" Command="{Binding ToggleCommand}"
+                        IsVisible="{calcBinding:Binding '!IsClanManualMatch or IsRunning or PcrCleanupPending'}"
                         IsEnabled="{calcBinding:Binding 'ToggleEnable and !PcrCleanupPending'}"
                         Classes="Flat Rounded" Background="{DynamicResource SukiPrimaryColor}" Foreground="White" Padding="20,10" MinWidth="112" VerticalAlignment="Center">
                     <Grid>

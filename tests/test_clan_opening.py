@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from pcr_maa import clan_battle, clan_battle_native as backend, native
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_characters import ClanBattleCharacters
 from test_clan_battle import Controls, plan
 

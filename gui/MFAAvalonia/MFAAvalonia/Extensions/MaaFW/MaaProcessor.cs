@@ -3576,10 +3576,10 @@ public class MaaProcessor
         return true;
     }
 
-    private void EndTaskRun()
+    private void EndTaskRun(long feedbackRun, AdbDeviceInfo? completedAxisDevice)
     {
         var viewModel = ViewModel;
-        var feedbackRun = viewModel?.CurrentPcrFeedbackRun ?? 0;
+        var generation = viewModel?.AxisAdbStatusGeneration;
         Interlocked.Exchange(ref _isTaskRunActive, 0);
         DispatcherHelper.PostOnMainThread(() =>
         {
@@ -3590,6 +3590,8 @@ public class MaaProcessor
                 // IsRunning may already be false while the run was still active.
                 viewModel.NotifyPcrDiagnosticBoundary();
                 MFAAvalonia.Pcr.PcrProfileRunGate.Notify();
+                if (completedAxisDevice != null && generation == viewModel.AxisAdbStatusGeneration)
+                    _ = viewModel.RefreshAxisAdbStatusAsync(feedbackRun, completedAxisDevice);
             }
         });
     }
@@ -4780,6 +4782,9 @@ public class MaaProcessor
     {
         var viewModel = ViewModel;
         var feedbackRun = viewModel?.CurrentPcrFeedbackRun ?? 0;
+        var completedAxisDevice = status == MFATask.MFATaskStatus.SUCCEEDED
+            && viewModel is { IsConnected: true, IsAxisProfile: true, CurrentDevice: AdbDeviceInfo target }
+            ? target : null;
         if (MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled)
         {
             viewModel?.AddPcrLiveLog("任务已结束，正在释放执行资源…");
@@ -4794,7 +4799,7 @@ public class MaaProcessor
             : status == MFATask.MFATaskStatus.FAILED ? "failed" : "stopped",
             needsFailureMessage && string.IsNullOrWhiteSpace(viewModel?.PcrRunSummary) ? failureMessage : null);
         // Finish this run's diagnostics before another run can replace the log.
-        EndTaskRun();
+        EndTaskRun(feedbackRun, completedAxisDevice);
     }
 
     private MaaJobStatus AbortCurrentTasker()

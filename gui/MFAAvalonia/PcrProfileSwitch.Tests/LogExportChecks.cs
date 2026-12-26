@@ -29,6 +29,7 @@ internal static class LogExportChecks
         void Check(bool ok, string name) { if (!ok) throw new InvalidOperationException(name); count++; }
         var root = Path.Combine(fixtureDirectory, "log-export", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        RunReferenceChoiceChecks(Path.Combine(root, "reference-choice"), Check);
         RunPublishChecks(Path.Combine(root, "publish"), Check);
         RunSingleArchiveChecks(Path.Combine(root, "single-archive"), Check);
         RunRotationChecks(Path.Combine(root, "rotation"), Check);
@@ -386,6 +387,23 @@ internal static class LogExportChecks
         var originalFrame=Path.Combine(Path.GetDirectoryName(evidence)!,Path.GetFileNameWithoutExtension(evidence)+"-frame.png");
         var failureEntry=".runtime/ocr-export/labyrinth/"+Path.GetFileName(Path.GetDirectoryName(evidence))+"/"
             +Path.GetFileNameWithoutExtension(evidence)+"-failure.png";
+        var unknownStem = new string('e', 32);
+        var unknownEvidence = Path.Combine(Path.GetDirectoryName(evidence)!, unknownStem + ".json");
+        var unknownFrame = Path.ChangeExtension(unknownEvidence, null) + "-frame.png";
+        using (var bitmap = new SkiaSharp.SKBitmap(1280, 720))
+        {
+            bitmap.Erase(SkiaSharp.SKColors.Green);
+            using var png = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            File.WriteAllBytes(unknownFrame, png.ToArray());
+        }
+        var unknown = (JObject)failure.DeepClone();
+        unknown["node"] = "LabySceneObserved"; unknown["entry"] = "LabySceneObserved"; unknown["hit"] = true;
+        unknown["recognition"] = new JObject { ["best"] = new JObject { ["detail"] = new JObject {
+            ["kind"] = "unknown", ["payload"] = new JObject { ["text"] = "PRIVATE_SECRET" } } } };
+        unknown["images"]!["frame"]!["path"] = Path.GetFileName(unknownFrame);
+        unknown["images"]!["frame"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(unknownFrame)));
+        File.WriteAllText(unknownEvidence, unknown.ToString());
+        var unknownEntry = ".runtime/ocr-export/labyrinth/" + Path.GetFileName(Path.GetDirectoryName(evidence)) + "/" + unknownStem;
         var sourceBefore = Directory.GetFiles(input, "*", SearchOption.AllDirectories).ToDictionary(
             path => path, path => SHA256.HashData(File.ReadAllBytes(path)));
         var expected = Directory.GetFiles(input, "*", SearchOption.AllDirectories).ToDictionary(
@@ -393,8 +411,10 @@ internal static class LogExportChecks
             path => SHA256.HashData(File.ReadAllBytes(path)));
         foreach (var raw in expected.Keys.Where(path => path.StartsWith(".runtime/ocr-failures/", StringComparison.Ordinal)).ToArray()) expected.Remove(raw);
         var expectedEvidence = Path.Combine(root,"expected-evidence");
-        typeof(PcrAlphaOwner).Assembly.GetType("MFAAvalonia.Pcr.PcrOcrEvidence",true)!
-            .GetMethod("WriteSnapshot",BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,[input,evidence,expectedEvidence,"labyrinth"]);
+        var writeSnapshot = typeof(PcrAlphaOwner).Assembly.GetType("MFAAvalonia.Pcr.PcrOcrEvidence",true)!
+            .GetMethod("WriteSnapshot",BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var source in new[] { evidence, unknownEvidence })
+            writeSnapshot.Invoke(null,[input,source,expectedEvidence,"labyrinth"]);
         foreach (var path in Directory.GetFiles(expectedEvidence,"*",SearchOption.AllDirectories))
             expected.Add(Path.GetRelativePath(expectedEvidence,path).Replace('\\','/'),SHA256.HashData(File.ReadAllBytes(path)));
         var dataRoot = typeof(AppPaths).GetProperty(nameof(AppPaths.DataRoot))!;
@@ -427,8 +447,15 @@ internal static class LogExportChecks
                 check(Directory.GetFiles(output, "*-part*.zip").All(path => File.ReadAllText(path) == "previous export must remain"), "existing_sibling_archives_preserved");
                 check(Directory.GetFiles(output).Length == (local ? 2 : 4), "no_extra_export_files");
                 using var zip = ZipFile.OpenRead(chosen);
-                check(zip.Entries.Count(entry=>entry.FullName.StartsWith(".runtime/ocr-export/",StringComparison.Ordinal))==2
+                check(zip.Entries.Count(entry=>entry.FullName.StartsWith(".runtime/ocr-export/",StringComparison.Ordinal))==3
                     && !zip.Entries.Any(entry=>entry.FullName.Contains("ocr-failures") || entry.FullName.EndsWith("-frame.png")),"actual_export_excludes_raw_ocr_metadata_and_source_paths");
+                using (var reader = new StreamReader(zip.GetEntry(unknownEntry + ".json")!.Open()))
+                {
+                    var text = reader.ReadToEnd();
+                    check(zip.GetEntry(unknownEntry + "-failure.png") == null && !text.Contains("PRIVATE_SECRET")
+                        && (string?)JObject.Parse(text)["image_reason"] == "scene_requires_review",
+                        "actual_zip_excludes_unknown_labyrinth_scene_" + local);
+                }
                 using(var image=zip.GetEntry(failureEntry)?.Open())
                     check(image!=null && SHA256.HashData(image).SequenceEqual(SHA256.HashData(File.ReadAllBytes(originalFrame))),
                         "actual_zip_contains_original_labyrinth_failure_frame");
@@ -471,6 +498,65 @@ internal static class LogExportChecks
             System.Threading.Thread.Sleep(5);
         }
         task.GetAwaiter().GetResult();
+    }
+
+    private static void RunReferenceChoiceChecks(string root, Action<bool, string> check)
+    {
+        Directory.CreateDirectory(root);
+        var log = PcrPlayerRunLog.Begin(root, "labyrinth");
+        var known = "image-" + new string('a', 32) + ".png";
+        var unknown = "image-" + new string('b', 32) + ".png";
+        var pending = "image-0badf00d" + new string('c', 24) + ".png";
+        var partial = "image-0badf00d" + new string('e', 24) + ".png";
+        var legacy = "image-" + new string('d', 32) + ".png";
+        using var png = new MemoryStream();
+        using (var frame = new RenderTargetBitmap(new PixelSize(16, 16))) frame.Save(png);
+        var bytes = png.ToArray();
+        foreach (var name in new[] { known, unknown, pending, partial, legacy })
+            File.WriteAllBytes(Path.Combine(log.DirectoryPath, name), bytes);
+        void Receive(string name, bool review)
+        {
+            var message = new JObject { ["event"] = "image", ["function"] = log.Function, ["run_id"] = log.RunId,
+                ["name"] = name, ["role"] = "reference", ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
+            if (review) message["requires_review"] = true;
+            log.Receive(message);
+        }
+        Receive(known, false);
+        Receive(unknown, true);
+        Receive(partial, false); // Metadata arrived without its optional review marker.
+        void CheckChoices(PcrPlayerRunLog current, string stage)
+        {
+            var choices = PcrLiveLogView.ScreenshotChoices(current);
+            CheckBox Box(string name) => choices.Single(c => Path.GetFileName(c.Path) == name).Box;
+            check(Box(known).IsChecked == true && Box(legacy).IsChecked == true, "reference_known_and_legacy_selected_" + stage);
+            check(Box(unknown).IsChecked == false && Box(pending).IsChecked == false && Box(partial).IsChecked == false
+                && Box(unknown).Content?.ToString()?.Contains("请先预览") == true
+                && Box(pending).Content?.ToString()?.Contains("…cccccccc") == true, "reference_review_opt_in_" + stage);
+        }
+        CheckChoices(log, "live");
+        log.Finish("failed");
+        var restored = PcrPlayerRunLog.Latest(root, "labyrinth") ?? throw new InvalidOperationException("reference_reload");
+        CheckChoices(restored, "reload");
+        var choices = PcrLiveLogView.ScreenshotChoices(restored);
+        ZipArchive ExportSelection()
+        {
+            var selected = choices.Where(c => c.Box.IsChecked == true).Select(c => c.Path).ToArray();
+            return new ZipArchive(new MemoryStream(restored.Export(selected, null).Bytes), ZipArchiveMode.Read);
+        }
+        using (var zip = ExportSelection())
+            check(zip.GetEntry(unknown) == null && zip.GetEntry(pending) == null && zip.GetEntry(partial) == null
+                && zip.GetEntry(known) != null && zip.GetEntry(legacy) != null, "reference_default_zip_excludes_review_frames");
+        choices.Single(c => Path.GetFileName(c.Path) == unknown).Box.IsChecked = true;
+        using (var zip = ExportSelection())
+        {
+            using var reader = new StreamReader(zip.GetEntry("manifest.json")!.Open());
+            var images = JObject.Parse(reader.ReadToEnd())["exported_images"]!;
+            var image = images.Single(i => (string?)i["name"] == unknown);
+            check(zip.GetEntry(unknown) != null && zip.GetEntry(pending) == null && zip.GetEntry(partial) == null
+                && (string?)image["role"] == "reference" && (bool?)image["requires_review"] == true,
+                "reference_zip_includes_only_explicitly_selected_review_frame");
+        }
+        CheckChoices(restored, "reopen");
     }
 
     private static void RunPublishChecks(string root, Action<bool, string> check)

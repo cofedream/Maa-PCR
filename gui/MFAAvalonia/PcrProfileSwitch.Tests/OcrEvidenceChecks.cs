@@ -107,6 +107,54 @@ internal static class OcrEvidenceChecks
         check((string?)safe["image_status"]=="missing" && !File.Exists(exported),"labyrinth_corrupt_png_refused_after_matching_hash");
         File.WriteAllBytes(frame,originalFrame);
         row["images"]!["frame"]!["sha256"]=Hash(frame);
+
+        // A successful generic recognition may still describe an unknown page.
+        // Reuse the destination so a previous known frame cannot leak through a later snapshot.
+        row["entry"]="LabySceneObserved";row["node"]="LabySceneObserved";row["hit"]=true;
+        static JObject Scene(string kind) => new() { ["kind"]=kind,
+            ["payload"]=new JObject { ["source"]="maa", ["same_frame"]=true, ["text"]="PRIVATE_SECRET" } };
+        static JObject Best(JToken value) => new() { ["best"]=new JObject { ["detail"]=value } };
+        static JArray Action(string kind) => new(
+            new JObject { ["name"]="LabySceneActionControl", ["detail"]=Best(Scene("map")) },
+            new JObject { ["name"]="LabySceneActionGuard", ["detail"]=Best(Scene(kind)) });
+        void SceneSnapshot(JToken? recognition, bool include, string name)
+        {
+            row["recognition"]=recognition;
+            File.WriteAllText(metadata,row.ToString()); Write();
+            var snapshot=JObject.Parse(File.ReadAllText(Path.Combine(target,stem+".json")));
+            check((int?)snapshot["task_id"]==1 && (int?)snapshot["reco_id"]==2
+                && !snapshot.ToString().Contains("PRIVATE_SECRET") && snapshot["recognition"]==null
+                && (include
+                    ? (string?)snapshot["image_status"]=="saved" && File.Exists(exported) && Hash(exported)==Hash(frame)
+                    : (string?)snapshot["image_status"]=="missing" && (string?)snapshot["image_reason"]=="scene_requires_review"
+                        && snapshot["image"]==null && !File.Exists(exported)), "ocr_scene_"+name);
+        }
+        SceneSnapshot(Best(Scene("shop")),true,"confirmed_shop");
+        SceneSnapshot(Best(Scene("unknown")),false,"unknown_hit");
+        SceneSnapshot(new JValue(Best(Scene("joined")).ToString()),true,"confirmed_json");
+        SceneSnapshot(new JValue(Best(Scene("unknown")).ToString()),false,"unknown_json");
+        SceneSnapshot(new JObject { ["detail"]=Scene("map") },true,"confirmed_detail");
+        SceneSnapshot(new JObject { ["detail"]=Scene("unknown").ToString() },false,"unknown_detail_json");
+        SceneSnapshot(Scene("character_animation"),true,"confirmed_flat");
+        SceneSnapshot(Scene("connecting"),false,"covered");
+        SceneSnapshot(Scene("unknown"),false,"unknown_flat");
+        SceneSnapshot(Scene("unrecognized_future_page"),false,"unrecognized_kind");
+        SceneSnapshot(new JObject { ["kind"]="shop" },false,"missing_payload");
+        var stale=Scene("shop");stale["payload"]!["same_frame"]=false;
+        SceneSnapshot(stale,false,"different_frame");
+        SceneSnapshot(new JValue("{broken"),false,"malformed");
+        SceneSnapshot(null,false,"missing_recognition");
+        row["hit"]=false;
+        SceneSnapshot(Scene("shop"),false,"failed_recognition");
+        row["hit"]=true;row["entry"]="LabySceneActionOnce";row["node"]="LabySceneActionOnce";
+        SceneSnapshot(Action("joined"),true,"action_guard");
+        SceneSnapshot(Action("unknown"),false,"unknown_action_guard");
+        var missedGuard=Action("joined");missedGuard[1]!["hit"]=false;
+        SceneSnapshot(missedGuard,false,"failed_action_guard");
+        SceneSnapshot(Best(Scene("unknown")),false,"unknown_action");
+        row["node"]="LabySceneActionControl";
+        SceneSnapshot(new JObject { ["text"]="关闭" },false,"unqualified_action_control");
+        row.Remove("entry");
         row["owner"]="daily";row["node"]="LabyCharacters"+new string('a',32)+"Read";row["hit"]=true;
         row["recognition"]=new JObject { ["page"]="joined",["password"]="PRIVATE_SECRET" };
         File.WriteAllText(metadata,row.ToString()); Write();

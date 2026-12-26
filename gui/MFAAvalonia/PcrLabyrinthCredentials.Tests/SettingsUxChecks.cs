@@ -43,9 +43,25 @@ internal static class SettingsUxChecks
         require(rootMarkup.Descendants().Any(node => node.Name.LocalName == "TextBlock"
                 && (string?)node.Attribute("Text") == "{Binding DevelopmentIdentitySuffix}"),
             "settings_window_title_shows_development_identity");
-        require(nodes.Count(node => node.Name.LocalName == "PcrCountInput") == 4
+        require(nodes.Count(node => node.Name.LocalName == "PcrCountInput") == 8
             && nodes.Where(node => node.Name.LocalName == "PcrCountInput")
                 .All(node => (string?)node.Attribute("ClipValueToMinMax") == "False"), "settings_numeric_inputs_preserve_invalid_drafts");
+        require(new[] { "TargetScoreInput", "MinExBattlesInput", "AllowanceInput", "ScoreScreeningSelector",
+                "ScoreMinProbabilityInput", "ScoreEstimateFilterToggle" }.All(name => nodes.All(node => (string?)node.Attribute("Name") != name))
+            && !nodes.Any(node => (string?)node.Attribute("Content") == "固定模板要求完美开局"),
+            "retired_route_and_probability_inputs_are_absent");
+        require(Named("ScoreLimits").Ancestors().Contains(Named("SmartScoreOptions"))
+            && Named("ScoreTicketLimitInput").Ancestors().Contains(Named("ScoreLimits"))
+            && Named("Area3BossInput").Ancestors().Contains(Named("RouteAdvancedSettings"))
+            && Named("Area5BossInput").Ancestors().Contains(Named("RouteAdvancedSettings")),
+            "score_limits_and_boss_filters_are_separately_collapsible");
+        foreach (var (name, low, high) in new[] {
+            ("SmartTargetScoreInput", "1", "999999"),
+            ("ScoreTicketLimitInput", "1", "10000"), ("ScoreTimeLimitInput", "60", "86400"),
+            ("ScoreMaxRerollsInput", "0", "9999") })
+            require(Named(name).Ancestors().Contains(Named("SmartScoreOptions"))
+                && (string?)Named(name).Attribute("Minimum") == low && (string?)Named(name).Attribute("Maximum") == high,
+                "smart_route_bounds_" + name);
         require((string?)Named("EventSettings").Attribute("Header") == "事件策略"
             && (string?)Named("RelicSettings").Attribute("Header") == "遗物与商店策略", "settings_event_strategy_is_independent_section");
         require(new[] { "NormalWinRateInput", "ExtremeWinRateInput" }.All(name => Named(name).Ancestors().Contains(Named("EventSettings")))
@@ -72,7 +88,12 @@ internal static class SettingsUxChecks
         var settings = vm.LabyrinthSettings;
         require(settings.AccountSummary.Contains("待填写") && !settings.Status.StartsWith("已自动保存"),
             "settings_empty_account_and_unsaved_initial_state_are_explicit");
-        require(settings.Reroll && (bool)settings.Snapshot()["reroll"]!, "settings_fresh_reroll_defaults_on");
+        require(settings.IsSmartScoreRoute && settings.TargetScore == "0" && settings.ScoreScreening == "智能"
+            && settings.ScorePreset == "跟随难度" && settings.RouteHint.Contains("难度 1 不限目标")
+            && settings.ScoreAction == "开局自动筛图" && !settings.Reroll && (bool)settings.Snapshot()["reroll"]!
+            && settings.ScoreActionHint.Contains("进图后不因分数退局") && settings.ScoreActionHint.Contains("动态改线")
+            && settings.AdaptiveShop && settings.AutoEquip,
+            "fresh_protocol_profile_screens_only_before_play");
         require(settings.MaxAttempts == "100" && (int)settings.Snapshot()["max_attempts"]! == 100,
             "settings_reroll_attempts_default_100");
         var legacyConfig = new InstanceConfiguration("pcr-settings-legacy-no-reroll");
@@ -165,9 +186,22 @@ internal static class SettingsUxChecks
             window.Show();
             Dispatcher.UIThread.RunJobs();
             CheckGoalModeSettings(view, vm, owner, require);
+            CheckRouteCompatibility(view, vm, owner, require);
+            CheckOpeningBudget(view, vm, owner, require);
             var reroll = view.GetLogicalDescendants().OfType<CheckBox>()
                 .Single(control => (control.Content as string)?.StartsWith("启用刷开局") == true);
-            require(reroll.IsChecked == true, "settings_reroll_checkbox_initially_checked");
+            var selector = view.FindControl<ComboBox>("RouteModeSelector")!;
+            require(!reroll.IsEffectivelyVisible && selector.SelectedItem as string == "智能冲分"
+                && !view.FindControl<StackPanel>("LegacyRouteNotice")!.IsVisible,
+                "new_settings_do_not_offer_legacy_screening");
+            selector.SetCurrentValue(ComboBox.SelectedItemProperty, "稳定通关");
+            Dispatcher.UIThread.RunJobs();
+            require(reroll.IsChecked == false && !owner(new InstanceConfiguration(id)).LabyrinthSettings.Reroll,
+                "stable_route_does_not_inherit_reroll_permission");
+            reroll.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+            Dispatcher.UIThread.RunJobs();
+            require(reroll.IsChecked == true && owner(new InstanceConfiguration(id)).LabyrinthSettings.Reroll,
+                "settings_reroll_may_be_explicitly_enabled");
             reroll.SetCurrentValue(CheckBox.IsCheckedProperty, false);
             Dispatcher.UIThread.RunJobs();
             require(!settings.Reroll && !(bool)settings.Snapshot()["reroll"]!
@@ -272,6 +306,98 @@ internal static class SettingsUxChecks
             Dispatcher.UIThread.RunJobs();
             require(settings.Difficulty == "2" && owner(new InstanceConfiguration(id)).LabyrinthSettings.Difficulty == "2",
                 "settings_valid_numeric_edit_is_saved");
+            settings.RouteMode = "冲分";
+            settings.MinExBattles = "17";
+            settings.Difficulty = "1";
+            Dispatcher.UIThread.RunJobs();
+            view.RevealValidationField(settings.Status);
+            Dispatcher.UIThread.RunJobs();
+            var clearMinimum = view.FindControl<Button>("ClearLegacyMinimumButton")!;
+            require(settings.Status.Contains("0–16") && settings.MinExBattles == "17" && clearMinimum.IsEffectivelyVisible
+                && view.FindControl<Expander>("RouteSettings")!.IsExpanded
+                && owner(new InstanceConfiguration(id)).LabyrinthSettings.Difficulty == "2",
+                "impossible_old_ex_requirement_is_neither_clamped_nor_silently_dropped");
+            typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(clearMinimum, null);
+            Dispatcher.UIThread.RunJobs();
+            require(settings.MinExBattles == "0" && !clearMinimum.IsEffectivelyVisible
+                && owner(new InstanceConfiguration(id)).LabyrinthSettings.Difficulty == "1",
+                "removing_the_old_ex_requirement_revalidates_the_shorter_map");
+            settings.Difficulty = "5";
+            selector.SetCurrentValue(ComboBox.SelectedItemProperty, "稳定通关");
+            selector.SetCurrentValue(ComboBox.SelectedItemProperty, "智能冲分");
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+            var customTarget = view.FindControl<PcrCountInput>("SmartTargetScoreInput")!;
+            var autoRetry = view.FindControl<PcrCountInput>("ScoreMaxRerollsInput")!;
+            var limits = view.FindControl<Expander>("ScoreLimits")!;
+            var actions = view.FindControl<ComboBox>("ScoreActionSelector")!;
+            require(settings.IsSmartScoreRoute && !customTarget.IsVisible && !autoRetry.IsEffectivelyEnabled
+                && !view.FindControl<StackPanel>("LegacyRerollSettings")!.IsVisible
+                && view.FindControl<CheckBox>("KeepOldRunToggle") is null
+                && view.FindControl<TextBlock>("FreshStartHint") is { IsVisible: true, Text: { } warning } && warning.Contains("放弃旧局")
+                && settings.MinExBattles == "0" && !limits.IsExpanded && (limits.Tag as string)?.Contains("90 分钟") == true
+                && actions.Items.OfType<string>().SequenceEqual(new[] { "仅提示", "开局自动筛图", "开局与局内自动重刷" }),
+                "smart_initial_hint_has_three_permissions_visible_limits_and_no_minimum");
+            view.FindControl<ComboBox>("ScorePresetSelector")!.SetCurrentValue(ComboBox.SelectedItemProperty, "自定义");
+            actions.SetCurrentValue(ComboBox.SelectedItemProperty, "开局与局内自动重刷");
+            limits.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+            require(customTarget.IsEffectivelyVisible && autoRetry.IsEffectivelyEnabled
+                && settings.ScoreScreeningHint.Contains("4,200") && settings.ScoreScreeningHint.Contains("所有路线")
+                && !settings.LegacyScreening,
+                "smart_custom_target_reveals_no_probability_settings");
+            customTarget.SetCurrentValue(NumericUpDown.TextProperty, "45555");
+            autoRetry.SetCurrentValue(NumericUpDown.TextProperty, "4");
+            Dispatcher.UIThread.RunJobs();
+            var restoredSmart = owner(new InstanceConfiguration(id)).LabyrinthSettings;
+            require(restoredSmart.IsSmartScoreRoute && restoredSmart.TargetScore == "45555" && restoredSmart.ScorePreset == "自定义"
+                && restoredSmart.ScoreScreening == "智能" && restoredSmart.ScoreMaxRerolls == "4"
+                && restoredSmart.AutoScreening && !restoredSmart.StrictScreening
+                && (limits.Tag as string)?.Contains("本次最多可筛掉 2 张图") == true
+                && settings.ScoreActionHint.Contains("最终 Boss 前") && settings.ScoreActionHint.Contains("放弃已打进度"),
+                "smart_active_controls_and_limits_are_persisted");
+            var tickets = view.FindControl<PcrCountInput>("ScoreTicketLimitInput")!;
+            tickets.SetCurrentValue(NumericUpDown.TextProperty, "1");
+            Dispatcher.UIThread.RunJobs();
+            require(settings.ScoreActionHint.Contains("无法重刷") && restoredSmart.ScoreTicketLimit == "3"
+                && owner(new InstanceConfiguration(id)).LabyrinthSettings.ScoreTicketLimit == "1",
+                "one_ticket_disables_reopening_even_when_the_reroll_budget_is_larger");
+            tickets.SetCurrentValue(NumericUpDown.TextProperty, "3");
+            var seconds = view.FindControl<PcrCountInput>("ScoreTimeLimitInput")!;
+            window.Width = 390;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+            var choices = view.FindControl<Grid>("ScoreChoices")!;
+            var row = new[] { tickets, autoRetry, seconds }.Select(control => control.TranslatePoint(default, limits)?.Y).ToArray();
+            require(choices.Bounds.Width is > 0 and < 390 && actions.Bounds.Width > 200
+                && Grid.GetRow(choices.Children[1]) == 1 && row[0].HasValue && row.Distinct().Count() == 1,
+                "narrow_window_stacks_the_long_action_and_aligns_the_three_limits");
+            window.Width = 960;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+            require(Grid.GetRow(choices.Children[1]) == 0 && Grid.GetColumn(choices.Children[1]) == 1,
+                "wide_window_restores_the_two_score_columns");
+            seconds.SetCurrentValue(NumericUpDown.TextProperty, "59");
+            Dispatcher.UIThread.RunJobs();
+            blur.Invoke(seconds, new object[] { new RoutedEventArgs(InputElement.LostFocusEvent) });
+            view.FindControl<Expander>("RouteSettings")!.IsExpanded = false;
+            limits.IsExpanded = false;
+            view.RevealValidationField(settings.Status);
+            Dispatcher.UIThread.RunJobs();
+            require(seconds.Text == "59" && settings.Status.Contains("总时长") && limits.IsExpanded && view.FindControl<Expander>("RouteSettings")!.IsExpanded
+                && owner(new InstanceConfiguration(id)).LabyrinthSettings.ScoreTimeLimit == "5400",
+                "smart_limit_invalid_draft_is_preserved_and_revealed_without_saving");
+            seconds.SetCurrentValue(NumericUpDown.TextProperty, "5400");
+            selector.SetCurrentValue(ComboBox.SelectedItemProperty, "快速通关");
+            Dispatcher.UIThread.RunJobs();
+            require(settings.MinExBattles == "0" && !settings.IsSmartScoreRoute && !settings.Reroll
+                && view.FindControl<CheckBox>("KeepOldRunToggle") is null && view.FindControl<TextBlock>("FreshStartHint")!.IsVisible
+                && view.FindControl<StackPanel>("LegacyRerollSettings")!.IsVisible,
+                "leaving_continuous_smart_mode_does_not_grant_classic_restarts");
+            settings.Difficulty = "2"; settings.RouteMode = "价值路线 v2";
+            view.FindControl<Expander>("RouteSettings")!.IsExpanded = false;
+            Dispatcher.UIThread.RunJobs();
             var saved = File.ReadAllBytes(path);
             view.RevealValidationField("本次未能开始：请填写游戏玩家 ID（个人简介，非B站 UID），必须为正整数。");
             Dispatcher.UIThread.RunJobs();
@@ -301,6 +427,249 @@ internal static class SettingsUxChecks
             frame.Save(Path.Combine(output, "labyrinth-basic.png"));
         }
         finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+    }
+
+    private static void CheckOpeningBudget(PcrLabyrinthView view, TaskQueueViewModel previous,
+        Func<InstanceConfiguration, TaskQueueViewModel> owner, Action<bool, string> require)
+    {
+        const string id = "pcr-opening-budget";
+        var config = new InstanceConfiguration(id);
+        var vm = owner(config);
+        var settings = vm.LabyrinthSettings;
+        var limits = view.FindControl<Expander>("ScoreLimits")!;
+        var routes = view.FindControl<Expander>("RouteSettings")!;
+        bool Shows(int n) => (limits.Tag as string)?.Contains($"本次最多可筛掉 {n} 张图") == true
+            && settings.ScoreBudgetHint.Contains($"本次最多可筛掉 {n} 张图");
+        bool NoEstimate() => !(limits.Tag as string ?? "").Contains("最多可筛掉") && !settings.ScoreBudgetHint.Contains("最多可筛掉");
+        try
+        {
+            view.DataContext = vm;
+            routes.IsExpanded = limits.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+            var preset = view.FindControl<ComboBox>("ScorePresetSelector")!;
+            var difficulty = view.FindControl<PcrCountInput>("DifficultyInput")!;
+            require((string?)preset.SelectedItem == "跟随难度" && NoEstimate() && settings.TargetScore == "0",
+                "low_difficulty_default_does_not_screen_based_on_score");
+            difficulty.SetCurrentValue(NumericUpDown.TextProperty, "5");
+            Dispatcher.UIThread.RunJobs();
+            require(settings.TargetScore == "40000" && settings.RouteHint.Contains("难度 5 目标为 40,000 分")
+                && settings.ScorePreset == "跟随难度" && !settings.Snapshot().ContainsKey("draft_score_follow_difficulty"),
+                "high_difficulty_default_uses_daily_score_without_gui_metadata");
+            require(Shows(2) && settings.ScoreAction == "开局自动筛图" && settings.ScoreBudgetHint.Contains("首图")
+                && settings.ScoreBudgetHint.Contains("战败") && settings.ScoreBudgetHint.Contains("90 分钟"),
+                "opening_budget_defaults_count_first_map_and_explain_shared_constraints");
+            var retries = view.FindControl<PcrCountInput>("ScoreMaxRerollsInput")!;
+            var tickets = view.FindControl<PcrCountInput>("ScoreTicketLimitInput")!;
+            retries.SetCurrentValue(NumericUpDown.TextProperty, "5");
+            Dispatcher.UIThread.RunJobs();
+            var restored = owner(new InstanceConfiguration(id)).LabyrinthSettings;
+            require(Shows(2) && settings.ScoreBudgetHint.Contains("开图上限至少设为 6 张")
+                && restored.ScoreMaxRerolls == "5" && restored.ScoreTicketLimit == "3" && restored.AutoScreening,
+                "manual_reroll_cap_never_lifts_ticket_limit");
+            var before = File.ReadAllBytes(config.GetConfigFilePath());
+            _ = settings.Overview;
+            limits.IsExpanded = false;
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(2) && before.SequenceEqual(File.ReadAllBytes(config.GetConfigFilePath())),
+                "viewing_the_budget_has_no_persistence_side_effects");
+            limits.IsExpanded = true;
+            settings.Goals[1].Enabled = true;
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(1), "enabled_guild_reduces_the_shared_budget");
+            settings.Goals[1].Clears = "2";
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(0), "goal_count_reserves_every_completion");
+            settings.Goals[1].Clears = "3";
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(0) && settings.ScoreBudgetHint.Contains("不足以完成全部目标"), "shortage_is_not_an_extra_reroll");
+            settings.Goals[1].Clears = "";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate(), "invalid_goal_draft_hides_screening_count");
+            settings.Goals[1].Enabled = false;
+            settings.Goals[0].Enabled = false;
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate(), "no_guild_means_no_opening_estimate");
+            settings.Goals[0].Enabled = true;
+            settings.Goals[1].Clears = "1";
+            tickets.SetCurrentValue(NumericUpDown.TextProperty, "6");
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(5) && !settings.ScoreBudgetHint.Contains("至少设为"), "increasing_ticket_limit_allows_five_retries");
+            settings.ScoreMaxRerolls = "100";
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(5) && settings.ScoreBudgetHint.Contains("设为 101 张"), "old_maximum_counts_first_map_too");
+            settings.ScoreMaxRerolls = "9999";
+            tickets.SetCurrentValue(NumericUpDown.TextProperty, "10000");
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(9999) && settings.ScoreBudgetHint.Contains("通行证"), "large_screening_budget_includes_first_map");
+            settings.Goals[1].Enabled = true;
+            Dispatcher.UIThread.RunJobs();
+            require(Shows(9998) && settings.ScoreBudgetHint.Contains("超过 10000 张")
+                && !settings.ScoreBudgetHint.Contains("设为 10001 张"), "do_not_suggest_out_of_range_ticket_limits");
+            settings.Goals[1].Enabled = false;
+            settings.ScoreMaxRerolls = "10000";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate(), "invalid_retry_draft_hides_screening_count");
+            settings.ScoreMaxRerolls = "5";
+            settings.ScoreTicketLimit = "0";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate(), "invalid_ticket_draft_hides_screening_count");
+            settings.ScoreTicketLimit = "6";
+            settings.ScoreAction = "仅提示";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate() && !owner(new InstanceConfiguration(id)).LabyrinthSettings.AutoScreening,
+                "hint_only_never_promises_screening");
+            settings.ScoreAction = "开局与局内自动重刷";
+            settings.ScorePreset = "不限目标";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate() && !settings.ScoreActionHint.Contains("最终 Boss"), "unlimited_target_does_not_suggest_score_retirement");
+            foreach (var (label, target) in new[] { ("日常 40,000 分", "40000"), ("进阶 45,000 分", "45000"),
+                ("极限 50,000 分", "50000"), ("自定义", "47777"), ("不限目标", "0") })
+            {
+                preset.SetCurrentValue(ComboBox.SelectedItemProperty, "跟随难度");
+                Dispatcher.UIThread.RunJobs();
+                preset.SetCurrentValue(ComboBox.SelectedItemProperty, label);
+                Dispatcher.UIThread.RunJobs();
+                if (label == "自定义") settings.TargetScore = target;
+                settings.Difficulty = "1";
+                settings.Difficulty = "5";
+                Dispatcher.UIThread.RunJobs();
+                var explicitPlan = owner(new InstanceConfiguration(id)).LabyrinthSettings;
+                require(explicitPlan.ScorePreset == label && explicitPlan.TargetScore == target
+                    && !JObject.Parse(InstanceConfiguration.ReadValueFromFile(id, PcrLabyrinthSettings.Key))
+                        .ContainsKey("draft_score_follow_difficulty"), "explicit_preset_stops_following_" + label);
+            }
+            preset.SetCurrentValue(ComboBox.SelectedItemProperty, "跟随难度");
+            Dispatcher.UIThread.RunJobs();
+            settings.Difficulty = "3";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate() && settings.TargetScore == "0" && settings.RouteHint.Contains("难度 3 不限目标")
+                && owner(new InstanceConfiguration(id)).LabyrinthSettings.ScorePreset == "跟随难度",
+                "returning_to_follow_restores_auto_target");
+            settings.ScorePreset = "日常 40,000 分";
+            settings.ScoreScreening = "普通";
+            Dispatcher.UIThread.RunJobs();
+            require(NoEstimate(), "legacy_rules_do_not_claim_smart_goal_reservations");
+        }
+        finally
+        {
+            routes.IsExpanded = limits.IsExpanded = false;
+            view.DataContext = previous;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+        }
+    }
+
+    private static void CheckRouteCompatibility(PcrLabyrinthView view, TaskQueueViewModel fresh,
+        Func<InstanceConfiguration, TaskQueueViewModel> owner, Action<bool, string> require)
+    {
+        foreach (var (name, savedProfile) in new[] {
+            ("empty", new JObject()),
+            ("saved_unlimited", new JObject { ["route"] = new JObject { ["mode"] = "smart_score",
+                ["target_score"] = 0, ["score_screening"] = "smart" } }),
+            ("saved_daily", new JObject { ["difficulty"] = 5, ["route"] = new JObject { ["mode"] = "smart_score",
+                ["target_score"] = 40000, ["score_screening"] = "smart" } }),
+            ("stale_follow_marker", new JObject { ["draft_score_follow_difficulty"] = true,
+                ["route"] = new JObject { ["mode"] = "smart_score", ["target_score"] = 45000, ["score_screening"] = "smart" } }),
+            ("missing", new JObject { ["route"] = new JObject { ["mode"] = "smart_score", ["score_screening"] = "smart" } }),
+            ("hint", new JObject { ["reroll"] = true, ["route"] = new JObject { ["mode"] = "smart_score",
+                ["score_screening"] = "smart", ["score_action"] = "hint" } }),
+            ("disabled", new JObject { ["reroll"] = false, ["route"] = new JObject { ["mode"] = "smart_score",
+                ["score_screening"] = "smart", ["score_action"] = "opening" } }) })
+        {
+            var oldConfig = new InstanceConfiguration("pcr-preserve-action-" + name);
+            oldConfig.SetValueAndPersist(PcrLabyrinthSettings.Key, savedProfile.ToString(Newtonsoft.Json.Formatting.None));
+            var old = owner(oldConfig).LabyrinthSettings;
+            var oldTarget = old.TargetScore;
+            old.Difficulty = old.Difficulty == "5" ? "1" : "5";
+            require(old.ScoreAction == "仅提示" && !old.AutoScreening && (bool?)old.Snapshot()["reroll"] == false
+                && old.ScorePreset != "跟随难度" && old.TargetScore == oldTarget,
+                "existing_profile_does_not_inherit_opening_permission_" + name);
+        }
+        var panel = view.FindControl<Expander>("RouteSettings")!;
+        var selector = view.FindControl<ComboBox>("RouteModeSelector")!;
+        var notice = view.FindControl<StackPanel>("LegacyRouteNotice")!;
+        var upgrade = view.FindControl<Button>("UpgradeScreeningButton")!;
+        var switchRoute = view.FindControl<Button>("SwitchToSmartButton")!;
+        panel.IsExpanded = true;
+        try
+        {
+            foreach (var mode in new[] { "value", "template", "score", "normal", "strict", "missing", "veto" })
+            {
+                var id = "pcr-settings-legacy-route-" + mode;
+                var config = new InstanceConfiguration(id);
+                bool oldSmart = mode is "normal" or "strict" or "missing" or "veto";
+                var route = new JObject {
+                    ["mode"] = oldSmart ? "smart_score" : mode, ["perfect_start"] = false,
+                    ["allowance"] = 3, ["third_choice"] = "event",
+                    ["area3_bosses"] = new JArray(312505), ["area5_bosses"] = new JArray(310103)
+                };
+                if (mode == "score" || oldSmart) route["min_ex_battles"] = 4;
+                if (mode != "missing" && (mode == "score" || oldSmart)) route["target_score"] = 47555;
+                if (oldSmart)
+                {
+                    if (mode != "missing") route["score_screening"] = mode == "strict" ? "strict" : "normal";
+                    route["score_action"] = "opening";
+                    route["score_estimate_filter"] = mode is "normal" or "missing";
+                    route["score_min_probability"] = 21;
+                    route["score_max_rerolls"] = 1;
+                    route["score_ticket_limit"] = 2;
+                    route["score_time_limit"] = 1801;
+                }
+                var saved = new JObject { ["version"] = 1, ["route"] = route, ["reroll"] = true,
+                    ["draft_score_estimate_filter"] = mode == "veto" };
+                config.SetValueAndPersist(PcrLabyrinthSettings.Key, saved.ToString(Newtonsoft.Json.Formatting.None));
+                var original = File.ReadAllBytes(config.GetConfigFilePath());
+                var vm = owner(config);
+                var settings = vm.LabyrinthSettings;
+                PcrLabyrinthSettings Reopen() => owner(new InstanceConfiguration(id)).LabyrinthSettings;
+                view.DataContext = vm;
+                Dispatcher.UIThread.RunJobs();
+                view.UpdateLayout();
+                require(notice.IsEffectivelyVisible && upgrade.IsEffectivelyVisible == oldSmart
+                    && switchRoute.IsEffectivelyVisible != oldSmart && settings.LegacyScreening == oldSmart
+                    && (oldSmart ? selector.SelectedItem as string == "智能冲分" : selector.SelectedItem == null)
+                    && original.SequenceEqual(File.ReadAllBytes(config.GetConfigFilePath())),
+                    "legacy_route_load_is_read_only_" + mode);
+                var before = settings.Snapshot();
+                settings.Save();
+                Dispatcher.UIThread.RunJobs();
+                require(JToken.DeepEquals(before, Reopen().Snapshot()) && !settings.AdaptiveShop && !settings.AutoEquip,
+                    "legacy_settings_roundtrip_without_new_defaults_" + mode);
+                if (!oldSmart)
+                {
+                    require((string?)before["route"]?["mode"] == mode && (int?)before["route"]?["allowance"] == 3
+                        && (bool?)before["route"]?["perfect_start"] == false && (bool?)before["reroll"] == true,
+                        "legacy_route_preserves_old_conditions_" + mode);
+                    continue;
+                }
+                require((string?)before["route"]?["score_screening"] == (mode == "strict" ? "strict" : "normal")
+                    && (string?)before["route"]?["score_action"] == "opening"
+                    && (int?)before["route"]?["score_min_probability"] == 21
+                    && (int?)before["route"]?["target_score"] == (mode == "missing" ? 0 : 47555)
+                    && (bool?)before["route"]?["score_estimate_filter"] == (mode == "normal"),
+                    "legacy_screening_retains_only_effective_authorizations_" + mode);
+                typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(upgrade, null);
+                Dispatcher.UIThread.RunJobs();
+                var updated = Reopen();
+                var now = updated.Snapshot();
+                require(!notice.IsVisible && !updated.LegacyScreening && updated.ScoreAction == "仅提示"
+                    && updated.TargetScore == settings.TargetScore && updated.MinExBattles == "4"
+                    && updated.ScoreMaxRerolls == "1" && updated.ScoreTicketLimit == "2" && updated.ScoreTimeLimit == "1801"
+                    && (string?)now["route"]?["score_screening"] == "smart"
+                    && (bool?)now["route"]?["score_estimate_filter"] == false
+                    && (int?)now["route"]?["score_min_probability"] == 5 && (bool?)now["reroll"] == false
+                    && !updated.Reroll && !updated.AutoEquip && !updated.AdaptiveShop,
+                    "explicit_upgrade_keeps_targets_and_budgets_without_authorizing_restarts_" + mode);
+            }
+        }
+        finally
+        {
+            view.DataContext = fresh;
+            panel.IsExpanded = false;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+        }
     }
 
     private static void CheckGoalModeSettings(PcrLabyrinthView view, TaskQueueViewModel fresh,

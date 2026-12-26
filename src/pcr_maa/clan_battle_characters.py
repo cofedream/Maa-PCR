@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from types import SimpleNamespace
 
 import cv2
 from maa.custom_recognition import CustomRecognition
@@ -158,6 +159,14 @@ class ClanBattleCharacters(GuideTrialCharacters):
                 or not 1 <= page['remaining_seconds'] <= params['opening_expected_seconds']):
             return None
         state = self.read_controls(argv.image)
+        original = getattr(self, 'opening_verified_hud', None)
+        if original and 'opening_expected_seconds' in params:
+            ids = state.get('unit_ids') or []
+            if (len(ids) == 5 and all(type(uid) is int and uid > 0 for uid in ids)
+                    and ids != original['unit_ids']):
+                # A readable but different lineup cannot become the same opening again.
+                self.opening_match_fallback = True
+                return None
         if (type(state.get('auto')) is not bool or len(state.get('sets', [])) != 5
                 or any(type(value) is not bool for value in state['sets'])
                 or set(state.get('unit_ids', [])) != set(self.team)
@@ -238,6 +247,7 @@ class ClanBattleCharacters(GuideTrialCharacters):
         from .clan_battle_opening_observation import OpeningObservation
         self.opening_token, self.opening_started, self.opening_origin = token, False, None
         self.opening_match_fallback = False
+        self.opening_retry_anchor = self.opening_verified_hud = None
         self.opening_control_policy = deepcopy(control_policy)
         self.opening_owner_source = owner_source
         self.opening_start_seconds, self.opening_action_kind = start_seconds, action_kind
@@ -384,6 +394,83 @@ class ClanBattleCharacters(GuideTrialCharacters):
             return None
         return self.AnalyzeResult(box=target, detail=state)
 
+    def _running_match(self, context, argv, params):
+        if (not getattr(self, 'opening_started', False) or self.plan.get('switches')
+                or getattr(self, 'opening_match_fallback', False)
+                or params.get('opening_start_token') != getattr(self, 'opening_token', None)
+                or type(params.get('battle_speed')) is not int or params['battle_speed'] != 2
+                or type(params.get('start_seconds')) is not int or not 1 <= params['start_seconds'] <= 90):
+            return None
+        result = self.battle_control(context, argv, dict(mode='battle_read',
+            opening_expected_seconds=params['start_seconds']))
+        if result is None:
+            return None
+        state = dict(result.detail)
+        if context.tasker.stopping:
+            return None
+        if (type(state.get('battle_speed')) is not int or state['battle_speed'] != 2
+                or state.get('auto') is not self.plan.get('auto')
+                or {str(uid): value for uid, value in zip(state['unit_ids'], state['sets'])}
+                    != self.plan.get('set_by_unit')):
+            # A later HUD cannot erase an observed difference or unknown speed in this Start.
+            self.opening_match_fallback = True
+            return None
+        # This same-frame match needs no input and is not first-UB evidence.
+        state.update(opening_direct=True, opening_start_token=self.opening_token, paused=False)
+        return self.AnalyzeResult(box=[0, 0, 1, 1], detail=state)
+
+    def _running_after_retry(self, context, argv, params):
+        # Only two acknowledged menu attempts can reach this read-only node.
+        # Validate the *original* HUD from before the first tap as well as the
+        # current running frame. A later match alone cannot certify the opener.
+        observer = self.opening_observer
+        if (self.opening_action_kind != 'simulation' or self.opening_start_seconds != 90
+                or params.get('start_seconds') != 90 or self.plan.get('support_mode') != 'none'
+                or self.calibration.get('version') != 2 or self.page.current_page != 'battle'
+                or not self.opening_started or self.opening_origin is not None
+                or observer.anchors_invalidated or observer.start_token != self.opening_token
+                or 'paused' in observer.anchor_refs or self.opening_match_fallback):
+            return None
+        if not self._opening_rule_owner_valid() or self.page.hit(context, argv.image, 'LabyDisconnect6002Observed'):
+            self.opening_match_fallback = True
+            return None
+        initial = observer.anchor_refs.get('battle')
+        before = observer.anchor_refs.get('before_start')
+        if (not initial or not before or initial != self.opening_retry_anchor
+                or before['start_token'] != self.opening_token or initial['start_token'] != self.opening_token
+                or before['observation_index'] >= initial['observation_index']
+                or any(self.page.hit(context, argv.image, f'CBOpening_paused_guards_{i}') for i in range(2))):
+            return None
+        if self.opening_verified_hud is None:
+            # The old image is immutable. Do not repeat an expensive, failed read
+            # or delay a real pause. Subsequent frames still try CBOpeningRead first.
+            self.opening_retry_anchor = None
+            frame = observer.anchor_frames['battle']
+            if hashlib.sha256(frame.tobytes()).hexdigest() != initial['frame_pixel_sha256']:
+                return None
+            match = self._running_match(context, SimpleNamespace(image=frame), params)
+            if match is None or not 85 <= match.detail['remaining_seconds'] < 90:
+                return None
+            self.opening_verified_hud = dict(match.detail)
+            self.opening_retry_anchor = dict(initial)
+        original = self.opening_verified_hud
+        current = self._running_match(context, argv, params)
+        if not self._opening_rule_owner_valid() or context.tasker.stopping:
+            self.opening_match_fallback = True
+            return None
+        if current is None:
+            return None
+        if (original['frame_pixel_sha256'] != initial['frame_pixel_sha256']
+                or current.detail['remaining_seconds'] > original['remaining_seconds']
+                or any(current.detail[k] != original[k] for k in ('auto', 'sets', 'unit_ids', 'battle_speed'))):
+            self.opening_match_fallback = True
+            return None
+        if current.detail['remaining_seconds'] == original['remaining_seconds']:
+            return None
+        # No setting changes, resume click or first-UB claim on this path.
+        return self.AnalyzeResult(box=[0, 0, 1, 1], detail=dict(current.detail,
+            opening_retry_readback=True, initial_hud=original))
+
     def analyze(self, context, argv):
         try:
             if context.tasker.stopping or argv.image is None or argv.image.shape != (720, 1280, 3):
@@ -406,36 +493,27 @@ class ClanBattleCharacters(GuideTrialCharacters):
                 return self.AnalyzeResult(box=[0, 0, 1, 1],
                     detail=dict(capture_interval='unknown', source='owner_callback_image', opening_anchor=anchor))
             if mode == 'opening_match':
-                if (not getattr(self, 'opening_started', False) or self.plan.get('switches')
-                        or getattr(self, 'opening_match_fallback', False)
-                        or params.get('opening_start_token') != getattr(self, 'opening_token', None)
-                        or type(params.get('battle_speed')) is not int or params['battle_speed'] != 2
-                        or type(params.get('start_seconds')) is not int or not 1 <= params['start_seconds'] <= 90):
+                return self._running_match(context, argv, params)
+            if mode == 'opening_after_retry':
+                try:
+                    return self._running_after_retry(context, argv, params)
+                except RuntimeError as exc:
+                    if str(exc) == 'clan_battle_disconnected_6002':
+                        self.opening_match_fallback = True
                     return None
-                result = self.battle_control(context, argv, dict(mode='battle_read',
-                    opening_expected_seconds=params['start_seconds']))
-                if result is None:
-                    return None
-                state = dict(result.detail)
-                if context.tasker.stopping:
-                    return None
-                if (type(state.get('battle_speed')) is not int or state['battle_speed'] != 2
-                        or state.get('auto') is not self.plan.get('auto')
-                        or {str(uid): value for uid, value in zip(state['unit_ids'], state['sets'])}
-                            != self.plan.get('set_by_unit')):
-                    # A later HUD cannot erase an observed difference or unknown speed in this Start.
-                    self.opening_match_fallback = True
-                    return None
-                # This same-frame match needs no input and is not first-UB evidence.
-                state.update(opening_direct=True, opening_start_token=self.opening_token, paused=False)
-                return self.AnalyzeResult(box=[0, 0, 1, 1], detail=state)
             if mode == 'pause_retry':
-                if (not getattr(self, 'opening_started', False) or self.page.current_page != 'battle'
-                        or self.page.hit(context, argv.image, 'LabyDisconnect6002Observed')
-                        or any(self.page.hit(context, argv.image, f'CBOpening_paused_guards_{i}') for i in range(2))
+                if not getattr(self, 'opening_started', False) or self.page.current_page != 'battle':
+                    return None
+                if self.page.hit(context, argv.image, 'LabyDisconnect6002Observed'):
+                    self.invalidate_opening('disconnected_before_pause_retry')
+                    return None
+                if (any(self.page.hit(context, argv.image, f'CBOpening_paused_guards_{i}') for i in range(2))
                         or context.tasker.stopping):
                     return None
                 # This check must not replace the battle anchor recorded before the first click.
+                if getattr(self, 'opening_action_kind', None) == 'simulation':
+                    anchor = self.opening_observer.anchor_refs.get('battle')
+                    self.opening_retry_anchor = dict(anchor) if anchor else None
                 return self.AnalyzeResult(box=[0, 0, 1, 1], detail={'opening_start_token': self.opening_token})
             if str(mode).startswith('opening_'):
                 return self.opening_control(context, argv, params)

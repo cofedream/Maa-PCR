@@ -12,7 +12,7 @@ import pytest
 
 from pcr_maa.labyrinth import shop_execution as shops
 from pcr_maa.labyrinth.batch import BatchStopped
-from test_labyrinth_reward_shop_upstream import harness, word
+from test_labyrinth_reward_shop_upstream import harness, word, refresh_body
 
 
 def enabled_shop_frame(luma=200):
@@ -76,7 +76,7 @@ def test_refresh_quote_confirmation_journal_and_balance_use_the_same_price(price
     current = dict(balance=3000, refresh_allowed=True,
                    words={'Refresh': [word(f'用{price:,}更新')]})
     states = iter([(dict(state='refresh_confirmation', words={
-        'DialogBody': [word(f'要消耗阿尔法金币×{price}更新商店')], 'Confirm': [word('确认')]}), {}),
+        'DialogBody': refresh_body(f'要消耗阿尔法金币×{price}更新商店', 3000), 'Confirm': [word('确认')]}), {}),
         (dict(state='shop', balance=3000-price), {})])
     shop._probe_state = lambda *args: next(states)
     shop._capture = lambda: next(states)
@@ -86,7 +86,7 @@ def test_refresh_quote_confirmation_journal_and_balance_use_the_same_price(price
     assert result['refresh_verified'] and result['price'] == price
     assert [state for state, _ in calls] == ['refresh', 'refresh_confirmation']
     assert calls[0][1] == {'price': price, 'refresh_balance': current['balance']}
-    assert calls[1][1]['price'] == price
+    assert calls[1][1] == {'price': price, 'dialog_balance': current['balance']}
     settled = [event for event in batch.journal.events() if event['state'] == 'settled']
     assert len(settled) == 2 and all(event['result']['price'] == price for event in settled)
 
@@ -102,7 +102,7 @@ def test_dynamic_refresh_keeps_quote_and_result_checks(change, monkeypatch):
                    words={'Refresh': [word('用600更新')]})
     currency = '宝石' if change == 'currency' else '阿尔法金币'
     states = iter([(dict(state='refresh_confirmation', words={
-        'DialogBody': [word(f'要消耗{currency}×{900 if change == "dialog_price" else 600}更新商店')],
+        'DialogBody': refresh_body(f'要消耗{currency}×{900 if change == "dialog_price" else 600}更新商店', 1590),
         'Confirm': [word('确认')]}), {})])
     shop._probe_state = lambda *args: next(states)
     shop._capture = lambda: (dict(state='shop', balance=991), {})

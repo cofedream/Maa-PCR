@@ -5,6 +5,7 @@ pages. A route-end or RESULT page never proves a clear. Inputs are journalled
 once at native ACK; dedicated destination observations confirm page progress.
 Source: wbero/limingjie-assistant (CC BY-NC-SA 4.0); see source manifest.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -13,6 +14,7 @@ import time
 from maa.custom_recognition import CustomRecognition
 from .. import native, player_log
 from .batch import BatchStopped
+from . import equipment_state
 from .direct_positioning import locate_fixed
 from .node_pixels import NodePixels
 # Re-exported so existing callers/tests keep reading the measured floor here.
@@ -71,13 +73,25 @@ def _poll_pause(tasker,batch,node,reason):
             time.sleep(min(.05, end - now, deadline - now))
 
 
-def final_shop_in_route(route,node):
-    """True when this route has no later shop node: the run's last chance to spend coins."""
+def remaining_shops_in_route(route,node,*,settings=None):
+    """Count later shops on the selected path, not alternative branches."""
     nodes=getattr(route,'nodes',())
     block_id=getattr(node,'block_id',None)
     index=next((i for i,n in enumerate(nodes) if getattr(n,'block_id',None)==block_id),None)
-    if index is None:return False
-    return not any(getattr(n,'block_type',None)==7 for n in nodes[index+1:])
+    if index is None or block_id is None:return None
+    later=[n for n in nodes[index+1:] if getattr(n,'block_type',None)==7]
+    if settings is None or len(later)<2:return len(later)
+    from .roles import strategy_value
+    from .shop_planning import area_shop_options
+    # The last physical shop is always eligible. Only earlier shops can be
+    # known in advance to be skipped, regardless of their stock or balance.
+    start=strategy_value(settings.strategy,'refresh_from_area',5)
+    return 1 + sum(area_shop_options(getattr(n,'area',None),final_shop=False,
+        refresh_shop=settings.refresh_shop,refresh_from_area=start)[0] for n in later[:-1])
+
+
+def final_shop_in_route(route,node):
+    return remaining_shops_in_route(route,node)==0
 
 
 def _owned_boss_summary_scene(scene,node):
@@ -352,6 +366,9 @@ class RouteTargetRecognition(CustomRecognition):
             if mode=='read' and params.get('read_marks') is True:
                 from .relics import read_map_marks_frame
                 detail['map_marks']=read_map_marks_frame(context,argv.image)
+                if getattr(self,'read_score_assets',False):
+                    from .score_assets import read_status
+                    detail['map_marks']['score_assets']=read_status(context,argv.image)
             if self.stopped() or context.tasker.stopping: return None
             if mode=='preview' and bound is None: return self.AnalyzeResult(None,detail)
             box=bound['box'] if bound else [0,0,1,1]
@@ -371,6 +388,7 @@ class MaaNodeNavigator:
         from .relics import map_digit_pipeline
         from .scene import runtime_resource
         self.tasker=tasker;resource=runtime_resource(tasker)
+        self.read_score_assets=False
         previous=getattr(resource,'_labyrinth_autoplay_target',None)
         if isinstance(previous,RouteTargetRecognition):
             self.observer=previous;self.observer.stopped=stopped;self.observer.timings=timings
@@ -390,6 +408,7 @@ class MaaNodeNavigator:
 
     def locate(self,route,current,*,read_marks=False):
         self.observer.route,self.observer.current=route,current
+        self.observer.read_score_assets=read_marks and getattr(self,'read_score_assets',False)
         entry=_TARGET_MARKS if read_marks else _TARGET
         receipt=_native_ok(native.run(self.tasker,entry))
         row=next((n for n in receipt['nodes'] if n['name']==entry),None)
@@ -441,6 +460,8 @@ class MaaRunActions:
         # history; markStacks begins these five ordinary marks at zero.
         # This adapter is allocated only after Batch's retained new-run handle.
         self.stacks={mark:0 for mark in MARKS}
+        # Partial set only: a mark/bonus alone cannot identify a relic.
+        self.owned_relic_ids=set()
         self.stack_sources={};self.stack_conflicts=set();self.map_read_nodes=set();self.item_results_seen=set()
         self.stack_basis='actual_opening_initial_selection_reset'
         self.team=None
@@ -453,6 +474,19 @@ class MaaRunActions:
             raise BatchStopped('reward_runtime_unavailable')
         self.link=MaaLinkReward(tasker,stamp,timings=batch.timings)
         self.relic=MaaRelicReward(tasker,stamp,timings=batch.timings)
+        self.battle_planner = None
+        level = getattr(getattr(batch, 'settings', None), 'difficulty', None)
+        if (type(level) is int and 1 <= level <= 5
+                and getattr(getattr(batch, 'port', None), 'game', None) is not None):
+            from .battle_runtime import BattlePlanner, support
+            self.battle_planner = BattlePlanner(self, support(batch))
+        self.score_assets_enabled=False
+        if getattr(batch,'score',None) is not None or self.battle_planner and self.battle_planner.models:
+            from . import score_assets
+            from .scene import runtime_resource
+            self.score_assets_enabled=score_assets.install(runtime_resource(tasker))
+            self.score_observation=None
+            self.shop_balance=None
 
     def calibrate_map(self,route,node,*,navigator=None):
         from .relics import read_map_relic_stacks,map_relic_consensus
@@ -462,6 +496,8 @@ class MaaRunActions:
         located=None
         if navigator is not None:
             self.batch.checkpoint()
+            if isinstance(navigator,MaaNodeNavigator):
+                navigator.read_score_assets=getattr(self,'score_assets_enabled',False)
             located=navigator.locate(route,node,read_marks=True)
             self.batch.checkpoint()
             detail,receipt=located
@@ -473,6 +509,10 @@ class MaaRunActions:
         if located is None:
             second=read_map_relic_stacks(self.tasker,self.batch,timings=self.batch.timings)
         self.map_read_nodes.add(key)
+        if getattr(self,'score_assets_enabled',False):
+            from . import score_assets
+            self.score_observation=(key,score_assets.consensus(first,second,
+                known_units=len(self.owned),known_relics=len(self.owned_relic_ids)))
         actual=map_relic_consensus(first,second)
         for mark,value in actual.items():
             # Pinned ledger: tiny MAP digits cannot roll back confirmed card,
@@ -487,9 +527,15 @@ class MaaRunActions:
                 native=dict(first=first['native'],second=second['native'])),enter_id=route.enter_id)
         return located
 
+    def _remember_relic(self,receipt):
+        relic_id=receipt.get('relic_id')
+        if receipt.get('inventory_added') is True and type(relic_id) is int and relic_id>0:
+            self.owned_relic_ids.add(relic_id)
+
     def item_scene(self,scene,route,node,*,apply=False):
         from .relics import read_item_reward
         actual=read_item_reward(self.tasker,self.batch,timings=self.batch.timings)
+        if apply:equipment_state.item_reward(self.batch,route,node,actual)
         signature=actual.get('signature')
         if not signature:return scene
         signature=tuple(signature)
@@ -547,6 +593,7 @@ class MaaRunActions:
             result=self.relic.choose(self.batch,route.enter_id,reward_id,node.area,self.stacks,
                 on_offers=update_stacks,defer_following=True,locked_focus=self.relic_focus,
                 priority=self.batch.settings.strategy.relic_mark_priority)
+            self._remember_relic(result)
             self.relic_focus=result.get('focus',self.relic_focus)
             self.stacks[result['mark']]=min(30,self.stacks.get(result['mark'],0)+result['bonus'])
             self.stack_sources[result['mark']]='acquisition';self.stack_conflicts.discard(result['mark'])
@@ -595,40 +642,78 @@ class MaaRunActions:
             if role not in self.owned:self.owned.append(role)
         return observed
 
-    def prepare_team(self,route,node,boss=False):
+    def _make_team(self,route,node,**options):
+        """Create a fresh planner for one attempt. The run still owns preparation and start."""
         from .team_execution import MaaTeam
+        planner = getattr(self, 'battle_planner', None)
+        if planner:
+            options['selector'] = planner.bind(route, node, options['combat_kind'])
+            if node.block_type == 8 and planner.losses.get(node.block_id):
+                options['prior_boss_losses'] = tuple(planner.losses[node.block_id])
+        return MaaTeam(self.tasker,self.stamp,tuple(self.owned),**options)
+
+    def prepare_team(self,route,node,boss=False):
         if self.role_pending:raise BatchStopped('role_reward_readback_unknown')
         from .encounters import scan_effective,boss_encounter
         if boss:
             self.encounter=boss_encounter(node);self.encounter_targets=getattr(self.encounter,'targets',1)
+        planner = getattr(self, 'battle_planner', None)
         if boss or getattr(self,'combat_kind',None)=='ex_challenge':
-            self.effective_ids=scan_effective(self.characters,self.batch,self.stamp,route.enter_id,node.block_id,
-                page='boss' if boss else 'battle',roster=tuple(self.owned))
-            self.context_basis.update(effective_ids='maa_effective_filter_complete',encounter_strategy='pinned_encounter_readback')
+            needs_status = planner and planner.node is node and planner.enemy is not None
+            scan = scan_effective(self.characters,self.batch,self.stamp,route.enter_id,node.block_id,
+                page='boss' if boss else 'battle',roster=tuple(self.owned),
+                **({'with_status': True} if needs_status else {}))
+            self.effective_ids, complete = scan if needs_status else (scan, True)
+            if not complete:
+                planner.enemy = None
+                planner.fallback = 'effective'
+            self.context_basis.update(
+                effective_ids='maa_effective_filter_complete' if complete else 'maa_effective_filter_partial',
+                encounter_strategy='pinned_encounter_readback')
         else:self.effective_ids=()
-        self.team=MaaTeam(self.tasker,self.stamp,tuple(self.owned),timings=self.batch.timings,
+        kind='BOSS' if boss else 'EX' if getattr(self,'combat_kind',None)=='ex_challenge' else 'NORMAL'
+        retry=self.retry_numbers.get(node.block_id,0)
+        self.team=self._make_team(route,node,timings=self.batch.timings,
             characters=self.characters,failed_teams=tuple(self.failed_teams.get(node.block_id,())),
-            combat_kind='BOSS' if boss else 'EX' if getattr(self,'combat_kind',None)=='ex_challenge' else 'NORMAL',
-            retry_number=self.retry_numbers.get(node.block_id,0),last_failed_team=self.last_failed_team.get(node.block_id))
+            combat_kind=kind,retry_number=retry,last_failed_team=self.last_failed_team.get(node.block_id))
+        equipment_state.formation(self.batch,route,node,kind,
+            retry_number=retry,fallback=node.block_id in getattr(self,'force_multi_blocks',()))
         context=self._context(node,combat=True)
-        if boss:return self.team.prepare_boss(self.batch,route.enter_id,node.block_id,context,requested=3,force_multi=node.block_id in self.force_multi_blocks)
-        return self.team.prepare(self.batch,route.enter_id,node.block_id,context,
-            hold_current=getattr(self,'combat_kind',None)=='normal_challenge')
+        with planner.guarded() if planner else nullcontext():
+            if boss:
+                receipt = self.team.prepare_boss(self.batch,route.enter_id,node.block_id,context,
+                    requested=3,force_multi=node.block_id in self.force_multi_blocks)
+            else:
+                receipt = self.team.prepare(self.batch,route.enter_id,node.block_id,context,
+                    hold_current=getattr(self,'combat_kind',None)=='normal_challenge')
+        if planner:
+            planner.prepared(node, receipt)
+        return receipt
 
     def observe_encounter(self,scene,node):
+        planner = getattr(self, 'battle_planner', None)
+        detail = None
         if scene.kind=='ex_challenge':
             from .encounters import MaaEncounter
+            capture = planner and planner.node is node and planner.inventory is not None
             observed=MaaEncounter(self.tasker,self.stamp,timings=self.batch.timings).observe_ex(
-                self.batch,self.enter_id,node.block_id)
+                self.batch,self.enter_id,node.block_id, **({'model': True} if capture else {}))
+            detail = observed.get('model_detail')
             self.encounter=observed['strategy'];self.encounter_targets=observed['target_count']
             self.context_basis.update(targets='maa_ex_details',encounter_strategy='pinned_ex_mechanism')
         elif scene.kind=='normal_challenge':self.encounter=None;self.encounter_targets=1
+        if planner:
+            planner.observe(scene, node, detail=detail)
 
     def record_defeat(self,route,node):
         if self.team is None:raise BatchStopped('team_not_prepared')
         signature=self.team.failed_signature(route.enter_id,node.block_id)
         self.failed_teams.setdefault(node.block_id,set()).update(self.team.failed_signatures(route.enter_id,node.block_id))
         self.last_failed_team[node.block_id]=signature
+        if getattr(self, 'battle_planner', None):
+            # Keep earlier single-team failures excluded even when the retry
+            # counter resets for a transition to multi-team Boss formation.
+            self.battle_planner.losses.setdefault(node.block_id, set()).update(self.failed_teams[node.block_id])
 
     def start_battle(self,route,node):
         from .scene import _RULES, SCENE_READ_STALL_RETRIES
@@ -694,20 +779,36 @@ class MaaRunActions:
                         native_idle=getattr(error,'native_stop',{}).get('idle') is True)
                 raise BatchStopped('battle_timeout') from error
             finally:native.RUN_DEADLINE.reset(token)
-        return self.team.start_once(self.batch,route.enter_id,node.block_id,read)
+        planner = getattr(self, 'battle_planner', None)
+        with planner.guarded() if planner else nullcontext():
+            result=self.team.start_once(self.batch,route.enter_id,node.block_id,read)
+        equipment_state.battle_result(self.batch,route,node,result)
+        if planner:
+            planner.finish(node, result)
+        returns = getattr(getattr(self.batch, 'score', None), 'returns', None)
+        if returns is not None:
+            returns.record(route, node, result)
+        return result
 
     def shop(self,route,node):
         from .shop_execution import MaaShop
         self.shop_adapter=MaaShop(self.tasker,self.stamp,timings=self.batch.timings)
+        remaining=remaining_shops_in_route(route,node,settings=self.batch.settings)
         result=self.shop_adapter.run(self.batch,
             route.enter_id,node.block_id,owned=tuple(self.owned),stacks=self.stacks,context=self._context(),
             buy_relics=self.batch.settings.buy_relics,refresh_shop=self.batch.settings.refresh_shop,area=node.area,
             locked_focus=self.relic_focus,priority=self.batch.settings.strategy.relic_mark_priority,characters=self.characters,
-            final_shop=final_shop_in_route(route,node))
+            final_shop=remaining==0,remaining_shops=remaining,owned_relic_ids=tuple(sorted(self.owned_relic_ids)))
+        equipment_state.shop_result(self.batch,route,node,result)
+        if ((getattr(self.batch,'score',None) is not None or getattr(self,'score_assets_enabled',False))
+                and result.get('gold_verified') is True
+                and type(result.get('gold')) is int and result['gold']>=0):
+            self.shop_balance=((route.enter_id,node.block_id),result['gold'])
         self.stacks.update(result.get('stacks',{}));self.relic_focus=result.get('focus',self.relic_focus)
         for mark in result.get('calibrated_marks',()):
             self.stack_sources[mark]='choice';self.stack_conflicts.discard(mark)
         for purchase in result.get('purchases',()):
+            self._remember_relic(purchase)
             mark=purchase.get('mark')
             if mark in self.stacks and purchase.get('inventory_added') is True:self.stack_sources[mark]='acquisition'
         for role in result.get('roles',()):
@@ -963,6 +1064,8 @@ class AutoplayRunner:
         _native_ok(receipt)
         located=self.stamp(source='maa',enter_id=route.enter_id,native=receipt)
         batch.observation(located,enter_id=route.enter_id)
+        planner = getattr(getattr(self, 'actions', None), 'battle_planner', None)
+        planner_pending = planner is not None
         key=(route.enter_id,current.block_id,target.block_id)
         fields=dict(source='maa',enter_id=route.enter_id,from_block_id=current.block_id,
                     target_block_id=target.block_id,block_type=target.block_type)
@@ -978,6 +1081,27 @@ class AutoplayRunner:
             batch.checkpoint()
             if pending_error is not None and native.active_now()>=deadline:
                 raise BatchStopped('route_target_not_visible') from pending_error
+            if planner_pending and detail.get('status') == 'target_observed':
+                planner_pending = False
+                # A target can appear only after the initial animation. Inspect
+                # once on the first confirmed view, never on input retry.
+                started_scan = native.active_now()
+                if planner.before_move(self, route, current, target):
+                    # Only map location uses the local 15 seconds. The inventory
+                    # has its own bounded reads and never extends the run clock.
+                    now = native.active_now()
+                    deadline = min(native.RUN_DEADLINE.get(), deadline + max(0., now - started_scan))
+                    batch.checkpoint()
+                    if getattr(batch, 'score', None) is not None:
+                        batch.score.budget.check_time()
+                    if now >= deadline:
+                        raise BatchStopped('route_target_not_visible')
+                    # The previous location expired as soon as the panel opened.
+                    detail, receipt = self.navigator.locate(route, current)
+                    _native_ok(receipt)
+                    batch.observation(self.stamp(source='maa',enter_id=route.enter_id,native=receipt),
+                                      enter_id=route.enter_id)
+                    continue
             if detail.get('status')=='scene_changed':
                 fresh=detail['scene']
                 if fresh['kind']=='connecting':
@@ -1083,6 +1207,10 @@ class AutoplayRunner:
         if self.navigator is None:self.navigator=MaaNodeNavigator(self.tasker,stopped=batch.stopped,timings=batch.timings)
         if self.actions is None:self.actions=MaaRunActions(self.tasker,self.stamp,self.runtime,batch,opening)
         self.actions.owned=list(dict.fromkeys(roles));self.actions.enter_id=route.enter_id
+        statistics=getattr(batch,'statistics',None)
+        if statistics is not None:
+            statistics.event('roster',roles=self.actions.owned)
+            statistics.event('node',block_id=handle.current_block_id)
         try:
             scene=self._observe(batch,route)
             scene=self._prepare_join_animation_setting(batch,route,scene)
@@ -1105,6 +1233,7 @@ class AutoplayRunner:
                     if (not getattr(self,'owned_defeat',False) or retries>=limit and not switch
                             or 'RETRY' not in scene.payload.get('controls',{})):
                         return self._result(handle,route,'defeated',scene)
+                    if getattr(batch,'score',None) is not None:batch.score.budget.check_time()
                     next_retry=0 if switch else retries+1
                     scene=self._do(batch,route,scene,'retry_battle',{'team','normal_challenge','ex_challenge','boss_challenge'},
                         extra=dict(block_id=node.block_id,retry=next_retry,boss_fallback_to_multi=switch))
@@ -1119,7 +1248,9 @@ class AutoplayRunner:
                     nxt=route.nodes[self.cursor.index+1] if self.cursor.index+1<len(route.nodes) else None
                     located=None
                     calibrate=getattr(self.actions,'calibrate_map',None)
-                    if callable(calibrate):
+                    score=getattr(batch,'score',None)
+                    needs_totals = score is not None or getattr(self.actions, 'score_assets_enabled', False)
+                    if callable(calibrate) and (not needs_totals or (type(area) is int and area==node.area)):
                         if (area==node.area and nxt is not None and nxt.area==area and nxt.block_type!=1
                                 and (node.block_type==1 or self.cursor.node_finished)
                                 and not getattr(self.actions,'role_pending',())):
@@ -1135,6 +1266,11 @@ class AutoplayRunner:
                             raise BatchStopped('area_transition_unknown')
                         self.cursor.index+=1;self.cursor.node_finished=False
                         self.confirmed_nodes.append(nxt.block_id);node=nxt
+                        if statistics is not None:statistics.event('node',block_id=node.block_id)
+                        if needs_totals and callable(calibrate):
+                            # Bind both frames to the newly confirmed START.
+                            # Its first fork may depend on the last area's reward.
+                            located=calibrate(route,node,navigator=self.navigator)
                     if node.block_type!=1 and not self.cursor.node_finished:
                         raise BatchStopped('node_completion_unknown')
                     nxt=route.nodes[self.cursor.index+1] if self.cursor.index+1<len(route.nodes) else None
@@ -1148,10 +1284,28 @@ class AutoplayRunner:
                             accept=lambda s:s.kind!='map' or s.payload.get('area')!=node.area,
                             timeout=30,reason='area_transition_unknown')
                         continue
+                    # Select a suffix only at a settled, same-area boundary. A
+                    # transient reward, pending move or old viewport authorizes
+                    # neither a new input nor a score retirement.
+                    if score is not None:
+                        score.budget.check_time()
+                        if (nxt is not None and nxt.area==node.area and self.cursor.pending is None
+                                and not self.cursor.final_boss_won and not self.cursor.clear_observed
+                                and located is not None and located[0].get('status') in
+                                ('target_observed','target_not_visible')):
+                            chosen,retry=score.replan(handle,route,self.confirmed_nodes,self.actions)
+                            if chosen is not route:
+                                route=self.route=chosen
+                                handle=batch.game_session(route)
+                                located=None
+                            if retry:
+                                result=self._result(handle,route,'score_retire_requested',scene)
+                                return score.request_retire(route,result,retry)
                     previous=self.cursor.index
                     scene=self._move(batch,route,scene,located=located)
                     if self.cursor.index!=previous:
                         self.confirmed_nodes.append(route.nodes[self.cursor.index].block_id)
+                        if statistics is not None:statistics.event('node',block_id=self.confirmed_nodes[-1])
                     continue
                 if scene.kind in CHALLENGE_PAGES:
                     event_combat=node.block_type==5 and scene.kind in ('normal_challenge','ex_challenge')
@@ -1165,12 +1319,17 @@ class AutoplayRunner:
                     scene=self._enter_team(batch,route,node,scene)
                     continue
                 if scene.kind=='team':
-                    try:self.actions.prepare_team(route,node,boss=node.block_type==8)
+                    try:prepared=self.actions.prepare_team(route,node,boss=node.block_type==8)
                     except BatchStopped as error:
                         last=getattr(self,'last_confirmed_defeat',None)
                         if error.args!=('battle_retry_team_exhausted',) or last is None or last[0]!=node.block_id:raise
                         self.owned_defeat=True
                         return self._result(handle,route,'defeated',last[1])
+                    if statistics is not None and isinstance(prepared,dict):
+                        planner = getattr(self.actions, 'battle_planner', None)
+                        statistics.event('formation',block_id=node.block_id,
+                                         teams=prepared.get('teams') or [prepared.get('team')],
+                                         **(planner.summary if planner else {}))
                     result=self.actions.start_battle(route,node)
                     if result.get('outcome')=='defeated':
                         # MaaTeam wraps its authenticated battle reader in its
@@ -1193,6 +1352,8 @@ class AutoplayRunner:
                         if scene.kind!='battle_defeat' or scene.payload.get('battle_failure_layout')!='two_button':
                             raise BatchStopped('battle_result_unknown')
                         scene=self._do(batch,route,scene,'advance_revived_battle',{'item_reward'},extra=dict(block_id=node.block_id))
+                        if node.block_type in (2,3) and getattr(batch,'score',None) is not None:
+                            batch.score.revived_blocks.add(node.block_id)
                     elif result.get('outcome')!='won':raise BatchStopped('battle_result_unknown')
                     self.cursor.node_finished=True
                     if node.block_type==8 and self.cursor.index==len(route.nodes)-1:
@@ -1271,6 +1432,7 @@ class AutoplayRunner:
                 if scene.kind=='final_clear':
                     if not self.cursor.final_boss_won:raise BatchStopped('unexpected_clear')
                     self.cursor.clear_observed=True
+                    if statistics is not None:statistics.score(scene.payload.get('settled_score'))
                     scene=self._do(batch,route,scene,'settlement_next',{'chest','item_reward','score_result','home','clear_congratulations','clear_character_summary','clear_reward_animation','clear_chest_animation'})
                     continue
                 if scene.kind=='score_result':

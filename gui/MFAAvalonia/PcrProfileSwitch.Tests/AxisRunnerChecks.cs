@@ -414,13 +414,32 @@ internal static class AxisRunnerChecks
             && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTrainingGround)
                 .Contains("大家的训练场", StringComparison.Ordinal),
             "start_description_explains_page_and_scene");
-        Check(PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal)
-                .Contains("未实机验证", StringComparison.Ordinal)
-            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
-                .Contains("可能消耗真实挑战次数", StringComparison.Ordinal),
-            "start_description_warns_about_formal_battle");
+        foreach (var page in PcrAxisRunner.StartPages)
+        {
+            var formalHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanFormal);
+            var simulationHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanSimulation);
+            Check(formalHint.Contains("90 秒普通刀") && formalHint.Contains("手动点“战斗开始”")
+                && formalHint.Contains("消耗挑战次数，请自行确认") && formalHint.Contains("暂不支持补偿刀")
+                && formalHint.Contains("返还时间确认框会停止") && !formalHint.Contains("自动开战"),
+                "formal_requires_player_and_rejects_carry_" + page);
+            Check(simulationHint.Contains("确认是公会战模拟战后自动开战") && !simulationHint.Contains("普通刀"),
+                "only_verified_simulation_starts_automatically_" + page);
+            Check(new[] { formalHint, simulationHint }.All(hint => hint.Contains("支援")
+                && hint.Contains("自动确认一次") && hint.Contains("可能消耗玛那")), "one_support_warning_" + page);
+            foreach (var scene in new[] { PcrAxisRunner.StartSceneTraining, PcrAxisRunner.StartSceneTrainingGround })
+            {
+                var trainingHint = PcrAxisRunner.StartDescription(page, scene);
+                Check(trainingHint.Contains(PcrAxisRunner.StartSceneLabel(scene))
+                    && (page == PcrAxisRunner.StartPageFormation
+                        ? trainingHint.Contains("手动点“战斗开始”") && !trainingHint.Contains("自动开战")
+                        : trainingHint.Contains("识别到训练专属标记后自动开战") && trainingHint.Contains("手动开战")),
+                    "training_requires_positive_detail_or_manual_start_" + page + "_" + scene);
+            }
+        }
         Check(PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail,
-                PcrAxisRunner.DefaultStartScene).Contains("必须手动选择", StringComparison.Ordinal),
+                PcrAxisRunner.DefaultStartScene).Contains("必须手动选择", StringComparison.Ordinal)
+            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageFormation,
+                PcrAxisRunner.LegacyStartSceneAuto).Contains("必须手动选择", StringComparison.Ordinal),
             "start_description_prompts_for_a_manual_scene");
         Reject(() => PcrAxisRunner.StartPageLabel("detail"), "start_page_label_rejects_unknown");
         Reject(() => PcrAxisRunner.StartSceneLabel("training_mode"), "start_scene_label_rejects_unknown");

@@ -23,7 +23,17 @@
 
 例如，`"simulation_targets": [{"period":"2026-11","phase":"C","boss":1}]` 只允许 2026 年 11 月的 C1 模拟。BC1 作业优先选已登记的 B1，否则选已登记的 C1。这个示例选中 C1。GUI 显示当前作业能用的目标，Python 在准备时复核，并在进入编队前核对画面上的实际阶段和 Boss。导航可从存活的入口进入，识别五个 Boss 的详情页并翻到 C1。
 
-国服 B 服内容版本 `202610141448` 已登记 `simulation`、`formal` 和 `carryover`。D5 → D4 → D1 三队已完成正常 GUI 自动模拟，均为全部自有、指定 SET、AUTO 开和 2 倍速。补偿候选仅覆盖全自有队伍和 1 条非空库存，库存数量不符时停止；`timed` 尚未登记，具体范围见[分项验收](CLAN_ACCEPTANCE.md)。
+## 发布包保留范围
+
+国服 B 服按当前和上一期维护正式索引。v0.4.0 包含 12 月（`202612111840`，单次模拟）和 11 月（`202611131613`，模拟和普通正式挑战）。不同版本的目标和权限分别核对。12 月的正式刀和补偿刀请在游戏内手动操作。
+
+构建时从正式索引逐层核对校准文件、样本和模板的路径与摘要。玩家包只带正式校准引用的样本。11 月仍引用 10 月目录中的 18 张图，按原路径保留一份，不能按月份整目录删除。只供回放的 10 月索引和四张局部测试图分别放在 `tests/data/clan-october-index.json` 和 `tests/data/clan-formal/`。匹配源码包保留历史回放材料。
+
+换期工具会保留原条目。发布前按区服和画面尺寸复核仍需支持的期次，将退役条目移出正式索引，保留历史回放所需的原始材料。运行 `python scripts/sync_clan_calibration_index.py --write` 同步 Python 与 GUI 的摘要，再检查两期校准及跨期引用的回放结果。构建时会再次核对玩家包中的文件清单。
+
+## 10 月历史验收
+
+当时国服 B 服内容版本 `202610141448` 已登记 `simulation`、`formal` 和 `carryover`。D5 → D4 → D1 三队已完成正常 GUI 自动模拟，均为全部自有、指定 SET、AUTO 开和 2 倍速。补偿候选仅覆盖全自有队伍和 1 条非空库存，库存数量不符时停止；`timed` 尚未登记，具体范围见[分项验收](CLAN_ACCEPTANCE.md)。
 
 D5 普通正式挑战已通过正常 GUI 全程自动验收，伤害为 188,475,474。D4 自动完成战斗和 147,864,443 伤害读回，返回时因重复大厅读取失败停止；随后按原证据补记 `settled`，原 `stopped` 报告保留。三刀整批未连续全自动完成。
 
@@ -64,7 +74,7 @@ profile 保留既有页面、动作、编队、支援和保存帧字段。版本
 
 CP 字段接受明确的 `N / 900` 或同帧的“已达今天的上限”，满额对应游戏日上限 900。国服实机 OCR 将这句文字读成过“已达今无的上限”和“己达今无的上限”。检测和解析使用同一完整句模式 `[已己]达今[天无]的上限`。数字读数须在 0 至 900 之间，两种读法都要通过同帧页面检查和 0.9 的 OCR 门限。
 
-`daily` 的只读页面校准不能单独授予正式出刀资格。正式及补偿分别要求对应能力和完整执行校准；当前已登记 `formal` 和 `carryover`，补偿限全自有队伍和 1 条非空库存。已用角色来自当日已结算 Journal，不恢复个人记录前置；额外样本同样由安装内路径和摘要绑定。
+`daily` 的只读页面校准不能单独授予正式出刀资格。普通正式挑战和补偿挑战分别要求对应能力和完整执行校准。10 月的补偿验收只覆盖全自有队伍和 1 条非空库存。已用角色来自当日已结算 Journal，不恢复个人记录前置；额外样本同样由安装内路径和摘要绑定。
 
 普通 90 秒、全自有且实际补偿库存为空时，执行一次 `observe → prepare → execute`。同一有效 Owner、连接、账号和游戏日内，期间未发生消费、状态未知或重连时，可复用原库存收据及 `observed_at`。实际目标页核对 CP、次数、Boss 和阶段，编队末尾核对实际五人、星级及模式。
 
@@ -82,12 +92,25 @@ python scripts/prepare_clan_season.py --output .runtime/clan-new/auto
 # 指定另一个 pcr-data 数据目录（其下含 db/）
 python scripts/prepare_clan_season.py --master-cache D:/PCRData --output .runtime/clan-new/auto
 # 重验历史日期，指定上期登记版和拟试跑目标
-python scripts/prepare_clan_season.py 202611131613.db --manifest manifest.json --date 2026-11-26 --previous-version 202610141448 --target C1 --output .runtime/clan-nov/auto
+python scripts/prepare_clan_season.py 202612111840.db --manifest manifest.json --date 2026-12-25 --previous-version 202611131613 --target C1 --output .runtime/clan-dec/auto
 ```
 
 工具按活动日期查期次、轮次范围和每阶段的五个 Boss，从 `enemy_parameter` 与 `unit_enemy_data` 核对名称，并读取敌人编号和等级。默认选择已登记的最近校准作为页面底稿。`turnover.json` 列出所有主库阶段、轮次、变更字段和未覆盖的阶段。现有难度菜单覆盖 B 至 E。遇到 A 或未来未知阶段时，报告仍保留其主库数据。若同阶段不同轮次的名称或所需等级无法用一套布局表示，或目标阶段与当前五个 Boss 的名称不同，报告写明原因。指定的目标有任何一个无法表示时，命令退出码为 2，保留完整报告和空目标清单。
 
 候选目录还包含 `profile.json`、`index-entry.json` 和保留其他版本的完整 `index.json`。仅有主库时，工具保留可复用的坐标、识别和模板，更新本期 Boss、匹配文字与阶段。新候选清空旧期目标和能力。`--target` 可重复指定拟试跑目标。若一次主库更新包含两个月，或需要在同一版本补录新证据，工具按服务器、内容版本和画面尺寸替换原条目，在报告中记录原条目摘要和源索引摘要。审定替换前须核对仍要开放的本期目标和能力。同一键只保留一项。
+
+### 跨月复用已核对的识别区域
+
+`prepare_clan_season.py` 在候选目录写出 `layout-adjustments.json`。从该文件复制一份，只改已核对的轮次框、伤害复核框或补偿次数框。坐标按 1280 × 720 填写。调整表同时绑定期次、内容版本、主库文件和上一份校准档的 SHA-256。数据库版本号相同但文件摘要不同，也要重新生成并核对。不能把 `--layout-adjustments` 和 `--layout-profile` 同时传入。
+
+复核 12 月历史候选时，使用 [12 月调整表](../scripts/clan_layouts/cn-bilibili-202612111840.json) 中指定的主库及 11 月基准。即使索引已登记 12 月，也要指定 `--previous-version 202611131613`。下例里的数据库、清单、带标注的游戏原图由维护者保留在本机。
+
+```powershell
+python scripts/prepare_clan_season.py 202612111840.db --manifest manifest.json --date 2026-12-25 --previous-version 202611131613 --layout-adjustments scripts/clan_layouts/cn-bilibili-202612111840.json --output .runtime/clan-dec/review
+python scripts/replay_clan_season.py --profile .runtime/clan-dec/review/profile.json --frames frames.json --require-match --output .runtime/clan-dec/replay.json
+```
+
+调整表修改 13 个区域。完整布局候选在 55 张本机截图上由 66/89 项符合提高到 89/89。这批标注未覆盖难度菜单和支援。实际采用的 12 月校准仅开放单次模拟，另用 14 项大厅样本验证了 `daily.version=1` 的只读次数识别。完整布局候选、正式挑战和补偿执行各自需要验证，回放通过不会写入执行能力。
 
 ### 用本期原帧核对页面
 
@@ -109,7 +132,15 @@ python scripts/replay_clan_season.py --profile .runtime/clan-nov/auto/profile.js
 python scripts/prepare_clan_season.py 202611131613.db --manifest manifest.json --date 2026-11-26 --previous-version 202610141448 --target C1 --frames frames.json --replay-report .runtime/clan-nov/layout.json --output .runtime/clan-nov/replayed
 ```
 
-回放使用项目自带识别器读取保存帧，零设备输入。`matched` 表示该页的正反例均符合预期。`positive_only` 只有正例，`missing` 缺少样本，`unverified` 含未评估项或缺少正例，`changed` 至少有一项与预期不同。页面与动作分别汇总。绑定回放时，工具核对候选文件、清单和每张原帧的 SHA-256，复核每条标注和统计。
+回放使用项目自带识别器读取保存帧，零设备输入。加上 `--require-match` 后，任何一项标注不符或未能读取，程序会先写报告再返回退出码 2。未标注的页面仍需单独检查覆盖情况。
+
+| 标注页 | 正例的必填数据与核对范围 |
+| --- | --- |
+| `daily_counters` | 大厅普通余次 `remaining_count` 和补偿余次 `carry_count`，支持只读校准档。 |
+| `formal_lobby` | 两个余次和全部五个槽位的轮次 `slots`，要求有正式大厅布局。 |
+| `formal_result`、`carryover_result` | 结算伤害 `damage`。根据原始战斗记录区分普通与补偿。同一截图不能同时作为两种结算的正例。 |
+
+`matched` 表示该页的正反例均符合预期。`positive_only` 只有正例，`missing` 缺少样本，`unverified` 含未评估项或缺少正例，`changed` 至少有一项与预期不同。页面与动作分别汇总。绑定回放时，工具核对候选文件、清单和每张原帧的 SHA-256，复核每条标注和统计。
 
 10 月切到 11 月的回放用了 22 张国服原帧、31 项检查。10 月原档符合 17 项，主库更新后的候选符合 21 项。冒险、难度、编队、支援、战斗和模拟结算这六类页面可以沿用。大厅日期与槽位轮次、Boss 名牌、模拟目标状态需按当期画面调整。将已核对的 11 月布局作为 `--layout-profile` 再运行，31 项全部符合，9 类页面都通过正反例。编队开始按钮仅有正例。正式结算单独绑定 `daily.execution.samples` 的正式结果图。
 

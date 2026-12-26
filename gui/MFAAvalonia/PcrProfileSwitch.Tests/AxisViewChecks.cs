@@ -495,10 +495,21 @@ internal static class AxisViewChecks
                     .GetValue(view)!).Contains("开始设置已保存", StringComparison.Ordinal),
                 "start_settings_switch_reports_status");
             Check(startNote.Text == PcrAxisRunner.StartDescription(
-                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining),
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining)
+                && startNote.Text.Contains("手动点“战斗开始”"),
                 "start_note_follows_the_selection");
+            startSceneSelector.SelectedIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            Check(startNote.Text == PcrAxisRunner.StartDescription(
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
+                && startNote.Text.Contains("90 秒普通刀") && startNote.Text.Contains("返还时间")
+                && startNote.Text.Contains("玛那"), "formal_start_note_explains_player_action_and_support");
             startSceneSelector.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
+            Check(startNote.Text == PcrAxisRunner.StartDescription(
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation)
+                && startNote.Text.Contains("自动开战") && !startNote.Text.Contains("普通刀"),
+                "simulation_clears_formal_start_note");
             Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
                 && startSceneSelector.SelectedItem?.ToString() == "公会战模拟战"
                 && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import clan_battle_native as backend, clan_battle_daily_native as daily, native
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from pcr_maa.clan_battle_characters import ClanBattleCharacters
 from pcr_maa.replay import SavedImages
 from test_clan_opening import sampled_plan
@@ -173,6 +173,135 @@ def test_successful_retry_is_never_sent_a_third_time(monkeypatch):
     assert [node['name'] for node in receipt['nodes']].count('CBPauseRetry') == 1
 
 
+def test_retry_prefers_pause_then_read_only_running_match():
+    plan = sampled_plan()
+    profile = load_calibration(plan)
+    nodes = backend.calibration_pipeline(profile, plan)
+    assert nodes['CBStart']['next'] == ['CBPauseOpening']
+    assert nodes['CBPauseOpening']['next'] == ['CBOpeningRead', 'CBPauseRetry']
+    assert nodes['CBPauseRetry']['next'] == ['CBOpeningRead', 'CBOpeningMatch']
+    assert nodes['CBPauseRetry']['max_hit'] == 1
+    assert nodes['CBOpeningMatch']['action'] == 'DoNothing' and not nodes['CBOpeningMatch']['next']
+    for changed in (dict(switches=[{}]), dict(support_mode='qsjs')):
+        restricted = backend.auto_battle_pipeline(profile, dict(plan, **changed))
+        assert restricted['CBPauseRetry']['next'] == ['CBOpeningRead']
+
+
+def running_reader(monkeypatch):
+    reader = object.__new__(ClanBattleCharacters)
+    reader.plan = sampled_plan()
+    reader.team = reader.plan['unit_ids']
+    reader.plan['set_by_unit'] = {str(uid): True for uid in reader.team}
+    reader.calibration = {'version': 2}
+    reader.page = NS(current_page='battle', hit=lambda *args: False)
+    reader.begin_opening('opening', owner_source='owner', start_seconds=90, action_kind='simulation', owner_valid=lambda: True)
+    reader.opening_started = True
+    image = np.zeros((720, 1280, 3), np.uint8)
+    reader.record_opening_frame(image, 'before_start')
+    image[0, 0, 0] = 1
+    reader.record_opening_frame(image, 'battle')
+    image[0, 0, 0] = 2
+    context = NS(tasker=NS(stopping=False))
+    params = dict(mode='opening_after_retry', opening_start_token='opening', start_seconds=90, battle_speed=2)
+    def observe():
+        return reader.analyze(context, NS(image=image, custom_recognition_param=json.dumps(params)))
+    frames = {1: dict(remaining_seconds=88, battle_speed=2), 2: dict(remaining_seconds=83, battle_speed=2)}
+    members = {i: dict(auto=True, sets=[True]*5, unit_ids=reader.team) for i in frames}
+    reader.page.read = lambda ctx, pixels, page: frames[int(pixels[0, 0, 0])]
+    monkeypatch.setattr(reader, 'read_controls', lambda pixels: dict(members[int(pixels[0, 0, 0])]))
+    assert observe() is None  # no retry guard yet
+    assert reader.analyze(context, NS(image=image, custom_recognition_param='{"mode":"pause_retry"}')) is not None
+    return reader, context, frames, members, params, observe
+
+
+def test_same_owner_running_match_checks_original_and_live_without_changing_controls(monkeypatch):
+    reader, context, frames, members, params, observe = running_reader(monkeypatch)
+    state = observe().detail
+    assert state['opening_direct'] and state['opening_retry_readback'] and not state['paused']
+    assert (state['initial_hud']['remaining_seconds'], state['remaining_seconds']) == (88, 83)
+    assert state['initial_hud']['frame_pixel_sha256'] == reader.opening_observer.anchor_refs['battle']['frame_pixel_sha256']
+    assert state['frame_pixel_sha256'] != state['initial_hud']['frame_pixel_sha256']
+    assert 'first_ub_evidence' not in state and 'first_ub_observation' not in state
+    from pcr_maa.clan_battle import execute_switches
+    port = NS(calibration=reader.calibration, battle_speed=2, read_battle_settings=lambda _: state)
+    result = execute_switches(port, reader.plan, initial=state)
+    assert not result['actions']
+
+
+@pytest.mark.parametrize('change', [
+    'lost_owner', 'lost_owner_after_read', 'stopped', 'other_start', 'wrong_clock', 'paused', 'invalidated',
+    'changed_anchor', 'missing_before_start', 'support', 'carryover', 'regular', 'timed', 'wrong_speed',
+    'late_start', 'intro', 'same_clock', 'clock_grew', 'clock_ended', 'wrong_page', 'unknown_original_speed',
+    'different_initial_auto', 'different_live_set', 'different_team', 'paused_guard', 'changed_order'])
+def test_running_after_retry_rejects_unverified_or_changed_opening(monkeypatch, change):
+    reader, context, frames, members, params, observe = running_reader(monkeypatch)
+    observer = reader.opening_observer
+    if change == 'lost_owner':
+        reader.opening_owner_valid = lambda: False
+    elif change == 'lost_owner_after_read':
+        valid = iter((True, False))
+        reader.opening_owner_valid = lambda: next(valid)
+    elif change == 'stopped': context.tasker.stopping = True
+    elif change == 'other_start': params['opening_start_token'] = 'other'
+    elif change == 'wrong_clock': params['start_seconds'] = 87
+    elif change == 'paused': observer.anchor_refs['paused'] = {}
+    elif change == 'invalidated': observer.invalidate('owner_changed')
+    elif change == 'changed_anchor': observer.anchor_frames['battle'][10, 10] = 125
+    elif change == 'missing_before_start': del observer.anchor_refs['before_start']
+    elif change == 'support': reader.plan['support_mode'] = 'specified'
+    elif change in ('carryover', 'regular'): reader.opening_action_kind = change
+    elif change == 'timed': reader.plan['switches'] = [{}]
+    elif change == 'wrong_speed': params['battle_speed'] = 1
+    elif change == 'late_start': frames[1]['remaining_seconds'] = 84
+    elif change == 'intro': frames[1]['remaining_seconds'] = 90
+    elif change == 'same_clock': frames[2]['remaining_seconds'] = 88
+    elif change == 'clock_grew': frames[2]['remaining_seconds'] = 89
+    elif change == 'clock_ended': frames[2]['remaining_seconds'] = 0
+    elif change == 'wrong_page': reader.page.current_page = 'result'
+    elif change == 'unknown_original_speed': frames[1]['battle_speed'] = None
+    elif change == 'different_initial_auto': members[1]['auto'] = False
+    elif change == 'different_live_set': members[2]['sets'][2] = False
+    elif change == 'different_team': members[2]['unit_ids'] = [*reader.team[:4], 123401]
+    elif change == 'paused_guard': reader.page.hit = lambda *args: True
+    elif change == 'changed_order': members[2]['unit_ids'] = list(reversed(reader.team))
+    assert observe() is None
+    if change in ('different_initial_auto', 'different_live_set', 'unknown_original_speed',
+                  'changed_order', 'different_team', 'clock_grew', 'lost_owner', 'lost_owner_after_read'):
+        frames[1]['battle_speed'] = 2
+        frames[2]['remaining_seconds'] = 83
+        members[1]['auto'] = members[2]['sets'][2] = True
+        members[2]['unit_ids'] = reader.team
+        reader.opening_owner_valid = lambda: True
+        assert observe() is None  # a later frame must not overwrite known mismatches
+
+
+@pytest.mark.parametrize('reason', ['disconnect', 'page_read_disconnect', 'ambiguous', 'same_second'])
+def test_retry_only_transient_unknowns_can_recover(monkeypatch, reason):
+    reader, context, frames, members, params, observe = running_reader(monkeypatch)
+    read = reader.page.read
+    if reason == 'disconnect':
+        reader.page.hit = lambda ctx, img, name: name == 'LabyDisconnect6002Observed'
+    elif reason == 'page_read_disconnect':
+        def interrupted(ctx, image, page):
+            if image[0, 0, 0] == 2:
+                raise RuntimeError('clan_battle_disconnected_6002')
+            return read(ctx, image, page)
+        reader.page.read = interrupted
+    elif reason == 'ambiguous':
+        members[2]['unit_ids'] = [*reader.team[:4], None]
+    else:
+        frames[2]['remaining_seconds'] = 88
+    assert observe() is None
+    reader.page.hit = lambda *args: False
+    reader.page.read = read
+    members[2]['unit_ids'] = reader.team
+    frames[2]['remaining_seconds'] = 82
+    if reason in ('ambiguous', 'same_second'):
+        assert observe().detail['opening_retry_readback'] is True
+    else:
+        assert observe() is None
+
+
 def test_simulation_retry_callback_rejects_stop_disconnect_and_paused(monkeypatch):
     reader = object.__new__(ClanBattleCharacters)
     reader.opening_started, reader.opening_token = True, 'start'
@@ -183,14 +312,17 @@ def test_simulation_retry_callback_rejects_stop_disconnect_and_paused(monkeypatc
     context = NS(tasker=NS(stopping=False))
     args = NS(image=frame, custom_recognition_param=json.dumps({'mode': 'pause_retry'}))
     assert reader.analyze(context, args) is not None
-    for node in ('LabyDisconnect6002Observed', 'CBOpening_paused_guards_0', 'CBOpening_paused_guards_1'):
+    for node in ('CBOpening_paused_guards_0', 'CBOpening_paused_guards_1'):
         hits.add(node)
         assert reader.analyze(context, args) is None
         hits.clear()
     context.tasker.stopping = True
     assert reader.analyze(context, args) is None
     context.tasker.stopping = False
-    reader.opening_started = False
+    hits.add('LabyDisconnect6002Observed')
+    assert reader.analyze(context, args) is None
+    hits.clear()
+    assert not reader.opening_started
     assert reader.analyze(context, args) is None
 
 

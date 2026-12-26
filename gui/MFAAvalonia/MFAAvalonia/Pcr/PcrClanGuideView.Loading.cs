@@ -142,7 +142,7 @@ public sealed partial class PcrClanGuideView
     {
         catalog = data.Catalog; displaySnapshot = data.Snapshot; displayCalibration = data.Calibration;
         var before = displaying; displaying = true;
-        try { accounts.ItemsSource = data.Accounts; accounts.SelectedItem = data.Accounts.FirstOrDefault(choice => choice.Value == document.SnapshotPath); }
+        try { accounts.ItemsSource = data.Accounts; accounts.SelectedItem = data.Accounts.FirstOrDefault(choice => SameSnapshotPath(choice.Value, document.SnapshotPath)); }
         finally { displaying = before; }
         accounts.IsVisible = data.Accounts.Length != 0;
         useLatest.IsVisible = accounts.SelectedItem != null;
@@ -150,13 +150,17 @@ public sealed partial class PcrClanGuideView
         ToolTip.SetTip(accountNote, data.Snapshot is { } selected
             ? $"玩家 ID {selected["account_id"]} · 采集时间 {selected["observed_at"]} · 内容版本 {selected["content_version"]}"
             : null);
-        if (accounts.IsVisible && string.IsNullOrEmpty(document.SnapshotPath))
-            accountNote.Text = "选择本机已有的角色资料即可使用。刷新时会登录与黎明界共用的账号。";
+        if (accounts.IsVisible && accounts.SelectedItem == null)
+            accountNote.Text = string.IsNullOrEmpty(document.SnapshotPath)
+                ? "请选择本机已有的角色资料。刷新时会登录与黎明界共用的账号。"
+                : "当前作业使用的账号资料未在本机找到，请重新选择角色资料。";
+        RefreshSaveChoice();
         UpdateCalibrationSummary();
         UpdateWorkspace();
     }
     private void SetLoading(bool value, bool changeJob = false)
     {
+        dailyPlan.SetGuideLoading(value);
         loading = value;
         replacingJob = value && changeJob;
         // Detach the previous bitmap and invalidate pending callbacks even if the new job fails.
@@ -164,9 +168,11 @@ public sealed partial class PcrClanGuideView
         foreach (var field in fields.Values) field.IsEnabled = !value;
         foreach (var member in members) { member.Role.IsEnabled = member.Star.IsEnabled = member.Set.IsEnabled = !value; }
         auto.IsEnabled = support.IsEnabled = supportRole.IsEnabled = switches.IsEnabled = !value;
+        replaceOriginal.IsEnabled = !value;
         executionMode.IsEnabled = !value;
         battleSpeed.IsEnabled = !value && executionLoaded && execution.Mode == PcrClanDailyExecution.Simulation;
         simulationSelector.IsEnabled = battleSpeed.IsEnabled;
+        useCalibratedSpeed.IsEnabled = battleSpeed.IsEnabled && calibratedSpeed.HasValue;
     }
     private void CancelPendingLoad() { loadVersion++; dailyPlan.CancelPendingLoad(); SetLoading(false); }
     private Task QueueDisplay(Func<DisplayData> read, Action<DisplayData> apply, string message, bool changeJob = false)
@@ -194,6 +200,7 @@ public sealed partial class PcrClanGuideView
                     if (version != loadVersion) return;
                     document.ConfirmedFor = null; execution.ConfirmedFor = null;
                     SetVideoStatus("作业不可用，尚未确认：" + ex.Message);
+                    dailyPlan.ShowManualInputError(ex.Message);
                 });
             }
             finally
@@ -285,7 +292,13 @@ public sealed partial class PcrClanGuideView
     }
     private Task UseSelectedAccountAsync()
     {
-        if (accounts.SelectedItem is not Choice choice) { status.Text = "请先选择账号资料。"; return Task.CompletedTask; }
+        if (accounts.SelectedItem is not Choice choice)
+        {
+            dailyPlan.CancelPendingLoad();
+            status.Text = "请先选择账号资料。";
+            dailyPlan.ShowManualInputError(status.Text);
+            return Task.CompletedTask;
+        }
         var value = Clone(document); var selected = choice.Value;
         return QueueDisplay(() =>
         {
@@ -328,29 +341,28 @@ public sealed partial class PcrClanGuideView
     private Task PersistAsync(bool confirm)
     {
         if (!loaded || loading || dailyPlan.IsLoading) { status.Text = "资料尚未载入完成，请稍候再保存。"; return Task.CompletedTask; }
-        var value = Capture(); var expected = loadedHash; var version = ++loadVersion; SetLoading(true); status.Text = "正在核对并保存…";
+        var value = Capture(); var replace = TakeReplacementChoice(value);
+        var expected = loadedHash; var version = ++loadVersion; SetLoading(true); status.Text = "正在核对并保存…";
         return pendingLoad = Complete();
         async Task Complete()
         {
             string? saved = null, warning = null;
+            var currentOnly = false;
             JObject? reviewedCapture = null;
             try
             {
                 await Task.Run(() =>
                 {
                     if (confirm) reviewedCapture = CreateReviewedCapture(value);
-                    saved = PcrClanGuide.Save(value, statePath, expected, configDirectory, repository, DateTimeOffset.Now, confirm);
-                    if (confirm) { try { PcrClanGuide.SavePublicGuide(value, configDirectory, repository); } catch (Exception ex) { warning = ex.Message; } }
+                    saved = PcrClanGuide.Save(value, statePath, expected, configDirectory, repository, DateTimeOffset.Now,
+                        confirm, replace, out currentOnly);
+                    if (confirm && !currentOnly) { try { PcrClanGuide.SavePublicGuide(value, configDirectory, repository); } catch (Exception ex) { warning = ex.Message; } }
                 }).ConfigureAwait(false);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    loadedHash = saved;
                     if (version != loadVersion) return;
-                    document = value;
-                    if (reviewedCapture != null) { bundle = reviewedCapture; SynchronizeSelection(); }
-                    status.Text = warning != null ? "本队已确认保存；公共攻略库未保存：" + warning : !confirm ? "草稿已保存，尚未确认执行。"
-                        : executionLoaded && execution.Mode == PcrClanDailyExecution.Simulation ? "已核对并保存。点击开始任务执行一场模拟；缺少对应校准时会停止。"
-                        : "本队已核对并保存。正式三刀还需单独核对并保存完整三目标。";
+                    loadedHash = saved;
+                    FinishSave(value, reviewedCapture, confirm, currentOnly, warning);
                 });
             }
             catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = "未完成：" + ex.Message; }); }

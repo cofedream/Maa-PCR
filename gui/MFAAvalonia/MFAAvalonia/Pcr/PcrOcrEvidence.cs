@@ -65,6 +65,51 @@ internal static class PcrOcrEvidence
         return bytes;
     }
 
+    // The general log exporter has no per-image picker. An unknown scene is a
+    // successful Custom recognition too, so "hit" alone cannot authorize a PNG.
+    private static bool SceneNeedsReview(JObject row)
+    {
+        static bool SceneNode(JToken? name) => name is JValue { Type: JTokenType.String, Value:
+            "LabySceneObserved" or "LabySceneActionOnce" or "LabySceneActionGuard" or "LabySceneActionControl"
+            or "LabySceneTransitionPollSpacing" or "LabySceneObservationPollSpacing" };
+        if (!SceneNode(row["entry"]) && !SceneNode(row["node"])) return false;
+        if (row["hit"] is not JValue { Type: JTokenType.Boolean, Value: true }) return true;
+
+        // Match scene_readback / autoplay._detail. Never search unrelated nested
+        // candidates, which can describe an earlier or rejected page.
+        static JToken? Decode(JToken? token) => token?.Type == JTokenType.String
+            ? JToken.Parse(token.Value<string>()!) : token;
+        try
+        {
+            var raw = Decode(row["recognition"]);
+            if (raw is JArray checks)
+            {
+                // The And form of LabySceneActionOnce contains a control and a scene guard.
+                var guards = checks.OfType<JObject>().Where(x =>
+                    x["name"]?.Type == JTokenType.String && (string?)x["name"] == "LabySceneActionGuard").ToList();
+                if (guards.Count != 1 || guards[0]["hit"] is JValue { Value: false }) return true;
+                raw = Decode(guards[0]["detail"]);
+            }
+            if (raw is JObject result && result.TryGetValue("best", out var best))
+                raw = Decode((best as JObject)?["detail"]);
+            if (raw is JObject wrapper && wrapper.TryGetValue("detail", out var detail))
+                raw = Decode(detail);
+            if (raw is not JObject scene || scene["payload"] is not JObject payload
+                || scene["kind"]?.Type != JTokenType.String
+                || (payload["same_frame"] is { } same && same is not JValue { Value: true })
+                || (payload["source"] is { } source && source is not JValue { Value: "maa" })) return true;
+            return (string?)scene["kind"] is not (
+                "map" or "shop" or "shop_confirmation" or "shop_complete" or "shop_exit_confirmation"
+                or "team" or "battle" or "normal_challenge" or "ex_challenge" or "boss_challenge"
+                or "move_confirmation" or "battle_victory" or "battle_defeat" or "boss_summary"
+                or "score_result" or "final_clear" or "chest" or "joined" or "item_reward" or "role_reward"
+                or "free_role_reward" or "link_reward" or "relic_reward" or "event" or "character_animation"
+                or "event_animation" or "clear_congratulations" or "clear_character_summary"
+                or "clear_reward_animation" or "clear_chest_animation" or "rest" or "area_transition");
+        }
+        catch (Newtonsoft.Json.JsonException) { return true; }
+    }
+
     internal static void WriteSnapshot(string root, string source, string destination, string owner)
     {
         if (!PcrLogFiles.IsRegularPath(root, source)) throw new IOException("Linked evidence rejected");
@@ -102,7 +147,9 @@ internal static class PcrOcrEvidence
                 && row["recognition"]?.SelectTokens("$..text").Any(x => (string?)x == "角色加入") == true
                 || Regex.IsMatch(node, "^LabyCharacters[0-9a-f]{32}Read$")
                     && row["recognition"]?.SelectTokens("$..page").Any(x => x.Type == JTokenType.String && (string?)x == "joined") == true);
-        if (fullFailure || joined)
+        if (fullFailure && SceneNeedsReview(row))
+            safe["image_reason"] = "scene_requires_review";
+        else if (fullFailure || joined)
         {
             try
             {

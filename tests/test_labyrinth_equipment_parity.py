@@ -30,12 +30,15 @@ def frame(kind='main', *, enabled=True, title=True, size=(1920, 1080)):
 
 
 def callback(image, tap=None, *, selected=('1001',), expected=('1001',), boss_tab=None,
-        actual_tab=None, trusted=True, cancel=(857, 567, 180, 73)):
+        actual_tab=None, trusted=True, stable=True, connecting=False, cancel=(857, 567, 180, 73)):
     def reco(node, actual_image):
         assert actual_image is image
+        if node == 'HomeDataConnection':
+            return NS(hit=connecting)
         if node == equipment.TEAM_GUARD:
-            detail = dict(selected=list(selected), members=[dict(trusted=trusted) for _ in selected],
-                stable=True, boss_tab=actual_tab)
+            detail = dict(page=params['page'], selected=list(selected),
+                members=[dict(trusted=trusted, character_id=role) for role in selected],
+                stable=stable, boss_tab=actual_tab)
             return NS(hit=True, raw_detail=dict(best=dict(detail=detail)))
         if node == 'LabySpecialEquipmentTeamCancel':
             return NS(hit=True, box=cancel)
@@ -73,9 +76,10 @@ def test_fresh_native_guard_rechecks_confirm_enabled_instead_of_trusting_old_obs
     assert callback(frame(enabled=True, size=(1280, 720)), 'equip_confirm').box is not None
     assert callback(frame(enabled=False, size=(1280, 720)), 'equip_confirm') is None
     assert callback(frame(enabled=False, size=(1280, 720)), 'cancel').box is not None
+    assert callback(frame(enabled=True, size=(1280, 720)), 'cancel') is None
 
 
-@pytest.mark.parametrize('change', [dict(selected=('1002',)), dict(trusted=False),
+@pytest.mark.parametrize('change', [dict(selected=('1002',)), dict(trusted=False), dict(stable=False),
     dict(cancel=(700, 567, 80, 73)), dict(cancel=(857, 650, 180, 60)),
     dict(boss_tab=2, actual_tab=1)])
 def test_entry_requires_same_frame_owned_members_tab_and_cancel_geometry(change):
@@ -109,7 +113,6 @@ class Runtime(equipment.EquipmentRuntime):
         self.evidence = list(evidence)
         self.stage = 'team'
         self.actions, self.rounds = [], {}
-        self.last_normal_team = None
         self.last_action = -float('inf')
         self.resource = NS(override_pipeline=lambda value: True)
         self.confirm_times = []
@@ -155,7 +158,7 @@ def test_full_two_dialog_flow_resumes_after_enabled_or_unchanged_result(monkeypa
     assert run() is True
     assert runtime.actions == ['entry', 'auto', 'auto_confirm', last]
     assert len(transactions) == 4 and runtime.stage == 'team'
-    assert ('已穿戴' if enabled else '本次未变更') in logs[-1]
+    assert ('已穿戴' if enabled else '本次未变更' if enabled is False else '已取消') in logs[-1]
 
 
 def test_transient_dim_evidence_is_not_used_to_cancel_before_stability_and_one_second(monkeypatch):
@@ -178,13 +181,13 @@ def test_untrusted_entry_skips_without_click_and_logs_reason(monkeypatch):
     assert '可信入口' in logs[-1]
 
 
-def test_normal_unchanged_signature_skips_but_ex_and_each_nonempty_boss_tab_run(monkeypatch):
+def test_unchanged_normal_team_rechecks_a_new_block_and_each_nonempty_boss_tab_runs(monkeypatch):
     runtime, _, run, _, _, _ = setup_flow(monkeypatch)
-    runtime.last_normal_team = ('1001',)
-    assert run() is False and not runtime.actions
+    assert run() is True
+    assert run(block=10301) is True
+    assert runtime.actions.count('entry') == 2
     for kind in ('EX', 'BOSS'):
         runtime, _, run, _, _, _ = setup_flow(monkeypatch, kind=kind)
-        runtime.last_normal_team = ('1001',)
         assert run(tab=1 if kind == 'BOSS' else None) is True
         if kind == 'BOSS':
             assert run(tab=2) is True
@@ -228,9 +231,12 @@ def test_failed_or_unknown_round_is_never_rearmed_by_same_team_request(monkeypat
 
 def test_confirm_is_not_resent_when_acknowledged_click_has_no_visual_result(monkeypatch):
     runtime, _, run, _, _, _ = setup_flow(monkeypatch, freeze='equip_confirm')
-    assert run() is True
+    with pytest.raises(BatchStopped, match='special_equipment_result_unknown'):
+        run()
+    with pytest.raises(BatchStopped, match='special_equipment_already_attempted'):
+        run()
     assert runtime.actions.count('equip_confirm') == 1
-    assert runtime.actions == ['entry', 'auto', 'auto_confirm', 'equip_confirm', 'cancel']
+    assert runtime.actions == ['entry', 'auto', 'auto_confirm', 'equip_confirm']
 
 
 def test_open_dialog_wins_race_with_guarded_entry_retry(monkeypatch):
@@ -334,16 +340,20 @@ def test_actual_boss_preparation_equips_each_nonempty_ready_tab(monkeypatch, mul
     profiles = [profile('t'+str(i), 100+i, tank=True) for i in range(3)] + [profile('d'+str(i), 300+i) for i in range(12)]
     opt = optimizer(profiles)
     state = dict(boss_tab=1, selected=[], members=[])
+    tabs = {1: [], 2: [], 3: []}
+    def view(index):
+        state.update(boss_tab=index, selected=tabs[index], members=[dict(trusted=True) for _ in tabs[index]])
+        return dict(state)
     class Nav:
         def __init__(self, *args, **kwargs):
             pass
         def move(self, *args, tab, **kwargs):
-            state['boss_tab'] = tab
-            return dict(state)
+            return view(tab)
     monkeypatch.setattr(cr, 'CharacterNavigation', Nav)
     calls = []
     def equip(*args, **kwargs):
         assert list(args[5]) == state['selected'] and args[5]
+        assert [index for index, members in tabs.items() if members] == expected_tabs
         assert all(member['trusted'] for member in state['members'])
         calls.append(kwargs['boss_tab'])
         return True
@@ -351,8 +361,8 @@ def test_actual_boss_preparation_equips_each_nonempty_ready_tab(monkeypatch, mul
     chars = NS(read=lambda *a, **k: (dict(state), {}))
     team = MaaTeam(NS(), lambda **value: value, tuple(opt.profiles), optimizer=opt, characters=chars, combat_kind='BOSS')
     def edit(batch, enter, block, page, desired, observation):
-        state.update(selected=desired, members=[dict(trusted=True) for _ in desired])
-        return dict(state), {}
+        tabs[state['boss_tab']] = desired
+        return view(state['boss_tab']), {}
     team._edit = edit
     batch = FakeBatch()
     batch.settings = NS(strategy=NS(boss_mode='single', special_equipment_mode='auto_equip', special_equipment_battles=('BOSS',)))
@@ -360,7 +370,7 @@ def test_actual_boss_preparation_equips_each_nonempty_ready_tab(monkeypatch, mul
     assert calls == expected_tabs and result['selected_teams_verified'] is True
 
 
-def test_normal_signature_is_recorded_at_authenticated_battle_start_not_equipment_finish(monkeypatch):
+def test_battle_start_cannot_create_a_successful_equipment_result(monkeypatch):
     from pcr_maa.labyrinth.team_execution import MaaTeam
     from test_labyrinth_autoplay import receipt
     team = MaaTeam.__new__(MaaTeam)
@@ -370,12 +380,9 @@ def test_normal_signature_is_recorded_at_authenticated_battle_start_not_equipmen
     team._characters = NS(read=lambda *a, **k: (dict(selected=['1001']), receipt()),
         run=lambda *a, **k: ({}, receipt(action=True)))
     team.stamp = lambda **value: value
-    retained = NS(last_normal_team=None)
-    monkeypatch.setattr(equipment, 'equipment_runtime', lambda tasker: retained)
+    monkeypatch.setattr(equipment, 'equipment_runtime', lambda tasker: pytest.fail('unexpected equipment write'))
     batch = NS(settings=NS(strategy=NS(special_equipment_mode='auto_equip', special_equipment_battles=('NORMAL',))),
         checkpoint=lambda: None, transaction=lambda op, fields, send: send('owned'), observation=lambda value, **kwargs: value)
     def result(enter, block):
-        assert retained.last_normal_team == ('1001',)
         return dict(verified=True, outcome='won', enter_id=enter, block_id=block)
-    assert retained.last_normal_team is None
-    team.start_once(batch, 7, 10101, result)
+    assert team.start_once(batch, 7, 10101, result)['outcome'] == 'won'
