@@ -3,7 +3,7 @@
 > 范围：MaaFramework 的 ADB 截图方式（`MaaAdbScreencapMethod`）在同一台 MuMu 12 上的单帧取帧耗时与
 > 帧可用性 A/B。直接服务于打轴器战斗 HUD 的热读链，也适用于后续其它界面的识别取帧选型。
 > 相关文档：[打轴器](PCR_AXIS_RUNNER.md)、[打轴器第二期记录](PCR_AXIS_RUNNER_STAGE2.md)、
-> [开发记录](DEVELOPMENT.md)、调研稿 [capture-options.md](../.agents/research/axis-perf/capture-options.md)。
+> [开发记录](DEVELOPMENT.md)。
 > 证据文件：[tests/data/axis-capture-backends-20261128.json](../tests/data/axis-capture-backends-20261128.json)。
 
 ## 1. 结论摘要
