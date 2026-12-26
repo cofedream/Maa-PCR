@@ -1062,9 +1062,9 @@ def summary(report, *, player=False):
             'clan_battle_account_stars_mismatch': '账号当前出战星级与作业不符，请在游戏调整后重新同步。',
             'clan_battle_timing_not_calibrated': '尚未核定秒数读取和操作耗时，此切换轴不可执行。',
             'clan_battle_timing_window_unproven': '同一秒内的全部操作和读回无法确认完成，此切换轴不可执行。',
-            'clan_battle_previous_result_unknown': '上次模拟结果仍未决，已阻止再次开战。',
-            'clan_battle_simulation_result_timeout': '等待模拟结算超时，请检查游戏当前画面。程序不会自动重开。',
-            'clan_battle_simulation_result_static': '等待模拟结算超时，连续多次读取到相同画面。请检查游戏和模拟器，程序不会自动重开。',
+            'clan_battle_previous_result_unknown': '上次模拟结果仍未决，已阻止再次开战。重启不会解除保护，请保留游戏画面和日志并反馈。',
+            'clan_battle_simulation_result_timeout': '等待模拟结算超时，请核对游戏画面并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。',
+            'clan_battle_simulation_result_static': '等待模拟结算超时，连续多次读取到相同画面。请检查游戏和模拟器并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。',
             'clan_battle_switch_missed': '已错过目标秒数，停止且不补点。',
             'clan_battle_controls_unknown': 'SET／AUTO 状态不明，停止且不补点。',
             'clan_battle_disconnected_6002': ('6002 后已重新连接并核对账号；原战斗结果仍未核实，程序不会补点或重开。'

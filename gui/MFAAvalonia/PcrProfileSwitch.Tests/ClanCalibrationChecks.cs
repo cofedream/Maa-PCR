@@ -1026,6 +1026,11 @@ internal static class ClanCalibrationChecks
         var speedFields = (Dictionary<string, TextBox>)Field("fields").GetValue(speedView)!;
         var speedButton = (Button)Field("useCalibratedSpeed").GetValue(speedView)!;
         speedFields["period"].Text = "2026-12"; speedFields["phase"].Text = "C"; speedFields["boss"].Text = "2";
+        var summary = (TextBlock)Field("calibrationSummary").GetValue(speedView)!;
+        speedFields["boss"].Text = "4";
+        Check(summary.Text?.Contains("尚未完成结算验证") == true, "december_unsettled_simulation_is_disclosed");
+        speedFields["boss"].Text = "2";
+        Check(summary.Text?.Contains("尚未完成结算验证") == false, "december_warning_follows_target");
         var speedFile = PcrClanDailyExecution.PathFor(local);
         Check(speedButton.IsVisible && speedButton.IsEnabled && !File.Exists(speedFile) && speedView.BattleSpeed == 1,
             "suggest_only_does_not_persist");

@@ -140,6 +140,8 @@ def test_view_offers_two_chip_lists_with_icons_and_shared_hint():
         assert 'Command=' not in block
         assert 'Source="{Binding Icon}"' in block
         assert 'Text="{Binding Label}"' in block
-    assert '全部不选表示不限制' in view
+    # 内测 5 把不限条件与达到重刷上限时的处理合并在同一条提示里。
+    assert '只接受选中的 Boss。全部取消即可不限 Boss。' in view
+    assert '达到开图或重刷上限时，会保留不符合条件的开局' in view
     # 提示行原先手写的 ID 文案已由目录与图标取代，留着就是第二份会漂移的事实。
     assert '厄勒克特拉夫人 312505' not in view
