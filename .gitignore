@@ -17,6 +17,9 @@ pcr-alpha-v1/
 .idea
 mise.toml
 
+# Local agent workspace (research notes, worktrees); do not commit.
+.agents/
+
 # Install-directory runtime caches. A source checkout uses the repository root as
 # the install directory; these files are player state, never source. Test fixtures
 # live in tests/data and are not affected.
