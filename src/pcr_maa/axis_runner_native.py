@@ -196,10 +196,7 @@ EXTENSION_SKIP_LABEL = dict(recognition='OCR', roi=[330, 300, 180, 42],
     expected=r'^不使用延长时间$')
 EXTENSION_SKIP_BUTTON = dict(recognition='OCR', roi=[800, 370, 110, 48],
     expected=r'^挑战$')
-# 公会战正式战在编队页点“战斗开始”后弹出“团队战开始确认”：
-# 要消耗挑战次数开始团队战吗？ → 战斗。真正的挑战次数在这之后才消耗。
-# 锚点取自已审核公会战校准 daily.execution.start_confirmation；点击点用命中的
-# “战斗”文字框中心，不写死坐标。
+# 普通刀确认有时被玩家关闭。只识别，不注册确认消费的输入节点。
 FORMAL_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[535, 175, 235, 45],
     expected=r'^团队战开始确认$')
 FORMAL_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[445, 225, 400, 50],
@@ -208,8 +205,7 @@ FORMAL_CONFIRM_BUTTON = dict(recognition='OCR', roi=[735, 467, 105, 55],
     expected=r'^战斗$')
 # 使用“返还时间”（补偿刀）时“团队战开始确认”换成另一版式：标题相同，提示
 # “要使用返还时间进行团队战吗？”，“战斗”按钮在下方。锚点来自已审核公会战
-# 校准 daily.execution.carry_start_confirmation；2026-12-25 21:57 实机帧命中
-# tests/data/axis-clan-formal-return-time-20261225.png。
+# 校准 daily.execution.carry_start_confirmation。此处只能看见确认框，读不到返时秒数。
 CARRY_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[535, 35, 235, 45],
     expected=r'^团队战开始确认$')
 CARRY_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[475, 95, 345, 37],
@@ -226,8 +222,7 @@ RESULT_REWARD_LABELS = (
 RESULT_REWARD_TARGET = [639, 226, 2, 2]
 # 公会战编队带“支援”角色时，点“战斗开始”后会先弹“支援角色确认”：
 # 标题“支援角色确认”、提示“要借用这个角色吗？”、底部“确认”。2026-12-25
-# 实机保存帧在 tests/data/axis-clan-formal-support-20261225.png；点击点用命中的
-# “确认”文字框中心。确认后才继续团队战开始确认（正式战）并进入战斗。
+# 以提示语与按钮位置区分不同对话框，确认时使用同帧识别出的文字中心。
 SUPPORT_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[520, 28, 240, 50],
     expected=r'^支援角色确认$')
 SUPPORT_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[505, 76, 260, 44],
@@ -1622,7 +1617,7 @@ class NativeAxisRunner:
         wrong scene is refused while the game is still untouched. In particular a
         正式战 start whose page is a recognised 模拟战 formation is rejected here
         instead of clearing/rebuilding the party and only stopping at the start
-        button (its formal label never matches 模拟战开始).
+        button. The generic formation label never grants permission to spend.
         """
         scene = self.start_scene
         if scene == START_SCENE_CLAN_SIMULATION:
@@ -3332,7 +3327,7 @@ class NativeAxisRunner:
                 # detail page share title and 挑战 button; only the guild one shows
                 # 行会模式. Formal clan-battle pages reach the same formation page,
                 # so the simulation marker is required before any formation input
-                # unless the player explicitly chose the unverified formal scene.
+                # unless the player is preparing a manually started formal fight.
                 clan, variant = self._boss_detail_start_scene()
                 result['start_variant'] = variant
                 player_log.text('打轴器：' + self._boss_detail_start_words(clan))
@@ -3353,7 +3348,7 @@ class NativeAxisRunner:
                     if self.start_scene == START_SCENE_CLAN_FORMAL:
                         player_log.text(FORMAL_START_WARNING)
                         # Same read-only formal-formation proof as the formation-page
-                        # entry: no party input until the formal start label is read.
+                        # entry: verify the visible label before editing the party.
                         self._require_formal_formation()
                     else:
                         self.require_clan_simulation()

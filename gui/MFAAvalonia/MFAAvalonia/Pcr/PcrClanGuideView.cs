@@ -750,6 +750,8 @@ public sealed partial class PcrClanGuideView : UserControl
             : reason != null ? $"{prefix}：{label}不可用。{reason}"
             : $"{prefix}：已登记{label}校准。{(simulationTarget == null ? "" : $"本队目标为 {simulationTarget}。")}{(calibration.OwnUnitsOnly ? "支持全自有队伍。" : "")}"
                 + (formal ? "预览正式三目标可分别核对每队。" : "开始前会核对所选队伍、操作和当前游戏页面。");
+        if (!formal && simulationTarget == "2026-12 C4")
+            calibrationSummary.Text += " 12 月 C4 曾出现画面停滞，尚未完成结算验证。若结果未确认，后续模拟会暂停，请保留日志。";
     }
     private void Persist(bool confirm)
     {
