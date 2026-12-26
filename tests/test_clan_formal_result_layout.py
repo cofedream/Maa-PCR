@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import clan_battle_daily_native as daily
-from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import load_calibration
 from test_clan_battle_native import context_for
 from test_clan_opening import sampled_plan
 

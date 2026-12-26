@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from clan_october_replay import load_calibration as load_october_calibration, october_profile
 from test_clan_battle_native import calibration, calibration_v2, plan
 from test_clan_battle_daily_native import executable, profile
 from pcr_maa import clan_battle_calibration as module, native
@@ -44,9 +45,9 @@ def test_shipped_registry_is_pinned_and_each_profile_is_valid(plan):
     path = native.ROOT / module.INDEX_PATH
     assert hashlib.sha256(path.read_bytes()).hexdigest() == module.INDEX_SHA256
     index = json.loads(path.read_text(encoding='utf-8'))
-    if not index['entries']:
-        with pytest.raises(RuntimeError, match='calibration_missing'):
-            module.load_calibration(plan)
+    # Review the active pair at rollover so archived profiles cannot accumulate in player builds.
+    assert {row['content_version'] for row in index['entries'] if row['server'] == 'cn-bilibili'} == {
+        '202611131613', '202612111840'}
     for entry in index['entries']:
         profile = module.read_profile(native.ROOT, entry)
         for capability in entry.get('capabilities', ['simulation']):
@@ -57,6 +58,21 @@ def test_shipped_registry_is_pinned_and_each_profile_is_valid(plan):
                     selected = dict(plan, server=entry['server'], content_version=entry['content_version'])
                     selected.update(target)
                     assert module.load_calibration(selected, capability=capability)['calibration_id'] == entry['calibration_id']
+
+
+@pytest.mark.parametrize('capability', ['simulation', 'formal', 'carryover'])
+def test_october_replay_does_not_reactivate_retired_calibration(plan, capability):
+    selected = dict(plan, content_version='202610141448', period='2026-10')
+    active = module.INDEX_PATH, module.INDEX_SHA256
+    with pytest.raises(RuntimeError, match='^clan_battle_calibration_missing$'):
+        module.load_calibration(selected, capability=capability)
+    replay = load_october_calibration(selected, capability=capability)
+    assert replay['calibration_id'] == 'cn-bilibili-202610141448-clan-simulation'
+    with pytest.raises(RuntimeError, match='^clan_battle_calibration_missing$'):
+        load_october_calibration(dict(selected, content_version='202612111840'))
+    assert (module.INDEX_PATH, module.INDEX_SHA256) == active
+    with pytest.raises(RuntimeError, match='^clan_battle_calibration_missing$'):
+        module.load_calibration(selected, capability=capability)
 
 
 def test_loads_only_reviewed_bundled_profile_and_resolves_samples(bundle, plan):
@@ -365,9 +381,7 @@ def daily_execution_bundle(daily_bundle, executable, monkeypatch):
     for section in (bundled['daily'], bundled['daily']['execution'], opening, opening['inheritance']):
         for sample in section['samples']:
             sample.update(path=bundled['samples'][0]['path'], sha256=bundled['samples'][0]['sha256'])
-    shipped = json.loads((native.ROOT / module.INDEX_PATH).read_text(encoding='utf-8'))
-    october = next(entry for entry in shipped['entries'] if entry['content_version'] == '202610141448')
-    official = json.loads((native.ROOT / october['profile_path']).read_text(encoding='utf-8'))['daily']['execution']
+    official = october_profile()['daily']['execution']
     formal_sample = next(s for s in official['samples'] if s['page'] == 'result')
     target = root / formal_sample['path']
     target.parent.mkdir(parents=True, exist_ok=True)

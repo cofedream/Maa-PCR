@@ -6,7 +6,8 @@ import shutil
 import pytest
 
 from pcr_maa import native
-from pcr_maa.clan_battle_calibration import INDEX_PATH, load_calibration
+from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import october_entry
 from pcr_maa.clan_battle_native import require_battle_speed
 from test_clan_battle_calibration import bundle
 from test_clan_battle_native import calibration, plan
@@ -19,11 +20,10 @@ def target(phase, boss):
 
 @pytest.fixture
 def scoped_install(bundle):
-    # Reuse the distributable October layout and real sample digests; the target lists
+    # Reuse the archived October layout and real sample digests; the target lists
     # below are synthetic. This checks the normal loader without using a player account.
     root, profile, entry, index, save = bundle
-    installed_index = json.loads((native.ROOT / INDEX_PATH).read_bytes())
-    installed = next(row for row in installed_index['entries'] if row['content_version'] == sampled_plan()['content_version'])
+    installed = october_entry()
     path = Path(installed['profile_path'])
     for directory in (path.parent, Path('assets/resource/image/clan-battle') / path.parent.name):
         shutil.copytree(native.ROOT / directory, root / directory)

@@ -324,6 +324,11 @@ internal static class AlphaOwnerAsyncChecks
             var clanState = Path.Combine(clanConfig, "agent-guide-review.json");
             JObject SaveClan(PcrClanGuideDocument document)
             {
+                // The November profile accepts BC1 at 1x and D5 at 2x.
+                var speed = (string?)document.Job["phase"] == "D" ? 2 : 1;
+                var executionPath = PcrClanDailyExecution.PathFor(clanConfig);
+                PcrClanDailyExecution.Save(new() { BattleSpeed = speed }, executionPath, PcrClanGuide.Stamp(executionPath));
+                config["clan_battle_speed"] = speed;
                 PcrClanGuide.Save(document, clanState, PcrClanGuide.Stamp(clanState), clanConfig, fixture, DateTimeOffset.Now, true);
                 return PcrClanGuide.CreatePlan(clanState, clanConfig, fixture, DateTimeOffset.Now);
             }
@@ -372,6 +377,8 @@ internal static class AlphaOwnerAsyncChecks
                 var reached = false;
                 PcrAlphaOwner.Confirm = prompt => {
                     Require(JToken.DeepEquals(prompt["configuration"]?["clan_battle_simulation"], plan), "clan_owner_preserves_reviewed_simulation_plan");
+                    Require((int?)prompt["configuration"]?["clan_battle_speed"] == ((string?)plan["phase"] == "D" ? 2 : 1),
+                        "clan_owner_preserves_calibrated_speed");
                     Require(prompt["combination"]?["selected_modules"]?.ToString(Newtonsoft.Json.Formatting.None) == "[\"clan_battle_simulation\"]"
                         && (bool?)prompt["combination"]?["rewards_final"] == false, "clan_owner_keeps_single_simulation_without_rewards");
                     Require((string?)owner.GetProperty("ActiveProfile", Hidden)!.GetValue(null) == PcrClanGuide.ProfileId, "clan_owner_retains_source_profile_during_validation");
@@ -447,10 +454,11 @@ internal static class AlphaOwnerAsyncChecks
         Directory.CreateDirectory(config);
         var original = Path.Combine(args[1], "clan-guide");
         var catalog = new PcrGuideStore(Path.Combine(original, "config", "guide-review.json")).Load().Input.Catalog!;
-        catalog.ContentVersion = "202610141448"; catalog.Source = "synthetic offline Owner fixture; not a player account";
+        catalog.ContentVersion = "202611131613"; catalog.Source = "synthetic offline Owner fixture; not a player account";
         var store = new PcrGuideStore(Path.Combine(config, "guide-review.json")); store.Load();
         store.Save(new() { Input = new() { Catalog = catalog, Title = "合成会战 Owner 离线夹具" } });
         var plans = JArray.Parse(File.ReadAllText(Path.Combine(original, "managed-plan-cases.json")));
+        foreach (var plan in plans.OfType<JObject>()) plan["period"] = "2026-11";
         var snapshot = PcrClanGuide.ReadJson((string)plans[0]["snapshot"]!["path"]!);
         snapshot["account_id"] = "999000001"; snapshot["content_version"] = catalog.ContentVersion;
         snapshot["observed_at"] = DateTimeOffset.Now.ToString("O");

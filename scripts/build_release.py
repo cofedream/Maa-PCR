@@ -27,12 +27,12 @@ from pcr_maa import player_maintenance as maintenance
 if __package__:
     from .release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from .source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
-    from .sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
+    from .sync_clan_calibration_index import CALIBRATION_DIR, check_packaged_index, sync as check_clan_calibration_pins
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
     from source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
-    from sync_clan_calibration_index import check_packaged_index, sync as check_clan_calibration_pins
+    from sync_clan_calibration_index import CALIBRATION_DIR, check_packaged_index, sync as check_clan_calibration_pins
 
 SDK_VERSION = '10.0.101'
 GUI_PROJECT = 'gui/MFAAvalonia/MFAAvalonia.Desktop/MFAAvalonia.Desktop.csproj'
@@ -164,7 +164,7 @@ def extract(archive, target, *, wheel=False, allow_manifest=False):
                 shutil.copyfileobj(reader, writer)
 
 
-def copy_tree(source, target, *, ignore=IGNORED):
+def copy_tree(source, target, *, ignore=IGNORED, clan_files=None):
     source = Path(source)
     snapshot = {}
     for path in sorted(source.rglob('*')):
@@ -178,6 +178,10 @@ def copy_tree(source, target, *, ignore=IGNORED):
         if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
             raise ValueError('nonregular_build_input')
         if path.is_file():
+            # Old seasons remain available in the source for replay. Shared samples
+            # are selected by verified references, even across season directories.
+            if clan_files is not None and path.is_relative_to(ROOT / CALIBRATION_DIR) and path not in clan_files:
+                continue
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.exists():
@@ -568,7 +572,8 @@ def build(args):
     output = Path(args.output).resolve()
     if output.exists() or not output.is_relative_to(ROOT / '.runtime'):
         raise ValueError('new_output_must_be_inside_checkout_runtime')
-    clan_index_digest = check_clan_calibration_pins(ROOT)
+    clan_files = set()
+    clan_index_digest = check_clan_calibration_pins(ROOT, files=clan_files)
     dotnet = args.dotnet or shutil.which('dotnet')
     if not dotnet or subprocess.check_output([str(dotnet), '--version'], cwd=ROOT, text=True,
                                               env=build_environment()).strip() != SDK_VERSION:
@@ -630,7 +635,7 @@ def build(args):
     source_snapshot = {}
     for name in PAYLOAD_DIRS:
         source_snapshot.update({name + '/' + relative: sha for relative, sha
-                                in copy_tree(ROOT / name, player / name).items()})
+                                in copy_tree(ROOT / name, player / name, clan_files=clan_files).items()})
     for name in PAYLOAD_SCRIPTS:
         source = ROOT / 'scripts' / name
         if not source.is_file():

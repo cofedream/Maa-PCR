@@ -115,7 +115,8 @@ def read_profile(root, entry):
 
 
 def resolve_profile_files(root, calibration, capabilities):
-    """Check sample, template and timing digests and resolve paths in a freshly read profile."""
+    """Resolve a fresh profile and return the exact files whose digests were verified."""
+    files = set()
     sample_sections = [calibration]
     if 'auto_battle' in calibration:
         if type(calibration['auto_battle']) is not dict:
@@ -152,6 +153,7 @@ def resolve_profile_files(root, calibration, capabilities):
             if type(sample) is not dict or set(sample) != {'page', 'path', 'sha256'}:
                 raise ValueError('clan_battle_calibration_sample_invalid')
             path, _ = _read(root, sample['path'], sample['sha256'], limit=32 * 1024 * 1024)
+            files.add(path)
             sample['path'] = str(path)
     def templates(value):
         if type(value) is dict:
@@ -165,7 +167,8 @@ def resolve_profile_files(root, calibration, capabilities):
                     if type(filename) is not str:
                         raise ValueError('clan_battle_calibration_template_invalid')
                     _path(root / 'assets/resource/image', filename)
-                    _read(root, 'assets/resource/image/' + filename, expected_digest, limit=4 * 1024 * 1024)
+                    path, _ = _read(root, 'assets/resource/image/' + filename, expected_digest, limit=4 * 1024 * 1024)
+                    files.add(path)
             for item in value.values():
                 templates(item)
         elif type(value) is list:
@@ -181,6 +184,8 @@ def resolve_profile_files(root, calibration, capabilities):
             raise ValueError('clan_battle_calibration_timing_missing')
         path, data = _read(root, binding['path'], binding['sha256'], limit=1024 * 1024)
         _json(data)
+        files.add(path)
         binding['path'] = str(path)
     else:
         calibration.pop('timing_measurements', None)
+    return files

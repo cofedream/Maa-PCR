@@ -8,7 +8,8 @@ import shutil
 import pytest
 
 from pcr_maa import native
-from pcr_maa.clan_battle_calibration import INDEX_PATH, load_calibration
+from pcr_maa.clan_battle_calibration import load_calibration
+from clan_october_replay import october_entry
 from pcr_maa.clan_battle_native import NativeClanBattle, calibration_pipeline
 from test_clan_battle_calibration import bundle, page_bundle_v2
 from test_clan_battle_native import calibration, calibration_v2, own_only_profile, plan
@@ -126,13 +127,12 @@ def test_template_shaped_invalid_targets_do_not_invalidate_other_bundled_capabil
     # Use the reviewed October install's full page, template, result and daily evidence.
     # Only the isolated install's index and profile will be changed.
     job = sampled_plan()
-    installed_index = json.loads((native.ROOT / INDEX_PATH).read_bytes())
-    installed_entry = next(row for row in installed_index['entries'] if row['content_version'] == job['content_version'])
+    installed_entry = october_entry()
     relative = Path(installed_entry['profile_path'])
     images = Path('assets/resource/image/clan-battle') / relative.parent.name
     for directory in (relative.parent, images):
         shutil.copytree(native.ROOT / directory, root / directory)
-    index['version'] = installed_index['version']
+    index['version'] = 2
     entry.update(installed_entry)
     profile.clear()
     profile.update(json.loads((root / relative).read_bytes()))
