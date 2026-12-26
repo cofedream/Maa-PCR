@@ -151,6 +151,48 @@ class SplitStripContext(AdventureContext):
         return super().run_recognition(name, image, override)
 
 
+@pytest.mark.parametrize('source', ['full', 'wide', 'narrow'])
+@pytest.mark.parametrize('cue', ['剧情活动', '剧情', '情活', '活动'])
+def test_split_story_letters_cannot_confirm_absence(source, cue):
+    tile = word('驾车游', [517, 581, 63, 27])
+    fragment = word('驾车', [524, 590, 44, 13])
+    letters = [word(c, [359 + i * 28, 580 + i % 2, 23, 18], .59)
+               for i, c in reversed(list(enumerate(cue)))]
+    check = ActivityEntryAbsent('event', 'current')
+    for narrow in (tile, fragment, tile):
+        ctx = SplitStripContext([tile] + (letters if source == 'wide' else []),
+                                [narrow] + (letters if source == 'narrow' else []),
+                                letters if source == 'full' else [])
+        assert check.analyze(ctx, SimpleNamespace(image=None)) is None
+    assert check.absence.count == 0
+
+
+def test_letters_in_navigation_different_rows_tiles_or_crops_do_not_block_absence():
+    tile = word('驾车游', [517, 581, 63, 27])
+    full = [word('剧', [538, 689, 23, 25]), word('情', [563, 689, 23, 25]),
+            word('剧', [359, 580, 23, 18]), word('情', [387, 604, 23, 18]),
+            word('情', [491, 580, 23, 18])]
+    ctx = SplitStripContext([tile, word('活', [359, 580, 23, 18])],
+                            [tile, word('动', [387, 580, 23, 18])], full)
+    check = ActivityEntryAbsent('event', 'current')
+    for i in range(3):
+        assert (check.analyze(ctx, SimpleNamespace(image=None)) is not None) == (i == 2)
+
+
+@pytest.mark.parametrize('target', ['current', 'revival'])
+def test_unreadable_narrow_crop_needs_a_readable_label_at_the_same_position(target):
+    check = ActivityEntryAbsent('event', target)
+    wide = word('驾车游', [517, 581, 64, 27])
+    for _ in range(3):
+        ctx = SplitStripContext([wide], [word('口', [390, 590, 16, 13], .11)])
+        assert check.analyze(ctx, SimpleNamespace(image=None)) is None
+    assert check.absence.count == 0
+    # Lower-resolution or recompressed frames can misread the same tile only in the narrow crop.
+    for i, guess in enumerate(('驾车源', '驾车沪', '驾车游')):
+        ctx = SplitStripContext([wide], [word(guess, [524, 590, 44, 13], .82)])
+        assert (check.analyze(ctx, SimpleNamespace(image=None)) is not None) == (i == 2)
+
+
 @pytest.mark.parametrize('target', ['current', 'revival'])
 @pytest.mark.parametrize('partial', ['驾车', '车游'])
 def test_same_tile_truncated_in_one_crop_still_proves_three_observations(target, partial):
