@@ -14,7 +14,7 @@ from .route_planning import (
     RELIC_POINTS, ROLE_POINTS, SHOP, START, WIN_POINTS,
 )
 from .routes import Route
-from .shop_planning import ShopBudget, area_shop_options
+from .shop_planning import area_shop_options, choose_shop, refresh_floor
 
 
 # CN 202612111840. labyrinth_setting 100..102, labyrinth_relic.price,
@@ -23,7 +23,8 @@ from .shop_planning import ShopBudget, area_shop_options
 # observed 900/2100 (-25%) and 780/1820 (-35%) shop receipts.
 _REFRESH_FEES = (300, 600)
 _RELIC_PRICES = (1800, 2800, 3800)
-_IMPRINT_PRICES = (1200, 1200, 2800)
+_RANDOM_PRICE = 1200
+_CHOICE_PRICE = 2800
 _ENHANCEMENTS = frozenset((11, 21, 31, 41))
 # Root events by area. Arena EX gives one role and one relic, 11122 can
 # award Jun and four invitations, and 1314 -> 2314 -> 3314 can add three
@@ -39,11 +40,8 @@ def _count(value, limit):
 
 @dataclass(frozen=True)
 class _Policy:
-    adaptive: bool
-    refresh_from: int
     refresh_limit: int
     refresh_min_balance: int
-    area3_rarity: int
     team_slots: int
     recruitment_choice: int
     jun_for_gold: bool
@@ -54,8 +52,6 @@ class _Policy:
         def read(key, default):
             if isinstance(strategy, dict):
                 return strategy.get(key, default)
-            if isinstance(strategy, str) and key == 'shop_planning':
-                return strategy
             return getattr(strategy, key, default)
 
         choices = read('event_choice_overrides', {}) or {}
@@ -63,9 +59,8 @@ class _Policy:
         def override(event):
             return choices.get(str(event), choices.get(event))
 
-        return cls(read('shop_planning', 'legacy') == 'adaptive',
-                   read('refresh_from_area', 5), read('shop_refresh_limit', 0) or len(_REFRESH_FEES),
-                   read('refresh_min_balance', 0), read('area3_shop_min_relic_rarity', 0),
+        return cls(read('shop_refresh_limit', 0) or len(_REFRESH_FEES),
+                   read('refresh_min_balance', 0),
                    5 if read('boss_mode', 'multi') == 'single' else 15,
                    11012 if override(1101) == 11012 else 11011, override(1112) == 11121,
                    (override(1113) == 11131, override(1117) == 11171))
@@ -120,61 +115,54 @@ def _legs(nodes, begin, end, final_area, shops, revived=()):
     return legs
 
 
-@lru_cache(maxsize=256)
-def _shelf(area, minimum, discount, favorable):
-    # Two low-tier relics, one mid-tier, then two random and one choice
-    # imprint are a reference basket, not a promised assortment. Area four
-    # has a different pool. Do not budget the 9,999-coin special items.
-    if area == 4:
-        tiers = (3, 3, 3) if favorable else (3,)
-    elif favorable:
-        tiers = (max(1, minimum),) * 3
-    else:
-        tiers = (1, 1, 2)
-    relics = tuple(_RELIC_PRICES[t - 1] * (100 - discount) // 100 for t in tiers if t >= minimum)
-    imprints = tuple(p * (100 - discount) // 100 for p in _IMPRINT_PRICES)
-    return relics, imprints
+def _shelf(area, discount, favorable):
+    """One hypothetical stock cycle, in reveal order. Never a live quote."""
+    def price(base):
+        return base * (100 - discount) // 100
+
+    # A stock cycle includes the lower row of imprints. The special relics
+    # in area four are not eligible at any price. Free rewards count once
+    # irrespective of their tier, so never add extra points for choosing a
+    # higher-grade free relic.
+    tiers = () if area == 4 else (1, 1, 1) if favorable else (1, 1, 2)
+    items = [dict(kind='relic', rarity=t, price=price(_RELIC_PRICES[t - 1])) for t in tiers]
+    items.extend(dict(kind='role_imprint', choice_imprint=choice,
+                      price=price(_CHOICE_PRICE if choice else _RANDOM_PRICE))
+                 for choice in (False, False, True))
+    return items
 
 
-def _visit(leg, gold, units, policy, discount, favorable):
-    reserve = ShopBudget(gold, leg.remaining).reserve if policy.adaptive else 0
-    minimum = policy.area3_rarity if leg.shop_area == 3 else 0
-    relics, imprints = _shelf(leg.shop_area, minimum, discount, favorable)
-    fees = _REFRESH_FEES[:policy.refresh_limit] if leg.refresh else ()
+@lru_cache(maxsize=4096)
+def _basket(area, gold, discount, favorable, final_shop, fees, minimum):
+    """Cache immutable results across paths reaching the same shop and wallet."""
     prices = []
-    earned = recruited = fee_total = 0
-    before = gold
-    for cycle in range(len(fees) + 1):
-        # A refresh replaces the current assortment. Never spend the same
-        # coins on both the current and the next shelf.
-        available_relic = False
-        for price in relics:
-            if gold - reserve < price:
-                available_relic = price <= gold
-                break
-            gold -= price
-            prices.append(price)
-            earned += 1
-        # Reservation alone does not exhaust the stock. The execution adapter
-        # cannot refresh a shelf that still has an affordable eligible relic.
-        fee = fees[cycle] if cycle < len(fees) and not available_relic else None
-        if policy.adaptive or fee is None or gold - fee < policy.refresh_min_balance:
-            for price in imprints:
-                if policy.adaptive and leg.remaining and units + recruited >= policy.team_slots:
-                    break
-                if gold - reserve < price:
-                    break
-                gold -= price
-                prices.append(price)
-                recruited += 1
-        if fee is None or gold - fee < policy.refresh_min_balance:
-            break
-        if policy.adaptive and gold - reserve - fee < min(relics + imprints):
-            break
-        gold -= fee
-        fee_total += fee
-    return dict(area=leg.shop_area, initial=before, reserved=reserve, balance=gold, prices=prices,
-                units=recruited, relics=earned, refresh_cost=fee_total, refreshes=cycle)
+    relics = cycle = 0
+    stock = _shelf(area, discount, favorable)
+    while True:
+        fee = fees[cycle] if cycle < len(fees) and gold - fees[cycle] >= minimum else None
+        plan = choose_shop(area=area, balance=gold, final_shop=final_shop,
+                           offers=[item for item in stock if item['price'] <= gold],
+                           refresh_price=fee, floor=refresh_floor(stock))
+        if plan.action == 'buy':
+            item = plan.offer
+            stock.remove(item)
+            prices.append(item['price'])
+            gold -= item['price']
+            relics += item['kind'] == 'relic'
+        elif plan.action == 'refresh':
+            gold -= fee
+            cycle += 1
+            stock = _shelf(area, discount, favorable)
+        else:
+            return gold, tuple(prices), relics, cycle
+
+
+def _visit(leg, gold, policy, discount, favorable):
+    fees = _REFRESH_FEES[:policy.refresh_limit] if leg.refresh else ()
+    balance, prices, relics, cycles = _basket(leg.shop_area, gold, discount, favorable,
+                                              leg.remaining == 0, fees, policy.refresh_min_balance)
+    return dict(area=leg.shop_area, initial=gold, reserved=0, balance=balance, prices=list(prices),
+                units=len(prices)-relics, relics=relics, refresh_cost=sum(fees[:cycles]), refreshes=cycles)
 
 
 def _event(area, policy, jun_owned, offered_jun, guild, normal, extreme):
@@ -261,7 +249,7 @@ def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_o
                     # across that shop. Never invent a past inventory addition.
                     gold = 0
                     continue
-                visit = _visit(leg, gold, units, policy, discount, favorable)
+                visit = _visit(leg, gold, policy, discount, favorable)
                 shops.append(visit)
                 units += visit['units']
                 relics += visit['relics']
@@ -294,12 +282,14 @@ def _theoretical_collection(past, future, known, policy, guild, enhancements):
         if not include_units and not include_relics:
             continue
         for leg in legs:
-            # Area four can carry six relics in its special assortment.
+            # Even a favorable roll cannot make a fourth-area relic eligible.
+            # Leave room for three random imprints without assuming that any
+            # given price or choice imprint guarantees a new character.
             rounds = 1 + (min(policy.refresh_limit, len(_REFRESH_FEES)) if leg.refresh else 0)
             if include_units:
                 units += leg.units + (3 * rounds if leg.shop_area else 0)
             if include_relics:
-                per_shelf = 6 if leg.shop_area == 4 else 3
+                per_shelf = 0 if leg.shop_area == 4 else 3
                 relics += leg.relics + (per_shelf * rounds if leg.shop_area else 0)
             for area in leg.events:
                 if include_units and include_relics:
@@ -395,15 +385,13 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
     available = {}
     if state.get('buy_relics', True) is True:
         for i in reversed(shop_indices):
-            allow, refresh = area_shop_options(nodes[i].area, final_shop=not available,
-                refresh_shop=state.get('refresh_shop', True) is True, refresh_from_area=policy.refresh_from)
+            allow, refresh = area_shop_options(nodes[i].area,
+                refresh_shop=state.get('refresh_shop', True) is True)
             if allow:
                 available[i] = (len(available), refresh)
-    past_shops = {i: (0, state.get('refresh_shop', True) is True and nodes[i].area >= policy.refresh_from)
-                  for i in shop_indices if i < offset and state.get('buy_relics', True) is True}
-    past = _legs(nodes, 0, offset, final_area, past_shops) if None in known else []
+    past = _legs(nodes, 0, offset, final_area, available) if None in known else []
     future = _legs(nodes, offset, len(nodes), final_area, available)
-    baseline = _legs(nodes, 0, offset, final_area, past_shops, revived) if revived and past else past
+    baseline = _legs(nodes, 0, offset, final_area, available, revived) if revived and past else past
     central, positive = (_scenario(legs, future, known, policy, guild, enhancements, favorable,
                                    state.get('jun_owned') is True)
                          for legs, favorable in ((baseline, False), (past, True)))

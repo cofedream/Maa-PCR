@@ -26,7 +26,7 @@ def test_stable_version_orders_wire_compatibility(tag, expected):
 
 
 @pytest.mark.parametrize('bad', [
-    None, 3000, '0.3.0', 'v0.03.0', 'v0.3.00', 'v0.3.0 ', 'v0.3.0\n', 'v0.3.0-rc',
+    None, 3000, 'v0.4.001', '0.3.0', 'v0.03.0', 'v0.3.00', 'v0.3.0 ', 'v0.3.0\n', 'v0.3.0-rc',
     'v0.3.0+build', 'v0.3.1000', 'v0.1000.0', 'v1000.0.0', 'v0.３.0', 'v0.2.24',
 ])
 def test_reject_unordered_or_ambiguous_compatible_revisions(bad):
@@ -75,6 +75,10 @@ def test_public_tags_match_original_manifests_and_next_update_has_a_real_base():
     elif releases.RELEASE_VERSION == 'v0.4.0':
         assert releases.RELEASE_REVISION == 4000
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.4'
+    elif releases.RELEASE_VERSION == 'v0.4.901':
+        assert releases.RELEASE_REVISION == 4901
+        assert maintenance._sha(path) == maintenance.SHOP_PREVIEW_BASE
+        assert json.loads(path.read_bytes())['update']['version'] == 'v0.4.0'
 
 
 def test_minor_update_only_uses_a_patch_for_the_exact_published_manifest():

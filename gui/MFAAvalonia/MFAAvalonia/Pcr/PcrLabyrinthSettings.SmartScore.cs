@@ -56,7 +56,7 @@ public partial class PcrLabyrinthSettings
         "smart_score" when ScoreEstimateFilter => "沿用旧版普通筛图。开启自动重刷并设置目标后，开局估分也会影响筛图。",
         _ => "沿用旧版普通筛图。"
     };
-    public bool CanSwitchToScreen => screenCandidate && bossCatalog != null && !UseScreenRoute && !AdaptiveShop
+    public bool CanSwitchToScreen => screenCandidate && bossCatalog != null && !UseScreenRoute
         && !Area3Bosses.Any(choice => choice.Selected) && !Area5Bosses.Any(choice => choice.Selected);
 
     private void SelectRoute(string next)
@@ -85,7 +85,20 @@ public partial class PcrLabyrinthSettings
 
     [RelayCommand] private void SwitchToSmart() => SelectRoute(RouteLabels["smart_score"]);
     [RelayCommand] private void SwitchToScreen() {
-        if (CanSwitchToScreen) SelectRoute(RouteLabels["value"]);
+        if (!ready || !vm.CanEditPcrTarget || !CanSwitchToScreen) return;
+        // Old profiles may still require protocol access solely because of
+        // shop_planning. Clear it only on an explicit switch to screen mode.
+        ready = false;
+        try {
+            Reroll = false;
+            AdaptiveShop = false;
+        } finally { ready = true; }
+        if (!IsValueRoute) RouteMode = RouteLabels["value"];
+        else {
+            NotifyAccessRoute();
+            vm.NotifyPcrSelectionChanged();
+            SaveCore(automatic:true);
+        }
     }
     [RelayCommand] private void UpgradeScreening() {
         if (!ready || !vm.CanEditPcrTarget || !LegacyScreening) return;

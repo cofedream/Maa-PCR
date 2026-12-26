@@ -388,3 +388,19 @@ def load_catalog(catalog=CATALOG, pack=PACK):
     except (TypeError, ValueError):
         _changed()
     return _load(key, root)
+
+
+def exact_relic_rarity(name, mark, bonus):
+    """Resolve an OCR card's tier, without promoting its text to an icon ID.
+
+    A +1 mark occurs on both one-star and three-star relics. Never guess a
+    tier from the mark bonus or price when the exact catalog row is absent.
+    """
+    if (type(name) is not str or not name or mark not in MARKS or type(bonus) is not int
+            or bonus <= 0 or not CATALOG.is_file() or not (PACK / 'PROVENANCE.json').is_file()):
+        return None
+    matches = [fact for fact in load_catalog().facts
+               if (fact.name, fact.mark, fact.bonus) == (name, mark, bonus)]
+    if len(matches) == 1 and 1 <= matches[0].rarity <= 3:
+        return matches[0].rarity
+    return None

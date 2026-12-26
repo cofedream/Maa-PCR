@@ -106,6 +106,8 @@ def test_official_shelf_proposal_captures_same_frame_icon_for_actual_dialog(tmp_
 def test_imprint_proposal_clears_old_relic_icon_and_retains_role_meaning():
     words={'Currency':[dict(text='持有阿尔法金币',box=[580,635,160,25],score=.99)],
         'Balance':[dict(text='2000',box=[850,635,70,25],score=.99)],
+        'Buy0':[dict(text='购买',box=[250,337,80,26],score=.99)],
+        'Buy1':[dict(text='购买',box=[630,337,80,26],score=.99)],
         'Name2':[dict(text='破防型职能的随机印记',box=[850,159,220,25],score=.99)],
         'Price2':[dict(text='900',box=[880,337,60,22],score=.99)],
         'Buy2':[dict(text='购买',box=[1010,337,80,26],score=.99)]}
@@ -115,7 +117,9 @@ def test_imprint_proposal_clears_old_relic_icon_and_retains_role_meaning():
         return NS(hit=bool(value),raw_detail=dict(filtered=value))
     capture=NS(icon=np.ones((48,48,3),np.uint8))
     observer=shops.ShopRecognition(icon_capture=capture)
-    result=observer.analyze(NS(run_recognition=recognize),NS(image=np.full((720,1280,3),255,np.uint8),custom_recognition_param=json.dumps(dict(state='shop',slot=2,name='破防型职能的随机印记',price=900))))
+    image=np.full((720,1280,3),255,np.uint8)
+    image[320:381,233:812]=80  # Both neighbouring controls are visible and disabled.
+    result=observer.analyze(NS(run_recognition=recognize),NS(image=image,custom_recognition_param=json.dumps(dict(state='shop',slot=2,name='破防型职能的随机印记',price=900))))
     assert result is not None and result.box is not None and capture.icon is None
     assert 'LabyShopSelectedIconCapture' not in calls and 'LabyShopConfirmedIcon' not in calls
 
@@ -147,8 +151,10 @@ def test_shop_loop_carries_verified_icon_through_quote_spend_completion_and_clos
     try:
         actual,_=shop._capture();actual['selected_icon_verified']=True
         # Explicitly simulated proposal/ACK/successor sequence; original115 is never resumed.
-        item=dict(kind='relic',slot=1,name='深渊蚀杖退咒',price=2850,purchasable=True,box=[650,337,100,26],current_stacks=0,relic=dict(relic_id='observed115',mark='弱体',bonus=3))
-        shelf=dict(state='shop',items=[item],balance=4790,refresh_allowed=False,words={});phase=['shop'];inputs=[]
+        item=dict(kind='relic',slot=1,name='深渊蚀杖退咒',price=2850,rarity=3,verified=True,
+            currency='run_coins',purchasable=True,box=[650,337,100,26],current_stacks=0,
+            relic=dict(relic_id='observed115',mark='弱体',bonus=3))
+        shelf=dict(state='shop',items=[item],stock_state='ready',balance=4790,refresh_allowed=False,words={});phase=['shop'];inputs=[]
         complete=dict(state='complete',words={'DialogBody':[word('消耗阿尔法金币×2850'),word('购买了深渊蚀杖诅咒。')],'Confirm':[word('确认')]})
         def capture():
             v=shelf if phase[0]=='shop' else actual if phase[0]=='confirmation' else complete
@@ -160,13 +166,13 @@ def test_shop_loop_carries_verified_icon_through_quote_spend_completion_and_clos
                 assert kw['identity_method']=='native_observed_icon';phase[0]='complete'
             elif state=='complete':
                 assert kw['name'] is None and kw['price']==2850
-                phase[0]='shop';shelf.update(items=[],balance=1940)
+                phase[0]='shop';shelf.update(items=[],balance=1940,stock_state='exhausted')
             return dict(native_ok=True)
         shop._capture=capture;shop._input=ack
         monkeypatch.setattr(shops,'_readback',lambda value:value)
-        monkeypatch.setattr(shops,'shop_relic',lambda stacks,items,**kw:next(iter(items),None))
         shop.scene=NS(observer=NS(),observe=lambda **kw:Scene('shop',{},{}),perform=lambda *a:{},wait_for=lambda *a,**kw:Scene('map',{},{}))
-        result=shop.run(batch,115,30601,stacks=dict.fromkeys(MARKS,0),area=3)
+        # The saved dialog depicts a three-star relic; test it on an eligible final shelf.
+        result=shop.run(batch,115,50701,stacks=dict.fromkeys(MARKS,0),area=5,final_shop=True,remaining_shops=0)
         assert result['stacks']['弱体']==3 and len(result['purchases'])==1 and result['purchases'][0]['inventory_added']
         assert [x[0] for x in inputs]==['shop','confirmation','complete'] and not c.clicks
     finally:finish(t,token)

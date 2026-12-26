@@ -72,9 +72,12 @@ def strategy_key(settings, enhancements=None, *, battle_profile=None):
     """Hash only gameplay inputs. No credentials, device, clock or budget."""
     policy = settings.policy
     strategy = settings.strategy.payload()
-    for key in ('auto_database_update', 'response_interval_ms', 'use_battle_model'):
+    for key in ('auto_database_update', 'response_interval_ms', 'use_battle_model',
+                'shop_planning', 'refresh_from_area', 'area3_shop_min_relic_rarity'):
         strategy.pop(key, None)
-    row = dict(version=1, strategy=strategy, enhancements=enhancements,
+    # Do not use v0.4.0 forecast errors to judge a different purchase policy.
+    # Earlier games remain readable, with their original settings and keys.
+    row = dict(version=2, strategy=strategy, enhancements=enhancements,
                buy=settings.buy_relics, refresh=settings.refresh_shop,
                third=policy.third_choice, area3=policy.area3_bosses, area5=policy.area5_bosses,
                min_ex=policy.min_ex_battles)

@@ -468,8 +468,19 @@ try {
             "smart_score_requires_protocol_and_never_abandons_a_previous_game");
         fallback.RouteMode="价值路线 v2";
         fallback.AdaptiveShop=true;
-        Require(!fallback.UseScreenRoute && (string?)Start()["settings"]?["strategy"]?["shop_planning"]=="adaptive",
-            "cross_shop_budget_explicitly_uses_protocol");
+        Require(!fallback.UseScreenRoute && fallback.CanSwitchToScreen
+            && (string?)Start()["settings"]?["strategy"]?["shop_planning"]=="adaptive",
+            "legacy_protocol_profile_stays_on_its_saved_access_route");
+        fallback.SwitchToScreenCommand.Execute(null);
+        Require(fallback.UseScreenRoute && !fallback.AdaptiveShop && Start()["credentials"]==null
+            && Start()["settings"]?["strategy"]?["shop_planning"]==null,
+            "explicit_screen_switch_clears_saved_legacy_shop_flag");
+        fallback.RouteMode="智能冲分";
+        fallback.AdaptiveShop=true;
+        fallback.SwitchToScreenCommand.Execute(null);
+        Require(fallback.UseScreenRoute && Start()["credentials"]==null && (bool?)Start()["settings"]?["reroll"]==false
+            && Start()["settings"]?["strategy"]?["shop_planning"]==null,
+            "explicit_screen_switch_from_smart_route_does_not_request_protocol");
     } finally { Environment.SetEnvironmentVariable(candidate,oldCandidate); }
     Directory.CreateDirectory(Path.Combine(root,"assets","labyrinth","model","r3_v3_a128_b128_dist4_s45"));
     var guiOwner=Owner(new InstanceConfiguration(profile)); var view=new PcrLabyrinthView { DataContext=guiOwner,Background=Brushes.White };
@@ -696,14 +707,24 @@ try {
         Dispatcher.UIThread.RunJobs();
         Require(guiSettings.RefreshMinBalance=="1100" && (int?)Reload().Snapshot()["strategy"]?["refresh_min_balance"]==1100,
             "real_shop_refresh_reserve_input_persists");
-        var adaptive=view.FindControl<CheckBox>("AdaptiveShopToggle")!;
-        adaptive.SetCurrentValue(CheckBox.IsCheckedProperty,false);
+        Require(view.FindControl<CheckBox>("AdaptiveShopToggle")==null,
+            "retired_budget_toggle_absent");
+        var purchase=view.FindControl<CheckBox>("ShopPurchasesToggle")!;
+        var refresh=view.FindControl<CheckBox>("ShopRefreshToggle")!;
+        var refreshLimit=view.FindControl<TextBox>("ShopRefreshLimitInput")!;
+        purchase.SetCurrentValue(CheckBox.IsCheckedProperty,false);
         Dispatcher.UIThread.RunJobs();
-        Require(!guiSettings.AdaptiveShop && Reload().Snapshot()["strategy"]?["shop_planning"]==null,
-            "disabling_cross_shop_budget_restores_original_snapshot");
-        adaptive.SetCurrentValue(CheckBox.IsCheckedProperty,true);
+        Require(!Reload().BuyRelics && !refresh.IsEffectivelyEnabled && guiSettings.Overview.Shop.Contains("不购买"),
+            "disabling_purchases_disables_refresh");
+        purchase.SetCurrentValue(CheckBox.IsCheckedProperty,true);
+        refresh.SetCurrentValue(CheckBox.IsCheckedProperty,false);
         Dispatcher.UIThread.RunJobs();
-        Require(Reload().AdaptiveShop && guiSettings.Overview.Shop.Contains("跨店预算"),"shop_option_updates_overview");
+        Require(!Reload().RefreshShop && !refreshLimit.IsEffectivelyEnabled && !reserveInput.IsEffectivelyEnabled
+            && guiSettings.Overview.Shop.Contains("不刷新"), "disabling_refresh_retains_limits");
+        refresh.SetCurrentValue(CheckBox.IsCheckedProperty,true);
+        Dispatcher.UIThread.RunJobs();
+        Require(Reload().RefreshShop && Reload().RefreshMinBalance=="1100" && refreshLimit.IsEffectivelyEnabled
+            && guiSettings.Overview.Shop.Contains("第 3、5 区刷新"), "shop_option_updates_overview");
         shopPanel.IsExpanded=false;
         var openingPanel=view.GetLogicalDescendants().OfType<Expander>().Single(control=>control.Name=="OpeningSettings");
         openingPanel.IsExpanded=true; Dispatcher.UIThread.RunJobs(); System.Threading.Thread.Sleep(350); Dispatcher.UIThread.RunJobs();

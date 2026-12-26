@@ -79,15 +79,8 @@ def remaining_shops_in_route(route,node,*,settings=None):
     block_id=getattr(node,'block_id',None)
     index=next((i for i,n in enumerate(nodes) if getattr(n,'block_id',None)==block_id),None)
     if index is None or block_id is None:return None
-    later=[n for n in nodes[index+1:] if getattr(n,'block_type',None)==7]
-    if settings is None or len(later)<2:return len(later)
-    from .roles import strategy_value
-    from .shop_planning import area_shop_options
-    # The last physical shop is always eligible. Only earlier shops can be
-    # known in advance to be skipped, regardless of their stock or balance.
-    start=strategy_value(settings.strategy,'refresh_from_area',5)
-    return 1 + sum(area_shop_options(getattr(n,'area',None),final_shop=False,
-        refresh_shop=settings.refresh_shop,refresh_from_area=start)[0] for n in later[:-1])
+    # Every shop can now sell random imprints, including area four.
+    return sum(getattr(n, 'block_type', None) == 7 for n in nodes[index+1:])
 
 
 def final_shop_in_route(route,node):

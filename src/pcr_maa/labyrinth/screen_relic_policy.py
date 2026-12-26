@@ -1,21 +1,17 @@
-"""Carry observed mark levels and the player's relic focus through one screen-only run."""
+"""Carry verified mark levels across free rewards and shop purchases."""
 from .roles import strategy_value
-from .strategies import MARKS, Relic, choose_relic
+from .strategies import MARKS
 
 
 def policy(strategy, progress):
     return dict(
         area=progress.get('region'), locked_focus=progress.get('relic_focus'),
         priority=strategy_value(strategy, 'relic_mark_priority', ()),
-        baseline_last_area=strategy_value(strategy, 'baseline_last_area', 3),
-        baseline_target=strategy_value(strategy, 'baseline_target', 4),
-        debuff_pivot_minimum=strategy_value(strategy, 'debuff_pivot_minimum', 12),
-        debuff_pivot_tolerance=strategy_value(strategy, 'debuff_pivot_tolerance', 2),
     )
 
 
-def bind_offers(view, offers, counts, options, *, observed=None):
-    """Keep the pre-purchase levels and the strategy's focus for the actual reward receipt."""
+def bind_offers(view, offers, *, observed=None):
+    """Capture only measured counts. The confirmed receipt determines the acquired mark."""
     seen = dict(observed or {})
     awards = {}
     for slot, mark, current, bonus, eligible in offers:
@@ -24,14 +20,6 @@ def bind_offers(view, offers, counts, options, *, observed=None):
         seen[mark] = current
         if eligible:
             awards[str(slot)] = dict(mark=mark, current=current, bonus=bonus)
-    levels = {**counts, **seen}
-    if awards and set(levels) == set(MARKS):
-        candidates = [Relic(slot, row['mark'], row['bonus']) for slot, row in awards.items()]
-        choice = choose_relic(levels, candidates, **options)
-        if choice and choice.phase != 'baseline':
-            for row in awards.values():
-                if (row['mark'], row['bonus']) == (choice.choice.mark, choice.choice.bonus):
-                    row['focus'] = choice.focus
     if awards:
         view['relic_awards'] = awards
     if seen:

@@ -635,3 +635,77 @@ def test_unc_archive_is_rejected_before_any_share_resolution(update_case, monkey
         maintenance.apply_update(update_case[0], r'\\unreachable-server\share\packet.zip', process_probe=lambda _: [])
     assert (update_case[0] / maintenance.MANIFEST).read_bytes() == update_case[5]
     assert_private(update_case)
+
+
+def _shop_preview_case(case, target=4001):
+    player, packet, old, new, _, _ = case
+    previous = manifest(old, 4901)
+    previous['update']['version'] = 'v0.4.901'
+    previous.update(status='release_staging', preview_channel='labyrinth-shop-v1',
+                    preview_base_sha256=maintenance.SHOP_PREVIEW_BASE)
+    current = manifest(new, target)
+    current['update']['version'] = f'v0.4.{target-4000}'
+    current.update(status='player_test_release', distribution_ready=True, blockers=[],
+                   release_checks=[dict(name='acceptance.json', sha256='a'*64)])
+    return previous, current
+
+
+def test_grouptest_waiting_for_first_formal_release_still_identifies_the_trial(update_case):
+    preview, _ = _shop_preview_case(update_case)
+    index = dict(schema_version=1, product=maintenance.PRODUCT, platform='win-x64',
+        tag='v0.4.0', version='v0.4.0', revision=4000,
+        target_manifest_sha256=maintenance.SHOP_PREVIEW_BASE, patches=[],
+        full=dict(name='release.zip', sha256='a'*64, size=1))
+    result = updater.validate_index(index, encode(preview))
+    assert result['status'] == 'up_to_date' and result['preview_channel'] == maintenance.SHOP_PREVIEW
+    del preview['preview_base_sha256']
+    assert 'preview_channel' not in updater.validate_index(index, encode(preview))
+
+
+@pytest.mark.parametrize('revision', [4001, 4002, 4900])
+def test_preview_returns_only_via_full_accepted_release(update_case, revision):
+    player, packet, _, new, _, _ = update_case
+    old, target = _shop_preview_case(update_case, revision)
+    previous = encode(old)
+    (player / maintenance.MANIFEST).write_bytes(previous)
+    archive(packet, new, target)
+    tag = target['update']['version']
+    index = dict(schema_version=1, product=maintenance.PRODUCT, platform='win-x64',
+        tag=tag, version=tag, revision=revision, target_manifest_sha256=hashlib.sha256(encode(target)).hexdigest(),
+        full=dict(name='release.zip', sha256=maintenance._sha(packet), size=packet.stat().st_size),
+        patches=[dict(name='delta.zip', sha256='c'*64, size=100,
+                 base_revision=4000, base_manifest_sha256=maintenance.SHOP_PREVIEW_BASE)])
+    result = updater.validate_index(index, previous)
+    assert result['status'] == 'update_available' and result['asset']['kind'] == 'full'
+    assert result['current_revision'] == 4901 and result['preview_channel'] == 'labyrinth-shop-v1'
+    assert updater.validate_archive(player, packet, expected=result)['preview_channel'] == 'labyrinth-shop-v1'
+    assert maintenance.apply_update(player, packet, process_probe=lambda _: [])['revision'] == revision
+    assert_private(update_case)
+    # A stable installation with the exact same numeric version has no special permission.
+    del old['preview_channel']
+    assert updater.validate_index(index, encode(old))['status'] == 'up_to_date'
+
+
+@pytest.mark.parametrize('fault', ['original', 'equal', 'not-preview', 'wrong-base', 'ordinary',
+    'pending', 'checks', 'bad-hash', 'delta', 'blocked', 'staging', 'another-preview'])
+def test_preview_does_not_enable_generic_downgrades(update_case, fault):
+    player, packet, _, new, _, _ = update_case
+    old, target = _shop_preview_case(update_case, {'original':4000, 'equal':4901}.get(fault,4001))
+    if fault == 'not-preview': del old['preview_channel']
+    if fault == 'wrong-base': old['preview_base_sha256'] = 'a'*64
+    if fault == 'ordinary': old['status'] = 'player_test_release'
+    if fault == 'pending': target['distribution_ready'] = False
+    if fault == 'checks': target['release_checks'] = []
+    if fault == 'bad-hash': target['release_checks'][0]['sha256'] = 'a'
+    if fault == 'delta': new[maintenance.PATCH] = b'{}'
+    if fault == 'blocked': target['blockers'] = ['pending']
+    if fault == 'staging': target['status'] = 'release_staging'
+    if fault == 'another-preview': target['preview_channel'] = maintenance.SHOP_PREVIEW
+    (player / maintenance.MANIFEST).write_bytes(encode(old))
+    archive(packet, new, target)
+    with pytest.raises(ValueError, match='update_not_newer'):
+        updater.validate_archive(player, packet)
+    with pytest.raises(ValueError, match='update_not_newer'):
+        maintenance.apply_update(player, packet, process_probe=lambda _: [])
+    assert (player / maintenance.MANIFEST).read_bytes() == encode(old)
+    assert_private(update_case)

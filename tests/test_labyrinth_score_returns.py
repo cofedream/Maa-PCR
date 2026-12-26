@@ -59,9 +59,9 @@ def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop():
     assert hint == dict(normal_samples=2, normal_remaining_seconds=63)
     actual = dict(replay.state, **hint)
     assert preview(replay.route, 5, 4, actual) == dict(**hint, next_shop_block_id=30601,
-        next_shop_gold=7000, pace_shop_gold=7360, pace_score=47000)
+        next_shop_gold=7000, pace_shop_gold=7360, pace_score=47200)
     before = project_score(replay.route, 5, 4, replay.state)
-    assert before['expected_score'] == 46800
+    assert before['expected_score'] == 47000
     assert before == project_score(replay.route, 5, 4, actual)
     assert before['economy']['gold'] == actual['gold'] == 4600
     assert not replay.observe(4)  # Duplicate events cannot add a sample.
@@ -165,11 +165,11 @@ def test_no_budget_change_without_a_reachable_normal_fight_before_the_next_shop(
         assert not preview(route, 5, 3, data)
     route = path('12226', '16', '18', '127', '1278')
     row = preview(route, 5, 3, data)
-    # Area four is not purchasable under this policy. The usable final
-    # shop sees three normal fights and the non-final Boss bonus.
-    assert row['next_shop_block_id'] == 50301
-    assert row['pace_shop_gold'] == 1350 + 3 * 650 + 1850
-    assert row['next_shop_gold'] == 1350 + 3 * 450 + 1850
+    # Imprints make the fourth-area shop usable. Its preview excludes the
+    # final-area normal fight, which takes place after this wallet read.
+    assert row['next_shop_block_id'] == 40301
+    assert row['pace_shop_gold'] == 1350 + 2 * 650 + 1850
+    assert row['next_shop_gold'] == 1350 + 2 * 450 + 1850
     assert not preview(route, 5, 3, dict(data, buy_relics=False))
     assert not preview(route, 4, 3, data)
     assert not preview(route, 5, 0, data)
@@ -177,15 +177,15 @@ def test_no_budget_change_without_a_reachable_normal_fight_before_the_next_shop(
 
 def test_only_first_shop_leg_uses_observed_pace():
     route = path('12226', '16', '1278', '126', '1278')
-    data = snapshot(1480, 20, normal_samples=2, normal_remaining_seconds=63)
+    data = snapshot(1080, 20, normal_samples=2, normal_remaining_seconds=63)
     row = preview(route, 5, 3, data)
     # Two ordinary fights before the first visit, two afterwards. Extra
     # income from the first leg carries forward, the faster rate does not.
-    assert (row['next_shop_block_id'], row['next_shop_gold'], row['pace_shop_gold']) == (30301, 2380, 2740)
+    assert (row['next_shop_block_id'], row['next_shop_gold'], row['pace_shop_gold']) == (30301, 1980, 2340)
     reference = project_score(route, 5, 3, data)
     assert reference['expected_score'] == 24000
-    assert row['pace_score'] == project_score(route, 5, 3, dict(data, gold=1480 + 360))['expected_score'] == 24200
-    assert project_score(route, 5, 3, dict(data, gold=1480 + 720))['expected_score'] == 24400
+    assert row['pace_score'] == project_score(route, 5, 3, dict(data, gold=1080 + 360))['expected_score'] == 24200
+    assert project_score(route, 5, 3, dict(data, gold=1080 + 720))['expected_score'] == 24400
 
 
 def _fork(gold):
@@ -212,7 +212,7 @@ def test_pace_can_veto_a_marginal_switch_but_never_raise_a_score_bound():
     assert report['evaluated'] == reference['evaluated']
 
 
-@pytest.mark.parametrize('gold,seconds,gain,should_switch', [(230, 63, 200, False), (680, 46, 400, True)])
+@pytest.mark.parametrize('gold,seconds,gain,should_switch', [(590, 63, 200, False), (680, 46, 400, True)])
 def test_pace_alone_cannot_select_a_new_route(gold, seconds, gain, should_switch):
     route, policy, state = _fork(gold)
     normal = next(n for n in route.full_map if n.area == 1 and n.column == 4 and n.block_type == 2)

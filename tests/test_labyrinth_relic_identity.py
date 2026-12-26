@@ -54,6 +54,69 @@ def _offers(name=SELECTED_NAME):
     )
 
 
+def _tier_cards():
+    # A gold +1 beats the two-star relic even when the gold mark is full
+    # and the one-star relic could finish a mark at 15.
+    return (
+        _offer(0, _words(('破守帽退散',), R.NAME_ROIS[0], (150,)), '弱体', 1, 14),
+        _offer(1, _words(('樱坚牢战衣',), R.NAME_ROIS[1], (150,)), '强化', 2, 0),
+        _offer(2, _words(('公主之力',), R.NAME_ROIS[2], (140,)), '守备', 1, 15),
+    )
+
+
+def test_exact_catalog_tier_is_independent_of_mark_bonus():
+    from pcr_maa.labyrinth.relic_recognition import exact_relic_rarity
+
+    assert exact_relic_rarity('公主之力', '守备', 1) == 3
+    assert exact_relic_rarity('再生之手镯', '守备', 1) == 1
+    assert exact_relic_rarity('公主之力', '守备', True) is None
+    assert exact_relic_rarity('公主之力', '守备', 3) is None
+    assert exact_relic_rarity('公主之力', '弱体', 1) is None
+    assert exact_relic_rarity('公主之', '守备', 1) is None
+    assert exact_relic_rarity('公主之力?', '守备', 1) is None
+
+
+@pytest.mark.parametrize('area', range(1, 6))
+def test_free_cards_always_take_highest_verified_rarity(area):
+    from dataclasses import asdict
+    from pcr_maa.labyrinth.relic_recognition import load_catalog
+
+    offers = _tier_cards()
+    options = dict(area=area, locked_focus='弱体', priority=('弱体', '强化'))
+    assert R.choose_offer(offers, **options) is offers[2]
+    assert all(o.identity is None for o in offers)
+    catalog = load_catalog()
+    facts = [asdict(catalog.by_id[uid]) for uid in (12004, 24005, 40001)]
+    attached = R.attach_offer_identity(offers, facts)
+    assert R.choose_offer(attached, **options) is attached[2]
+    with pytest.raises(BatchStopped, match='relic_stacks_conflicting'):
+        R.choose_offer(attached, {'弱体': 13}, **options)
+    for invalid in (True, 0, 4):
+        with pytest.raises(BatchStopped, match='relic_identity_unknown'):
+            R.attach_offer_identity(offers, [*facts[:2], dict(facts[2], rarity=invalid)])
+
+
+def test_unknown_tier_cannot_authorize_a_lower_pick_or_send_input(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from pcr_maa.labyrinth.batch import Batch, Binding
+    from pcr_maa.labyrinth.config import Goal, Settings
+    from pcr_maa.preset_execution import Journal
+
+    cards = _tier_cards()
+    unknown = _offer(2, _words(('公主之',), R.NAME_ROIS[2], (120,)), '守备', 1, 15)
+    reward = object.__new__(R.MaaRelicReward)
+    reward.attempted = set()
+    reward.tasker = object()
+    reward.catalog = None
+    reward.timings = _Args(measure=lambda name: nullcontext())
+    batch = Batch(Settings((Goal(1, 1),)), None, Journal(tmp_path),
+                  Binding(123, 'synthetic-no-device'))
+    monkeypatch.setattr(R, 'selection_guard', lambda *a, **kw: pytest.fail('unexpected input'))
+    with pytest.raises(BatchStopped, match='relic_rarity_unknown'):
+        reward.choose(batch, 123, '50501:relic_reward:1', 5, offers=(*cards[:2], unknown))
+    assert not reward.attempted and not batch.journal.events()
+
+
 def _slot(relic_id, name, mark, bonus, *, trusted=True):
     return dict(trusted=trusted, score=.97, rival=.42, margin=.55,
                 relic=None if not trusted else dict(id=relic_id, name=name, mark=mark,

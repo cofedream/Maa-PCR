@@ -1,6 +1,6 @@
 ## 黎明界 2.0 开发预览
 
-[玩家指南](PLAYER_GUIDE.md)介绍了账号协议下的路线、跨店预算、特别装备和运行记录。界面只列智能冲分、稳定通关和快速通关。新建账号默认智能冲分、跟随难度、开局自动筛图。已保存的价值路线、固定模板、旧版冲分、普通或严格筛图仍按原配置运行。旧版配置缺少目标时按不限分处理，切换到智能筛图后需要重新开启自动重刷。新策略只从账号协议读取完整地图，进入游戏后继续通过原控制器操作。筛图条件、估分和通关回执分开处理。
+[玩家指南](PLAYER_GUIDE.md)介绍了账号协议下的路线、商店购买、特别装备和运行记录。界面只列智能冲分、稳定通关和快速通关。新建账号默认智能冲分、跟随难度、开局自动筛图。已保存的价值路线、固定模板、旧版冲分、普通或严格筛图仍按原配置运行。旧版配置缺少目标时按不限分处理，切换到智能筛图后需要重新开启自动重刷。新策略只从账号协议读取完整地图，进入游戏后继续通过原控制器操作。筛图条件、估分和通关回执分开处理。
 
 账号协议使用 MuMu 直连时，程序先检查账本和所选实例，再读取动画设置与游戏画面。若 ADB 明确报告该本机实例尚未连接，程序只对所选地址连接一次，读回 `device` 后才继续。遇到设备离线、未授权、实例变化或无法识别的响应就停止。游戏启动后仍会重新核对包名和实际显示屏。
 
@@ -10,15 +10,15 @@ Boss 自动装备会先完成编组，再按队核对。普通战、EX 和 Boss 
 
 `smart_score` 是独立的账号协议策略。原来的 `score` 仍用开局估分提示分差。本文对照的是 [LimingjieDesktop 的官方路线入口](https://github.com/Flysky701/LimingjieDesktop/blob/d294656b4dfd91ce2bff751f0e9cdec64beb48cf/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/RouteSearch.kt#L358-L400)、[整条路线的估值](https://github.com/Flysky701/LimingjieDesktop/blob/d294656b4dfd91ce2bff751f0e9cdec64beb48cf/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/OfficialRouteSolver.kt#L141-L216)、[商店规划](https://github.com/Flysky701/LimingjieDesktop/blob/d294656b4dfd91ce2bff751f0e9cdec64beb48cf/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthShopPolicy.kt#L633-L659)和[目标判定与改线](https://github.com/Flysky701/LimingjieDesktop/blob/d294656b4dfd91ce2bff751f0e9cdec64beb48cf/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/ScoreTargetGate.kt#L391-L492)。这些链接固定到提交 `d294656`。参考项目归 wbero 及各贡献者所有，授权见[原项目许可](https://github.com/Flysky701/LimingjieDesktop/blob/d294656b4dfd91ce2bff751f0e9cdec64beb48cf/LICENSE)。路径规划由 Maa-PCR 实现。战斗模型的来源与版本见[本地战斗模型](#本地战斗模型)。
 
-后续对照了提交 `b62699d` 的[难度 5 新图判断](https://github.com/Flysky701/LimingjieDesktop/blob/b62699d39df388d71e2140bc328ff1a533e355d5/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/RouteSearch.kt#L374-L395)、[分叉时的剩余 EX 条件](https://github.com/Flysky701/LimingjieDesktop/blob/b62699d39df388d71e2140bc328ff1a533e355d5/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/ScoreTargetGate.kt#L407-L488)和[印记筛选](https://github.com/Flysky701/LimingjieDesktop/blob/b62699d39df388d71e2140bc328ff1a533e355d5/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthShopPolicy.kt#L36-L40)。本项目将最低 EX 解释为同一条路线上的地图 EX 场次。改线时用已走前缀加候选后缀核对，当前格只计一次，统计中的 EX 胜场另算。商店保留选择印记。确认购买时，同一帧若出现相互矛盾的完整印记名称，程序停止付款。购买或刷新遇到明确的通信错误或日期变更提示也会停下。单独出现的 6002 可能是金币金额，不能当作错误码。
+后续对照了提交 `b62699d` 的[难度 5 新图判断](https://github.com/Flysky701/LimingjieDesktop/blob/b62699d39df388d71e2140bc328ff1a533e355d5/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/RouteSearch.kt#L374-L395)、[分叉时的剩余 EX 条件](https://github.com/Flysky701/LimingjieDesktop/blob/b62699d39df388d71e2140bc328ff1a533e355d5/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/ScoreTargetGate.kt#L407-L488)和[印记筛选](https://github.com/Flysky701/LimingjieDesktop/blob/b62699d39df388d71e2140bc328ff1a533e355d5/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthShopPolicy.kt#L36-L40)。本项目将最低 EX 解释为同一条路线上的地图 EX 场次。改线时用已走前缀加候选后缀核对，当前格只计一次，统计中的 EX 胜场另算。上述商店链接保留作历史对照。群测 1 改用玩家给出的购买顺序，排除自选角色印记。确认购买时，同一帧若出现相互矛盾的完整印记名称，程序停止付款。购买或刷新遇到明确的通信错误或日期变更提示也会停下。单独出现的 6002 可能是金币金额，不能当作错误码。
 
 国服数据 `202612111840` 中，每过一区计 500，每移动到一个非起点格计 100。地图普通战、EX 和首领分别计 100、1,000 和 1,500，每名角色计 100，每件遗物计 200。加总后应用一次难度倍率，难度 5 为两倍。事件里的追加战斗不另计地图战胜分。金币只能用来推算后续购物，印记层数不能当遗物件数。
 
 使用「星辉吐息」免除失败后，能确认角色已前进，但服务器是否发放本格战胜分仍待实测。地图普通战和 EX 复活过格后，已确认、保守和预计分只保留移动、过区及读回的收集分，乐观情景和模型理论上限仍允许取得这笔战胜分。难度 5 每场的差额分别为 200 和 2,000 分。本局之后不再认证唯一结算分，也不按概率或估分退局。真实通关或战败结果仍可用于复活前的历史估分，复活之后的记录不参与同阶段达标率计算。
 
-账号协议的跨店预算只在 `smart_score` 的末店尝试省钱。至少已有 15 人、未指定印记优先级，并且设置不允许刷新、本店刷新次数已用完或游戏明确拒绝刷新时，才调整同分方案。刷新报价暂时不可见时沿用原排序。
+免费遗物按已核实的星级降序选择。印记层数、凑满 15 层和事件优先级不能改变这一步的星级顺序。商店与智能冲分共用 `shop_planning.choose_shop`。一星遗物优先于二星，随后买随机角色印记。第 4 区只买随机角色印记。第 5 区末店在其他选择耗尽后才允许购买三星遗物。自选角色印记按身份排除。满 15 人后不停止招募。
 
-以原排序胜出的组合作比较，要求商品总数、遗物件数、能达到 15 层的印记系列完全一致。符合条件的最便宜组合如果最多少一层有效加成，且买完余额仍覆盖本店见过的最低可购价，才换用这组。否则直接保留原选择。最低价只来自当时可买、身份未重复、通过购买限制的实际报价，禁用或重复商品不能单独触发刷新。每笔成交后重读余额和货架，下一件的收益不提前计分。
+购买和刷新仍受玩家开关限制。只有第 3、5 区可以刷新。刷新后至少要保有一份预计随机印记的价格，并满足用户最低余额。折扣只用于估算刷新门槛，不能代替实际报价。每笔购买后重新核对余额和货架。确认滚动到底部后，按实际按钮位置读取名称、价格和状态。不可见的报价不视为售罄。智能冲分采用新策略标识，按余额、商店区域、费用和已确认的实际收获重算剩余路线，旧策略的达标统计分开保留。
 
 开局按完整地图的实际连线倒推，只合并区域、商店边界和期间各类奖励格数量相同的路线。达到搜索预算仍无法比较完整张图时，保留已通过连通性和硬条件校验的路线，不按分数退局。难度 5 的 6 场 EX 是同档路线的偏好。玩家设置的最低场次则要求一条完整路线能满足，不能把互斥分支的 EX 相加。
 

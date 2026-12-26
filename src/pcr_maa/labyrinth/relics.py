@@ -6,15 +6,14 @@ trusted, the catalog fact. The journal, fresh guard and result reader all read
 missing. A trusted identity gates the click with the same-frame catalog icon id,
 so OCR glyph loss can neither block nor widen the intended card; only an
 untrusted icon (or an absent pack) keeps the exact text identity. Card names
-identify only this visible offer; they are not protocol item IDs. The upstream
-strategy is reused without assuming unobserved mark stacks are zero. Acquisition
+identify only this visible offer; they are not protocol item IDs. Free rewards
+use the catalog tier and only the visible marks for tie-breaking. Acquisition
 matches the current selected icon and a new quantity result; the native click
 ACK commits only the input, before that independent business observation.
 """
 from contextlib import contextmanager
 from hashlib import sha256
 from dataclasses import dataclass, replace
-from itertools import product
 import math
 import re
 import cv2
@@ -22,7 +21,7 @@ from maa.custom_recognition import CustomRecognition
 from .batch import BatchStopped
 from .pipeline_guard import pipeline_guard
 from .routes import SMART_MODE
-from .strategies import ALIASES, MARKS, Relic, choose_relic
+from .strategies import ALIASES, MARKS, choose_relic
 
 TITLE_ROI = (395, 25, 475, 77)
 SUBTITLE_ROI = (435, 106, 410, 42)
@@ -197,6 +196,13 @@ class RelicOffer:
     # of rebuilding a second, OCR-spelled one.
     identity: dict | None = None
 
+    @property
+    def rarity(self):
+        if self.identity is not None:
+            return self.identity['rarity']
+        from .relic_recognition import exact_relic_rarity
+        return exact_relic_rarity(self.name, self.mark, self.bonus)
+
 
 def _normalized(text):
     return re.sub(r'\s+', '', text.translate(str.maketrans({'（':'(', '）':')',
@@ -258,7 +264,8 @@ def _catalog_fact(value):
             or len(value['name']) > 48 or '×' in value['name']
             or any(ord(c) < 32 for c in value['name'])
             or value.get('mark') is not None and value.get('mark') not in MARKS
-            or type(value.get('bonus')) is not int or type(value.get('rarity')) is not int):
+            or type(value.get('bonus')) is not int or type(value.get('rarity')) is not int
+            or not 1 <= value['rarity'] <= 3):
         raise BatchStopped('relic_identity_unknown')
     return dict(id=value['id'], name=value['name'], mark=value.get('mark'),
                 bonus=value['bonus'], rarity=value['rarity'])
@@ -395,12 +402,8 @@ def relic_offers(receipt, *, with_icons=False):
     return offers
 
 
-def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, priority=(), **policy):
-    """Choose only if every saturated completion of missing stacks agrees on slot.
-
-    Additional observed_stacks must be independently observed by the caller.
-    Returning None means the strategy needs more stack evidence, not a fallback.
-    """
+def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, priority=()):
+    """Check the printed stacks and identity evidence before choosing a free relic."""
     offers, stacks = _validate_offers(offers)
     if observed_stacks is not None:
         if (type(observed_stacks) is not dict or set(observed_stacks) - set(MARKS)
@@ -415,31 +418,7 @@ def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, 
             or type(priority) not in (tuple, list) or any(type(m) is not str for m in priority)
             or len(set(priority)) != len(priority) or set(priority) - set(MARKS)):
         raise BatchStopped('relic_strategy_unknown')
-    # These labels are local visible slots, deliberately never protocol item IDs.
-    candidates = tuple(Relic('screen-slot:'+str(o.slot), o.mark, o.bonus) for o in offers)
-    missing = tuple(mark for mark in MARKS if mark not in stacks)
-    selected = None
-    for values in product(range(16), repeat=len(missing)):
-        complete = dict(stacks);complete.update(zip(missing, values))
-        choice = choose_relic(complete, candidates, locked_focus=locked_focus,
-                              area=area, priority=tuple(priority), **policy)
-        if choice is None:
-            return None
-        slot = next(o.slot for o, candidate in zip(offers, candidates) if candidate is choice.choice)
-        if selected is not None and slot != selected:
-            return None
-        selected = slot
-    return offers[selected] if selected is not None else None
-
-
-def choose_visible_offer(offers, *, area, priority, **policy):
-    """Rank fully identified on-screen choices without assigning values to unseen marks."""
-    offers, stacks = _validate_offers(offers)
-    if any(offer.identity is None for offer in offers):
-        return None
-    candidates = [Relic(str(offer.slot), offer.mark, offer.bonus) for offer in offers]
-    choice = choose_relic(stacks, candidates, area=area, priority=priority, visible_only=True, **policy)
-    return offers[candidates.index(choice.choice)] if choice is not None else None
+    return choose_relic(offers, priority=priority)
 
 
 def _pattern(text):
@@ -934,13 +913,12 @@ class MaaRelicReward:
             on_offers(offers)
         from .roles import strategy_value
         strategy=getattr(batch.settings,'strategy',None)
-        policy={key:strategy_value(strategy,key,default) for key,default in (('baseline_last_area',3),('baseline_target',4),('debuff_pivot_minimum',12),('debuff_pivot_tolerance',2))}
         priority=priority or strategy_value(strategy,'relic_mark_priority',())
         with self.timings.measure('strategy'):
             selected = choose_offer(offers, observed_stacks, area=area,
-                                    locked_focus=locked_focus, priority=priority, **policy)
+                                    locked_focus=locked_focus, priority=priority)
         if selected is None:
-            raise BatchStopped('relic_stacks_incomplete')
+            raise BatchStopped('relic_rarity_unknown')
         identity = selected.identity
         fields = dict(enter_id=enter_id, reward_id=reward_id, slot=selected.slot,
                       relic_name=identity['name'] if identity is not None else selected.name,
@@ -978,10 +956,8 @@ class MaaRelicReward:
             following=self._run('LabyRelicFollowingObserved')
             batch.observation(self.stamp(**close_fields,native=following,client_page_verified=False),**close_fields)
             evidence.update(following_observation=following,following_page='unclassified')
-        calibrated=dict(observed_stacks or {});calibrated.update({o.mark:o.current for o in offers})
-        decision=choose_relic(calibrated,[Relic(str(o.slot),o.mark,o.bonus) for o in offers],locked_focus=locked_focus,area=area,priority=priority,**policy)
         return dict(confirmed,closed_reward_signature=item_reward_values(obtained['observed_result_text'])['signature'],
-            focus=locked_focus if decision.phase=='baseline' else decision.focus,native=evidence)
+            focus=locked_focus,native=evidence)
 
 
 # Read-only fixed upstream compact-map calibration. It has five mark slots;

@@ -65,9 +65,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             if (HasScoreOptions && MinExBattles != "0") condition += $" · 至少 {MinExBattles} 场 EX";
             var route = bossCatalog == null ? "Boss 目录不可用" : UseScreenRoute ? "跟随游戏画面 · 不指定 Boss"
                 : $"{RouteMode}{condition} · 三区 {Filter(Area3Bosses)} · 五区 {Filter(Area5Bosses)}";
-            var shop = !BuyRelics ? "不购买遗物" : !RefreshShop ? "购买遗物 · 不刷新"
-                : $"购买遗物 · 第 {RefreshFromArea} 区起刷新" + (RefreshMinBalance == "0" ? "" : $" · 留 {RefreshMinBalance} 金币");
-            if (BuyRelics && AdaptiveShop) shop = "跨店预算 · " + shop;
+            var shop = !BuyRelics ? "不购买、不刷新" : !RefreshShop ? "购买遗物和随机印记 · 不刷新"
+                : "第 3、5 区刷新" + (RefreshMinBalance == "0" ? "" : $" · 刷新后至少留 {RefreshMinBalance} 金币");
             var equipment = UseScreenRoute ? "免协议不穿戴" : AutoEquip ? "自动装备" : "特别装备关闭";
             var selection = UseScreenRoute ? "" : UseBattleModel ? "模型优先 · " : "规则选队 · ";
             var overrides = EventChoiceItems.Count(item => item.SelectedChoiceId != null);

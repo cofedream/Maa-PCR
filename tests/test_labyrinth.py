@@ -8,7 +8,8 @@ from pcr_maa.labyrinth.config import Settings,Goal
 from pcr_maa.labyrinth.batch import Batch,Binding
 from pcr_maa.labyrinth.snapshots import OpeningSnapshot
 from pcr_maa.labyrinth.handoff import match_current_marker_consensus
-from pcr_maa.labyrinth.strategies import Relic,choose_relic,opening_roster,next_opening_role,shop_relic
+from pcr_maa.labyrinth.strategies import Relic,choose_relic,opening_roster,next_opening_role
+from pcr_maa.labyrinth.shop_planning import choose_shop
 from pcr_maa.preset_execution import Journal
 
 def map_nodes(difficulty=1,*,template=False,boss3=4,boss5=3):
@@ -66,19 +67,21 @@ class StrategyTests(unittest.TestCase):
             opening_roster(11,{'1056'})
         with self.assertRaises(ValueError):
             next_opening_role(11,{'1056'},{'1056'})
-    def test_relic_capstone_debuff_and_unknowns(self):
-        relics=[Relic('a','加速',3),Relic('b','弱体',3),Relic('c','守备',5,False)]
-        self.assertEqual(choose_relic({'加速':12,'弱体':12},relics,area=1).choice.relic_id,'b')
-        self.assertIsNone(choose_relic({},[Relic('u','未知',2)]))
-        self.assertEqual(choose_relic({},[Relic('c','暴击',5)],area=1).phase,'baseline')
+    def test_relic_tier_outranks_capstone_and_priority(self):
+        from types import SimpleNamespace as Card
+        capstone = Card(mark='弱体', bonus=1, current=14, rarity=1)
+        high = Card(mark='守备', bonus=1, current=15, rarity=3)
+        unknown = Card(mark='会心', bonus=2, current=0, rarity=None)
+        self.assertIs(choose_relic([capstone, high, unknown], priority=['弱体']), high)
+        self.assertIsNone(choose_relic([capstone, unknown]))
+        self.assertEqual(Relic('c', '暴击', 5).mark, '会心')
     def test_purchase_limits(self):
-        item=dict(verified=True,kind='relic',currency='run_coins',price=100,purchasable=True,relic=Relic('r','守备',5))
-        self.assertEqual(shop_relic({},[item],balance=100),item)
+        item=dict(verified=True,kind='relic',currency='run_coins',price=100,purchasable=True,rarity=1)
+        self.assertIs(choose_shop(area=1, offers=[item], balance=100).offer,item)
         for change in ({'currency':'jewels'},{'verified':False},{'price':True},{'kind':'role_imprint'}):
-            self.assertIsNone(shop_relic({},[dict(item,**change)],balance=100))
-        self.assertIsNone(shop_relic({},[item],balance=99))
-        self.assertIsNone(shop_relic({},[item],balance=100,buy=False))
-        self.assertIsNone(shop_relic({},[item],balance=100,area=4))
+            self.assertIsNone(choose_shop(area=1, offers=[dict(item,**change)], balance=100).offer)
+        self.assertIsNone(choose_shop(area=1, offers=[item], balance=99).offer)
+        self.assertIsNone(choose_shop(area=4, offers=[item], balance=100).offer)
     def test_config_credentials_cannot_persist(self):
         value=dict(version=1,goals=[dict(guild_id=1,clears=1)])
         settings=Settings.parse(value)

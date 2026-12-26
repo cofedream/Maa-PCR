@@ -20,11 +20,13 @@ def enabled_shop_frame(luma=200):
     image = np.zeros((720, 1280, 3), dtype=np.uint8)
     x, y, w, h = shops.REFRESH_BUTTON_RECT
     image[y:y + h, x:x + w, :] = luma
+    image[151:567, 1218:1223] = 245  # No scroll bar on this single, dimmed row.
     return image
 
 
 def observe_refresh(text, balance, guard=None):
-    values = {'Currency': '持有阿尔法金币', 'Balance': str(balance), 'Refresh': text}
+    values = {'Currency': '持有阿尔法金币', 'Balance': str(balance), 'Refresh': text,
+              'Buy0': '购买', 'Buy1': '购买', 'Buy2': '购买'}
 
     def recognize(node, image, *args):
         key = node.removeprefix('LabyShopRead_')

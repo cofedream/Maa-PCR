@@ -5,7 +5,7 @@ import pytest
 from pcr_maa.labyrinth import rewards,shop_execution as shops
 from pcr_maa.labyrinth.batch import Batch,Binding,BatchStopped
 from pcr_maa.labyrinth.scene import Scene
-from pcr_maa.labyrinth.strategies import MARKS,Relic,choose_relic
+from pcr_maa.labyrinth.strategies import MARKS,Relic,relic_focus
 from test_labyrinth_autoplay import receipt as native_receipt
 
 class Journal:
@@ -97,12 +97,10 @@ def test_printed_shop_layers_calibrate_history_and_conflict_is_not_silently_summ
  items.append(dict(kind='relic',relic=Relic('c','会心',1),current_stacks=10))
  with pytest.raises(BatchStopped,match='relic_stacks_conflicting'):shops.calibrated_stacks({},items)
 
-def test_configured_pivot_and_locked_focus_survive_no_focus_offer():
+def test_event_utility_retains_its_configured_pivot_and_locked_focus():
  stacks=dict(zip(MARKS,(4,4,4,10,6)))
- offers=[Relic('a','强化',1),Relic('b','弱体',1)]
- assert choose_relic(stacks,offers,area=5,locked_focus='强化').focus=='强化'
- assert choose_relic(stacks,offers,area=5,locked_focus='强化',debuff_pivot_minimum=6,debuff_pivot_tolerance=4).focus=='弱体'
- assert choose_relic(stacks,[Relic('a','加速',1)],area=5,locked_focus='强化').focus=='强化'
+ assert relic_focus(stacks,locked_focus='强化')==('强化',False)
+ assert relic_focus(stacks,locked_focus='强化',debuff_pivot_minimum=6,debuff_pivot_tolerance=4)==('弱体',True)
 
 @pytest.mark.parametrize('remaining',[1,2])
 def test_multi_choice_selection_is_pending_until_actual_joined(monkeypatch,remaining):
@@ -282,7 +280,7 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
  shop.stamp=stamp;shop.blocked=False;shop.pending=None;shop.spent=set();shop.observer=NS();shop.timings=NS()
  stock=[dict(kind='role_imprint',slot=i,item_id=str(i),name='攻击型职能的随机印记',price=780,purchasable=True,choice_imprint=False,box=[233+i*384,320,100,40]) for i in range(3)]
  current=dict(state='shop',items=stock,balance=2000,refresh_allowed=True,words={'Refresh':[word('用300更新')]});phase=['shop'];selected=[None];log=[]
- relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,rarity=3,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
+ relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,rarity=2,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
  def capture():
   if phase[0]=='shop':return dict(current),{}
   title='confirmation' if phase[0]=='confirmation' else 'complete'
@@ -296,6 +294,7 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
   elif state=='confirmation':phase[0]='complete';current['balance']-=400
   elif state=='complete':
    phase[0]='shop'
+   relic['relic']['relic_id']='observed-'+str(log.count('complete'))
    if log.count('complete')==purchases:
     current['items']=[]
     if purchases==3:
@@ -324,7 +323,7 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
  actual=shop.run(batch,1,area*10000+601,stacks=dict.fromkeys(MARKS,0),area=area,refresh_shop=True)
  assert log==['refresh']+['shop','confirmation','complete']*purchases+(['recheck'] if purchases==3 else [])
  assert actual['refresh_performed'] and actual['stacks']['会心']==expected and len(actual['purchases'])==purchases
- assert current['balance']==1700-400*purchases and actual['focus']==('会心' if current_stacks<15 else '加速')
+ assert current['balance']==1700-400*purchases and actual['focus'] is None
  assert actual['calibrated_marks']==['会心']
 
 @pytest.mark.parametrize('page',['battle','boss'])

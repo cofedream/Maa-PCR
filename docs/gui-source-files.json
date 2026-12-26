@@ -1250,6 +1250,7 @@
     "src/pcr_maa/labyrinth/session.py",
     "src/pcr_maa/labyrinth/shop_execution.py",
     "src/pcr_maa/labyrinth/shop_planning.py",
+    "src/pcr_maa/labyrinth/shop_viewport.py",
     "src/pcr_maa/labyrinth/snapshots.py",
     "src/pcr_maa/labyrinth/special_equipment.py",
     "src/pcr_maa/labyrinth/start_gate.py",

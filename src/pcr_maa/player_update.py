@@ -121,7 +121,11 @@ def validate_index(index, old_manifest_bytes):
     base_hash = hashlib.sha256(old_manifest_bytes).hexdigest()
     selected = next((row for row in patches if row['base_revision'] == installed['revision']
         and row['base_manifest_sha256'] == base_hash), full)
-    return {'status': 'update_available' if index['revision'] > installed['revision'] else 'up_to_date',
+    returning = maintenance.shop_preview_return(old, index['revision'])
+    if returning:
+        selected = full
+    return {**({'preview_channel': maintenance.SHOP_PREVIEW} if maintenance.is_shop_preview(old) else {}),
+        'status': 'update_available' if returning or index['revision'] > installed['revision'] else 'up_to_date',
         'current_revision': installed['revision'], 'current_version': installed['version'],
         'revision': index['revision'], 'version': index['version'], 'tag': index['tag'],
         'target_manifest_sha256': index['target_manifest_sha256'], 'asset': selected,
@@ -220,7 +224,8 @@ def validate_archive(player, archive, *, expected=None):
         new = maintenance._json(new_bytes)
         new_rows = maintenance._rows(new)
         version = maintenance._version(new)
-        _require(version['revision'] > maintenance._version(old)['revision'], 'update_not_newer')
+        returning = maintenance.PATCH not in names and maintenance._preview_to_release(old, new)
+        _require(returning or version['revision'] > maintenance._version(old)['revision'], 'update_not_newer')
         _require(old['layout'] == new['layout'], 'update_layout_mismatch')
         if expected is not None:
             _require(version['revision'] == expected['revision'] and version['version'] == expected['version']
@@ -249,7 +254,8 @@ def validate_archive(player, archive, *, expected=None):
         _require(binding == maintenance._path(player, 'pcr-repository.txt').read_bytes(),
             'repository_binding_changed')
     current = maintenance._version(old)
-    return {'current_revision': current['revision'], 'current_version': current['version'],
+    return {**({'preview_channel': maintenance.SHOP_PREVIEW} if returning else {}),
+        'current_revision': current['revision'], 'current_version': current['version'],
         'revision': version['revision'], 'version': version['version'],
         'archive_kind': 'delta' if delta else 'full',
         'archive_sha256': archive_sha256,
