@@ -228,6 +228,9 @@ def main(argv: list[str] | None = None) -> int:
                "executable": sys.executable, "status": "running", "steps": []}
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PCR_STARTUP_TEST_PYTHON=sys.executable)
     env.pop("PYTEST_ADDOPTS", None)  # A local filter/collect-only must not narrow public verification.
+    # The SDK's first-run migration registers <DOTNET_CLI_HOME>/.dotnet/tools in the
+    # persistent user PATH. Each verification uses a fresh disposable home, so disable it.
+    env["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false"
     for variable, folder in (("TEMP", "temp"), ("TMP", "temp"), ("LOCALAPPDATA", "local-appdata"),
                              ("DOTNET_CLI_HOME", "dotnet-home"), ("NUGET_HTTP_CACHE_PATH", "nuget-http")):
         (output / folder).mkdir(exist_ok=True)
