@@ -91,6 +91,11 @@ _OCR={
 _BATTLE_WORDS=('WIN','LOSE','DEFEAT')
 _BOSS_STRIP=[81,502,74,30]
 _BOSS_STRIP_SCORE=.90
+# Large, centered total between RESULT and the three small reward counters.
+# The first read must find a single text box; the second reads the whole line.
+_TOTAL_ROIS = ((487, 130, 307, 70), (502, 128, 276, 77))
+_TOTAL_PATTERN = r'^[1-9][0-9]{0,2}[,，]?[0-9]{3}$'
+_TOTAL_THRESHOLD = .90
 # Each term is a required same-frame anchor. Alternative tuples are disjunctions.
 _RULES={
  'shop_confirmation':(('SHOP_TITLE','SHOP_PURCHASE_CONFIRMATION_TITLE'),),
@@ -187,6 +192,9 @@ def scene_pipeline():
     nodes['LabySceneBossMemberStrip']=dict(nodes['LabySceneWord_BOSS_MEMBER'],
         expected='^队伍[1-3]$',roi=_BOSS_STRIP.copy(),only_rec=True,threshold=_BOSS_STRIP_SCORE)
     nodes['LabySceneWord_AREA']['only_rec']=area_pipeline()['LabyAreaCurrent']['only_rec']
+    for index, roi in enumerate(_TOTAL_ROIS):
+        nodes[f'LabySceneTotal{index}'] = dict(nodes['LabySceneWord_AREA'], roi=list(roi),
+            expected=_TOTAL_PATTERN, only_rec=bool(index), threshold=_TOTAL_THRESHOLD)
     nodes[NODE]=dict(recognition='Custom',custom_recognition=NAME,roi=[0,0,1280,720],action='DoNothing',next=[],timeout=OBSERVATION_TIMEOUT_SECONDS*1000,rate_limit=250,pre_delay=0,post_delay=0)
     return nodes
 
@@ -227,6 +235,38 @@ def _inside(box,roi):
     x,y,w,h=box
     a,b,c,d=roi
     return a<=x and b<=y and x+w<=a+c and y+h<=b+d
+
+
+def _settled_score(context, image, anchors, stopped=None):
+    """Optional analytics only. Never use a score to recognize a page or confirm a clear."""
+    try:
+        if not all(anchors.get(key, {}).get('score', 0) >= .70 for key in
+                   ('RUN_RESULT_LOGO', 'RUN_CLEAR_BADGE', 'RUN_RESULT_CLOSE_BUTTON')):
+            return None
+        values = []
+        reads = set()
+        for index, roi in enumerate(_TOTAL_ROIS):
+            if stopped is not None and stopped():
+                return None
+            name = f'LabySceneTotal{index}'
+            word = _primitive(context.run_recognition(name, image), name)
+            if (not word or word['score'] < _TOTAL_THRESHOLD or not _inside(word['box'], roi)
+                    or word['native'].get('all') != word['native']['filtered']
+                    or word['native'].get('best') != word['native']['filtered'][0]
+                    or type(word['reco_id']) is not int or word['reco_id'] <= 0 or word['reco_id'] in reads
+                    or type(word['text']) is not str or not re.fullmatch(_TOTAL_PATTERN, word['text'])):
+                return None
+            x, y, w, h = word['box']
+            if not index and (w < 100 or h < 35 or abs(x+w/2-640) > 22 or abs(y+h/2-165) > 12):
+                return None
+            reads.add(word['reco_id'])
+            values.append(int(word['text'].replace(',', '').replace('，', '')))
+        if values[0] == values[1] and values[0] % 10 == 0:
+            return values[0]
+    except Exception:
+        # A failed optional read must not suppress or repeat the settlement action.
+        return None
+    return None
 
 def _move_description(detail):
     if detail is None or detail.hit is not True:
@@ -579,6 +619,10 @@ class SceneRecognition(CustomRecognition):
         elif guard.get('expect_idle_home') is True and kind in ('home','unknown'):
             payload['check_home_foreground']=True
         if event is not None:payload['event']=event
+        if kind == 'final_clear' and passive_observation:
+            total = _settled_score(context, argv.image, anchors, self.stopped)
+            if total is not None:
+                payload['settled_score'] = total
         if kind=='battle_defeat':
             read('DAMAGE_REPORT');read('REVIVE_NEXT')
             payload['battle_failure_layout']='two_button' if _revive_layout(argv.image,anchors) else None

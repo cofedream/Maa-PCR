@@ -80,6 +80,20 @@ class Batch:
         # animation switched off (local pref/root or in-run UI).
         self.animation_setting_off=animation_setting_off
         self._startup_acquire=True
+        from .run_statistics import RunStatistics
+        self.statistics=RunStatistics()
+        self.score=None
+        if getattr(getattr(settings, 'policy', None), 'mode', None)=='smart_score':
+            from .score_run import ScoreRun
+            self.score=ScoreRun(self)
+            self.require_fresh_start=True
+
+    def validate_score_retire(self,route,result):
+        return self.score is not None and self.score.validate(route,result)
+
+    def _ready(self,record):
+        extra={'score_budget':self.score.budget.snapshot()} if self.score else {}
+        record.checkpoint(self.settings.payload(),'ready',self.completed,self.failed,**extra)
 
     def invalidate_game_session(self):
         self._game_session=None;self._game_session_owner=None
@@ -127,6 +141,39 @@ class Batch:
         except Exception:
             pass
 
+    def _begin_statistics(self, route, guild_id):
+        # Legacy route estimates remain informational. Smart decisions have a separate audit.
+        from .route_planning import compare_routes, summarize_route
+        policy=self.settings.policy
+        summary=None
+        try:
+            summary=summarize_route(route,self.settings.difficulty)
+            if policy.mode in ('stable','fast','score'):
+                label={'stable':'稳定通关','fast':'快速通关','score':'冲分'}[policy.mode]
+                message=(f"{label}路线 · 预计移动 {summary['moves']} 格，普通战 {summary['normal_battles']} 场，"
+                         f"EX {summary['ex_battles']} 场，商店 {summary['shops']} 家。")
+                if policy.mode=='score':
+                    estimate=summary['estimated_score']
+                    message+=f"假定通关约 {estimate:,} 分（含预计奖励，不含商店和随机事件）。"
+                    if policy.target_score:
+                        gap=max(0,policy.target_score-estimate)
+                        message+=f"距目标还差约 {gap:,} 分。" if gap else "预计已达目标，仍以结算为准。"
+                self.emit_log(message)
+        except Exception:
+            self.emit_log('本局无法估分，继续按已选路线运行。')
+        if summary is not None:
+            try:
+                projections=compare_routes(route.full_map,self.settings.difficulty,policy)
+                summary['route_estimates']={mode:row['estimated_score'] for mode,row in projections.items()}
+            except Exception:
+                # Optional comparisons use stricter map checks than legacy routes.
+                # Preserve the selected route, its estimate and the game result.
+                pass
+        self.statistics.begin(self.journal.directory,self.binding.account_id,guild_id,
+                              self.settings.difficulty,route,policy,summary=summary)
+        if self.score is not None and self.score.report is not None:
+            self.statistics.forecast(route,self.score.report)
+
     def _trace_detail(self, value, expected):
         """Whitelisted scalars only: no credentials, exception text or URLs."""
         parts=[]
@@ -147,6 +194,7 @@ class Batch:
             self.invalidate_game_session()
             raise BatchStopped('observation_unknown')
         self.last_frame=value['frame']
+        self.statistics.observation(value)
         if _trace:
             detail=self._trace_detail(value,expected)
             progress='/'.join(f'{k}:{v}' for k,v in sorted(self.completed.items()))
@@ -165,6 +213,11 @@ class Batch:
                 last=self.journal.last_event()
                 if last and last['state']=='in_flight':
                     self.invalidate_game_session();raise BatchStopped('blocked_in_flight')
+                # A pause may have occurred while entering defer(). Revalidate the
+                # exact plan here, before recording any new team or battle intent.
+                guard = getattr(self, '_battle_guard', None)
+                if guard is not None:
+                    guard(operation, expected)
                 operation_id=operation_id or uuid4().hex
                 intent=dict(state='in_flight',operation=operation,operation_id=operation_id,
                             binding=self.binding.payload(),**expected)
@@ -183,6 +236,7 @@ class Batch:
                 # operation would double the panel without adding state.
                 self.observation(result,_trace=False,operation_id=operation_id,**expected)
                 self.journal.append(dict(intent,state='settled',result=result))
+                self.statistics.transaction(operation,expected,result)
                 detail=self._trace_detail(result,dict(operation_id=operation_id,**expected))
                 progress='/'.join(f'{k}:{v}' for k,v in sorted(self.completed.items()))
                 if progress and progress!=self._trace_progress:
@@ -211,9 +265,17 @@ class Batch:
                 raise ValueError('opening_position_mismatch')
             if opening.get('map_sha256')!=snapshot.fingerprint:raise ValueError('opening_fingerprint_mismatch')
             nodes=snapshot.nodes
+            diagnostics={}
+            options=self.score.options(guild_id,enter_id) if self.score else {}
             with self.timings.measure('strategy'):
                 route=select_route(opening['enter_id'],nodes,self.settings.difficulty,self.settings.policy,
-                                   source=opening['source'])
+                                   source=opening['source'],diagnostics=diagnostics,**options)
+            if self.score is not None:self._score_diagnostics=diagnostics
+            if diagnostics.get('reason')=='ex_minimum':
+                self.emit_log(f"本图符合条件的路线最多有 {diagnostics['max_reachable_ex']} 场 EX，"
+                              f"低于所选的 {self.settings.policy.min_ex_battles} 场。")
+            elif diagnostics.get('reason')=='boss_or_choice':
+                self.emit_log('本图没有同时满足首领和第三格偏好的通关路线。')
         except (KeyError,TypeError,ValueError): raise BatchStopped('map_invalid') from None
         return route
 
@@ -221,6 +283,7 @@ class Batch:
         self.invalidate_game_session()
         starting=self._startup_acquire;self._startup_acquire=False
         first=not self._first_acquire_done;self._first_acquire_done=True
+        if self.score:self.score.budget.check_time()
         top=self.observation(self.port.top());started=self.clock();reused=None
         if starting and self.require_fresh_start and top.get('fresh_start') is not True:
             raise BatchStopped('restart_state_changed')
@@ -235,26 +298,36 @@ class Batch:
                     reused=self.transaction('existing_opening',dict(enter_id=enter,guild_id=guild_id,
                         difficulty=self.settings.difficulty),lambda oid:actual,operation_id=read_id)
             if reused is None:
-                if starting and self.keep_old_run:raise BatchStopped('kept_existing_run')
+                if self.score or (starting and self.keep_old_run):raise BatchStopped('kept_existing_run')
                 self.transaction('retire',dict(enter_id=enter),lambda oid:self.port.retire(enter,oid))
                 self.observation(self.port.top(),enter_id=0)
-        for attempt in range(1,self.settings.max_attempts+1):
+        attempts=self.settings.policy.score_max_rerolls+1 if self.score else self.settings.max_attempts
+        for attempt in range(1,attempts+1):
             self.checkpoint()
-            if self.clock()-started >= self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
+            if self.score:self.score.budget.check_time()
+            elif self.clock()-started >= self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
             self.progress(dict(stage='opening',guild_id=guild_id,attempt=attempt,completed=dict(self.completed)))
             self.emit_log(f'开始第 {attempt} 次开局筛选（工会 {guild_id}）')
             if attempt==1 and reused is not None:
                 opening=observed=reused
                 route=self.route_for(observed,guild_id,opening['enter_id'],consume=False)
             else:
+                reservation=self.score.budget.reserve(guild_id) if self.score else None
                 opening=self.transaction('enter',dict(guild_id=guild_id,difficulty=self.settings.difficulty),
-                    lambda oid:self.port.enter(guild_id,self.settings.difficulty,oid))
+                    lambda oid:self.port.enter(guild_id,self.settings.difficulty,oid),operation_id=reservation)
                 observed=self.port.read_opening(opening['enter_id'])
                 route=self.route_for(observed,guild_id,opening['enter_id'])
+            if self.score:
+                retry=self.score.select(route,self._score_diagnostics,adopted=attempt==1 and reused is not None)
+                if retry:
+                    if route is not None:self._begin_statistics(route,guild_id)
+                    self.score.retire(opening['enter_id'],guild_id,retry)
+                    continue
             if route is not None:
                 # Keep the complete map in the protocol. Maa independently
                 # proves only the fresh opening's current marker plus invitation.
-                if self.clock()-started >= self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
+                if self.score:self.score.budget.check_time()
+                elif self.clock()-started >= self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
                 self.progress(dict(stage='handoff',guild_id=guild_id,completed=dict(self.completed)))
                 live=self.observation(self.port.handoff(route,self),enter_id=route.enter_id,guild_id=guild_id,
                     difficulty=self.settings.difficulty,game_account_id=self.binding.account_id,
@@ -346,19 +419,25 @@ class Batch:
                     record.append('finished',**result,timings=self.timings.payload())
                     return dict(result,run_id=self.run_id)
                 try:
+                    if self.score:self.score.budget.attach(record,recovered)
                     for goal in self.settings.goals:
                         failure_started=None;failures_this_invocation=self.failed[goal.guild_id]
                         while self.completed[goal.guild_id]<goal.clears:
-                            record.checkpoint(self.settings.payload(),'ready',self.completed,self.failed)
+                            self._ready(record)
                             self.checkpoint()
                             record.checkpoint(self.settings.payload(),'acquiring',self.completed,self.failed)
                             route=self.acquire(goal.guild_id)
+                            self._begin_statistics(route,goal.guild_id)
                             record.checkpoint(self.settings.payload(),'playing',self.completed,self.failed)
                             self.progress(dict(stage='playing',guild_id=goal.guild_id,completed=dict(self.completed)))
                             # Adapter owns all screenshots/recognition/input via Maa. It
                             # may use purchase() but cannot turn a retry into settlement.
                             result=self.observation(self.port.play(route,self),enter_id=route.enter_id,
                                 guild_id=goal.guild_id,difficulty=self.settings.difficulty)
+                            if self.score and result.get('outcome')=='score_retire_requested':
+                                self.score.retire(route.enter_id,goal.guild_id,result.get('score_retire_reason'),result=result)
+                                self._ready(record)
+                                continue
                             if result.get('outcome')=='defeated' and result.get('failure_verified') is True:
                                 failed=dict(self.failed);failed[goal.guild_id]+=1
                                 completed=dict(self.completed)
@@ -367,6 +446,17 @@ class Batch:
                                     difficulty=self.settings.difficulty,frame=result['frame'],outcome='failed_max_retry',
                                     completed=completed,failed=failed)
                                 self.completed,self.failed=completed,failed
+                                self.statistics.finish('failed')
+                                if self.score:
+                                    # An actual defeat can count towards an attempts goal.
+                                    # A fresh retry, if needed, has its own reservation.
+                                    if all(self.completed[g.guild_id]>=g.clears for g in self.settings.goals):
+                                        self.emit_log('已确认战败，尝试次数已完成，不再开局。')
+                                        break
+                                    if not self.score.budget.automatic:raise BatchStopped('failed_max_retry')
+                                    self.score.retire(route.enter_id,goal.guild_id,'defeated')
+                                    self._ready(record)
+                                    continue
                                 if failure_started is None:failure_started=self.clock()
                                 failures_this_invocation+=1
                                 if completed[goal.guild_id]<goal.clears and failures_this_invocation>=self.settings.max_attempts:raise BatchStopped('reroll_attempt_limit')
@@ -374,7 +464,7 @@ class Batch:
                                 self.port.resume_failed_run(route.enter_id)
                                 self.transaction('retire',dict(enter_id=route.enter_id),lambda oid:self.port.retire(route.enter_id,oid))
                                 self.observation(self.port.top(),enter_id=0)
-                                record.checkpoint(self.settings.payload(),'ready',self.completed,self.failed)
+                                self._ready(record)
                                 continue
                             if result.get('outcome')!='cleared' or result.get('clear_verified') is not True:
                                 import re
@@ -386,7 +476,8 @@ class Batch:
                             record.append('cleared',enter_id=route.enter_id,guild_id=goal.guild_id,
                                 difficulty=self.settings.difficulty,frame=result['frame'],completed=completed)
                             self.completed=completed
-                            record.checkpoint(self.settings.payload(),'ready',self.completed,self.failed)
+                            self.statistics.finish('cleared')
+                            self._ready(record)
                             self.progress(dict(stage='cleared',guild_id=goal.guild_id,completed=dict(self.completed)))
                     outcome='complete'
                 except Exception as error:
@@ -426,3 +517,4 @@ class Batch:
             return dict(result,run_id=self.run_id)
         finally:
             self.invalidate_game_session()
+            self.statistics.finish('unknown')

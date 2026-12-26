@@ -22,6 +22,28 @@ Labyrinth Decision System uses the GNU Affero General Public License v3.
 Maa-PCR supplies the corresponding local adapter code in its matching source
 package. The upstream programs and their data retain their own terms.
 
+The Labyrinth team selector uses the CPU build of ONNX Runtime 1.32.0. See
+`runtime/python/Lib/site-packages/onnxruntime/` for LICENSE, Privacy.md and
+ThirdPartyNotices.txt. The same site-packages directory contains the licenses
+for protobuf 6.33.6 and packaging 26.3 under their respective .dist-info
+directories. FlatBuffers 25.12.19 (Copyright 2014 Google Inc.) uses the Apache
+License 2.0, reproduced in `packaging-26.3.dist-info/licenses/LICENSE.APACHE`.
+## LimingjieNN · 黎明界战斗模型
+
+经作者许可，Maa-PCR 随包提供 [Flysky701/LimingjieNN](https://github.com/Flysky701/LimingjieNN) 的
+[R3 原版模型](https://github.com/Flysky701/LimingjieNN/tree/2fd05e149e3619721eaf29cc2920f5f55e08cb13/models/r3_v3_a128_b128_dist4_s45)。
+模型署名为 Flysky701，项目名为 LimingjieNN。上游发布的[许可说明](https://github.com/Flysky701/LimingjieNN/blob/6dc79e8043b5d3eac857e83de5ff49140e3ee128/LICENSE)标注为 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)，另见[引用信息](https://github.com/Flysky701/LimingjieNN/blob/6dc79e8043b5d3eac857e83de5ff49140e3ee128/CITATION.cff)。
+
+随包提供的五个模型文件均未修改。Maa-PCR 使用本机国服数据库在内存中生成当前角色特征。玩家点击「检查模型更新」后，程序从同一作者仓库检查并获取兼容版本，结果中显示对应的提交号。
+
+Maa-PCR includes five unmodified files from the release linked above with
+the author's permission. The bundle in `assets/labyrinth/model/r3_v3_a128_b128_dist4_s45/`
+contains `tower_a.onnx`, `tower_b.onnx`, `manifest.json`, `feature_pack.json`
+and `golden_io.json`. The model retains its own rights and is not relicensed
+under Maa-PCR's license.
+
+## Other components
+
 | Component | Version and retained material |
 | --- | --- |
 | Modified MFAAvalonia and local GUI projects | GUI component 2.16.6; player release v0.1.0 / R39 is separate (current release: v0.2.18 / R106). GPL-3.0 GUI source and original notices accompany matching source. |

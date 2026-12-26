@@ -425,18 +425,24 @@ def test_actual136_joined_native_portrait_zero_input(tmp_path,monkeypatch,offlin
     ('low_score',False,None),('non_number',False,None),('bad_box',False,None)])
 def test_balance_native_crop_fallback_keeps_existing_validation(case,valid,balance):
     from pcr_maa.labyrinth import shop_execution as shops
+    seen=[]
     def read(name,image,override=None):
         if name=='LabyShopRead_Currency':return NS(hit=True,raw_detail={'filtered':[dict(text='持有阿尔法金币',score=.99,box=[607,642,132,18])]})
         if name!='LabyShopRead_Balance':return None
         if override is None:
             if case=='primary':return NS(hit=True,raw_detail={'filtered':[dict(text='4750',score=.99,box=[850,635,70,24])]})
             return NS(hit=False,raw_detail={'filtered':[]})
-        assert case!='primary'
-        assert image.shape[:2]==(192,460)
-        assert override[name]['roi']==[0,0,460,192] and 'threshold' not in override[name]
+        seen.append(override[name]['roi'])
+        assert 'threshold' not in override[name]
+        if case=='primary':
+            assert image.shape[:2]==(720,1280) and seen==[[827,622,121,54]]
+            return NS(hit=True,raw_detail={'filtered':[dict(text='4,750',score=.99,box=[850,635,70,24])]})
+        assert image.shape[:2]==((192,460) if len(seen)==1 else (216,484))
+        assert seen[-1]==[0,0,image.shape[1],image.shape[0]]
         if case=='missing':return None
         return NS(hit=True,raw_detail={'filtered':[dict(text='O' if case=='non_number' else '0',score=.79 if case=='low_score' else .96756,box=None if case=='bad_box' else [347,62,53,75])]})
     actual=shops.ShopRecognition().analyze(NS(run_recognition=read),NS(image=np.zeros((720,1280,3),np.uint8),custom_recognition_param='{}'))
+    assert seen==([[827,622,121,54]] if case=='primary' else [[0,0,460,192],[0,0,484,216]])
     assert (actual.box is not None) is valid
     if valid:assert actual.detail['state']=='shop' and actual.detail['balance']==balance
 

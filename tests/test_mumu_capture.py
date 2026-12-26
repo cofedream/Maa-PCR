@@ -136,6 +136,49 @@ def test_other_adb_or_probe_error_preserves_adb(local, monkeypatch):
     assert capture.prepare(conn, 'cn-bilibili', 3, '777') is None
 
 
+@pytest.mark.skipif(capture.sys.platform != 'win32', reason='Windows component verification')
+def test_publisher_check_uses_system_modules_only_in_its_child(tmp_path, monkeypatch):
+    directory = tmp_path.resolve() / 'system'
+    component = tmp_path.resolve() / "模拟器 [1] $name's.dll"
+    component.write_bytes(b'version not on the built-in list')
+    expected = hashlib.sha256(component.read_bytes()).hexdigest().encode('ascii')
+    inherited = str(tmp_path / 'PowerShell7' / 'Modules')
+    monkeypatch.setenv('PSModulePath', inherited)
+
+    def get_system_directory(buffer, size):
+        buffer.value = str(directory)
+        return len(buffer.value)
+
+    kernel = SimpleNamespace(GetSystemDirectoryW=get_system_directory)
+    monkeypatch.setattr(capture.ct, 'windll', SimpleNamespace(kernel32=kernel))
+    requests = []
+
+    def verify(command, **kwargs):
+        requests.append(command)
+        shell = directory / 'WindowsPowerShell/v1.0/powershell.exe'
+        assert command[:-1] == [str(shell), '-NoProfile', '-NonInteractive', '-Command']
+        script = command[-1]
+        assert script.startswith(r'$env:PSModulePath = "$PSHOME\Modules"; ')
+        assert 'Get-AuthenticodeSignature -LiteralPath $env:PCR_MUMU_COMPONENT' in script
+        assert 'Get-FileHash -LiteralPath $env:PCR_MUMU_COMPONENT' in script
+        assert str(component) not in script
+        assert kwargs['env']['PCR_MUMU_COMPONENT'] == str(component)
+        assert kwargs['check'] and kwargs['timeout'] == 6
+        return reply
+
+    monkeypatch.setattr(capture.subprocess, 'run', verify)
+    assert capture._trusted_component(component, (expected.decode('ascii'),)) == component
+    assert not requests
+    reply = SimpleNamespace(stdout=expected.upper() + b'\r\n', stderr=b'')
+    assert capture._trusted_component(component, ()) == component
+    for reply in (SimpleNamespace(stdout=b'0' * 64, stderr=b''),
+                  SimpleNamespace(stdout=expected, stderr=b'unavailable')):
+        with pytest.raises(ValueError, match='Unknown MuMu binary'):
+            capture._trusted_component(component, ())
+    assert len(requests) == 3
+    assert capture.os.environ['PSModulePath'] == inherited
+
+
 def test_unverified_library_refused(tmp_path):
     path = tmp_path / 'fake.dll'
     path.write_bytes(b'different')

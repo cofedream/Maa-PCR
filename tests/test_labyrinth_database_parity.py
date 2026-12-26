@@ -266,6 +266,57 @@ def test_stop_during_pointer_flush_cannot_publish(tmp_path, official, monkeypatc
     assert not list(directory.glob('*.tmp'))
 
 
+@pytest.mark.parametrize('failure,expected', [
+    ('short_lock', 2), ('still_busy', 3), ('replaced', 1), ('new_file', 1), ('other_error', 1),
+])
+def test_cancelled_download_removes_only_the_original_empty_stage(
+        tmp_path, official, monkeypatch, failure, expected):
+    directory = installed(tmp_path)
+    official.required = 202610241448
+    pointer = directory / GAME_DATABASE_VERSION_FILE
+    pointer.write_bytes(b'202610051448\n')
+    original = type(directory).rmdir
+    attempts = []
+    cancelled = False
+    flush = os.fsync
+
+    def stop_on_flush(fd):
+        nonlocal cancelled
+        flush(fd)
+        if any(directory.glob('.maa-update-*/' + GAME_DATABASE_VERSION_FILE)):
+            cancelled = True
+
+    def busy_db(folder):
+        if folder.name == 'db' and folder.parent.name.startswith('.maa-update-'):
+            attempts.append(folder)
+            if len(attempts) == 1 or failure == 'still_busy':
+                assert not list(folder.iterdir())
+                if failure == 'replaced':
+                    folder.rename(tmp_path / 'previous-db')
+                    folder.mkdir()
+                if failure == 'new_file':
+                    (folder / 'notes.txt').write_text('keep')
+                error = OSError('simulated Windows rmdir failure')
+                error.winerror = 87 if failure == 'other_error' else 145
+                raise error
+        original(folder)
+
+    monkeypatch.setattr(os, 'fsync', stop_on_flush)
+    monkeypatch.setattr(type(directory), 'rmdir', busy_db)
+    assert update_database_sync(directory, cancelled=lambda: cancelled) == dict(
+        status='failed', reason='database_update_cancelled')
+    assert pointer.read_bytes() == b'202610051448\n'
+    assert not (directory / 'db' / '202610241448.db').exists()
+    assert len(attempts) == expected
+    if failure == 'short_lock':
+        assert not list(directory.glob('.maa-update-*'))
+    else:
+        folder = attempts[0]
+        assert folder.is_dir() and (folder.parent / UPDATE_STAGE_OWNER).is_file()
+        if failure == 'new_file':
+            assert (folder / 'notes.txt').read_text() == 'keep'
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows open handles prevent deletion')
 @pytest.mark.parametrize('stop', [False, True])
 def test_busy_stage_preserves_outcome_until_next_check(tmp_path, official, stop):

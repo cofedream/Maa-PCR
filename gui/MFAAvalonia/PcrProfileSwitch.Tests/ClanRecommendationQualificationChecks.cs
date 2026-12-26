@@ -48,7 +48,7 @@ internal static class ClanRecommendationQualificationChecks
             { ProofReader = trials.Read };
         view.Reload();
         var buttons = view.GetLogicalDescendants().OfType<Button>().ToArray();
-        var preview = buttons.Single(button => Equals(button.Content, "帮我配三刀"));
+        var preview = buttons.Single(button => Equals(button.Content, "仅看实测达标方案"));
         var save = buttons.Single(button => Equals(button.Content, "保存推荐草案"));
         void Click(Button button) => ClanRecommendationViewChecks.Click(view, button);
         string Shown() => ClanRecommendationViewChecks.Text(view);
@@ -141,7 +141,7 @@ internal static class ClanRecommendationQualificationChecks
         view.Reload();
         void Click(string label) => ClanRecommendationViewChecks.Click(view,
             view.GetLogicalDescendants().OfType<Button>().Single(button => Equals(button.Content, label)));
-        Click("帮我配三刀");
+        Click("仅看实测达标方案");
         var choices = view.GetLogicalDescendants().OfType<ComboBox>().Single(box =>
             Avalonia.Automation.AutomationProperties.GetName(box) == "待试作业");
         choices.SelectedItem = choices.Items.Cast<object>().Single(item => item.ToString()?.Contains("离线队伍 three") == true);

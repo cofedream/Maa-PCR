@@ -119,14 +119,8 @@ UNTRUSTED_SETTLE_TICKS = 8
 # accepted as soon as the recorded second itself arrives without a release of its
 # own (waiting for the second to pass would lose a same-second row's window).
 EARLY_RELEASE_SECONDS = 1
-# The recorded release can also play out one or two display seconds late: the
-# guild-battle simulation's TP gain varies a little run to run, so the same axis
-# may fire a recorded UB at 45 s in one run and at 43 s in the next (2026-11-29
-# 03:00: 134601's gauge was still 0.908 at the recorded 10 s). Releases bracketed
-# inside this post-target window are still confirmed, and a release that never
-# shows up no longer stops the run: the row's state is applied, the miss is
-# recorded in axis_evidence and later rows keep executing (unattended runs were
-# requested).
+# TP gain can vary by a display second. A later row can shorten the wait.
+# An unconfirmed release invalidates the remainder of the axis.
 LATE_RELEASE_SECONDS = 1
 # The battle countdown draws digits on a light pill, and the calibrated clock
 # ROI also contains the animated scene margin around that pill. Two frames show
@@ -2435,7 +2429,7 @@ class NativeAxisRunner:
         """Keep a release confirmed inside the post-target grace window.
 
         The guild-battle simulation's TP gain varies a little between runs, so a
-        recorded UB can fire one or two display seconds late. The row's state is
+        recorded UB can fire one display second late. The row's state is
         applied after this confirmation just like for an on-target release; the
         evidence records the actual second.
         """
@@ -2993,7 +2987,9 @@ class NativeAxisRunner:
         while time.monotonic() < deadline:
             self.checkpoint()
             hit = self.choose(pages, timeout=4000)
-            if hit in targets:
+            # Both scenes share the same detail controls. Only the guild page
+            # has the mode label. A miss keeps the pending transition intact.
+            if hit in targets and (not clan or hit != 'AXPage_boss_detail' or self.clan_start()):
                 self._pending_transition = None
                 player_log.text('打轴器：已确认“下一步”返回'
                     + {'AXPage_training_list': '训练场列表',

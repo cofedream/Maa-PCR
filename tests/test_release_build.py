@@ -92,7 +92,18 @@ def test_packaged_player_guide_links_resolve_from_the_package_root():
     assert b'docs/CLAN_ACCEPTANCE.md' in links
     assert b'licenses/local-services/SOURCES.json' in links
     assert b'https://github.com/shiwandehongbai/Maa-PCR/releases' in links
-    assert all((ROOT / link.decode()).is_file() for link in links if not link.startswith(b'https://'))
+    assert 'docs/LABYRINTH_INTEGRATION.md#本地战斗模型'.encode() in links
+    for link in links:
+        if link.startswith(b'https://'):
+            continue
+        name, anchor, fragment = link.partition(b'#')
+        target = ROOT / name.decode()
+        assert target.is_file(), link
+        if anchor:
+            # The guide links to literal Markdown headings. Check both the
+            # packaged path and its destination within the document.
+            heading = rb'(?m)^#{1,6}[ \t]+' + re.escape(fragment) + rb'[ \t]*\r?$'
+            assert fragment and re.search(heading, target.read_bytes()), link
 
 
 def test_startup_launcher_preserves_r38_entry_with_local_runtime():
@@ -120,7 +131,7 @@ def complete_player_stub(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
-                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'])
+                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py', 'prepare_labyrinth_model.py'])
 def test_player_script_is_copied_and_required(complete_player_stub, name):
     player, metadata = complete_player_stub
     assert name in builder.PAYLOAD_SCRIPTS
@@ -129,13 +140,66 @@ def test_player_script_is_copied_and_required(complete_player_stub, name):
 
 
 @pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
-                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'])
+                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py', 'prepare_labyrinth_model.py'])
 def test_player_payload_rejects_missing_script(complete_player_stub, name):
     player, metadata = complete_player_stub
     (player / 'scripts' / name).unlink()
     with pytest.raises(ValueError) as missing:
         builder.require_payload(player, metadata)
     assert str(missing.value) == 'release_payload_missing: scripts/' + name
+
+
+@pytest.mark.parametrize('module', ['battle_catalog', 'battle_difficulty', 'battle_inference', 'battle_runtime',
+                                    'battle_selection', 'equipment_state', 'score_screening', 'shop_planning'])
+def test_player_payload_requires_labyrinth_runtime(complete_player_stub, module):
+    player, metadata = complete_player_stub
+    path = f'src/pcr_maa/labyrinth/{module}.py'
+    (player / path).unlink()
+    with pytest.raises(ValueError) as missing:
+        builder.require_payload(player, metadata)
+    assert str(missing.value) == 'release_payload_missing: ' + path
+
+
+def test_r3_bundle_matches_runtime_contract_and_credits_author():
+    from pcr_maa.labyrinth import battle_estimator
+    from scripts import prepare_labyrinth_model
+    builder.require_battle_model(ROOT)
+    assert builder.BATTLE_JSON == battle_estimator._JSON_DIGESTS
+    assert builder.BATTLE_MODEL.name == battle_estimator.RELEASE
+    assert builder.BATTLE_REVISION == prepare_labyrinth_model.REVISION
+    for name in ('README.md', 'docs/PLAYER_GUIDE.md', 'THIRD_PARTY_NOTICES.md'):
+        assert builder.BATTLE_ORIGIN in (ROOT / name).read_text(encoding='utf-8')
+
+
+def test_battle_model_rejects_incomplete_mixed_or_uncredited_payloads(tmp_path):
+    bundle = tmp_path / builder.BATTLE_MODEL
+    shutil.copytree(ROOT / builder.BATTLE_MODEL, bundle)
+    notice = tmp_path / 'THIRD_PARTY_NOTICES.md'
+    notice.write_text('', encoding='utf-8')
+    with pytest.raises(ValueError, match='battle_model_attribution_missing'):
+        builder.require_battle_model(tmp_path)
+    original = (ROOT / notice.name).read_text(encoding='utf-8')
+    for required in ('by-nc-sa/4.0/', 'CITATION.cff', '五个模型文件均未修改'):
+        notice.write_text(original.replace(required, ''), encoding='utf-8')
+        with pytest.raises(ValueError, match='battle_model_attribution_missing'):
+            builder.require_battle_model(tmp_path)
+    shutil.copyfile(ROOT / notice.name, notice)
+    builder.require_battle_model(tmp_path)
+    extra = bundle / 'local-v2.json'
+    extra.write_text('{}', encoding='utf-8')
+    with pytest.raises(ValueError, match='battle_model_inventory_mismatch'):
+        builder.require_battle_model(tmp_path)
+    extra.unlink()
+    for path in sorted(bundle.iterdir()):
+        data = path.read_bytes()
+        path.unlink()
+        with pytest.raises(ValueError, match='battle_model_inventory_mismatch'):
+            builder.require_battle_model(tmp_path)
+        path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        with pytest.raises(ValueError, match='battle_model_digest_mismatch'):
+            builder.require_battle_model(tmp_path)
+        path.write_bytes(data)
+    builder.require_battle_model(tmp_path)
 
 
 def test_relic_payload_is_required(tmp_path, monkeypatch):

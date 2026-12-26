@@ -1,4 +1,4 @@
-# CPython 3.13 / Windows x64 wheels, verified against PyPI JSON on 2026-10-10.
+# CPython 3.13 / Windows x64 wheels. CPU inference dependencies added 2026-12-25.
 # pcr-data is the hash-verified wheel attached to its v0.4.0 GitHub release.
 # Other platforms or Python ABIs require a separately verified wheel lock.
 --index-url https://pypi.org/simple
@@ -13,6 +13,7 @@ certifi==2024.8.30 --hash=sha256:922820b53db7a7257ffbda3f597266d435245903d80737e
 charset-normalizer==3.3.2 --hash=sha256:3e4d1f6587322d2788836a99c69062fbb091331ec940e02d12d179c1d53e25fc
 colorama==0.4.6 --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
 etcpak==0.9.15 --hash=sha256:669d902eeb774bc6d4df226183c09c3d03c9fc0f47b4c0c20030fc2b39eec2f2
+flatbuffers==25.12.19 --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
 fsspec==2026.9.0 --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
 h11==0.16.0 --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86
 httpcore==1.0.9 --hash=sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55
@@ -26,9 +27,12 @@ maaagentbinary==1.0.1 --hash=sha256:d97bcc9f35b52add199b287932511ecfcddcb83930c6
 maafw==5.16.1 --hash=sha256:9efea4b3f50cab0bcea713bf4a8dc0a1e5e01136e3c84a0d22031ee6e4afb1b4
 msgpack==1.1.0 --hash=sha256:bce7d9e614a04d0883af0b3d4d501171fbfca038f12c77fa838d9f198147a23f
 numpy==2.4.6 --hash=sha256:c4fc99836233ea196540b17ab0983aff60ed07941751930f5f4d05bc3b3b7359
+onnxruntime==1.32.0 --hash=sha256:c7f9aa98036ba2a47aa041a4a8c6d0a1f7bfe1bde44c131dcd15ce334f2f148d
 opencv-python-headless==5.0.0.93 --hash=sha256:829717b6a95554f273e49e357cee3b3a2a26b6f4842fbc1bed2b45bdd8f87e0e
+packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
 pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.4.0/pcr_data-0.4.0-py3-none-any.whl --hash=sha256:e986b17db95dd7fd5fa4ea9d0144beb349f2ebf5a411029c96832062ba0de7a2
 pillow==12.3.0 --hash=sha256:1cca606cd25738df4ed873d5ad46bbdb3d83b5cbca291f6b4ff13a4df6b0bbe8
+protobuf==6.33.6 --hash=sha256:0cd27b587afca21b7cfa59a74dcbd48a50f0a6400cfb59391340ad729d91d326
 pycryptodome==3.20.0 --hash=sha256:9b3ae153c89a480a0ec402e23db8d8d84a3833b65fa4b15b81b83be9d637aab9
 pydantic==1.10.21 --hash=sha256:e622314542fb48542c09c7bd1ac51d71c5632dd3c92dc82ede6da233f55f4848
 pyfmodex==0.7.2 --hash=sha256:1c42112b788e80ee7b4b57ae25bbbc0a98eb1e32a8e7c9e1246698cdf72efa9d

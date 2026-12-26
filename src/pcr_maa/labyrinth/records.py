@@ -40,6 +40,9 @@ class RunRecord:
         allowed={'started':{'settings'},'cleared':{'enter_id','guild_id','difficulty','frame','completed'},
                  'failed':{'enter_id','guild_id','difficulty','frame','completed','failed','outcome'},
                  'finished':{'outcome','completed','batch_complete'},'adapter_error':{'error_type','frames'}}
+        reserve={'operation_id','guild_id','tickets','rerolls','elapsed_ms'}
+        allowed.update(score_ticket=reserve,score_retry=reserve|{'enter_id','reason'},
+                       score_retired={'operation_id','guild_id','enter_id','reason'})
         optional={'timings'} if stage=='finished' else {'causes'} if stage=='adapter_error' else set()
         if stage not in allowed or set(fields)-optional!=allowed[stage]:raise ValueError('record_fields_invalid')
         if 'timings' in fields:
@@ -56,10 +59,11 @@ class RunRecord:
             handle.flush();os.fsync(handle.fileno())
         if stage=='cleared':self.clears.add(uid)
 
-    def checkpoint(self,settings,stage,completed,failed):
+    def checkpoint(self,settings,stage,completed,failed,*,score_budget=None):
         # Only actual record counters persist; characters/relics and live inputs never do.
         value=dict(version=1,run_id=self.run_id,binding=self.binding,settings=settings,
                    stage=stage,completed=completed,failed=failed)
+        if score_budget is not None:value['score_budget']=score_budget
         path=self.path.parents[2]/'batch-checkpoint.json';tmp=path.with_suffix('.tmp')
         with tmp.open('w',encoding='utf-8',newline='\n') as handle:
             json.dump(value,handle,ensure_ascii=False);handle.flush();os.fsync(handle.fileno())
@@ -84,7 +88,9 @@ class RunRecord:
         uid=value.get('run_id')
         if type(uid) is not str or len(uid)!=32 or any(x not in '0123456789abcdef' for x in uid):raise ValueError('invalid_run_id')
         rows=[json.loads(line) for line in (Path(directory)/'runs'/value['run_id']/'events.jsonl').read_text(encoding='utf-8').splitlines()]
-        if not rows or rows[0].get('settings')!=settings or rows[-1].get('stage') not in ('started','cleared','failed'):return None
+        eligible = ('started','cleared','failed')
+        if settings.get('route',{}).get('mode')=='smart_score':eligible += ('score_retired',)
+        if not rows or rows[0].get('settings')!=settings or rows[-1].get('stage') not in eligible:return None
         goals=settings['goals'];counts={str(g['guild_id']):0 for g in goals};failed=dict(counts)
         seen=set()
         for row in rows:

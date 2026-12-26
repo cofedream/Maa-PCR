@@ -1,0 +1,287 @@
+"""One verified decision per formation. No model worker owns an input action."""
+from __future__ import annotations
+
+from copy import deepcopy
+import re
+import time
+
+from .batch import BatchStopped
+from .battle_boss import search_trio
+from .battle_difficulty import boss_matches, valid_area
+from .battle_enemy import canonical_name as _name
+from .battle_inference import CONTEXT_FIELDS
+from .battle_search import _check_time, _require, _safe_error
+from .encounters import EX, boss_quest_encounter
+from .roles import strategy_value
+from .teams import Plan
+
+
+def _long(uid):
+    _require(type(uid) is str and re.fullmatch('[1-9][0-9]{3}', uid), 'unknown_role')
+    return int(uid) * 100 + 1
+
+
+def _losses(teams, owned):
+    _require(isinstance(teams, (tuple, list, set, frozenset)) and len(teams) <= 64, 'bad_defeat_history')
+    excluded = set()
+    for team in teams:
+        _require(isinstance(team, (tuple, list)) and len(team) == 5, 'bad_defeat_history')
+        ids = tuple(sorted(_long(x) for x in team))
+        _require(len(set(ids)) == 5 and set(ids) <= owned, 'bad_defeat_history')
+        excluded.add(ids)
+    _require(len(excluded) == len(teams), 'bad_defeat_history')
+    return frozenset(excluded)
+
+
+def _enemy(catalog, ctx, probe, key, combat):
+    _require(type(probe) is dict and probe.get('verified', True) is True
+             and not probe.get('conflicts') and not probe.get('expired')
+             and all(type(probe.get(k)) is int and probe[k] > 0
+                     for k in ('enter_id', 'block_id', 'level', 'hp', 'hp_current'))
+             and type(probe.get('name')) is str and bool(_name(probe['name']))
+             and type(probe.get('source_sha256')) is str
+             and re.fullmatch('[a-fA-F0-9]{64}', probe['source_sha256']), 'missing_enemy_evidence')
+    _require((probe['enter_id'], probe['block_id']) == key, 'enemy_identity_mismatch')
+    _require(probe['hp_current'] == probe['hp'], 'not_full_hp')
+    area, qid = ctx['area'], ctx['quest_id']
+    server = probe.get('server_quest_id')
+    _require((server is None and not combat.boss) or type(server) is int and server == qid,
+             'server_quest_mismatch')
+    quest = catalog.rows['quests'].get(qid)
+    _require(quest and quest['area'] == area, 'quest_context_mismatch')
+    enemies = catalog.rows['enemies']
+    guide = combat.encounter
+    name = _name(probe['name'])
+    if combat.boss:
+        _require(boss_matches(quest, ctx['difficulty']) and quest['quest_id'] == qid
+                 and guide == boss_quest_encounter(area, qid), 'boss_difficulty_mismatch')
+        # A Boss wave may include additional targets. Only its designated leader can attest it.
+        # D2 floor 3 uses D1 waves: its quest ID can even refer to an escort.
+        target = enemies[quest['wave_group_id']]
+    else:
+        _require(guide in EX and name in {_name(n) for n in (guide.name, *guide.aliases)},
+                 'enemy_mismatch')
+        matches = [(ident, enemies[uid]) for ident, q in catalog.rows['quests'].items()
+                   if q['quest_type'] == 2 and q['area'] == area for uid in q['enemy_ids']
+                   if _name(enemies[uid]['name']) == name]
+        _require(len(matches) == 1 and matches[0][0] == qid, 'ambiguous_or_different_quest')
+        target = matches[0][1]
+    _require(combat.targets == getattr(guide, 'targets', 1)
+             and (_name(target['name']), target['level'], target['hp'])
+             == (name, probe['level'], probe['hp']), 'enemy_stats_mismatch')
+    return 'panels_only' if server is None else 'protocol_and_panels'
+
+
+class BattleSelector:
+    """The owner supplies a fresh snapshot reader, never a cached recommendation.
+
+    Incomplete evidence or unavailable inference can decline before any edit.
+    Once accepted, a formation remains bound through its final pre-intent check.
+    """
+    def __init__(self, models, read_current):
+        self.models = models
+        self.read_current = read_current
+        self.last = dict(source='rules', reason='not_prepared')
+        self._attempted = False
+        self._snapshot_at_selection = None
+        self._chosen = ()
+        self._prepared = False
+        self._stopped = False
+
+    def stop(self, reason):
+        if not self._stopped:
+            self.last.update(source='stopped', reason=reason)
+            self._stopped = True
+        raise BatchStopped('model_selection_stopped')
+
+    def _snapshot(self):
+        team, batch, key, combat = self._owner
+        _require(team.selector is self and team.optimizer is self._optimizer and key in team.attempted,
+                 'team_binding_changed')
+        _require(team.combat_kind == ('BOSS' if combat.boss else 'EX'), 'unsupported_combat')
+        settings = batch.settings
+        _require(valid_area(settings.difficulty, key[1] // 10000), 'invalid_area_or_difficulty')
+        mode = strategy_value(getattr(settings, 'strategy', None), 'boss_mode', 'multi')
+        _require(not self.models.problem, self.models.problem)
+        live = self.read_current()
+        _require(type(live) is dict and live.get('verified') is True
+                 and not live.get('conflicts') and not live.get('expired'), 'unverified_observation')
+        _require(type(live.get('enter_id')) is int and type(live.get('block_id')) is int
+                 and (live['enter_id'], live['block_id']) == key, 'encounter_changed')
+        ctx = live.get('context')
+        _require(type(ctx) is dict and ctx.keys() == CONTEXT_FIELDS, 'incomplete_context')
+        _require(ctx['db_version'] == self.models.catalog.version, 'database_version_mismatch')
+        _require(type(ctx['difficulty']) is int and ctx['difficulty'] == settings.difficulty
+                 and type(ctx['area']) is int and ctx['area'] == key[1] // 10000
+                 and type(ctx['quest_id']) is int, 'quest_context_mismatch')
+        _require(type(ctx['alpha_rupee']) is int and 0 <= ctx['alpha_rupee'] < 2**31
+                 and type(ctx['revive_available']) is bool, 'incomplete_inventory')
+        for field, minimum, maximum in (('owned_unit_ids', 5, 64), ('relic_ids', 0, 32), ('mark_stacks', 5, 5)):
+            values = ctx[field]
+            _require(type(values) is list and minimum <= len(values) <= maximum
+                     and all(type(x) is int for x in values), 'invalid:' + field)
+        _require(combat.defense == ctx['mark_stacks'][4], 'defense_conflict')
+        roster = team.roster
+        owned = set(ctx['owned_unit_ids'])
+        _require(len(owned) == len(ctx['owned_unit_ids']) == len(roster)
+                 and {_long(u) for u in roster} == owned and owned <= self.models.catalog.rows['units'].keys()
+                 and all(u in self._optimizer.profiles and self._optimizer.profiles[u].position is not None
+                         for u in roster) and tuple(live.get('roster', roster)) == roster, 'roster_changed')
+        effective = combat.effective_ids
+        _require(len(set(effective)) == len(effective) and set(effective) <= set(roster)
+                 and tuple(live.get('effective_ids', effective)) == effective, 'effective_scan_conflict')
+        probe = live.get('observed_enemy')
+        identity = _enemy(self.models.catalog, ctx, probe, key, combat)
+        failed = _losses(team.failed_teams, owned)
+        prior = _losses(live.get('prior_losses', ()), owned)
+        retry, last = team.retry_number, team.last_failed_team
+        _require(type(retry) is int and 0 <= retry <= 10 and retry <= len(failed) <= retry * self._requested
+                 and (not retry and not last or retry and _losses([last], owned) <= failed),
+                 'bad_defeat_history')
+        if 'failed_teams' in live:
+            _require(_losses(live['failed_teams'], owned) == failed, 'bad_defeat_history')
+        _require(type(live.get('retry_number', retry)) is int and live.get('retry_number', retry) == retry,
+                 'bad_retry_count')
+        # Copy actual values before inference. A later update to the same mutable dict must be visible.
+        binding = (identity, deepcopy(probe), roster, mode, retry, failed, prior, tuple(last or ()))
+        return deepcopy(ctx), failed | prior, binding
+
+    def select(self, team, batch, enter_id, block_id, combat, *, requested=1, hold_current=False):
+        if self._attempted:
+            self.stop('replan_after_selection')
+        self._attempted = True
+        self._owner = team, batch, (enter_id, block_id), combat
+        self._optimizer = team.optimizer
+        self._requested = requested
+        start = time.monotonic()
+        try:
+            _require(hold_current is False and type(requested) is int
+                     and requested in ((1, 3) if combat.boss else (1,)), 'unsupported_combat')
+            self._snapshot_at_selection = self._snapshot()
+            ctx, excluded, binding = self._snapshot_at_selection
+            deadline = start + (12 if requested == 3 else 3)
+            if requested == 3:
+                groups, details = search_trio(self.models, ctx, excluded, deadline)
+            else:
+                effective = tuple(_long(u) for u in combat.effective_ids)
+                winner, details = self.models.search(ctx, excluded, effective, 1024, deadline)
+                groups = [winner]
+            members = [u for group in groups for u in group]
+            _require(len(groups) == requested and all(len(group) == 5 for group in groups)
+                     and all(type(u) is int for u in members)
+                     and len(set(members)) == 5 * requested and set(members) <= set(ctx['owned_unit_ids'])
+                     and all(tuple(sorted(group)) not in excluded for group in groups), 'invalid_winner')
+            chosen = tuple(tuple(sorted(str(u // 100) for u in group)) for group in groups)
+            if combat.boss:
+                # Existing Boss safety gate applies to the lead only. Supplements remain distinct.
+                eligible = [group for group in chosen if self._optimizer.eligible(
+                    [self._optimizer.profiles[u] for u in group], combat)]
+                _require(eligible, 'first_frontline_unqualified')
+                chosen = (eligible[0], *(group for group in chosen if group != eligible[0]))
+            evaluations = tuple(self._optimizer.score(group, combat) for group in chosen)
+            _require(all(tuple(sorted(e.members)) == group for e, group in zip(evaluations, chosen)),
+                     'invalid_rule_evaluation')
+            plan = Plan(evaluations, 1, 'model_with_supplements' if requested == 3 else 'model')
+            decision = dict(source='model', reason='dual_catalog_ranking', identity=binding[0],
+                            quest_id=ctx['quest_id'], retry_number=team.retry_number, estimated_only=True,
+                            teams=[list(t) for t in chosen], candidates=details['candidates'], excluded=len(excluded))
+            if requested == 3:
+                decision['portfolio_comparisons'] = details['portfolio_comparisons']
+            _check_time(deadline)
+        except BatchStopped:
+            self._stopped = True
+            self.last.update(source='stopped', reason='owner_stopped')
+            raise
+        except Exception as exc:
+            # A worker timeout can overlap a pause, owner handoff or loss update.
+            # Do not start a rules edit using the old roster in that case.
+            if self._snapshot_at_selection is not None:
+                self._check_snapshot()
+            self.last = dict(source='rules', reason=_safe_error(exc))
+            return None
+        finally:
+            self.last['decision_ms'] = round((time.monotonic() - start) * 1000, 2)
+        self._chosen = chosen
+        self.last.update(decision)
+        self.check_current()
+        return plan
+
+    def _check_snapshot(self):
+        try:
+            _require(self._snapshot() == self._snapshot_at_selection, 'context_changed')
+            if self._prepared:
+                team, _, key, combat = self._owner
+                expected = [list(t) for t in self._chosen]
+                _require(team.prepared.get(key) == expected[0]
+                         and team.pages.get(key) == ('boss' if combat.boss else 'battle'),
+                         'prepared_team_changed')
+                if combat.boss:
+                    _require(team.boss_teams.get(key) == expected
+                             and team.boss_all_teams.get(key) == expected + [[]] * (3 - len(expected)),
+                             'prepared_teams_changed')
+        except BatchStopped:
+            self._stopped = True
+            self.last.update(source='stopped', reason='owner_stopped')
+            raise
+        except Exception as exc:
+            self.stop(_safe_error(exc))
+
+    def check_current(self):
+        """Revalidate on the controller owner thread, including immediately before a new intent."""
+        if self._stopped:
+            raise BatchStopped('model_selection_stopped')
+        if self._chosen:
+            self._check_snapshot()
+
+    def check_target(self, batch, enter_id, block_id, desired, *, tab=None, release=None, observed=None):
+        if not self._chosen:
+            return
+        self.check_current()
+        _, owner, key, combat = self._owner
+        if batch is not owner or key != (enter_id, block_id):
+            self.stop('team_binding_changed')
+        if combat.boss:
+            if type(tab) is not int or tab not in (1, 2, 3):
+                self.stop('unexpected_tab')
+            target = self._chosen[tab - 1] if tab <= len(self._chosen) else ()
+        else:
+            if tab is not None:
+                self.stop('unexpected_tab')
+            target = self._chosen[0]
+        if release is not None:
+            target = tuple(sorted(set(target).intersection(release)))
+        if tuple(desired) != target:
+            self.stop('edit_target_changed')
+        if observed is not None:
+            members = observed.get('members', ())
+            if (observed.get('boss_tab') != tab or observed.get('selected') != list(target)
+                    or len(members) != len(target) or any(c.get('trusted') is not True for c in members)
+                    or {c.get('character_id') for c in members} != set(target)):
+                self.stop('model_readback_changed')
+
+    def confirm(self):
+        self._prepared = True
+        self.check_current()
+
+    def check_tab(self, observation, index, desired):
+        if self._chosen:
+            _, batch, key, _ = self._owner
+            self.check_target(batch, *key, desired, tab=index, observed=observation)
+
+    def check_start(self, batch, enter_id, block_id, desired, params=None):
+        if not self._chosen:
+            return
+        if not self._prepared:
+            self.stop('team_not_prepared')
+        team, _, _, combat = self._owner
+        self.check_target(batch, enter_id, block_id, desired, tab=1 if combat.boss else None)
+        if params is not None:
+            slots = [list(t) for t in self._chosen]
+            if combat.boss:
+                slots += [[]] * (3 - len(slots))
+            if (params.get('mode') != 'start' or params.get('roster') != list(team.roster)
+                    or params.get('page') != ('boss' if combat.boss else 'battle')
+                    or params.get('expected_teams') != (slots if combat.boss else None)
+                    or params.get('expected_selected') != slots[-1]
+                    or params.get('expected_size') != len(slots[-1])):
+                self.stop('model_start_changed')

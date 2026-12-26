@@ -139,7 +139,11 @@ DEFAULT_CONFIG = {'command': {
 
 
 def runtime_case(tmp_path, monkeypatch, **kwargs):
+    from pcr_maa.labyrinth import client_capture
     from test_labyrinth_owned_startup import runtime
+    # These cases start from an established transport. Cold ADB and its
+    # pre-animation identity check are exercised in test_labyrinth_cold_adb.
+    monkeypatch.setattr(client_capture, 'prepare_direct_adb', lambda request, checkpoint: checkpoint())
     return runtime(tmp_path, monkeypatch, **kwargs)
 
 

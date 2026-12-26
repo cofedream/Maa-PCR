@@ -21,6 +21,7 @@ import cv2
 from maa.custom_recognition import CustomRecognition
 from .batch import BatchStopped
 from .pipeline_guard import pipeline_guard
+from .routes import SMART_MODE
 from .strategies import ALIASES, MARKS, Relic, choose_relic
 
 TITLE_ROI = (395, 25, 475, 77)
@@ -1131,7 +1132,9 @@ def _map_digit_mask(image, slot):
     x, y, w, h = MAP_TEMPLATE_DIGIT_ROIS[slot]
     crop = image[y:y+h, x-14:x+w, :3]
     white = (crop.min(axis=2) >= 165) & (np.ptp(crop, axis=2) < 46)
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(white.astype('uint8'), connectivity=4)
+    # Thin diagonal strokes must stay in the glyph. Four-way connectivity
+    # can drop the entire upper loop of a 9 and leave a high-confidence 3.
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(white.astype('uint8'), connectivity=8)
     glyphs = sorted((int(left), int(left + width), i)
                     for i, (left, top, width, height, _) in enumerate(stats)
                     if i and 2 <= top <= 6 and 8 <= height <= 16 and 12 <= top + height <= 18)
@@ -1199,7 +1202,10 @@ def read_map_marks_frame(context,image,*,only_mark=None):
 
 
 class RelicBusinessRecognition(CustomRecognition):
-    def __init__(self):super().__init__();self.stopped=None
+    def __init__(self):
+        super().__init__()
+        self.stopped = None
+        self.read_assets = False
 
     def analyze(self,context,argv):
         import json
@@ -1214,6 +1220,9 @@ class RelicBusinessRecognition(CustomRecognition):
             page=_detail(getattr(scene,'raw_detail',None))
             if getattr(scene,'hit',False) is not True or not page or page.get('kind')!='map':return None
             value=read_map_marks_frame(context,argv.image)
+            if self.read_assets:
+                from .score_assets import read_status
+                value['score_assets']=read_status(context,argv.image)
         elif params.get('mode')=='item':
             for suffix,roi,texts in (('Title',RESULT_TITLE_ROI,('获得道具',)),('Message',RESULT_MESSAGE_ROI,('获得了以下道具','获得了以下道具.')),('Close',RESULT_CLOSE_ROI,('关闭',))):
                 result=context.run_recognition('LabyRelicItemRead'+suffix,argv.image)
@@ -1238,6 +1247,12 @@ def _read_relic_business(tasker,batch,mode,*,timings=None):
         observer=RelicBusinessRecognition()
         if not resource.override_pipeline(relic_business_pipeline()) or not resource.register_custom_recognition(BUSINESS_NAME,observer):raise BatchStopped('relic_read_install_failed')
         resource._labyrinth_relic_business_observer=observer
+    # The observer can outlive a single run. Never inherit a prior mode's HUD reads.
+    observer.read_assets = False
+    if mode == 'map' and getattr(resource, '_labyrinth_score_assets_installed', False) is True:
+        policy = getattr(getattr(batch, 'settings', None), 'policy', None)
+        model = getattr(getattr(batch, '_battle_support', None), 'models', None)
+        observer.read_assets = getattr(policy, 'mode', None) == SMART_MODE or model is not None
     observer.stopped=batch.stopped;batch.checkpoint()
     receipt=native.run(tasker,'LabyRelicBusiness'+mode.title());batch.checkpoint()
     node=next((row for row in receipt.get('nodes',[]) if row.get('name')=='LabyRelicBusiness'+mode.title() and row.get('completed') is True),None)

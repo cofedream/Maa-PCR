@@ -100,9 +100,16 @@ internal static class RunBarStateChecks
             Check(disconnected.IsVisible && !connected.IsVisible && deviceHint.IsVisible && deviceHint.Text == vm.PcrDiscoveryStatus,
                 "clan_starts_disconnected_with_device_hint");
 
+            vm.PcrClanManualMatch = () => true;
+            vm.NotifyPcrSelectionChanged();
+            Dispatcher.UIThread.RunJobs();
+            Check(!button.IsVisible && status.Text?.Contains("手动配刀") == true, "manual_match_hides_idle_start");
+            vm.ToggleCommand.Execute(null);
+            Check(!vm.IsRunning && string.IsNullOrEmpty(vm.PcrStartError), "manual_match_ignores_start_command");
             vm.IsRunning = true;
             Dispatcher.UIThread.RunJobs();
-            Check(VisibleLabels().SequenceEqual(new[] { "停止任务" }) && button.IsEnabled, "running_shows_stop");
+            Check(button.IsVisible && VisibleLabels().SequenceEqual(new[] { "停止任务" }) && button.IsEnabled,
+                "running_shows_stop_during_manual_match");
             vm.SetConnected(true);
             Dispatcher.UIThread.RunJobs();
             Check(vm.LiveViewImage == null && connected.IsVisible && !disconnected.IsVisible && !deviceHint.IsVisible,
@@ -119,7 +126,11 @@ internal static class RunBarStateChecks
             vm.IsRunning = false;
             vm.PcrCleanupPending = false;
             Dispatcher.UIThread.RunJobs();
-            Check(VisibleLabels().SequenceEqual(new[] { "开始任务" }) && button.IsEnabled, "released_shows_start_again");
+            Check(!button.IsVisible, "manual_match_hides_start_after_release");
+            vm.PcrClanManualMatch = null;
+            vm.NotifyPcrSelectionChanged();
+            Dispatcher.UIThread.RunJobs();
+            Check(button.IsVisible && VisibleLabels().SequenceEqual(new[] { "开始任务" }) && button.IsEnabled, "released_shows_start_again");
             Check(disconnected.IsVisible && !connected.IsVisible && deviceHint.IsVisible,
                 "clan_task_release_restores_disconnected");
 

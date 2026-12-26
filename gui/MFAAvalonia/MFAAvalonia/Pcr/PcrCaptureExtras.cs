@@ -168,6 +168,7 @@ internal static class PcrCaptureExtras
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
         if (hash == pinned) return;
         const string check = """
+            $env:PSModulePath = "$PSHOME\Modules"
             $s = Get-AuthenticodeSignature -LiteralPath $env:PCR_MUMU_COMPONENT
             if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "(?:^|, )SERIALNUMBER=91330000788831167A(?:,|$)") { exit 1 }
             (Get-FileHash -LiteralPath $env:PCR_MUMU_COMPONENT -Algorithm SHA256).Hash

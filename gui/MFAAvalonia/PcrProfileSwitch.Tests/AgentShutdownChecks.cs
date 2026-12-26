@@ -117,15 +117,25 @@ internal static class AgentShutdownChecks
             var child = Activator.CreateInstance(childType, nonPublic: true)!;
             try
             {
-                var script = "import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); sys.stdin.readline(); s.close(); s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); sys.stdin.readline(); extra=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); sys.stdin.readline()";
+                var script = "import os,socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.sendall(os.getpid().to_bytes(4,'little')); sys.stdin.readline(); s.close(); s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); sys.stdin.readline(); extra=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); sys.stdin.readline()";
                 childType.GetMethod("Start", Hidden)!.Invoke(child, [Path.GetFullPath(arguments[2]), Path.GetFullPath(arguments[1]), new[] { "-c", script, port.ToString() }]);
                 using var first = listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-                var pid = (int)childType.GetProperty("Id", Hidden)!.GetValue(child)!;
+                // On Windows a venv launcher may own a different PID than the
+                // interpreter that opened the socket. Check both against the job.
+                var launcher = (int)childType.GetProperty("Id", Hidden)!.GetValue(child)!;
+                first.ReceiveTimeout = 5000;
+                using var hello = new BinaryReader(first.GetStream(), System.Text.Encoding.UTF8, leaveOpen: true);
+                var pid = hello.ReadInt32();
                 var members = (int[])childType.GetProperty("ProcessIds", Hidden)!.GetValue(child)!;
-                Require(Array.IndexOf(members, pid) >= 0 && Array.IndexOf(members, Environment.ProcessId) < 0,
+                Require(Array.IndexOf(members, launcher) >= 0 && Array.IndexOf(members, pid) >= 0
+                    && Array.IndexOf(members, Environment.ProcessId) < 0,
                     "tcp_process_ids_come_from_private_job_not_arbitrary_user_processes");
                 int Read(int process, int server) => (int)read.Invoke(null, [process, server])!;
                 var original = Read(pid, port);
+                var bound = connection.GetMethod("EstablishedConnection", Hidden)!.Invoke(null, [members, port])!;
+                Require((int)bound.GetType().GetProperty("ProcessId")!.GetValue(bound)! == pid
+                    && (int)bound.GetType().GetProperty("Port")!.GetValue(bound)! == original,
+                    "tcp_job_lookup_matches_actual_python_connection");
                 Require(original == ((IPEndPoint)first.Client.RemoteEndPoint!).Port, "tcp_snapshot_binds_owned_pid_and_both_endpoints");
                 foreach (var values in new[] { (Environment.ProcessId, port), (pid, port + 1) })
                 {

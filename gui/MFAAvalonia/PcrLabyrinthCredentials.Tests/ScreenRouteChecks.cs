@@ -28,7 +28,13 @@ internal static class ScreenRouteChecks
         try
         {
             Environment.SetEnvironmentVariable(flag, null);
-            var legacy = Load("legacy-screen-routing-check");
+            var fresh = Load("fresh-screen-routing-check");
+            check(!fresh.UseScreenRoute && !fresh.CanSwitchToScreen && fresh.IsSmartScoreRoute
+                && !fresh.Area3Bosses.Any(b => b.Selected) && !fresh.Area5Bosses.Any(b => b.Selected)
+                && fresh.ThirdChoice == "两者都行" && !fresh.Reroll && fresh.ScorePreset == "跟随难度"
+                && fresh.AutoScreening && (string?)fresh.Snapshot()["route"]?["score_action"] == "opening",
+                "fresh_protocol_default_does_not_require_specific_bosses_or_events");
+            var legacy = LoadPartial("legacy-screen-routing-check", new JObject { ["version"] = 1 });
             check(!legacy.UseScreenRoute && legacy.Area3Bosses.Any(b => b.Selected)
                 && legacy.Area5Bosses.Any(b => b.Selected), "released_default_and_default_boss_lists_retained");
             var defaults = legacy.Snapshot();

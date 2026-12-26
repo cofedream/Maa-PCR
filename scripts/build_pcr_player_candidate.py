@@ -18,7 +18,7 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get('DOTNET_ROOT') or Path(shutil.which('dotnet') or 'dotnet').absolute().parent)
 RUNTIME_VERSION = '10.0.1'
-REQUIRED_PACKAGES = ('maafw', 'numpy', 'opencv-python-headless', 'pillow', 'jsonschema', 'pcr-data')
+REQUIRED_PACKAGES = ('maafw', 'numpy', 'onnxruntime', 'opencv-python-headless', 'pillow', 'jsonschema', 'pcr-data')
 PRIVATE_PAYLOAD_PARTS = {'.runtime', '.venv', '.git', 'pcr-alpha-v1', '.pcr-alpha-v1',
     'ledger', 'ledgers', 'evidence', 'screenshot', 'screenshots'}
 
@@ -394,7 +394,8 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
     for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py',
                  'player-maintenance.py', 'start-labyrinth-owned-agent.py', 'read-guide-snapshot.py',
                  'init-character-data.py',
-                 'prepare-clan-guide.py', 'read-clan-trial-proofs.py', 'install_labyrinth_decision.py'):
+                 'prepare-clan-guide.py', 'read-clan-trial-proofs.py', 'install_labyrinth_decision.py',
+                 'prepare_labyrinth_model.py'):
         add(ROOT/'scripts'/name, 'scripts/'+name)
     # Private resources stay in a local-only candidate. Publication is a separate gate.
     tree(ROOT/'assets/resource', 'assets/resource', exclude=('__pycache__',))

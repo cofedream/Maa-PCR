@@ -374,17 +374,20 @@ class MaaGamePort:
         except (KeyError,TypeError,ValueError,BatchStopped):
             return False
 
+    def _make_runner(self):
+        from .autoplay import AutoplayRunner
+        return AutoplayRunner(self.tasker,self.stamp,runtime=self.runtime)
+
     def play(self,route,batch):
         self._checkpoint(batch)
         if (self._restore_batch is not batch or self._restore_result is None
                 or self._restore_result['enter_id']!=route.enter_id):
             raise BatchStopped('game_port_restore_unknown')
-        from .autoplay import AutoplayRunner
         if self.runner is not None and self.runner.started:
             # Each new accepted opening receives its own single-use controller.
             if getattr(self.runner,'creation_operation_id',None)==self._restore_result['creation_operation_id']:
                 raise BatchStopped('autoplay_already_attempted')
-        self.runner=AutoplayRunner(self.tasker,self.stamp,runtime=self.runtime)
+        self.runner=self._make_runner()
         self.runner.enter_id=route.enter_id
         self.runner.creation_operation_id=self._restore_result['creation_operation_id']
         self.runner.animation_setting_status=self.animation_setting_status

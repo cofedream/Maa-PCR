@@ -12,10 +12,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from .. import player_log
 from .config import GUILD_IDS, Settings, valid_guild_id
+from .routes import SMART_MODE
 
 
 _INFERENCE_SELECTION = re.compile(
@@ -77,6 +79,11 @@ class OwnedRequest:
     capture_backend: str = 'raw-gzip'
     capture_extras: dict | None = field(default=None, repr=False)
 
+    def __post_init__(self):
+        # Old score profiles may still carry the removed keep flag.
+        if self.settings.policy.mode == SMART_MODE:
+            self.keep_old_run = False
+
     def clear(self):
         self.username = self.password = ''
 
@@ -117,11 +124,14 @@ def parse_request(value):
                                                         package=get_server(server).package)
         if access_mode == 'screen':
             if (has_credentials or token_source != 'password' or settings.reroll or not keep_old_run
-                    or settings.policy.area3_bosses or settings.policy.area5_bosses):
+                    or settings.policy.area3_bosses or settings.policy.area5_bosses
+                    or settings.policy.mode in ('stable', 'fast', 'score', SMART_MODE)
+                    or settings.strategy.shop_planning == 'adaptive'):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 skip_join_animation_setup=skip_join_animation_setup, access_mode='screen',
                                 capture_backend=capture_backend, capture_extras=capture_extras)
+        keep_old_run = False  # Account mode never adopts an existing run.
         if token_source == 'device':
             # Every non-Bilibili channel uses the device-token path, and a
             # device request must never carry a password.
@@ -515,7 +525,7 @@ class OwnedRuntime:
         if (type(stage) is str and stage not in self._PRE_ACTION_PROGRESS
                 and stage not in self._PROTOCOL_ACTION_PROGRESS):
             self._action_started = True
-            # There can be no further protocol login after client handoff.
+            # Explicit SDK restorations use the retained session, never another password login.
             self.request.clear()
             if self.device_token is not None:
                 self.device_token.clear()
@@ -537,11 +547,13 @@ class OwnedRuntime:
 
     def _run_batch(self, binding, journal):
         from .batch import Batch
+        if self.request.settings.policy.mode == SMART_MODE:
+            self.port.score_started_at = self._score_started_at
+            self.port.score_started_utc = self._score_started_utc
         return Batch(self.request.settings,self.port,journal,binding,
                      stopped=self.stop,progress=self._progress,log=self._log,resume=True,
                       clock=self.stop.now if hasattr(self.stop,'now') else time.monotonic,
-                     keep_old_run=self.request.keep_old_run,
-                     require_fresh_start=not self.request.keep_old_run,
+                     keep_old_run=False,require_fresh_start=True,
                      animation_setting_off=self.animation_setting_status in ('already_off','fixed')).run()
 
     # Only a transient failure before the game client takes over can be retried
@@ -562,6 +574,9 @@ class OwnedRuntime:
     _RETRY_TRANSIENT = frozenset(('network_failed', 'network_or_protocol_failed'))
 
     def _retryable(self, result, reached):
+        # Starting another batch here would reset the score spending limits.
+        if self.request.settings.policy.mode == SMART_MODE:
+            return False
         if result.get('batch_complete') is True:
             return False
         outcome = result.get('outcome')
@@ -944,6 +959,11 @@ class OwnedRuntime:
 
     def run(self):
         if self.stop():return dict(outcome='stopped',batch_complete=False)
+        if self.request.settings.policy.mode == SMART_MODE:
+            if self.request.access_mode != 'protocol':
+                return dict(outcome='invalid_configuration',batch_complete=False)
+            self._score_started_utc = datetime.now(timezone.utc)
+            self._score_started_at = getattr(self.stop, 'now', time.monotonic)()
         self._progress(dict(stage='dependencies'))
         from .batch import Binding, BatchStopped
         from ..preset_execution import Journal
@@ -1000,6 +1020,9 @@ class OwnedRuntime:
                 if not callable(getattr(MaaSceneRuntime,'observe',None)) or not callable(getattr(AutoplayRunner,'play',None)):
                     raise BatchStopped('runtime_components_missing')
                 self._checkpoint()
+                if self.request.access_mode == 'protocol' and self.request.capture_backend == 'emulator-extras':
+                    from .client_capture import prepare_direct_adb
+                    prepare_direct_adb(self.request, self._checkpoint)
                 if self.request.access_mode != 'screen':
                     if self.request.token_source == 'device':
                         self._progress(dict(stage='token_probe'))

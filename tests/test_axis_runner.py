@@ -3803,9 +3803,28 @@ def test_return_to_list_confirms_the_training_list(calibration, tmp_path, monkey
 def test_return_to_list_reports_a_boss_detail_page(calibration, tmp_path, clan):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: dict(native_ok=True, nodes=[])
-    hits = iter(['AXPage_boss_detail'])
-    runner.choose = lambda names, timeout=4000: next(hits)
+    hits = iter(['AXPage_boss_detail', 'AXClanMode'] if clan else ['AXPage_boss_detail'])
+
+    def choose(names, timeout=4000):
+        hit = next(hits)
+        assert hit in names
+        return hit
+
+    runner.choose = choose
     assert runner.return_to_list(seconds=5, clan=clan) == 'AXPage_boss_detail'
+    assert next(hits, None) is None and runner._pending_transition is None
+
+
+def test_clan_return_rejects_shared_detail_without_clan_marker(calibration, tmp_path):
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    events = []
+    runner.run = lambda node, **kwargs: events.append(node) or dict(native_ok=True, nodes=[])
+    runner.choose = lambda names, timeout=4000: 'AXPage_boss_detail' if 'AXPage_boss_detail' in names else None
+    with pytest.raises(RuntimeError, match='axis_runner_return_unverified'):
+        runner.return_to_list(seconds=.05, clan=True)
+    assert runner._pending_transition == 'AXResultNext'
+    runner.cleanup(battle_ended=True)
+    assert events == ['AXResultNext']
 
 
 def test_clan_return_rejects_training_list_without_repeating_next(calibration, tmp_path):

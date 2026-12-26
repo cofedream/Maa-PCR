@@ -19,6 +19,8 @@ from .batch import BatchStopped
 from .scene import (MaaSceneRuntime, OBSERVATION_TIMEOUT_SECONDS, _primitive,
                     _box, _complete_ocr_miss, runtime_resource, _RULES)
 from .strategies import Relic,shop_relic,choose_relic
+from .shop_planning import ShopBudget, area_shop_options
+from .routes import SMART_MODE
 from .relics import Word,_attribute,RelicIconCapture,THRESHOLD,relic_catalog
 from .timing import Timings
 
@@ -82,7 +84,7 @@ def _same_shop(left,right,price):
 _READS={
  'Currency':(r'^持有阿尔法金币$',[570,625,235,48]),
  'Balance':(r'^[0-9][0-9,， ]*$',[830,625,115,48]),
- 'DialogTitle':(r'^(购买确认|购买完成|购买完毕|更新确认|刷新确认|商店确认|确认)$',[420,70,450,190]),
+ 'DialogTitle':(r'^(购买确认|购买完成|购买完毕|更新确认|刷新确认|商店确认|确认|错误提示|通信错误|日期变更)$',[420,70,450,190]),
  'Refresh':(r'^(?:用[0-9,， ]+)?(?:更新|刷新)(?:商店)?$',[330,615,250,70]),
  'DialogBody':(r'.+',[310,145,650,340]),
  'Confirm':(r'^确认$',[430,420,450,190]),
@@ -135,13 +137,14 @@ def shop_pipeline():
     nodes['LabyShopConfirmedIconNative']=dict(recognition='TemplateMatch',template='LabyShopSelectedIcon.png',roi=[0,0,80,80],method=5,threshold=THRESHOLD,action='DoNothing',next=[],timeout=1500,pre_delay=0,post_delay=0)
     return nodes
 
-def _words(detail,key):
+def _words(detail,key,*,roi=None):
     if detail is None or detail.hit is not True:return []
     raw=detail.raw_detail
     if type(raw) is not dict:return []
     values=raw.get('filtered')
     if type(values) is not list or not 1<=len(values)<=12:return []
-    roi = (_QUOTE_BALANCE_READ if key == 'QuoteBalance' else _READS[key])[1]
+    if roi is None:
+        roi = (_QUOTE_BALANCE_READ if key == 'QuoteBalance' else _READS[key])[1]
     out=[]
     for word in values:
         if type(word) is not dict or type(word.get('text')) is not str or not _box(word.get('box')):return []
@@ -156,6 +159,67 @@ def _words(detail,key):
 
 def _text(words):return ''.join(w['text'] for w in words)
 
+
+def _wallet_amount(words):
+    if len(words) != 1:
+        return None
+    text = _normalized(words[0]['text'])
+    if len(text) > 25 or not re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)', text):
+        return None
+    try:
+        return _integer(text)
+    except BatchStopped:
+        return None
+
+
+def _wallet_crop(context, image, padding, *, enlarge):
+    """Read a second geometry on the same shelf frame, keeping native score/box checks."""
+    x, y, w, h = _READS['Balance'][1]
+    x, y, w, h = x - padding, y - padding, w + 2 * padding, h + 2 * padding
+    if image.shape[0] < y + h or image.shape[1] < x + w:
+        return []
+    node = 'LabyShopRead_Balance'
+    if not enlarge:
+        roi = [x, y, w, h]
+        return _words(context.run_recognition(node, image, {node: dict(roi=roi)}),
+                      'Balance', roi=roi)
+    # A lone zero can be too small for the detector. Never mutate native receipts
+    # when converting the enlarged crop's boxes back to screenshot coordinates.
+    crop = cv2.resize(image[y:y+h, x:x+w, :3], (w*4, h*4), interpolation=cv2.INTER_CUBIC)
+    roi = [0, 0, w*4, h*4]
+    words = _words(context.run_recognition(node, crop, {node: dict(roi=roi)}),
+                   'Balance', roi=roi)
+    mapped = []
+    for word in words:
+        a, b, c, d = word['box']
+        left, top = a // 4, b // 4
+        mapped.append(dict(word, box=[x + left, y + top, (a+c+3)//4 - left, (b+d+3)//4 - top]))
+    return mapped
+
+
+def _verified_wallet(context, image, primary, stopped):
+    """A missing read has no vote. Conflicting amounts invalidate the whole frame."""
+    first = _wallet_amount(primary)
+    reads = [first]
+    chosen = primary
+    if len(primary) > 1:
+        return [], reads, 'shop_balance_conflict'
+    checks = ((3, False), (6, True)) if first is not None else ((0, True), (3, True))
+    for padding, enlarge in checks:
+        if stopped is not None and stopped():
+            return [], reads, 'stopped'
+        words = _wallet_crop(context, image, padding, enlarge=enlarge)
+        amount = _wallet_amount(words)
+        reads.append(amount)
+        if len(words) > 1 or (amount is not None and first is not None and amount != first):
+            return [], reads, 'shop_balance_conflict'
+        if amount is not None:
+            if first is not None:
+                return chosen, reads, None
+            first, chosen = amount, words
+    return [], reads, 'shop_balance_unconfirmed'
+
+
 def _dialog_amount(words, label):
     labels = [word for word in words if _normalized(word['text']) == label]
     if not labels:
@@ -166,9 +230,10 @@ def _dialog_amount(words, label):
     candidates = [word for word in words if re.fullmatch(r'[0-9][0-9,， ]*', word['text'])
                   and _box(word.get('box')) and word['box'][0] >= x + width
                   and word['box'][1] < y + height and word['box'][1] + word['box'][3] > y]
-    if len(candidates) != 1:
+    amount = _wallet_amount(candidates)
+    if amount is None:
         raise BatchStopped('shop_quote_unknown')
-    return _integer(candidates[0]['text'])
+    return amount
 
 def refresh_dialog_balance(observation):
     if observation.get('state') != 'refresh_confirmation':
@@ -210,6 +275,8 @@ def paid_details_match(reading, quote, *, require_all=False):
     body = reading.get('words', {}).get('DialogBody', ())
     if not _balance_pair_matches(body, gold, price, require_all=require_all):
         return False
+    if _dialog_conflict(reading.get('words', {})):
+        return False
     purchases = [_normalized(w['text']).rstrip('。.') for w in body if _normalized(w['text']).startswith('购买了')]
     return not (purchases or require_all) or purchases == ['购买了' + _normalized(name)]
 
@@ -219,6 +286,8 @@ def _is_exit_confirmation(title, body, words):
 
 def confirmation_terms(observation, *, mark=None, bonus=None):
     if observation.get('state') not in ('confirmation','complete','refresh_confirmation'):raise BatchStopped('shop_quote_unknown')
+    if _dialog_conflict(observation.get('words',{}), check_imprints=observation['state'] != 'refresh_confirmation'):
+        raise BatchStopped('shop_quote_changed')
     words=observation.get('words',{}).get('DialogBody',[])
     body=_normalized(_text(words))
     # Native OCR word boundaries keep unrelated background digits out of prices.
@@ -252,18 +321,43 @@ def _quote_readable(value):
     return True
 
 
+_ROLE_IMPRINT = r'(坦克|治疗|强化|增益|减益|干扰|攻击|破防)型?(?:[职识識職取]能|职.)的?(随机|选择)印记'
+_RANDOM_IMPRINT = r'随机职能(?:的)?(随机|选择)印记'
+_IMPRINT_CHARS = str.maketrans('職隨選擇記紀纪', '职随选择记记记')
+_DIALOG_CHARS = _IMPRINT_CHARS | str.maketrans('體機擊療強減擾', '体机击疗强减扰')
+_DIALOG_IMPRINT = re.compile(rf'全体选择印记|{_ROLE_IMPRINT}|{_RANDOM_IMPRINT}')
+_DIALOG_INTERRUPTION = re.compile(
+    r'错误提示|(?:通信|网络)(?:错误|中断|异常)|连接已?(?:中断|断开|失败)|重新连接|返回标题|回到标题'
+    r'|日期(?:已|已经)?变更'
+    r'|错误(?:代)?码:?6002(?![0-9])')
+
+
+def _dialog_conflict(words, *, check_imprints=True):
+    """Veto mixed evidence on the existing frame. A bare 6002 can be a balance."""
+    body = _normalized(_text(words.get('DialogBody', ())))
+    if _DIALOG_INTERRUPTION.search(_normalized(_text(words.get('DialogTitle', ()))) + body):
+        return True
+    if not check_imprints or '印' not in body:
+        return False
+    # Only complete labels count. Match groups encode the role and random/choice
+    # form. These extra spellings can veto a purchase but cannot authorize one.
+    text = body.translate(_DIALOG_CHARS).replace('自选印记', '选择印记')
+    return len({m.groups() for m in _DIALOG_IMPRINT.finditer(text)}) > 1
+
+
 def imprint_identity(text):
     # Fixed upstream exact shop title classification; coarse labels never authorize spending.
-    value=_normalized(text).translate(str.maketrans({'職':'职','隨':'随','選':'选','擇':'择','記':'记','紀':'记','纪':'记'}))
+    value=_normalized(text).translate(_IMPRINT_CHARS)
     if value=='全体选择印记':return dict(imprint_label='全体选择印记',choice_imprint=True,role_class=None)
     roles={'坦克':'掩护者','治疗':'治疗者','强化':'增幅者','增益':'增益者','减益':'减益者','干扰':'妨碍者','攻击':'攻击者','破防':'破防者'}
-    match=re.fullmatch(r'(坦克|治疗|强化|增益|减益|干扰|攻击|破防)型?(?:[职识識職取]能|职.)的?(随机|选择)印记',value)
+    match=re.fullmatch(_ROLE_IMPRINT,value)
     if match:return dict(imprint_label=match[1]+'型职能印记',choice_imprint=match[2]=='选择',role_class=roles[match[1]])
-    match=re.fullmatch(r'随机职能(?:的)?(随机|选择)印记',value)
+    match=re.fullmatch(_RANDOM_IMPRINT,value)
     if match:return dict(imprint_label='随机职能印记',choice_imprint=match[1]=='选择',role_class=None)
     return None
 
 def _item_identity(observation,name,kind=None,*,expected_catalog_id=None):
+    if _dialog_conflict(observation.get('words',{})):raise BatchStopped('shop_quote_changed')
     words=observation.get('words',{}).get('DialogBody',[])
     if kind=='relic':
         catalog=observation.get('dialog_catalog')
@@ -395,6 +489,8 @@ class ShopRecognition(CustomRecognition):
         body=_normalized(_text(words['DialogBody']))
         refresh_dialog=title in ('更新确认','刷新确认','确认') and ('更新' in body or '刷新' in body)
         state='refresh_confirmation' if refresh_dialog else 'complete' if title in ('购买完成','购买完毕') else 'confirmation' if title=='购买确认' else 'shop'
+        if _dialog_conflict(words, check_imprints=state in ('confirmation', 'complete')):
+            return self.AnalyzeResult(None,dict(status='unknown',reason='shop_dialog_conflict',words=words))
         if state == 'shop' and _is_exit_confirmation(title, body, words):
             state = 'exit_confirmation'
         if state=='shop' and (words['DialogTitle'] or words['Confirm']):
@@ -425,18 +521,13 @@ class ShopRecognition(CustomRecognition):
                 pass
         if not qualified_modal:
             words.update({key:read(key) for key in _READS if key not in words})
-        if not qualified_modal and not words['Balance']:
-            # Small zero glyphs need the same field enlarged before native detection.
-            x,y,w,h=_READS['Balance'][1]
-            image=cv2.resize(argv.image[y:y+h,x:x+w,:3],(w*4,h*4),interpolation=cv2.INTER_CUBIC)
-            seen=context.run_recognition('LabyShopRead_Balance',image,{'LabyShopRead_Balance':dict(roi=[0,0,w*4,h*4])})
-            raw=None if seen is None else seen.raw_detail
-            if type(raw) is dict and type(raw.get('filtered')) is list:
-                for word in raw['filtered']:
-                    if type(word) is dict and _box(word.get('box')):
-                        a,b,c,d=word['box'];left,top=a//4,b//4
-                        word['box']=[x+left,y+top,(a+c+3)//4-left,(b+d+3)//4-top]
-            words['Balance']=_words(seen,'Balance')
+        if state == 'shop' and _text(words['Currency']) == '持有阿尔法金币':
+            words['Balance'], reads, reason = _verified_wallet(
+                context, argv.image, words['Balance'], self.stopped)
+            dialog_evidence['balance_reads'] = reads
+            if reason:
+                return self.AnalyzeResult(None, dict(status='unknown', state=state, reason=reason,
+                    words=words, balance_reads=reads, refresh_allowed=False))
         buttons={}
         for slot,x in enumerate(X):
             if len(words.get(f'Buy{slot}',()))!=1:continue
@@ -479,6 +570,9 @@ class ShopRecognition(CustomRecognition):
             if param.get('refresh_balance') is not None and (not payload['refresh_allowed']
                     or balance != param['refresh_balance'] or refresh_price != param.get('price')):
                 return self.AnalyzeResult(None,payload)
+            if param.get('purchase_balance') is not None and (
+                    state != 'shop' or balance != param['purchase_balance']):
+                return self.AnalyzeResult(None,payload)
             if param.get('dialog_balance') is not None:
                 try: current_balance = refresh_dialog_balance(payload)
                 except BatchStopped: return self.AnalyzeResult(None,payload)
@@ -495,7 +589,9 @@ class ShopRecognition(CustomRecognition):
             if param.get('name'):
                 if state=='shop':
                     item=next((i for i in payload.get('items',()) if i['slot']==param.get('slot')),None)
-                    if item is None or item['name']!=param['name'] or param.get('price') is not None and item['price']!=param['price']:return self.AnalyzeResult(None,payload)
+                    if (item is None or not item['purchasable'] or item['name']!=param['name']
+                            or param.get('price') is not None and item['price']!=param['price']):
+                        return self.AnalyzeResult(None,payload)
                 else:
                     kind='relic' if param.get('mark') is not None else 'role_imprint' if imprint_identity(param['name']) else None
                     expected=param.get('identity_method')
@@ -636,7 +732,7 @@ class MaaShop:
             batch.checkpoint();return None,None
         finally:native.RUN_DEADLINE.reset(token)
 
-    def _input(self,state,box,*,name=None,price=None,mark=None,bonus=None,identity_method=None,catalog_id=None,refresh_balance=None,dialog_balance=None,paid_quote=None,full_receipt=False):
+    def _input(self,state,box,*,name=None,price=None,mark=None,bonus=None,identity_method=None,catalog_id=None,refresh_balance=None,dialog_balance=None,paid_quote=None,full_receipt=False,purchase_balance=None):
         if not _box(box):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='shop_input_unknown'))
         if state=='shop':
             slots=[i for i in range(3) if _box(box) and box[0]>=_READS[f'Buy{i}'][1][0] and box[0]+box[2]<=_READS[f'Buy{i}'][1][0]+_READS[f'Buy{i}'][1][2]]
@@ -646,7 +742,8 @@ class MaaShop:
         else:roi=_READS['Confirm'][1]
         guard = dict(state='shop' if state=='refresh' else state, slot=slots[0] if state=='shop' else None,
             name=name, price=price, mark=mark, bonus=bonus, identity_method=identity_method,
-            catalog_id=catalog_id, refresh_balance=refresh_balance, dialog_balance=dialog_balance)
+            catalog_id=catalog_id, refresh_balance=refresh_balance, dialog_balance=dialog_balance,
+            purchase_balance=purchase_balance)
         if paid_quote is not None:
             guard.update(paid_quote=paid_quote, full_receipt=full_receipt)
         nodes={'LabyShopActionControl':dict(recognition='OCR',expected=r'^购买$' if state=='shop' else _READS['Refresh'][0] if state=='refresh' else r'^确认$',roi=roi,threshold=.8,action='DoNothing',next=[]),
@@ -701,9 +798,11 @@ class MaaShop:
                 return False
             return len(value['words'].get('Confirm',()))==1
         _,receipt=self._wait_state(batch,'complete',accept=completed,reason='purchase_result_unknown')
+        relic_id = quote.get('catalog_id') if quote.get('kind') == 'relic' else None
+        identity = {'relic_id': relic_id} if type(relic_id) is int and relic_id > 0 else {}
         return self.stamp(operation_id=clicked['operation_id'],enter_id=quote['enter_id'],item_id=quote['item_id'],price=quote['price'],
             inventory_added=True,name=quote['name'],mark=quote.get('mark'),bonus=quote.get('bonus'),currency='run_coins',
-            native=receipt,input_native=clicked['input_native'],input_action_verified=True,source='maa')
+            native=receipt,input_native=clicked['input_native'],input_action_verified=True,source='maa',**identity)
 
     buy_relic=purchase_once
 
@@ -736,15 +835,33 @@ class MaaShop:
                 effective=late
             elif not refused:raise BatchStopped('shop_refresh_result_unknown')
         if dialog is not None:
-            if not _quote_readable(dialog):
-                dialog,receipt=self._wait_state(batch,'refresh_confirmation',accept=_quote_readable,
+            def matches_refresh(value):
+                if not _quote_readable(value):
+                    return False
+                body, actual = confirmation_terms(value)
+                if actual != price or not ('更新' in body or '刷新' in body):
+                    raise BatchStopped('shop_refresh_quote_unknown')
+                try:
+                    held = refresh_dialog_balance(value)
+                except BatchStopped:
+                    return False
+                if held is None:
+                    return False
+                if held != current['balance']:
+                    raise BatchStopped('shop_refresh_quote_unknown')
+                return True
+
+            if not matches_refresh(dialog):
+                dialog,receipt=self._wait_state(batch,'refresh_confirmation',accept=matches_refresh,
                     reason='shop_refresh_quote_unknown')
-            body,actual=confirmation_terms(dialog)
-            if actual!=price or not ('更新' in body or '刷新' in body):raise BatchStopped('shop_refresh_quote_unknown')
             batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,native=receipt,input_native=clicked['input_native']),**fields)
             def confirm(oid):
-                sent=self._input('refresh_confirmation',dialog['words']['Confirm'][0]['box'],price=price)
+                sent=self._input('refresh_confirmation',dialog['words']['Confirm'][0]['box'],
+                                 price=price,dialog_balance=current['balance'])
                 return self.stamp(operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True)
+            # A late modal can arrive exactly as the outer run budget expires.
+            if native.active_now() >= native.RUN_DEADLINE.get():
+                raise BatchStopped('shop_refresh_quote_unknown')
             clicked=batch.transaction('shop_refresh_purchase',fields,confirm)
             # The shelf can become visible before the server updates the balance.
             _,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
@@ -821,17 +938,24 @@ class MaaShop:
                 batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,page=scene.kind,native=scene.native,input_native=clicked['input_native']),**fields)
         raise BatchStopped('shop_imprint_result_unknown')
 
-    def run(self,batch,enter_id,block_id,*,owned=(),stacks=None,context=None,buy_relics=True,refresh_shop=False,area=None,locked_focus=None,priority=(),characters=None,final_shop=False):
+    def run(self,batch,enter_id,block_id,*,owned=(),stacks=None,context=None,buy_relics=True,refresh_shop=False,
+            area=None,locked_focus=None,priority=(),characters=None,final_shop=False,remaining_shops=None,
+            owned_relic_ids=()):
         if self.blocked:raise BatchStopped('shop_blocked')
         self.observer.stopped=batch.stopped;self.scene.stopped=batch.stopped;self.scene.observer.stopped=batch.stopped;observed_stacks=None if stacks is None else dict(stacks);purchased=[];calibrated_marks=set();roles=list(owned);refreshed=False;cycle=0;relic_cycle=0;refresh_unavailable=False
         from .roles import strategy_value
         strategy=getattr(batch.settings,'strategy',None)
         policy={key:strategy_value(strategy,key,default) for key,default in (('baseline_last_area',3),('baseline_target',4),('debuff_pivot_minimum',12),('debuff_pivot_tolerance',2))}
         priority=priority or strategy_value(strategy,'relic_mark_priority',())
-        refresh_permitted=refresh_shop and area is not None and area>=strategy_value(strategy,'refresh_from_area',5)
+        can_shop_here, refresh_permitted = area_shop_options(area, final_shop=final_shop,
+            refresh_shop=refresh_shop, refresh_from_area=strategy_value(strategy,'refresh_from_area',5))
         minimum_balance = strategy_value(strategy,'refresh_min_balance',0)
         refresh_limit = strategy_value(strategy,'shop_refresh_limit',0)
         minimum_rarity = strategy_value(strategy,'area3_shop_min_relic_rarity',0) if area == 3 else 0
+        adaptive = (strategy_value(strategy, 'shop_planning', 'legacy') == 'adaptive'
+                    and type(remaining_shops) is int and remaining_shops >= 0
+                    and type(final_shop) is bool and final_shop == (remaining_shops == 0))
+        budget = None
 
         def can_refresh():
             return refresh_permitted and not refresh_unavailable and (not refresh_limit or cycle < refresh_limit)
@@ -848,6 +972,8 @@ class MaaShop:
                 or minimum_rarity and value.get('stock_state')=='ready'
                 and not any(purchasable_relic(i) for i in value['items']))
         def ready(value):
+            if adaptive and value.get('stock_state') == 'unknown' and relic_cycle < 3:
+                return False
             if exhausted(value) and can_refresh():
                 if not value.get('refresh_known',True):return False
                 if value.get('refresh_allowed'):return True
@@ -859,7 +985,7 @@ class MaaShop:
                 batch.checkpoint()
                 if current is None:
                     current,receipt=self._wait_state(batch,'shop')
-                if not buy_relics or (area==4 and not (final_shop or refresh_permitted)):break
+                if not buy_relics or not can_shop_here:break
                 if not ready(current):current,receipt=self._wait_state(batch,'shop',accept=ready)
                 items=[dict(i,relic=Relic(**i['relic'])) if i['kind']=='relic' else dict(i) for i in current['items']]
                 observed_stacks=calibrated_stacks(observed_stacks,items)
@@ -869,7 +995,35 @@ class MaaShop:
                 refresh_price=refresh_quote(current)
                 refresh_ok = (can_refresh()
                     and _refresh_within_budget(current, refresh_price, minimum_balance))
-                if (exhausted(current) or (final_shop and not purchasable)) and refresh_ok:
+                do_refresh = (exhausted(current) or (final_shop and not purchasable)) and refresh_ok
+                if adaptive:
+                    if relics and observed_stacks is None:
+                        raise BatchStopped('shop_relic_state_unknown')
+                    if budget is None:
+                        mode = getattr(getattr(batch.settings, 'policy', None), 'mode', None)
+                        budget = ShopBudget(current['balance'], remaining_shops,
+                            score_mode=mode == 'score', smart_score=mode == SMART_MODE,
+                            owned_relic_ids=owned_relic_ids)
+                    offers = relics + [i for i in items if i['kind'] == 'role_imprint' and characters is not None]
+                    plan = budget.decide(balance=current['balance'], offers=offers, stacks=observed_stacks,
+                        owned=roles, team_slots=5 if strategy_value(strategy, 'boss_mode') == 'single' else 15,
+                        refresh_price=refresh_price if do_refresh else None, no_more_refresh=not can_refresh(),
+                        area=area, locked_focus=locked_focus, priority=priority, **policy)
+                    selected = plan.offer
+                    do_refresh = plan.action == 'refresh'
+                    price = selected['price'] if selected else refresh_price if do_refresh else None
+                    reserve_text = (f'为之后 {remaining_shops} 家店预留 {budget.reserve} 币'
+                                    if remaining_shops else '已到最后一家商店')
+                    estimate = (f'。本排组合预计增加 {plan.estimated_base_points} 基础分'
+                                '（仅算新增，每种印记按 1 人估算）' if plan.estimated_base_points else '')
+                    batch.emit_log(f"商店余额 {current['balance']} 币，{reserve_text}。"
+                                   + plan.reason + (f'，报价 {price} 币' if price is not None else '') + estimate)
+                    stats = getattr(batch, 'statistics', None)
+                    if stats is not None:
+                        stats.event('shop', block_id=block_id, balance=current['balance'], price=price,
+                                    slot=selected['slot'] if selected else None, action=plan.action, reserved=budget.reserve,
+                                    estimated_base_points=plan.estimated_base_points)
+                if do_refresh:
                     result=self._refresh(batch,enter_id,block_id,current,cycle) or {}
                     current=None
                     if result.get('refresh_refused') is True:
@@ -879,17 +1033,19 @@ class MaaShop:
                         refresh_unavailable=True
                         continue
                     cycle+=1;relic_cycle=0;refreshed=True;continue
-                selected=None if observed_stacks is None else shop_relic(observed_stacks,relics,balance=current['balance'],buy=buy_relics,area=area,final_shop=final_shop,allow_area4=refresh_permitted,locked_focus=locked_focus,priority=priority,**policy)
-                if selected is None and relics:
-                    raise BatchStopped('shop_relic_state_unknown')
-                if selected is None:
-                    selected=min((i for i in items if i['kind']=='role_imprint' and i['purchasable']),key=lambda i:(i['choice_imprint'],i['slot']),default=None)
+                if not adaptive:
+                    selected=None if observed_stacks is None else shop_relic(observed_stacks,relics,balance=current['balance'],buy=buy_relics,area=area,final_shop=final_shop,allow_area4=refresh_permitted,locked_focus=locked_focus,priority=priority,**policy)
+                    if selected is None and relics:
+                        raise BatchStopped('shop_relic_state_unknown')
+                    if selected is None:
+                        selected=min((i for i in items if i['kind']=='role_imprint' and i['purchasable']),key=lambda i:(i['choice_imprint'],i['slot']),default=None)
                 if selected is None:break
                 identity=selected['relic'].relic_id if selected['kind']=='relic' else selected['item_id']
                 identifier=f'{enter_id}:{block_id}:{cycle}:{len(purchased)}:{identity}'
                 fields=dict(enter_id=enter_id,item_id=identifier,phase='shop_confirmation')
                 def proposal(oid):
-                    sent=self._input('shop',selected['box'],name=selected['name'],price=selected['price'])
+                    sent=self._input('shop',selected['box'],name=selected['name'],price=selected['price'],
+                                     purchase_balance=current['balance'])
                     return self.stamp(operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True,source='maa')
                 clicked=batch.transaction('shop_proposal',fields,proposal)
                 dialog,dialog_receipt=self._wait_state(batch,'confirmation',accept=_quote_readable,
@@ -910,7 +1066,8 @@ class MaaShop:
                 self.pending=(quote,batch)
                 if selected['kind']=='relic':
                     result=batch.purchase(enter_id,identifier,quote,readback=lambda clicked:self.purchase_readback(batch,quote,clicked))
-                    decision=choose_relic(observed_stacks,[i['relic'] for i in relics],locked_focus=locked_focus,area=area,priority=priority,**policy)
+                    candidates = [selected['relic']] if adaptive else [i['relic'] for i in relics]
+                    decision=choose_relic(observed_stacks,candidates,locked_focus=locked_focus,area=area,priority=priority,**policy)
                     if decision.phase!='baseline':locked_focus=decision.focus
                     relic_cycle+=1;observed_stacks[selected['relic'].mark]=min(30,observed_stacks[selected['relic'].mark]+selected['relic'].bonus)
                 else:
@@ -933,6 +1090,8 @@ class MaaShop:
                 current,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
                     reason='purchase_result_unknown')
                 batch.observation(self.stamp(operation_id=clicked['operation_id'],**close_fields,page='shop',native=receipt,input_native=clicked['input_native'],source='maa'),**close_fields)
+                if budget is not None:
+                    budget.confirmed(selected)
             else:raise BatchStopped('shop_action_limit')
             fields=dict(enter_id=enter_id,block_id=block_id,phase='shop_leave')
             def exit_scene():
@@ -959,7 +1118,18 @@ class MaaShop:
                 clicked=batch.transaction('shop_leave_confirm',fields,confirm_leave)
                 after=self.scene.wait_for(batch,{'map'},source={'shop_exit_confirmation','shop'},timeout=30,reason='shop_exit_unknown')
                 result=batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,page='map',native=after.native,input_native=clicked['input_native'],source='maa'),**fields)
-            return dict(result,stacks=observed_stacks,roles=roles,purchases=purchased,refresh_performed=refreshed,focus=locked_focus,calibrated_marks=sorted(calibrated_marks))
+            # Only a final, cross-checked shelf is an absolute wallet snapshot.
+            # A successful leave or an expected debit alone cannot supply it.
+            wallet = {}
+            amount = current.get('balance')
+            reads = current.get('balance_reads') or ()
+            if (current.get('state') == 'shop' and current.get('same_frame') is True
+                    and type(amount) is int and amount >= 0 and isinstance(reads, (tuple, list))
+                    and sum(type(n) is int and n == amount for n in reads) >= 2
+                    and all(n is None or type(n) is int and n == amount for n in reads)):
+                wallet = dict(gold=amount, gold_verified=True)
+            return dict(result,stacks=observed_stacks,roles=roles,purchases=purchased,refresh_performed=refreshed,
+                        focus=locked_focus,calibrated_marks=sorted(calibrated_marks),**wallet)
         except BaseException:self.blocked=True;raise
 
 # Public facade kept beside shop for the unified autoplay actions API.

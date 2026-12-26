@@ -110,7 +110,7 @@ def test_imprint_proposal_clears_old_relic_icon_and_retains_role_meaning():
         'Price2':[dict(text='900',box=[880,337,60,22],score=.99)],
         'Buy2':[dict(text='购买',box=[1010,337,80,26],score=.99)]}
     calls=[]
-    def recognize(name,image):
+    def recognize(name,image,override=None):
         calls.append(name);value=words.get(name.removeprefix('LabyShopRead_'),[])
         return NS(hit=bool(value),raw_detail=dict(filtered=value))
     capture=NS(icon=np.ones((48,48,3),np.uint8))

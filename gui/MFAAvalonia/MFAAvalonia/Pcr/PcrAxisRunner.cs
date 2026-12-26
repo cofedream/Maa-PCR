@@ -856,7 +856,7 @@ public static class PcrAxisRunner
     {
         EndModePause01 => "轴结束后等到战斗倒计时为 01 秒时点“菜单”暂停，记录当时的伤害合计后结束（战斗保持暂停）。",
         EndModeResult => "读取战斗结算页后停在结算页，不点“下一步”。",
-        EndModeFull => "读取结算结果后点“下一步”，确认回到训练场列表。",
+        EndModeFull => "读取结算结果后点“下一步”，按场景确认返回训练场列表、训练模式弹窗、魔物详情页或会战页面。",
         _ => throw new InvalidDataException("打轴器结束设置无效。")
     };
     public static string RequireEndMode(string? mode, string label)

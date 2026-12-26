@@ -192,6 +192,7 @@ internal static class ClanWorkflowChecks
             && File.ReadAllBytes(dailyPath).SequenceEqual(allSlots), "account_refresh_preserves_edits_and_slots_but_requires_reconfirmation");
         File.WriteAllBytes(fixture.Snapshot,cache); view.Reload(); daily=Daily(view); daily.ReviewThree();
         CheckImageLifecycle(sourceRoot, fixture, view, Require);
+        ClanManualMatchChecks.Run(sourceRoot, fixture.Root, fixture.Config, fixture.Guide, fixture.Bundle, fixture.Snapshot);
         Require(File.ReadAllBytes(Path.Combine(fixture.Config, "guide-review.json")).SequenceEqual(legacy) && File.ReadAllBytes(fixture.Snapshot).SequenceEqual(cache), "fixture_shared_sources_unchanged");
         Require(fixture.OriginalHashes.All(p => PcrClanGuide.Stamp(p.Key) == p.Value), "all_original_21_job_sources_unchanged");
         File.WriteAllText(Path.Combine(fixture.Root, "checks.json"), new JObject { ["checks"] = count, ["synthetic"] = true, ["original_jobs"] = 21, ["valid_slots"] = 3,

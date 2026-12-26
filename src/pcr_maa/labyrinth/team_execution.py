@@ -82,12 +82,23 @@ def resource_characters(tasker, timings):
 
 
 class MaaTeam:
-    def __init__(self,tasker,stamp,roster=None,*,optimizer=None,timings=None,characters=None,failed_teams=(),retry_number=0,last_failed_team=None,combat_kind=None):
+    _selector = None
+
+    def __init__(self,tasker,stamp,roster=None,*,optimizer=None,timings=None,characters=None,failed_teams=(),retry_number=0,last_failed_team=None,combat_kind=None,selector=None,prior_boss_losses=()):
+        self._selector = selector
+        # A single-to-multi switch resets the per-mode retry counter, never the
+        # list of already defeated parties excluded from the fallback planner.
+        self._prior_boss_losses = tuple(tuple(sorted(t)) for t in prior_boss_losses)
         self.failed_teams=tuple(tuple(sorted(team)) for team in failed_teams);self.retry_number=retry_number;self.last_failed_team=last_failed_team
         self.tasker,self.stamp,self.roster=tasker,stamp,tuple(roster or ())
         self.combat_kind=combat_kind
         self._characters=characters;self._optimizer_supplied=optimizer is not None;self.pages={};self.boss_teams={};self.boss_all_teams={}
         self.optimizer=optimizer or load_optimizer();self.timings=timings or Timings();self.attempted=set();self.prepared={};self.started=set()
+
+    @property
+    def selector(self):
+        return self._selector
+
     def _read(self):
         with self.timings.measure('page_wait'):receipt=native.run(self.tasker,'LabyDynamicTeamObserved')
         if not receipt['native_ok']:raise BatchStopped('team_readback_unknown')
@@ -169,6 +180,9 @@ class MaaTeam:
         if any(not c['trusted'] for c in observation['members']):raise BatchStopped('team_identity_unknown')
         selected=observation['selected']
         tab=observation.get('boss_tab') if page=='boss' else None
+        if self.selector:
+            release = selected if page == 'boss' and set(desired) <= set(selected) else None
+            self.selector.check_target(batch, enter_id, block_id, desired, tab=tab, release=release)
         removals=sorted(set(selected)-set(desired))
         additions=sorted(set(desired)-set(selected))
         while removals or additions:
@@ -215,19 +229,29 @@ class MaaTeam:
             selected=after;observation=actual
         actual,receipt=characters.read(batch,page,roster=self.roster)
         if actual['selected']!=desired or any(not c['trusted'] for c in actual['members']):raise BatchStopped('team_readback_unknown')
+        if self.selector:
+            self.selector.check_target(batch, enter_id, block_id, desired, tab=tab, release=release, observed=actual)
         return actual,receipt
 
     def prepare(self,batch,enter_id,block_id,context=Context(),*,hold_current=False):
         # Explicit legacy native templates remain a compatibility adapter.
         if self._characters is None and self.tasker.resource.get_node_data('LabyDynamicTeamObserved'):
+            if self.selector:
+                self.selector.last.update(source='rules', reason='legacy_template')
             return self._prepare_legacy(batch,enter_id,block_id,context)
         from .character_recognition import CharacterNotFound
         key=self._identity(batch,enter_id,block_id);pool=self.roster
         while True:
             with self.timings.measure('strategy'):
-                plan=(self.optimizer.retry_best(pool,context,failed_teams=self.failed_teams,
-                    retry_number=self.retry_number,last_failed_team=self.last_failed_team) if self.retry_number
-                    else self.optimizer.best(pool,context,battle=True))
+                model = (self.selector.select(self, batch, enter_id, block_id, context, hold_current=hold_current)
+                         if self.selector and pool is self.roster else None)
+                if model:
+                    plan = model.teams[0]
+                elif self.retry_number:
+                    plan = self.optimizer.retry_best(pool, context, failed_teams=self.failed_teams,
+                        retry_number=self.retry_number, last_failed_team=self.last_failed_team)
+                else:
+                    plan = self.optimizer.best(pool, context, battle=True)
             if plan is None or len(plan.members)!=min(5,sum(self.optimizer.profiles[role].position is not None for role in pool)):
                 raise BatchStopped('battle_retry_team_exhausted' if self.retry_number and plan is None else 'team_strategy_unknown')
             desired=sorted(plan.members);observation,_=self.characters.read(batch,'battle',roster=self.roster)
@@ -237,6 +261,7 @@ class MaaTeam:
                 desired=observation['selected']
             try:actual,receipt=self._edit(batch,enter_id,block_id,'battle',desired,observation)
             except CharacterNotFound as missing:
+                if model:self.selector.stop('selected_character_not_visible')
                 remaining=tuple(role for role in pool if role not in missing.targets)
                 if remaining==pool:raise
                 pool=remaining
@@ -244,22 +269,32 @@ class MaaTeam:
             equipment=self._equipment(batch,enter_id,block_id,desired,page='battle')
             if equipment:actual,receipt=self.characters.read(batch,'battle',roster=self.roster)
             if actual['selected']!=desired or any(not c['trusted'] for c in actual['members']):raise BatchStopped('team_readback_unknown')
+            if model:self.selector.check_target(batch, enter_id, block_id, desired, observed=actual)
             self.prepared[key]=desired;self.pages[key]='battle'
+            if model:self.selector.confirm()
             return self.stamp(source='maa',enter_id=enter_id,block_id=block_id,team=desired,native=receipt)
 
     def prepare_boss(self,batch,enter_id,block_id,context=Context(boss=True),*,requested=3,force_multi=False):
         from .teams import boss_plan
         from .roles import strategy_value
+        from .special_equipment import applies
         from .character_recognition import CharacterNavigation,CharacterNotFound
         key=self._identity(batch,enter_id,block_id);pool=self.roster
-        if not force_multi and strategy_value(getattr(batch.settings,'strategy',None),'boss_mode','multi')=='single':requested=1
+        strategy = getattr(batch.settings, 'strategy', None)
+        equip = self.combat_kind == 'BOSS' and applies(strategy, 'BOSS')
+        if not force_multi and strategy_value(strategy,'boss_mode','multi')=='single':requested=1
         characters=self.characters;nav=CharacterNavigation(characters,self.stamp,roster=self.roster)
         while True:
             # A completed UI search only shrinks this planning pool, never owned roles or defeat history.
-            with self.timings.measure('strategy'):plan=boss_plan(self.optimizer,pool,context,requested=requested,supplements=True,excluded=self.failed_teams)
+            with self.timings.measure('strategy'):
+                model = (self.selector.select(self, batch, enter_id, block_id, context, requested=requested)
+                         if self.selector and pool is self.roster else None)
+                excluded = tuple(dict.fromkeys((*self.failed_teams, *self._prior_boss_losses)))
+                plan = model or boss_plan(self.optimizer, pool, context, requested=requested,
+                                          supplements=True, excluded=excluded)
             if not plan.teams or plan.safe_count<1:
                 raise BatchStopped('battle_retry_team_exhausted' if self.retry_number and not plan.teams else 'team_strategy_unknown')
-            observation,_=characters.read(batch,'boss',roster=self.roster);receipts=[]
+            observation,_=characters.read(batch,'boss',roster=self.roster);receipts=[None]*3
             if observation['boss_tab'] is None:raise BatchStopped('boss_team_tab_unknown')
             all_teams=[sorted(plan.teams[index].members) if index<len(plan.teams) else [] for index in range(3)]
             try:
@@ -268,30 +303,53 @@ class MaaTeam:
                     if observation['boss_tab']!=index:observation=nav.move(batch,enter_id,'boss',observation,tab=index,block_id=block_id)
                     retained=sorted(set(observation['selected'])&set(desired))
                     if observation['selected']!=retained:observation,_=self._edit(batch,enter_id,block_id,'boss',retained,observation)
-                for index,desired in enumerate(all_teams,1):
+                # A missing character on a later tab can invalidate the entire
+                # plan. Finish all edits before changing any equipment. Start
+                # the return pass on tab 3, where the release pass ended.
+                for index in ((3, 2, 1) if equip else (1, 2, 3)):
+                    desired = all_teams[index - 1]
                     if observation['boss_tab']!=index:observation=nav.move(batch,enter_id,'boss',observation,tab=index,block_id=block_id)
                     observation,receipt=self._edit(batch,enter_id,block_id,'boss',desired,observation)
-                    equipment=self._equipment(batch,enter_id,block_id,desired,page='boss',boss_tab=index)
-                    if equipment:observation,receipt=characters.read(batch,'boss',roster=self.roster)
-                    if observation['selected']!=desired or observation['boss_tab']!=index or any(not c['trusted'] for c in observation['members']):raise BatchStopped('team_readback_unknown')
-                    receipts.append(receipt)
+                    self._verify_boss_tab(observation, index, desired)
+                    receipts[index - 1] = receipt
             except CharacterNotFound as missing:
+                if model:self.selector.stop('selected_character_not_visible')
                 remaining=tuple(role for role in pool if role not in missing.targets)
                 if remaining==pool:raise
                 pool=remaining
                 continue
+            if equip:
+                for index, desired in enumerate(all_teams, 1):
+                    if not desired:
+                        continue
+                    if observation['boss_tab'] != index:
+                        observation = nav.move(batch, enter_id, 'boss', observation, tab=index, block_id=block_id)
+                    self._verify_boss_tab(observation, index, desired)
+                    if self._equipment(batch, enter_id, block_id, desired, page='boss', boss_tab=index):
+                        observation, receipts[index - 1] = characters.read(batch, 'boss', roster=self.roster)
+                        self._verify_boss_tab(observation, index, desired)
+                if observation['boss_tab'] != 3:
+                    observation = nav.move(batch, enter_id, 'boss', observation, tab=3, block_id=block_id)
             if observation['boss_tab']!=3:raise BatchStopped('boss_team_tab_unknown')
             observation,receipt=characters.read(batch,'boss',roster=self.roster)
-            if observation['selected']!=all_teams[2]:raise BatchStopped('team_readback_unknown')
+            self._verify_boss_tab(observation, 3, all_teams[2])
             teams=[team for team in all_teams if team]
             self.prepared[key]=teams[0];self.pages[key]='boss';self.boss_teams[key]=teams;self.boss_all_teams[key]=all_teams
+            if model:self.selector.confirm()
             return self.stamp(source='maa',enter_id=enter_id,block_id=block_id,team=teams[0],teams=teams,
                 selected_teams_verified=True,safe_count=plan.safe_count,plan_reason=plan.reason,native=receipt,team_native=receipts)
+
+    def _verify_boss_tab(self, observation, index, desired):
+        if (observation.get('boss_tab') != index or observation.get('selected') != desired
+                or any(not member['trusted'] for member in observation['members'])):
+            raise BatchStopped('team_readback_unknown')
+        if self.selector:self.selector.check_tab(observation, index, desired)
 
     def _equipment(self,batch,enter_id,block_id,desired,*,page,boss_tab=None):
         from .special_equipment import applies,equipment_runtime
         kind=getattr(self,'combat_kind',None)
         if not applies(getattr(getattr(batch,'settings',None),'strategy',None),kind) or not desired:return False
+        if self.selector:self.selector.check_target(batch, enter_id, block_id, desired, tab=boss_tab)
         _ = self.characters  # Initialize the character runtime before using equipment readers.
         return equipment_runtime(self.tasker).equip(batch,self.stamp,enter_id,block_id,kind,desired,
             page=page,roster=self.roster,boss_tab=boss_tab)
@@ -317,9 +375,12 @@ class MaaTeam:
             for index in range(1,4):
                 if observation['boss_tab']!=index:observation=nav.move(batch,enter_id,page,observation,tab=index,block_id=block_id)
                 observation,_=self.characters.read(batch,page,roster=self.roster,members_only=True)
-                if (observation['boss_tab']!=index or observation['selected']!=all_teams[index-1]
-                        or any(not c['trusted'] for c in observation['members'])):raise BatchStopped('team_readback_unknown')
+                self._verify_boss_tab(observation, index, all_teams[index - 1])
             expected=all_teams[2];params['expected_teams']=all_teams
+        elif observation.get('selected') != desired or any(not c['trusted'] for c in observation.get('members', ())):
+            raise BatchStopped('team_readback_unknown')
+        elif self.selector:
+            self.selector.check_target(batch, enter_id, block_id, desired, observed=observation)
         params.update(expected_selected=expected,expected_size=len(expected))
         return params
 
@@ -328,10 +389,12 @@ class MaaTeam:
         desired=self.prepared.get(key)
         if desired is None:raise BatchStopped('team_not_prepared')
         if key in self.started:raise BatchStopped('battle_already_attempted')
+        if self.selector:self.selector.check_start(batch, enter_id, block_id, desired)
         self.started.add(key)
         fields=dict(enter_id=enter_id,block_id=block_id,team=desired)
         if key in self.pages:
             params=self._start_parameters(batch,enter_id,block_id,desired)
+            if self.selector:self.selector.check_start(batch, enter_id, block_id, desired, params)
             def send(oid):
                 batch.checkpoint()
                 _,receipt=self.characters.run('StartOnce',params,input=True)
@@ -340,9 +403,6 @@ class MaaTeam:
         else:
             clicked=self._legacy_transaction(batch,'battle_start',fields,'LabyDynamicBattleStartOnce',
                 dict(mode='start',expected_selected=desired),'battle_input_unknown')
-        if getattr(self,'combat_kind',None)=='NORMAL':
-            from .special_equipment import applies,equipment_runtime
-            if applies(getattr(getattr(batch,'settings',None),'strategy',None),'NORMAL'):equipment_runtime(self.tasker).last_normal_team=tuple(sorted(desired))
         batch.checkpoint();result=read_result(enter_id,block_id)
         if not isinstance(result,dict) or result.get('verified') is not True or result.get('outcome') not in ('won','defeated','revived') or result.get('enter_id')!=enter_id or result.get('block_id')!=block_id:raise BatchStopped('battle_result_unknown')
         return batch.observation(self.stamp(operation_id=clicked['operation_id'],**fields,battle_finished=True,outcome=result['outcome'],native=result,input_native=clicked['input_native']),**fields)
