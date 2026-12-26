@@ -43,7 +43,7 @@ public sealed partial class PcrClanGuideView : UserControl
     private readonly TextBlock calibrationSummary = Note("");
     private readonly TextBlock calibrationDetails = Note("");
     private readonly TextBlock speedLabel = new() { Text = "模拟战倍速", VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock formalSpeed = new() { Text = "固定 2 倍速 · 单次任务最长 60 分钟", IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock formalSpeed = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Expander workSelection = new() { Header = "选择或更换作业", IsExpanded = true };
     private readonly Expander dailyDetails = new() { Header = "一天三刀目标" };
     private Button stopFetch = null!;
@@ -108,9 +108,15 @@ public sealed partial class PcrClanGuideView : UserControl
     internal bool ManualMatchActive => workspaceTabs.SelectedIndex == 2 && dailyPlan.ManualActive;
     public string StartHint => ManualMatchActive ? "手动配刀不启动战斗，可载入模拟草稿或自行出刀"
         : BrowsingSimulationInFormalMode ? "当前仍为正式三刀，请先切换到单次模拟" : ExecutionHint;
+    private bool FormalAvailable => displayCalibration.Supports("formal") && displayCalibration.FormalOpening;
+    private string ManualExecutionHint => displayCalibration.Error == null && !displayCalibration.Capabilities.Contains("formal")
+        ? "本期未开放自动出刀。可保存三刀预设，请在游戏内自行出刀"
+        : "当前无法自动执行正式三刀。可保存预设，请在游戏内自行出刀";
     private string ExecutionHint => ExecutionMode switch
     {
         PcrClanDailyExecution.Simulation => "模拟当前队伍一局",
+        PcrClanDailyExecution.FormalDaily when !FormalAvailable => ManualExecutionHint,
+        PcrClanDailyExecution.FormalDaily when !displayCalibration.Supports("carryover") => "准备正式三刀，核对现场后另行确认普通挑战。补偿刀请自行操作",
         PcrClanDailyExecution.FormalDaily => "准备正式三刀，核对现场后另行确认普通挑战和补偿",
         _ => "会战执行模式尚未确认"
     };
@@ -181,7 +187,7 @@ public sealed partial class PcrClanGuideView : UserControl
         guide.Children.Add(executionSummary);
         guide.Children.Add(calibrationSummary);
         guide.Children.Add(selectionSummary);
-        formalControls.Children.Add(Note("保存三刀目标不会开始战斗。开始时先核对当前 BOSS 和次数，再分别确认普通挑战与补偿。"));
+        formalControls.Children.Add(Note("保存三刀预设不会开始战斗。预览可查看每队是否支持自动执行。"));
         formalControls.Children.Add(Buttons(Button("预览正式三目标（不执行）", PreviewDaily), Button("核对并保存正式三目标", ConfirmDaily)));
         switchToSimulation = Button("切换到单次模拟", () => GuardExecution(() => ChangeExecutionMode(PcrClanDailyExecution.Simulation)));
         simulationPanel.Children.Add(Buttons(switchToSimulation, Button("去作业库核对阵容", () => workspaceTabs.SelectedIndex = 0),
@@ -332,7 +338,8 @@ public sealed partial class PcrClanGuideView : UserControl
         modeAdvice.Text = BrowsingSimulationInFormalMode
             ? "当前仍是正式三刀。请先切换到单次模拟，才能在这里开始试刀。"
             : planning && ExecutionMode == PcrClanDailyExecution.Simulation
-                ? "当前为单次模拟，可以先配队。准备正式出刀时，请将上方执行模式切换为正式三刀。"
+                ? FormalAvailable ? "当前为单次模拟，可以先配队。准备正式出刀时，请将上方执行模式切换为正式三刀。"
+                    : ManualExecutionHint + "。"
                 : "";
         modeAdvice.IsVisible = !manual && !string.IsNullOrEmpty(modeAdvice.Text);
         executionSummary.IsVisible = !manual && !BrowsingSimulationInFormalMode && (!executionLoaded || execution.Mode == PcrClanDailyExecution.FormalDaily || simulation);
@@ -689,6 +696,14 @@ public sealed partial class PcrClanGuideView : UserControl
         var calibration = displayCalibration;
         calibrationDetails.Text = calibration.Summary + Environment.NewLine + calibration.AutoBattleSummary;
         var formal = execution.Mode == PcrClanDailyExecution.FormalDaily;
+        if (formal && executionLoaded)
+        {
+            formalSpeed.Text = FormalAvailable ? "固定 2 倍速 · 单次任务最长 60 分钟" : "预设 2 倍速";
+            executionSummary.Text = FormalAvailable
+                ? $"{ExecutionHint}。正式挑战固定 2 倍速，请先核对并保存三目标。"
+                    + (execution.BattleSpeed != 2 ? " 旧 1 倍配置尚未重新确认。" : "")
+                : ManualExecutionHint + "。";
+        }
         var capability = formal ? "formal" : "simulation";
         var label = formal ? "正式三刀" : "模拟战";
         var version = (string?)displaySnapshot?["content_version"];
@@ -820,20 +835,25 @@ public sealed partial class PcrClanGuideView : UserControl
         formalControls.IsVisible = executionLoaded && execution.Mode == PcrClanDailyExecution.FormalDaily;
         dailyDetails.IsExpanded = formalControls.IsVisible || workspaceTabs.SelectedIndex == 2;
         UpdateWorkspace();
-        executionSummary.Text = !executionLoaded ? "会战模式保存未完成，执行确认已取消；编辑内容保留，请重新打开后核对实际保存的模式。"
-            : execution.Mode == PcrClanDailyExecution.Simulation ? $"{ExecutionHint}，{execution.BattleSpeed} 倍速。已击败的 BOSS 仍可选择模拟战。"
-            : $"{ExecutionHint}。正式挑战固定 2 倍速，请先核对并保存三目标。"
-                + (execution.BattleSpeed != 2 ? " 旧 1 倍配置尚未重新确认。" : "");
+        if (!executionLoaded) executionSummary.Text = "会战模式保存未完成，执行确认已取消；编辑内容保留，请重新打开后核对实际保存的模式。";
+        else if (execution.Mode == PcrClanDailyExecution.Simulation)
+            executionSummary.Text = $"{ExecutionHint}，{execution.BattleSpeed} 倍速。已击败的 BOSS 仍可选择模拟战。";
         UpdateCalibrationSummary();
     }
     public void PreviewDaily()
     {
         var request = PcrClanDailyExecution.BuildPlan(PcrClanDailyPlan.PathFor(configDirectory), statePath, configDirectory, repository, DateTimeOffset.Now);
-        executionSummary.Text = ExecutionHint + Environment.NewLine
-            + string.Join(Environment.NewLine, ((JObject)request["slot_plans"]!).Properties().Select(p => $"第 {p.Name} 刀：{p.Value["period"]} · {p.Value["phase"]} · BOSS {p.Value["boss"]} · {p.Value["package"]} / {p.Value["team_label"]} · 作业 {p.Value["source"]?["job_id"]}"))
-            + Environment.NewLine + "实际次数、日界与补偿未知；开始时从游戏核对。本次只预览，不执行。";
-        try { PcrClanDailyExecution.RequireCapabilities(request, repository); executionSummary.Text += Environment.NewLine + "三个目标均有正式校准；实际出刀仍需通过现场核对。"; }
-        catch (InvalidOperationException ex) { executionSummary.Text += Environment.NewLine + ex.Message; }
+        var preview = string.Join(Environment.NewLine, ((JObject)request["slot_plans"]!).Properties().Select(p => $"第 {p.Name} 刀：{p.Value["period"]} · {p.Value["phase"]} · BOSS {p.Value["boss"]} · {p.Value["package"]} / {p.Value["team_label"]} · 作业 {p.Value["source"]?["job_id"]}"))
+            + Environment.NewLine + "实际次数、日界与补偿未知。本次只预览，不执行。";
+        try
+        {
+            PcrClanDailyExecution.RequireCapabilities(request, repository);
+            executionSummary.Text = preview + Environment.NewLine + "三个目标均有正式校准，实际出刀仍需通过现场核对。";
+        }
+        catch (InvalidOperationException ex)
+        {
+            executionSummary.Text = preview + Environment.NewLine + "这组预设无法自动执行，请在游戏内自行出刀。" + ex.Message;
+        }
     }
     private bool SameFormalAccount(JObject request) =>
         request["slot_plans"] is JObject { Count: 3 } slots && slots.Properties().All(row =>
@@ -859,7 +879,8 @@ public sealed partial class PcrClanGuideView : UserControl
             executionLoaded = false; SetExecutionDisplay(); ExecutionModeChanged?.Invoke(this, EventArgs.Empty);
             throw;
         }
-        status.Text = "正式三目标已单独核对保存。保存不会出刀；开始任务仍需通过校准与现场核对。";
+        status.Text = FormalAvailable ? "正式三目标已单独核对保存。保存不会出刀，执行范围请查看预览。"
+            : "三刀预设已保存。普通刀和补偿刀请在游戏内自行出刀。";
     }
     public void LoadDailySlot(int slot) => dailyPlan.LoadSlot(slot);
     private void LoadReviewed(PcrClanGuideDocument value, string? expectedHash)

@@ -42,8 +42,12 @@ internal static class ClanFormalChecks
         Reject(() => PcrClanDailyExecution.CreatePlan(config, sourceRoot, DateTimeOffset.Now), "unconfirmed_formal_request");
         view.PreviewDaily(); Check(view.ExecutionSummaryText.Contains("第 1 刀") && view.ExecutionSummaryText.Contains("第 2 刀") && view.ExecutionSummaryText.Contains("第 3 刀")
             && view.ExecutionSummaryText.Contains("实际次数、日界与补偿未知"), "preview_exact_three_with_unknown_actual_state");
+        Check(view.ExecutionSummaryText.Contains("自行出刀") && !view.ExecutionSummaryText.Contains("开始时从游戏核对"),
+            "uncalibrated_preview_does_not_offer_auto_execution");
         if (checkSaveFailures) DailyConfirmationReadbackFailure(view, sourceRoot, root, config, guide, Check);
         view.ConfirmDaily(); var request = PcrClanDailyExecution.CreatePlan(config, sourceRoot, DateTimeOffset.Now);
+        Check(view.StatusText.Contains("预设已保存") && view.StatusText.Contains("自行出刀"),
+            "uncalibrated_formal_preset_is_saved_for_manual_play");
         Check(view.ExecutionConfirmationForStart == (string?)request["confirmed_for"] && view.ExecutionConfirmationForStart != view.Capture().ConfirmedFor, "independent_batch_confirmation");
         Check(request.Properties().Select(p => p.Name).Order().SequenceEqual(new[] { "confirmed_for", "daily_plan", "slot_materials", "slot_plans", "version" }), "strict_daily_request_schema");
         Check(((JObject)request["slot_plans"]!).Count == 3 && ((JObject)request["slot_materials"]!).Count == 3 && (string?)request["confirmed_for"] == PcrClanGuide.Fingerprint(request), "complete_plans_materials_and_canonical_hash");
