@@ -76,6 +76,17 @@ def test_public_ignores_environment_selection_options(monkeypatch, tmp_path):
     assert verify.main(["public"]) == 0
 
 
+def test_steps_disable_dotnet_global_tool_path_registration(monkeypatch, tmp_path):
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    monkeypatch.setattr(verify, "check_python", lambda: None)
+    monkeypatch.setenv("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "true")
+    def run(command, **kwargs):
+        assert kwargs["env"]["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] == "false"
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert verify.main(["public"]) == 0
+
+
 def test_public_jobs_rejects_a_non_public_scope(monkeypatch, tmp_path):
     monkeypatch.setattr(verify, "ROOT", tmp_path)
     monkeypatch.setattr(verify, "check_python", lambda: None)
