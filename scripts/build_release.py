@@ -214,10 +214,15 @@ def stage_gui_source(workspace):
     return snapshot, shared_snapshot
 
 
+def build_environment(**overrides):
+    """Build check environments must not register .NET tools in the persistent user PATH."""
+    return dict(os.environ, DOTNET_ADD_GLOBAL_TOOLS_TO_PATH='false', **overrides)
+
+
 def run(command, *, cwd, log, extra_env=None):
-    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1',
-               DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1', MSBUILDDISABLENODEREUSE='1',
-               PYTHONDONTWRITEBYTECODE='1')
+    env = build_environment(DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1',
+                            DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1', MSBUILDDISABLENODEREUSE='1',
+                            PYTHONDONTWRITEBYTECODE='1')
     env.update(extra_env or {})
     with log.open('x', encoding='utf-8') as stream:
         completed = subprocess.run(command, cwd=cwd, env=env, stdout=stream,
@@ -565,7 +570,8 @@ def build(args):
         raise ValueError('new_output_must_be_inside_checkout_runtime')
     clan_index_digest = check_clan_calibration_pins(ROOT)
     dotnet = args.dotnet or shutil.which('dotnet')
-    if not dotnet or subprocess.check_output([str(dotnet), '--version'], cwd=ROOT, text=True).strip() != SDK_VERSION:
+    if not dotnet or subprocess.check_output([str(dotnet), '--version'], cwd=ROOT, text=True,
+                                              env=build_environment()).strip() != SDK_VERSION:
         raise ValueError('dotnet_sdk_requires_' + SDK_VERSION)
     require_battle_model(ROOT)
     crt = find_crt(args.vc_redist)

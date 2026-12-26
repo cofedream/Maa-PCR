@@ -193,7 +193,7 @@ python -X utf8 -B scripts/verify.py all
 
 Linux 上可运行 `public` 范围，但涉及 Windows 平台边界的用例会失败或跳过，结果不能作为发行证据；`gui` 范围明确要求 Windows（含当前用户 DPAPI）。仅需在 Linux 上预览或调整界面时，使用 `scripts/linux-gui-dev.sh` 构建 `linux-x64` 预览程序，步骤见[本地开发环境初始化](DEVELOPMENT_SETUP.md)第 8 节。该预览不启动 Agent、不连接设备，也不能替代本节的 GUI 检查和 Windows CI。
 
-每次运行的命令、退出码、日志、公开测试 XML 和 `result.json` 保存在 `.runtime/verification/<UTC时间>/`；入口创建的合成配置和临时环境也在该目录；现有 Python 夹具仍复用 `.runtime/confirmation-timing-work` 保存原生日志和部分临时文件。GUI 编译产物使用源码工程已忽略的 `bin/obj`。凭据检查需要当前 Windows 用户的 DPAPI，使用合成凭据；若运行权限环境不支持 DPAPI，保留失败日志并在正常用户上下文重跑，不能标成通过。
+每次运行的命令、退出码、日志、公开测试 XML 和 `result.json` 保存在 `.runtime/verification/<UTC时间>/`；入口创建的合成配置和临时环境也在该目录；现有 Python 夹具仍复用 `.runtime/confirmation-timing-work` 保存原生日志和部分临时文件。GUI 编译产物使用源码工程已忽略的 `bin/obj`。凭据检查需要当前 Windows 用户的 DPAPI，使用合成凭据；若运行权限环境不支持 DPAPI，保留失败日志并在正常用户上下文重跑，不能标成通过。入口、发行构建和本地启动脚本的 .NET 子进程都设置 `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false`：.NET 10 SDK 首次运行默认会把 `<DOTNET_CLI_HOME>\.dotnet\tools` 追加到当前用户 `Path`（`HKCU\Environment`），而 `verify.py` 每次使用新的 `.runtime/verification/<UTC时间>/dotnet-home`，不关闭这项迁移就会不断累积失效条目。若历史运行已经写入 `.runtime\verification\<UTC时间>\dotnet-home\.dotnet\tools`，可从当前用户 `Path` 删除这些临时条目，并保留一份有效的 `.dotnet\tools` 目录条目（例如 `%USERPROFILE%\.dotnet\tools`）；不要改系统 `Path`。
 
 启动边界测试调用真实 RequestStartAsync 和 Toggle 停止入口，覆盖映射读取期间的停止、设备/配置切换阻止、目标或配置漂移拒绝、取消后重启；断言控制器、Agent 和授权均未创建。它使用合成显示信息与配置，不覆盖已运行任务的后台 StopInternal 清理。
 

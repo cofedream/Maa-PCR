@@ -104,6 +104,35 @@ def test_native_entry_missing_tool_preserves_existing_exe(tmp_path,monkeypatch):
     assert entry.read_bytes()==b'preserve prior entry'
 
 
+def test_native_entry_disables_dotnet_global_tool_path_registration(tmp_path,monkeypatch):
+    import subprocess
+    output=tmp_path/'output'
+    output.mkdir()
+    (output/'MFAAvalonia.dll').write_bytes(b'gui')
+    project=tmp_path/'scripts/create_pcr_apphost.proj'
+    project.parent.mkdir(parents=True)
+    project.write_text('<Project/>',encoding='utf-8')
+    monkeypatch.setattr(candidate,'ROOT',tmp_path)
+    sdk=tmp_path/'sdk'
+    for relative in (
+        'sdk/10.0.101/Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll',
+        'packs/Microsoft.NETCore.App.Host.win-x64/'+candidate.RUNTIME_VERSION+'/runtimes/win-x64/native/apphost.exe',
+    ):
+        path=sdk/relative
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(b'x')
+    monkeypatch.setattr(candidate,'SDK',sdk)
+    monkeypatch.setenv('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','true')
+    seen={}
+    def fake_run(command,**kwargs):
+        seen.update(kwargs['env'])
+        return subprocess.CompletedProcess(command,0)
+    monkeypatch.setattr(candidate.subprocess,'run',fake_run)
+    candidate.create_native_entry(output)
+    assert seen['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH']=='false'
+    assert Path(seen['DOTNET_CLI_HOME']).name=='dotnet-home'
+
+
 def test_native_entry_uses_bundled_runtime(tmp_path):
     """Verify bundled .NET takes priority and missing .NET uses the system installation."""
     import os
