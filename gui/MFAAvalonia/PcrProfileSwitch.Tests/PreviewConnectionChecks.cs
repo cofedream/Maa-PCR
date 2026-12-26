@@ -54,6 +54,8 @@ internal static class PreviewConnectionChecks
             ConnectionFeedback(manager, directory, "pcr-alpha-v1", blueStacksAdb, "emulator-5584");
             ConnectionFeedback(manager, directory, "pcr-labyrinth-v1", adbPath, "emulator-5556");
             ConnectionFeedback(manager, directory, PcrClanGuide.ProfileId, adbPath, "127.0.0.1:16384");
+            AxisDeviceAfterRun(manager);
+            AxisLateDeviceStatus(manager);
             CheckOwnerStartFixture(manager);
             foreach (var phase in new[] { "connect", "first_frame" })
             {
@@ -154,6 +156,124 @@ internal static class PreviewConnectionChecks
         {
             dialog?.Close(); window.Close(); Dispatcher.UIThread.RunJobs();
             foreach (var field in previous) field.Key.SetValue(null, field.Value);
+        }
+    }
+
+    private static void AxisDeviceAfterRun(MaaProcessorManager manager)
+    {
+        foreach (var text in new[] { "device", "device\n", "device\r\n" })
+            Require(PcrAdbDiscovery.IsOnlineState(0, text), "axis_adb_accepts_device");
+        foreach (var text in new[] { "", "offline", "unauthorized", "no device", " device", "device ",
+                     "device\r", "device\n\n", "device\noffline", "device\0", "device\uFFFD" })
+            Require(!PcrAdbDiscovery.IsOnlineState(0, text), "axis_adb_requires_exact_device");
+        Require(!PcrAdbDiscovery.IsOnlineState(1, "device\n"), "axis_adb_requires_successful_exit");
+
+        using var fixture = new Fixture(manager, PcrAxisRunner.ProfileId);
+        var vm = fixture.Vm;
+        var target = (AdbDeviceInfo)vm.CurrentDevice!;
+        var native = new PreviewController("none");
+        fixture.Factory(native);
+        New(fixture.Processor, "<TaskQueue>k__BackingField");
+        var probes = 0;
+        var releasedBeforeProbe = false;
+        vm.PcrAxisAdbOnlineProbe = device =>
+        {
+            probes++;
+            releasedBeforeProbe = native.Disposed && fixture.Processor.MaaTasker == null && !vm.IsConnected;
+            return Task.FromResult(PcrAdbDiscovery.SameTarget(device, target));
+        };
+        var (row, connected, disconnected, hint) = RunBarStateChecks.TakeDeviceStatus(RunBarStateChecks.CreateView());
+        // Do not bind unrelated controls to settings in this synthetic connection fixture.
+        foreach (var child in row.Children.Where(c => c is not TextBlock).ToArray()) row.Children.Remove(child);
+        var window = new Window { Content = row, DataContext = vm, Width = 850, Height = 85,
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Position = new PixelPoint(-12000, -12000) };
+        try
+        {
+            window.Show();
+            var connect = fixture.Connect();
+            Until(() => connect.IsCompleted && !fixture.Pending, "axis_synthetic_controller_ready");
+            connect.GetAwaiter().GetResult();
+            Require(vm.IsConnected && connected.IsVisible && probes == 0, "axis_owned_controller_shows_green");
+            vm.BeginPcrRunFeedback();
+            vm.IsRunning = true;
+            vm.PcrCleanupPending = true;
+            var finish = (Task)typeof(MaaProcessor).GetMethod("FinalizePcrRunAsync", Hidden)!
+                .Invoke(fixture.Processor, [MFATask.MFATaskStatus.SUCCEEDED])!;
+            Until(() => finish.IsCompleted, "axis_cleanup_finished");
+            finish.GetAwaiter().GetResult();
+            Until(() => vm.Idle && vm.IsDeviceConnected, "axis_success_shows_online_after_cleanup");
+            Require(releasedBeforeProbe && probes == 1 && !vm.IsConnected && vm.LiveViewImage == null
+                && fixture.Processor.MaaTasker == null && native.DisposeCalls == 1 && native.Inputs == 0
+                && fixture.FactoryCalls == 1 && native.ConnectCalls == 1, "axis_probe_does_not_reconnect_or_keep_controller");
+            Require(connected.IsVisible && !disconnected.IsVisible && hint.IsVisible
+                && hint.Text == vm.PcrDiscoveryStatus && hint.Text!.Contains("预览") && hint.Text.Contains("下一轴"),
+                "axis_online_badge_and_next_run_hint_without_preview");
+
+            vm.InvalidateAxisAdbStatus();
+            Dispatcher.UIThread.RunJobs();
+            Require(!vm.IsDeviceConnected && !connected.IsVisible && disconnected.IsVisible,
+                "axis_leaving_page_clears_online_badge");
+            foreach (var fault in new[] { false, true })
+            {
+                vm.PcrAxisAdbOnlineProbe = _ =>
+                {
+                    probes++;
+                    return fault ? Task.FromException<bool>(new IOException("synthetic failure")) : Task.FromResult(false);
+                };
+                var check = vm.RefreshAxisAdbStatusAsync(vm.CurrentPcrFeedbackRun, target);
+                Until(() => check.IsCompleted, "axis_offline_probe_settled");
+                check.GetAwaiter().GetResult();
+                Require(!vm.IsDeviceConnected && !connected.IsVisible && disconnected.IsVisible && !vm.PcrHasStartError,
+                    "axis_offline_or_fault_cannot_claim_online_or_fail_completed_task");
+            }
+            Require(probes == 3 && fixture.FactoryCalls == 1, "axis_failures_do_not_retry_or_reconnect");
+        }
+        finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+    }
+
+    private static void AxisLateDeviceStatus(MaaProcessorManager manager)
+    {
+        foreach (var change in new[] { "device", "profile", "new_run", "reconnect" })
+        {
+            using var fixture = new Fixture(manager, PcrAxisRunner.ProfileId);
+            var vm = fixture.Vm;
+            var target = (AdbDeviceInfo)vm.CurrentDevice!;
+            var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PcrAxisAdbOnlineProbe = _ => reply.Task;
+            var refresh = vm.RefreshAxisAdbStatusAsync(vm.BeginPcrRunFeedback(), target);
+            Require(!refresh.IsCompleted && !vm.IsDeviceConnected, "axis_waits_for_real_probe_" + change);
+            switch (change)
+            {
+                case "device":
+                    // Switching back to the original serial must not resurrect an old answer.
+                    New(fixture.Processor, "<Config>k__BackingField");
+                    Set(vm, "_restoringPcrAdbSelection", true);
+                    vm.CurrentDevice = new AdbDeviceInfo("other", adbPath, "127.0.0.1:16416",
+                        AdbScreencapMethods.Encode, AdbInputMethods.None, "{}");
+                    Require(!PcrAdbDiscovery.SameTarget((AdbDeviceInfo)vm.CurrentDevice!, target), "axis_target_changed");
+                    vm.CurrentDevice = target;
+                    Require(ReferenceEquals(vm.CurrentDevice, target), "axis_target_reselected");
+                    break;
+                case "profile": vm.InvalidateAxisAdbStatus(); break;
+                case "new_run": vm.BeginPcrRunFeedback(); break;
+                case "reconnect":
+                    var failed = new PreviewController("failed");
+                    fixture.Factory(failed);
+                    var attempt = fixture.Connect();
+                    Until(() => attempt.IsCompleted && !fixture.Pending, "axis_manual_reconnect_settled");
+                    attempt.GetAwaiter().GetResult();
+                    Require(failed.Inputs == 0 && failed.DisposeCalls == 1 && vm.PcrHasStartError,
+                        "axis_manual_reconnect_failed_without_input");
+                    break;
+            }
+            var message = vm.PcrDiscoveryStatus;
+            reply.SetResult(true);
+            Until(() => refresh.IsCompleted, "axis_old_probe_finished_" + change);
+            refresh.GetAwaiter().GetResult();
+            Require(!vm.IsDeviceConnected && !vm.IsConnected && vm.PcrDiscoveryStatus == message,
+                "axis_late_probe_cannot_restore_green_" + change);
+            vm.FinishPlayerLog("stopped");
         }
     }
 

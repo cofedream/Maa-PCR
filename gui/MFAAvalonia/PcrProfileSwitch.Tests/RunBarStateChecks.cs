@@ -19,15 +19,8 @@ internal static class RunBarStateChecks
 {
     private const BindingFlags Hidden = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
 
-    internal static void Run()
+    internal static TaskQueueView CreateView()
     {
-        var count = 0;
-        void Check(bool value, string name)
-        {
-            if (!value) throw new InvalidOperationException("run_bar:" + name);
-            count++;
-        }
-
         // The view is created without the product App; supply only the services the
         // XAML asks for, exactly like the other page checks.
         var cache = (ConcurrentDictionary<Type, Lazy<object>>)typeof(Instances).GetField("ServiceCache", Hidden)!.GetValue(null)!;
@@ -37,26 +30,43 @@ internal static class RunBarStateChecks
         var resources = Application.Current!.Resources;
         var hadPlugins = resources.TryGetValue("MdXamlPlugin", out var previousPlugins);
         resources["MdXamlPlugin"] = new Markdown.Avalonia.MdAvPlugins();
-        TaskQueueView view;
-        try { view = new TaskQueueView(); }
+        try { return new TaskQueueView(); }
         finally
         {
             if (hadRoot) cache[rootType] = previousRoot!; else cache.TryRemove(rootType, out _);
             if (hadPlugins) resources["MdXamlPlugin"] = previousPlugins!; else resources.Remove("MdXamlPlugin");
         }
+    }
 
-        var button = view.FindControl<Button>("PcrStartStopButton")!;
-        var bar = view.FindControl<Control>("PcrRunBar")!;
-        var status = view.FindControl<TextBlock>("PcrRunStatusText")!;
-        var details = view.FindControl<Button>("PcrResultButton")!;
-        var locate = view.FindControl<Button>("PcrLocateSettingsButton")!;
-        ((Panel)bar.Parent!).Children.Remove(bar);
+    internal static (Grid Row, TextBlock Connected, TextBlock Disconnected, TextBlock Hint)
+        TakeDeviceStatus(TaskQueueView view)
+    {
         var connected = view.FindControl<Grid>("PcrWorkspace")!.GetLogicalDescendants().OfType<TextBlock>()
             .Single(text => text.Text == "● 已连接");
         var deviceStatus = (Grid)connected.Parent!;
         var disconnected = deviceStatus.Children.OfType<TextBlock>().Single(text => text.Text == "○ 未连接");
         var deviceHint = deviceStatus.Children.OfType<TextBlock>().Single(text => Grid.GetColumn(text) == 1);
         ((Panel)deviceStatus.Parent!).Children.Remove(deviceStatus);
+        return (deviceStatus, connected, disconnected, deviceHint);
+    }
+
+    internal static void Run()
+    {
+        var count = 0;
+        void Check(bool value, string name)
+        {
+            if (!value) throw new InvalidOperationException("run_bar:" + name);
+            count++;
+        }
+
+        var view = CreateView();
+        var button = view.FindControl<Button>("PcrStartStopButton")!;
+        var bar = view.FindControl<Control>("PcrRunBar")!;
+        var status = view.FindControl<TextBlock>("PcrRunStatusText")!;
+        var details = view.FindControl<Button>("PcrResultButton")!;
+        var locate = view.FindControl<Button>("PcrLocateSettingsButton")!;
+        ((Panel)bar.Parent!).Children.Remove(bar);
+        var (deviceStatus, connected, disconnected, deviceHint) = TakeDeviceStatus(view);
         static TaskQueueViewModel Model(string profile)
         {
             var model = (TaskQueueViewModel)RuntimeHelpers.GetUninitializedObject(typeof(TaskQueueViewModel));

@@ -53,7 +53,7 @@ public static partial class PcrAlphaOwner
     // factory. It cannot turn a configuration or cached frame into authority.
     public static Func<PcrDisplayRead, CancellationToken, Task<string>>? OfflineDisplayReader { private get; set; }
     public static Func<PcrManagerRead, int?, CancellationToken, Task<string>>? OfflineManagerReader { private get; set; }
-    private static bool HasOfflineConstruction => OfflineAgentScript != null
+    internal static bool HasOfflineConstruction => OfflineAgentScript != null
         && ((ControllerBuilder != null) ^ (OfflineMuMuFactory != null));
     internal static string? ActiveProfile { get { lock (Gate) return pendingStart?.Processor.InstanceId ?? current?.Processor.InstanceId; } }
     internal static bool HasActiveRun { get { lock (Gate) return prompting != 0 || current != null; } }

@@ -74,7 +74,7 @@ public partial class InstanceTabViewModel : ViewModelBase
     {
         if (e.PropertyName is nameof(TaskQueueViewModel.CurrentController)
             or nameof(TaskQueueViewModel.CurrentResource)
-            or nameof(TaskQueueViewModel.IsConnected))
+            or nameof(TaskQueueViewModel.IsDeviceConnected))
         {
             DispatcherHelper.RunOnMainThread(RefreshBadges);
         }
@@ -178,7 +178,7 @@ public partial class InstanceTabViewModel : ViewModelBase
         var vm = TaskQueueViewModel;
         var (enabledCount, totalCount) = GetTaskCounts();
 
-        IsConnected = vm?.IsConnected ?? false;
+        IsConnected = vm?.IsDeviceConnected ?? false;
         TaskCountText = LangKeys.InstancePresetTaskCountFormat.ToLocalizationFormatted(false, enabledCount.ToString(), totalCount.ToString());
 
         ControllerBadgeText = vm?.CurrentController switch

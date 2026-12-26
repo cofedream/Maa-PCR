@@ -363,6 +363,7 @@ public partial class InstanceTabBarViewModel : ViewModelBase
         {
             oldValue.IsActive = false;
             oldValue.TaskQueueViewModel?.HideLabyrinthCredentials();
+            oldValue.TaskQueueViewModel?.InvalidateAxisAdbStatus();
             if (!monitorLiveViewOverrideActive)
                 oldValue.TaskQueueViewModel?.PauseLiveView();
         }
