@@ -912,6 +912,7 @@ class MaaSceneRuntime:
         """Business wait with independent owned acquisition and final-settlement drivers."""
         from .autoplay import _poll_pause, _native_ok, _owned_boss_summary_scene
         sources={source} if isinstance(source,str) else set(source or ())
+        player_log.begin_scene_wait()
         previous_kind = None
         saw_team = False
         started=native.active_now()

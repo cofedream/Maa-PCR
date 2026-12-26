@@ -8,6 +8,7 @@ import re
 import threading
 import queue
 import time
+from typing import NamedTuple
 from uuid import uuid4
 
 PREFIX = 'pcr-player-log:'
@@ -22,6 +23,26 @@ _business_scenes = frozenset({
     'battle_victory', 'battle_defeat', 'boss_summary', 'score_result', 'final_clear', 'chest',
     'joined', 'item_reward', 'role_reward', 'free_role_reward', 'link_reward', 'relic_reward', 'event',
 })
+
+
+_scene_wait_nodes = frozenset({
+    'LabySceneObserved', 'LabySceneActionOnce', 'LabySceneTransitionPollSpacing',
+    'LabySceneObservationPollSpacing',
+})
+# Shared with the feedback picker. Even if an image event is lost, unclassified
+# pictures must stay unchecked when the GUI discovers them on disk.
+_review_prefix = '0badf00d'
+_picture_name = re.compile(r'image-[0-9a-f]{32}\.png')
+
+
+class _SceneFrame(NamedTuple):
+    kind: str
+    image: object
+    task: int
+    rid: int
+    at_ms: int
+    owner_run: str
+    digest: str
 
 
 def configure(root, run_id, function, emit=None):
@@ -118,7 +139,7 @@ def begin_transition(operation, operation_id, page, expected_pages, **details):
         _state['transition'] = dict(operation=operation, operation_id=operation_id,
                                     source_page=page, expected_pages='/'.join(sorted(expected_pages)),
                                     stage='dispatch', **details)
-        for key in ('operation_picture', 'failure_picture', 'diagnostic'):
+        for key in ('operation_picture', 'failure_picture', 'diagnostic', 'scene_frames', 'saved_scene_tasks'):
             _state.pop(key, None)
         previous = _state.get('business_picture')
         if previous and previous[2] == details.get('source_task') and previous[4] == page:
@@ -178,16 +199,29 @@ def end_transition():
 def wait_failure(**details):
     with _lock:
         if _state is not None and _state['function'] == 'labyrinth':
+            if details.get('reason') == 'stopped':
+                _state.pop('scene_frames', None)
             target = _state.get('transition')
             if target is None:
                 target = _state['diagnostic'] = {}
             target.update({key: value for key, value in details.items() if value is not None})
 
 
+def begin_scene_wait():
+    """Bound references to one wait. Never sample the controller or login flows."""
+    with _lock:
+        if _state is not None and _state['function'] == 'labyrinth':
+            clear_wait_failure()
+            if not _state.get('history'):
+                _state['scene_frames'] = deque(maxlen=3)
+
+
 def clear_wait_failure():
     with _lock:
         if _state is not None:
             _state.pop('diagnostic', None)
+            _state.pop('scene_frames', None)
+            _state.pop('saved_scene_tasks', None)
 
 
 def _is_transition_input(transition, entry):
@@ -297,11 +331,30 @@ def _record_task(state, task, node, elapsed, result):
 def native_timeout(entry, task, elapsed):
     # A stalled dispatch has no completed receipt. Do not manufacture one.
     with _lock:
-        if _state is None or _private_page.search(entry):
+        if _state is None:
+            return
+        if entry not in _scene_wait_nodes:
+            _state.pop('scene_frames', None)
+        if _private_page.search(entry):
             return
         _record_task(_state, task, entry, elapsed, 'timeout')
         if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,127}', entry):
             _emit('native', text=f'task={task} node={entry} timeout=True native_ms={elapsed}')
+
+
+def _scene_action_missed(receipt, entry, rows, proof):
+    # observe runs before native.py classifies the input. A completed guard
+    # rejection keeps the wait alive but invalidates every earlier frame.
+    task = receipt.get('task_id')
+    return (entry == 'LabySceneActionOnce' and not proof.get('stop_action')
+            and receipt.get('native_ok') is False and receipt.get('tasker_inited') is True
+            and receipt.get('pre_input_validation_failed') is not True
+            and proof.get('source') == 'native_task_events' and proof.get('entry') == entry
+            and type(task) is int and task > 0 and type(proof.get('task_id')) is int and proof['task_id'] == task
+            and proof.get('complete') is True and proof.get('started') is True
+            and proof.get('finished') is True and proof.get('recognition_failed') is True
+            and proof.get('action_started') is False
+            and all(r.get('name') == entry and not r.get('action') for r in rows))
 
 
 def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
@@ -319,6 +372,15 @@ def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
             after_popup = entry == 'LabyGameSessionAfterTitleObserved' and 'startup_picture' in _state
             if success or not after_popup:
                 _state.pop('startup_picture', None)
+            proof = receipt.get('native_evidence') or {}
+            stopped = proof.get('stop_action')
+            if 'scene_frames' in _state:
+                if _scene_action_missed(receipt, entry, rows, proof):
+                    # Never attach later unknowns without a new scene anchor.
+                    _state['scene_frames'].clear()
+                elif (stopped or not success or entry not in _scene_wait_nodes
+                      or not rows or any(r.get('name') != entry for r in rows)):
+                    _state.pop('scene_frames', None)
             if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,127}', node or '') is None:
                 return
             transition = _state.get('transition')
@@ -345,8 +407,11 @@ def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
             if success and matched:
                 _state['node'] = node
                 if _state['function'] == 'labyrinth' and node == 'LabySceneObserved':
-                    kind = _business_scene_kind(receipt) if entry == node else None
-                    if kind is None:
+                    scene = _read_scene(receipt) if entry == node else None
+                    kind = scene.kind if scene else None
+                    verified = ('scene_frames' not in _state
+                                or _remember_scene_frame(_state, scene, recognition_frames))
+                    if kind not in _business_scenes or not verified or stopped:
                         _state['node'] = None
                     else:
                         _remember_business_picture(_state, receipt, entry, recognition_frames, kind)
@@ -376,11 +441,11 @@ def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
                         reco_id = row['reco_id']
                         caption += f", reco={reco_id}"
                         frame = original
-                _state['failure_picture'] = (caption + '）', frame, task_id, reco_id, unavailable)
+                _state['failure_picture'] = (caption + '）', frame, task_id, reco_id, unavailable,
+                                             True if entry in _scene_wait_nodes else None)
             if type(task_id) is int and task_id > 0 and not _private_page.search(entry):
                 _record_task(_state, task_id, node, elapsed_ms, 'ok' if success else 'miss')
                 _remember_read(_state, entry, task_id, success, recognition_frames, elapsed_ms)
-            stopped = (receipt.get('native_evidence') or {}).get('stop_action')
             if stopped == 'HomeDisconnect6002Stop':
                 _emit('text', text='检测到游戏断线（6002），日常任务已停止。请确认游戏账号并重新登录。')
             stop_note = f' stop={stopped}' if isinstance(stopped, str) and re.fullmatch(
@@ -393,14 +458,103 @@ def observe(receipt, entry, recognition_frames=(), elapsed_ms=None):
         pass
 
 
-def _business_scene_kind(receipt):
+def _read_scene(receipt):
     from .labyrinth.batch import BatchStopped
     from .labyrinth.scene import scene_readback
     try:
-        kind = scene_readback(receipt).kind
+        return scene_readback(receipt)
     except BatchStopped:
         return None
-    return kind if kind in _business_scenes else None
+
+
+def _verified_scene_frame(scene, frames):
+    """Join the completed task to its last native recognition, never a previous cache entry."""
+    from .frame_recognition import frame_pixel_sha256
+    if not frames:
+        return None
+    row, frame = frames[-1]
+    if not isinstance(row, dict):
+        return None
+    task = scene.native['task_id']
+    node = scene.native['nodes'][0]
+    proof = scene.native.get('native_evidence') or {}
+    if (proof.get('source') != 'native_task_events' or proof.get('complete') is not True
+            or proof.get('started') is not True or proof.get('finished') is not True
+            or proof.get('failed') is not False or proof.get('recognition_failed') is not False
+            or proof.get('action_started') is not False or proof.get('entry') != node['name']
+            or type(proof.get('task_id')) is not int or proof['task_id'] != task):
+        return None
+    # Maa supplies the recognition ID on the diagnostics row. The normal
+    # receipt has only the raw recognition result, so require both to agree.
+    rid = row.get('reco_id')
+    owner_run = row.get('run_id')
+    if (type(row.get('task_id')) is not int or row['task_id'] != task
+            or row.get('entry') != node['name'] or row.get('node') != node['name']
+            or type(rid) is not int or rid <= 0 or type(node.get('reco_id', rid)) is not int
+            or node.get('reco_id', rid) != rid or row.get('algorithm') != 'Custom'
+            or row.get('owner') != 'labyrinth' or type(owner_run) is not str or not owner_run
+            or row.get('hit') is not True or row.get('recognition') != node['recognition']
+            or row.get('image_status') != 'pending' or row.get('image_reason') is not None):
+        return None
+    digest = scene.payload.get('frame_pixel_sha256')
+    if (scene.payload.get('source') != 'maa' or scene.payload.get('same_frame') is not True
+            or getattr(frame, 'dtype', None) != 'uint8' or frame.shape not in ((720, 1280, 3), (720, 1280, 4))
+            or type(digest) is not str or frame_pixel_sha256(frame) != digest):
+        return None
+    return _SceneFrame(scene.kind, frame, task, rid, time.time_ns() // 1_000_000, owner_run, digest)
+
+
+def _remember_scene_frame(state, scene, frames):
+    recent = state['scene_frames']
+    kind = scene.kind if scene else None
+    if kind == 'connecting':
+        # Connection overlays interrupt continuity. A fresh confirmed scene
+        # can start another sequence without waiting for the next operation.
+        recent.clear()
+        return False
+    if kind not in _business_scenes and kind not in ('character_animation', 'event_animation', 'unknown'):
+        state.pop('scene_frames', None)
+        return False
+    if kind == 'unknown' and not recent:
+        return False
+    item = _verified_scene_frame(scene, frames)
+    if not item or (recent and (item.owner_run != recent[-1].owner_run or item.task <= recent[-1].task
+                                or any(entry.rid == item.rid for entry in recent))):
+        recent.clear()
+        return False
+    if kind != 'unknown':
+        # A new known page supersedes intermediate unknowns.
+        while recent and recent[-1].kind == 'unknown':
+            recent.pop()
+    elif len(recent) == 3 and recent[1].kind == 'unknown':
+        del recent[1]  # Retain the last known scene and two latest unknowns.
+    recent.append(item)
+    return True
+
+
+def _save_scene_frames(state, outcome, diagnostic):
+    from .frame_recognition import frame_pixel_sha256
+    recent = state.pop('scene_frames', ())
+    saved = state.pop('saved_scene_tasks', ())
+    if not recent:
+        return
+    timeout = diagnostic.get('timeout_task')
+    terminal = (diagnostic.get('last_page') == 'unknown' and type(diagnostic.get('last_task')) is int
+                and diagnostic['last_task'] == recent[-1].task and recent[-1].kind == 'unknown'
+                and (timeout is None or type(timeout) is int and timeout > recent[-1].task))
+    anchored = False
+    for item in recent:
+        if frame_pixel_sha256(item.image) != item.digest:
+            break
+        unknown = item.kind == 'unknown'
+        if not unknown:
+            anchored = True
+        if item.task in saved or (unknown and not (terminal and anchored)):
+            continue
+        caption = f'黎明界等待期间参考画面（{item.kind}，task={item.task}，reco={item.rid}，时间戳 {item.at_ms}）'
+        _save_picture(state, item.image, outcome, caption, '未取得观察原帧', role='reference',
+                      task_id=item.task, reco_id=item.rid, at_ms=item.at_ms,
+                      requires_review=True if unknown else None)
 
 
 def _remember_business_picture(state, receipt, entry, recognition_frames, kind):
@@ -516,12 +670,17 @@ def capture(tasker, outcome, *, timings=None):
             state = _state
             if state is None:
                 return
+            diagnostic = state.get('transition') or state.get('diagnostic')
+            scene_wait = (outcome != 'complete' and diagnostic and diagnostic.get('stage') == 'page_readback'
+                          and not state.get('history') and not state.get('startup_wait_failed'))
+            if not scene_wait:
+                state.pop('scene_frames', None)
+                state.pop('saved_scene_tasks', None)
             if state.get('reward_readback_reported'):
                 return
             popup = state.get('startup_picture')
             failure = state.get('failure_picture')
             previous = state.get('business_picture') if outcome != 'complete' else None
-            diagnostic = state.get('transition') or state.get('diagnostic')
             if outcome != 'complete':
                 extra = {}
                 if state.get('recent'):
@@ -545,7 +704,7 @@ def capture(tasker, outcome, *, timings=None):
                 saved = False
                 missing_failure = '未取得本次故障的识别原帧'
                 if failure and not (diagnostic.get('timeout_task') and diagnostic['timeout_task'] != failure[2]):
-                    caption, frame, task_id, reco_id, unavailable = failure
+                    caption, frame, task_id, reco_id, unavailable, review = failure
                     diagnostic['failure_task'] = task_id
                     last = state.get('history', {}).get('last')
                     failure_time = last[3] if last and last[1] == task_id else None
@@ -555,7 +714,7 @@ def capture(tasker, outcome, *, timings=None):
                         missing_failure = '缺少失败识别的编号或原生明细'
                     saved = _save_picture(state, frame, outcome, caption, missing_failure,
                                           role='failure', task_id=task_id, reco_id=reco_id, at_ms=failure_time,
-                                          operation_id=diagnostic.get('operation_id'))
+                                          operation_id=diagnostic.get('operation_id'), requires_review=review)
                 if (not saved and not diagnostic.get('timeout_task') and previous
                         and diagnostic.get('last_task') == previous[2]
                         and diagnostic.get('last_page') == previous[4]
@@ -578,10 +737,12 @@ def capture(tasker, outcome, *, timings=None):
                     before_saved = False
                 if diagnostic.get('operation') and not before_saved:
                     diagnostic['missing_before'] = '未取得同一次操作前的识别原帧'
-                if not saved and not before_saved and previous:
+                if not saved and not before_saved and previous and not state.get('scene_frames'):
                     caption, frame, task_id, reco_id, _ = previous
                     _save_picture(state, frame, outcome, caption, '前序业务画面不可用',
                                   role='reference', task_id=task_id, reco_id=reco_id)
+                if scene_wait:
+                    _save_scene_frames(state, outcome, diagnostic)
                 _save_history(state, diagnostic, diagnostic.get('failure_task') if saved else None)
                 _emit('diagnostic', **diagnostic)
                 return
@@ -590,9 +751,9 @@ def capture(tasker, outcome, *, timings=None):
                 source, frame = popup
                 saved = _save_picture(state, frame, outcome, f'弹窗关闭前（{source}）', '未取得弹窗识别原帧', role='before')
             if failure and outcome != 'complete':
-                caption, frame, task_id, reco_id, _ = failure
+                caption, frame, task_id, reco_id, _, review = failure
                 saved = _save_picture(state, frame, outcome, caption, '未取得本次识别的失败原帧',
-                                      role='failure', task_id=task_id, reco_id=reco_id) or saved
+                                      role='failure', task_id=task_id, reco_id=reco_id, requires_review=review) or saved
             if popup or failure:
                 if not saved and previous:
                     caption, frame, *_ = previous
@@ -644,13 +805,13 @@ def _save_picture(state, frame, outcome, caption, reason, *, role='reference', *
         if directory.resolve() != directory or any(p.is_symlink() for p in (area, directory, area.parent)):
             return
         pictures = sorted((p for p in area.glob('*/image-*.png')
-                           if re.fullmatch(r'[0-9a-f]{32}', p.parent.name)
+                           if re.fullmatch(r'[0-9a-f]{32}', p.parent.name) and _picture_name.fullmatch(p.name)
                            and p.resolve() == p and p.is_file()), key=lambda p: p.stat().st_mtime)
         owned = lambda: sum(p.stat().st_size for d in area.iterdir()
             if d.is_dir() and re.fullmatch(r'[0-9a-f]{32}', d.name) and d.resolve() == d
             for p in d.iterdir() if p.is_file() and p.resolve() == p
             and (p.name in ('events.log', 'native.log', 'manifest.json')
-                 or re.fullmatch(r'image-[0-9a-f]{32}\.png', p.name)))
+                 or _picture_name.fullmatch(p.name)))
         for old in pictures:
             if owned() + len(data) <= QUOTA:
                 break
@@ -660,11 +821,16 @@ def _save_picture(state, frame, outcome, caption, reason, *, role='reference', *
         if owned() + len(data) > QUOTA:
             _emit('text', text='截图未保存：用户日志缓存已达到 16 MiB。')
             return
-        path = directory / ('image-' + uuid4().hex + '.png')
+        token = uuid4().hex
+        if identity.get('requires_review') is True:
+            token = _review_prefix + token[len(_review_prefix):]
+        path = directory / ('image-' + token + '.png')
         temporary = path.with_suffix('.png.tmp')
         with temporary.open('xb') as output:
             output.write(data)
         temporary.replace(path)
+        if state.get('scene_frames') and identity.get('task_id'):
+            state.setdefault('saved_scene_tasks', set()).add(identity['task_id'])
         if role in ('failure', 'before', 'prior_miss'):
             state.setdefault('protected_pictures', set()).add(path)
         if caption:

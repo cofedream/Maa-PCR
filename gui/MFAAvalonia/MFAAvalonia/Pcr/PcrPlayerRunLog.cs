@@ -410,6 +410,8 @@ internal sealed class PcrPlayerRunLog
     {
         var role = message["role"]?.Type == JTokenType.String ? (string?)message["role"] : null;
         var image = new JObject { ["role"] = role is "failure" or "before" or "reference" or "prior_miss" or "after" or "last" ? role : "unrecorded" };
+        if (message["requires_review"] is JValue { Type: JTokenType.Boolean, Value: true })
+            image["requires_review"] = true;
         CopyNumber(message, image, "at_ms");
         if (message["sha256"] is JValue { Type: JTokenType.String, Value: string sha }
             && Regex.IsMatch(sha, @"\A[0-9a-f]{64}\z")) image["sha256"] = sha;
@@ -437,7 +439,26 @@ internal sealed class PcrPlayerRunLog
         lock (Gate)
         {
             var name = Path.GetFileName(path);
+            if (IsReviewFilename(name))
+            {
+                var label = imageEvidence[name] is { } metadata ? ImageLabel(metadata) : "参考画面";
+                return $"{label}　…{name[^12..^4]}";
+            }
             return name.Length >= 14 && imageEvidence[name] is { } image ? $"{ImageLabel(image)}　{name[..14]}…" : name;
+        }
+    }
+
+    // player_log.py publishes the PNG before its event. Preserve the opt-in even if the event is lost.
+    private bool IsReviewFilename(string name) => Function == "labyrinth"
+        && name.StartsWith("image-0badf00d", StringComparison.Ordinal) && ImageName.IsMatch(name);
+
+    internal bool ScreenshotNeedsReview(string path)
+    {
+        lock (Gate)
+        {
+            var name = Path.GetFileName(path);
+            return IsReviewFilename(name)
+                || imageEvidence[name]?["requires_review"] is JValue { Type: JTokenType.Boolean, Value: true };
         }
     }
 
