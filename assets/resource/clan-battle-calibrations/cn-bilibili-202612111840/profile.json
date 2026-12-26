@@ -1,0 +1,1850 @@
+{
+  "version": 2,
+  "frame_size": [
+    1280,
+    720
+  ],
+  "evidence_kind": "device_saved_frame",
+  "calibration_id": "cn-bilibili-202612111840-clan-simulation",
+  "server": "cn-bilibili",
+  "support_modes": [
+    "none"
+  ],
+  "battle_hud": "guide-trial-1280x720",
+  "phase_labels": {
+    "第3阶段": "C",
+    "第4阶段": "D"
+  },
+  "pages": {
+    "adventure": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            70,
+            10,
+            101,
+            55
+          ],
+          "expected": "^冒险$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            691,
+            262,
+            121,
+            37
+          ],
+          "expected": "^主线关卡$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            1127,
+            419,
+            91,
+            32
+          ],
+          "expected": "^团队战$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            1137,
+            390,
+            70,
+            24
+          ],
+          "expected": "^举办中$"
+        }
+      ],
+      "fields": {},
+      "inherit": []
+    },
+    "lobby": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            80,
+            15,
+            125,
+            55
+          ],
+          "expected": "^团队战$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            399,
+            577,
+            95,
+            27
+          ],
+          "expected": "^现在的CP$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            398,
+            525,
+            135,
+            35
+          ],
+          "expected": "^剩余挑战次数$"
+        }
+      ],
+      "fields": {
+        "period": [
+          35,
+          72,
+          255,
+          32
+        ]
+      },
+      "inherit": [],
+      "boss_slots": {
+        "1": {
+          "round": [
+            112,
+            290,
+            116,
+            44
+          ],
+          "defeated": {
+            "recognition": "OCR",
+            "roi": [
+              60,
+              120,
+              210,
+              300
+            ],
+            "expected": "^已击败[!！]?$"
+          }
+        },
+        "2": {
+          "round": [
+            329,
+            438,
+            116,
+            44
+          ],
+          "defeated": {
+            "recognition": "OCR",
+            "roi": [
+              315,
+              330,
+              170,
+              85
+            ],
+            "expected": "^已击败[!！]?$"
+          }
+        },
+        "3": {
+          "round": [
+            604,
+            289,
+            116,
+            44
+          ],
+          "defeated": {
+            "recognition": "OCR",
+            "roi": [
+              530,
+              95,
+              230,
+              315
+            ],
+            "expected": "^已击败[!！]?$"
+          }
+        },
+        "4": {
+          "round": [
+            792,
+            428,
+            116,
+            44
+          ],
+          "defeated": {
+            "recognition": "OCR",
+            "roi": [
+              735,
+              250,
+              220,
+              255
+            ],
+            "expected": "^已击败[!！]?$"
+          }
+        },
+        "5": {
+          "round": [
+            1050,
+            339,
+            116,
+            44
+          ],
+          "defeated": {
+            "recognition": "OCR",
+            "roi": [
+              1020,
+              110,
+              235,
+              315
+            ],
+            "expected": "^已击败[!！]?$"
+          }
+        }
+      },
+      "navigation_reward": {
+        "labels": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              570,
+              40,
+              160,
+              37
+            ],
+            "expected": "^报酬确认$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              470,
+              88,
+              345,
+              34
+            ],
+            "expected": "^打倒以下魔物并收取了报酬[。.]?$"
+          }
+        ],
+        "confirm": {
+          "recognition": "OCR",
+          "roi": [
+            580,
+            621,
+            120,
+            40
+          ],
+          "expected": "^确认$"
+        },
+        "content_roi": [
+          350,
+          132,
+          550,
+          25
+        ]
+      }
+    },
+    "boss_detail": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            70,
+            52,
+            130,
+            43
+          ],
+          "expected": "^魔物详情$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            128,
+            112,
+            135,
+            33
+          ],
+          "expected": "^行会模式$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            405,
+            353,
+            255,
+            30
+          ],
+          "expected": "^(?:巨型魔像|骑兵哥布林|雷电|黄蜂女王|摩羯教主)$"
+        }
+      ],
+      "fields": {
+        "phase": [
+          63,
+          159,
+          110,
+          31
+        ],
+        "boss": [
+          405,
+          353,
+          255,
+          30
+        ]
+      },
+      "inherit": [
+        "period"
+      ],
+      "navigation": {
+        "previous": {
+          "recognition": "TemplateMatch",
+          "roi": [
+            0,
+            325,
+            70,
+            90
+          ],
+          "template": "clan-battle/cn-bilibili-202611131613/nav-arrow-previous.png",
+          "sha256": "633af54a320b49f86ef53ed54f0499c4bc8d99666f2dcdbefe50f9ed8670ecc9"
+        },
+        "next": {
+          "recognition": "TemplateMatch",
+          "roi": [
+            1220,
+            325,
+            60,
+            90
+          ],
+          "template": "clan-battle/cn-bilibili-202610141448/nav-arrow-next.png",
+          "sha256": "f849fa4f88beaa46ba8243535db9a587cf23f2213b518b1b70222a8d34e08ba0"
+        }
+      },
+      "nameplate_levels": {
+        "C": [
+          230,
+          235,
+          240,
+          245,
+          250
+        ],
+        "D": [
+          420,
+          430,
+          440,
+          485,
+          505
+        ]
+      }
+    },
+    "target": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            70,
+            52,
+            130,
+            43
+          ],
+          "expected": "^魔物详情$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            128,
+            112,
+            135,
+            33
+          ],
+          "expected": "^行会模式$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            405,
+            353,
+            255,
+            30
+          ],
+          "expected": "^(?:巨型魔像|骑兵哥布林|雷电|黄蜂女王|摩羯教主)$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            794,
+            538,
+            145,
+            30
+          ],
+          "expected": "^设定为模拟战[。.]?$"
+        }
+      ],
+      "fields": {
+        "phase": [
+          63,
+          159,
+          110,
+          31
+        ],
+        "boss": [
+          405,
+          353,
+          255,
+          30
+        ],
+        "simulation": [
+          794,
+          538,
+          145,
+          30
+        ]
+      },
+      "inherit": [
+        "period"
+      ],
+      "live_state": {
+        "on": {
+          "recognition": "TemplateMatch",
+          "roi": [
+            944,
+            224,
+            40,
+            41
+          ],
+          "template": "clan-battle/cn-bilibili-202610141448/live_state_on.png",
+          "sha256": "a6e97e7cc8ef45e01e5ed3c865325b8a4ab88a025a9283b82ecaa98a92dac292"
+        },
+        "off": {
+          "recognition": "TemplateMatch",
+          "roi": [
+            944,
+            224,
+            40,
+            41
+          ],
+          "template": "clan-battle/cn-bilibili-202610141448/live_state_off.png",
+          "sha256": "b6e926117f7ba8129e8f2346f41040bdda1137e1cfeae266530fb879c80d4f65"
+        },
+        "absent": {
+          "recognition": "TemplateMatch",
+          "roi": [
+            932,
+            185,
+            286,
+            88
+          ],
+          "template": [
+            "clan-battle/cn-bilibili-202610141448/live_state_absent.png",
+            "clan-battle/cn-bilibili-202610141448/live_state_absent_new.png",
+            "clan-battle/cn-bilibili-202611131613/live-state-absent-09-c3-simulation.png",
+            "clan-battle/cn-bilibili-202611131613/live-state-absent-11-c5-simulation.png",
+            "clan-battle/cn-bilibili-202612111840/live-state-absent-c4.png",
+            "clan-battle/cn-bilibili-202612111840/live-state-absent-c5.png"
+          ],
+          "sha256": [
+            "0c6bc97bf42e94ac4172036c4d3b2f24c99f4678024db4eac07351ba5f8ed3ef",
+            "cfe4a2434f65f9802f6e84c772734e793c4914c2af90d88717bc1ee77a930a6a",
+            "d8c5847e37e214b99726215d92e1f4440098212749d7f0d2c3316dc0ce44ffd5",
+            "1017cd043b5d9eb603c92d516f470c8851e20a655cde76025072042f9ab437f3",
+            "498235f4d9e0a8f88c41fea0686195c2ddd6a56407af9e33b9fd303e8fb283b5",
+            "64c1ef3a0117f8ca6716c4f960bff117e945911cf6b085d7ef4d63299204135a"
+          ]
+        }
+      }
+    },
+    "difficulty": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            578,
+            176,
+            128,
+            39
+          ],
+          "expected": "^难度变更$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            362,
+            230,
+            63,
+            30
+          ],
+          "expected": "^难度$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            717,
+            288,
+            106,
+            36
+          ],
+          "expected": "^第2阶段$"
+        }
+      ],
+      "fields": {},
+      "inherit": [
+        "period",
+        "boss"
+      ]
+    },
+    "battle": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            253,
+            18,
+            90,
+            29
+          ],
+          "expected": "^模拟战中$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            1176,
+            21,
+            53,
+            28
+          ],
+          "expected": "^菜单$"
+        }
+      ],
+      "fields": {
+        "remaining_seconds": [
+          1080,
+          21,
+          43,
+          26
+        ]
+      },
+      "inherit": [],
+      "speed_one": {
+        "recognition": "TemplateMatch",
+        "roi": [
+          1201,
+          634,
+          39,
+          42
+        ],
+        "template": "clan-battle/cn-bilibili-202610141448/speed_one.png",
+        "sha256": "902acbc349e06cf73f0d11a72e01db47cd1a0f6c3d2e0482354d5e998ad7269f"
+      },
+      "speed_four": {
+        "recognition": "TemplateMatch",
+        "roi": [
+          1201,
+          634,
+          39,
+          42
+        ],
+        "template": "clan-battle/cn-bilibili-202610141448/speed_four.png",
+        "sha256": "5a11cb72a5a20e005df021b2f114ce98418ed150550225c93d43a115902fd6af"
+      },
+      "speed_two": {
+        "recognition": "TemplateMatch",
+        "roi": [
+          1201,
+          634,
+          39,
+          42
+        ],
+        "template": "clan-battle/cn-bilibili-202610141448/speed_two.png",
+        "sha256": "a92119ff3261b571632f7b03c938df9a65e61215ce17bb399e56d20200a18ee1"
+      }
+    },
+    "result": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            482,
+            593,
+            351,
+            31
+          ],
+          "expected": "^模拟战的战斗结果不会显示在团队战成绩中[。.]?$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            1109,
+            34,
+            95,
+            34
+          ],
+          "expected": "^伤害报告$"
+        }
+      ],
+      "fields": {
+        "damage": [
+          80,
+          45,
+          332,
+          42
+        ],
+        "simulation": [
+          482,
+          593,
+          351,
+          31
+        ]
+      },
+      "inherit": [
+        "period",
+        "phase",
+        "boss"
+      ],
+      "damage_line": {
+        "verify_roi": [
+          88,
+          47,
+          253,
+          38
+        ],
+        "sample_sha256": "c4cdfa11e05ed3ae219678767f8f1d51dcf13c933dccdeff54cfcfcc19ac9e8b"
+      }
+    },
+    "formation": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            576,
+            38,
+            135,
+            40
+          ],
+          "expected": "^队伍编组$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            82,
+            503,
+            125,
+            30
+          ],
+          "expected": "^当前的成员$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            810,
+            650,
+            135,
+            25
+          ],
+          "expected": "^设定为模拟战[。.]?$"
+        },
+        {
+          "recognition": "TemplateMatch",
+          "roi": [
+            730,
+            100,
+            97,
+            37
+          ],
+          "template": "clan-battle/cn-bilibili-202610141448/support_unselected.png",
+          "sha256": "688b3151467ba3b4947b43a999cdcf5ad2cd8f8d72345bbde833643fd7e4bf1b"
+        }
+      ],
+      "fields": {
+        "simulation": [
+          810,
+          650,
+          135,
+          25
+        ]
+      },
+      "inherit": [
+        "period",
+        "phase",
+        "boss"
+      ],
+      "formal": {
+        "recognition": "OCR",
+        "roi": [
+          1060,
+          581,
+          149,
+          44
+        ],
+        "expected": "^(?:实战|正式战|正式挑战|消耗挑战次数)$"
+      }
+    },
+    "support": {
+      "labels": [
+        {
+          "recognition": "OCR",
+          "roi": [
+            576,
+            38,
+            135,
+            40
+          ],
+          "expected": "^队伍编组$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            82,
+            503,
+            125,
+            30
+          ],
+          "expected": "^当前的成员$"
+        },
+        {
+          "recognition": "OCR",
+          "roi": [
+            810,
+            650,
+            135,
+            25
+          ],
+          "expected": "^设定为模拟战[。.]?$"
+        },
+        {
+          "recognition": "TemplateMatch",
+          "roi": [
+            730,
+            100,
+            97,
+            37
+          ],
+          "template": "clan-battle/cn-bilibili-202610141448/support_selected.png",
+          "sha256": "7517d1514cc1deefe655c7265842c8501f87bc40f1595739ace5d96f694dca18"
+        }
+      ],
+      "fields": {
+        "simulation": [
+          810,
+          650,
+          135,
+          25
+        ]
+      },
+      "inherit": [
+        "period",
+        "phase",
+        "boss"
+      ],
+      "formal": {
+        "recognition": "OCR",
+        "roi": [
+          1060,
+          581,
+          149,
+          44
+        ],
+        "expected": "^(?:实战|正式战|正式挑战|消耗挑战次数)$"
+      }
+    }
+  },
+  "actions": {
+    "open_clan": {
+      "page": "adventure",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          1127,
+          419,
+          91,
+          32
+        ],
+        "expected": "^团队战$"
+      }
+    },
+    "open_boss": {
+      "page": "lobby"
+    },
+    "open_simulation": {
+      "page": "boss_detail",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          950,
+          127,
+          90,
+          34
+        ],
+        "expected": "^模拟战$"
+      }
+    },
+    "open_formation": {
+      "page": "target",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          1073,
+          590,
+          87,
+          43
+        ],
+        "expected": "^挑战$"
+      }
+    },
+    "back_to_lobby": {
+      "page": "boss_detail",
+      "target": [
+        804,
+        588,
+        143,
+        46
+      ]
+    },
+    "back_to_adventure": {
+      "page": "lobby",
+      "target": [
+        8,
+        20,
+        66,
+        46
+      ]
+    },
+    "start": {
+      "page": "formation",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          1060,
+          581,
+          149,
+          44
+        ],
+        "expected": "^模拟战开始$"
+      }
+    },
+    "open_difficulty": {
+      "page": "boss_detail",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          215,
+          160,
+          101,
+          31
+        ],
+        "expected": "^难度变更$"
+      }
+    },
+    "select_difficulty": {
+      "page": "difficulty",
+      "choices": {
+        "C": {
+          "label": {
+            "recognition": "OCR",
+            "roi": [
+              425,
+              382,
+              125,
+              40
+            ],
+            "expected": "^第3阶段$"
+          },
+          "selected": {
+            "recognition": "TemplateMatch",
+            "roi": [
+              343,
+              371,
+              60,
+              62
+            ],
+            "template": "clan-battle/cn-bilibili-202610141448/difficulty_c_selected.png",
+            "sha256": "784852accf429eba1e853648363ac6f1c22c42d9c78c3773a210864124c044cc"
+          }
+        },
+        "D": {
+          "label": {
+            "recognition": "OCR",
+            "roi": [
+              717,
+              382,
+              125,
+              40
+            ],
+            "expected": "^第4阶段$"
+          },
+          "selected": {
+            "recognition": "TemplateMatch",
+            "roi": [
+              635,
+              371,
+              60,
+              62
+            ],
+            "template": "clan-battle/cn-bilibili-202610141448/difficulty_c_selected.png",
+            "sha256": "784852accf429eba1e853648363ac6f1c22c42d9c78c3773a210864124c044cc"
+          }
+        }
+      }
+    },
+    "confirm_difficulty": {
+      "page": "difficulty",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          753,
+          474,
+          61,
+          39
+        ],
+        "expected": "^确认$"
+      }
+    },
+    "disable_live_state": {
+      "page": "target",
+      "target": [
+        944,
+        224,
+        40,
+        41
+      ]
+    },
+    "return_to_target": {
+      "page": "result",
+      "label": {
+        "recognition": "OCR",
+        "roi": [
+          1030,
+          638,
+          95,
+          40
+        ],
+        "expected": "^下一步$"
+      }
+    },
+    "characters_top": {
+      "page": "formation",
+      "begin": [
+        1100,
+        190,
+        1,
+        1
+      ],
+      "end": [
+        1100,
+        465,
+        1,
+        1
+      ]
+    },
+    "characters_next": {
+      "page": "formation",
+      "begin": [
+        1100,
+        465,
+        1,
+        1
+      ],
+      "end": [
+        1100,
+        335,
+        1,
+        1
+      ],
+      "duration": 700,
+      "end_hold": 250,
+      "post_delay": 350
+    }
+  },
+  "boss_targets": {
+    "1": {
+      "target": [
+        100,
+        260,
+        120,
+        90
+      ],
+      "name": "巨型魔像"
+    },
+    "2": {
+      "target": [
+        325,
+        320,
+        115,
+        95
+      ],
+      "name": "骑兵哥布林"
+    },
+    "3": {
+      "target": [
+        565,
+        215,
+        120,
+        95
+      ],
+      "name": "雷电"
+    },
+    "4": {
+      "target": [
+        780,
+        335,
+        120,
+        95
+      ],
+      "name": "黄蜂女王"
+    },
+    "5": {
+      "target": [
+        1080,
+        230,
+        120,
+        95
+      ],
+      "name": "摩羯教主"
+    }
+  },
+  "formation": {
+    "star_source": "account_snapshot",
+    "slots": [
+      [
+        60,
+        538,
+        136,
+        136
+      ],
+      [
+        206,
+        538,
+        136,
+        136
+      ],
+      [
+        352,
+        538,
+        136,
+        136
+      ],
+      [
+        498,
+        538,
+        136,
+        136
+      ],
+      [
+        644,
+        538,
+        136,
+        136
+      ]
+    ],
+    "stars": [
+      [
+        80,
+        640,
+        18,
+        21
+      ],
+      [
+        226,
+        640,
+        18,
+        21
+      ],
+      [
+        373,
+        641,
+        12,
+        18
+      ],
+      [
+        519,
+        640,
+        18,
+        21
+      ],
+      [
+        666,
+        640,
+        18,
+        21
+      ]
+    ],
+    "empty": [
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          60,
+          538,
+          136,
+          136
+        ],
+        "template": [
+          "clan-battle/cn-bilibili-202610141448/empty_slot.png",
+          "clan-battle/cn-bilibili-202610141448/empty_slot_formal.png"
+        ],
+        "sha256": [
+          "9b596d7d7ab146a311728911a58214a4c3f950828cae634944f0354a4c4ee5a5",
+          "b6f1440c2412d974ef0f8b22c59dfb80ee107639bf52d7e2f911daf0df43b3eb"
+        ]
+      },
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          206,
+          538,
+          136,
+          136
+        ],
+        "template": [
+          "clan-battle/cn-bilibili-202610141448/empty_slot.png",
+          "clan-battle/cn-bilibili-202610141448/empty_slot_formal.png"
+        ],
+        "sha256": [
+          "9b596d7d7ab146a311728911a58214a4c3f950828cae634944f0354a4c4ee5a5",
+          "b6f1440c2412d974ef0f8b22c59dfb80ee107639bf52d7e2f911daf0df43b3eb"
+        ]
+      },
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          352,
+          538,
+          136,
+          136
+        ],
+        "template": [
+          "clan-battle/cn-bilibili-202610141448/empty_slot.png",
+          "clan-battle/cn-bilibili-202610141448/empty_slot_formal.png"
+        ],
+        "sha256": [
+          "9b596d7d7ab146a311728911a58214a4c3f950828cae634944f0354a4c4ee5a5",
+          "b6f1440c2412d974ef0f8b22c59dfb80ee107639bf52d7e2f911daf0df43b3eb"
+        ]
+      },
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          498,
+          538,
+          136,
+          136
+        ],
+        "template": [
+          "clan-battle/cn-bilibili-202610141448/empty_slot.png",
+          "clan-battle/cn-bilibili-202610141448/empty_slot_formal.png"
+        ],
+        "sha256": [
+          "9b596d7d7ab146a311728911a58214a4c3f950828cae634944f0354a4c4ee5a5",
+          "b6f1440c2412d974ef0f8b22c59dfb80ee107639bf52d7e2f911daf0df43b3eb"
+        ]
+      },
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          644,
+          538,
+          136,
+          136
+        ],
+        "template": [
+          "clan-battle/cn-bilibili-202610141448/empty_slot.png",
+          "clan-battle/cn-bilibili-202610141448/empty_slot_formal.png",
+          "clan-battle/cn-bilibili-202610141448/empty_slot_gray_fifth.png"
+        ],
+        "sha256": [
+          "9b596d7d7ab146a311728911a58214a4c3f950828cae634944f0354a4c4ee5a5",
+          "b6f1440c2412d974ef0f8b22c59dfb80ee107639bf52d7e2f911daf0df43b3eb",
+          "ab6aacab3de86bc1f986accaf2bae0914d8dd289ca89cdef4e63b0ab6f9bcaca"
+        ]
+      }
+    ],
+    "borrowed": [
+      {
+        "roi": [
+          103,
+          644,
+          54,
+          27
+        ],
+        "expected": "^支援$"
+      },
+      {
+        "roi": [
+          249,
+          644,
+          54,
+          27
+        ],
+        "expected": "^支援$"
+      },
+      {
+        "roi": [
+          395,
+          644,
+          54,
+          27
+        ],
+        "expected": "^支援$"
+      },
+      {
+        "roi": [
+          541,
+          644,
+          54,
+          27
+        ],
+        "expected": "^支援$"
+      },
+      {
+        "roi": [
+          687,
+          644,
+          54,
+          27
+        ],
+        "expected": "^支援$"
+      }
+    ],
+    "top": {
+      "recognition": "TemplateMatch",
+      "roi": [
+        1219,
+        167,
+        10,
+        12
+      ],
+      "template": [
+        "clan-battle/cn-bilibili-202610141448/formation_top.png",
+        "clan-battle/cn-bilibili-202610141448/formation_absolute_top.png"
+      ],
+      "sha256": [
+        "70a0d28a635983f865c0b96fcc92e0e0f579c94a8d03681f28bba2883d21c524",
+        "b198ddea883add5bd1ab9d08ded6fd7a31ac364b853dfe552194cab02ad19131"
+      ]
+    },
+    "bottom": {
+      "recognition": "TemplateMatch",
+      "roi": [
+        1219,
+        470,
+        10,
+        12
+      ],
+      "template": "clan-battle/cn-bilibili-202610141448/formation_bottom.png",
+      "sha256": "4d589345fb4182d76b45f38d3a559dbf1c13d1b30c75d663623504f41da8c9b0"
+    },
+    "candidates": [
+      [
+        80,
+        153,
+        1120,
+        342
+      ]
+    ]
+  },
+  "samples": [
+    {
+      "page": "support",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/support-01.png",
+      "sha256": "5f17c0e6fece8d4d9b51d795c76a0b921b7f3740b7836c49bc33a7f86d97d2ac"
+    },
+    {
+      "page": "adventure",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/adventure.png",
+      "sha256": "29e4b88e1cf2ecc8df637c0e0482e6880931213e5e03095a1db1037fb54f1b23"
+    },
+    {
+      "page": "lobby",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/lobby-early.png",
+      "sha256": "9be8efe45de978e25af58e6ef34d85d30c9c9401676e88515a328ebfbcc9e989"
+    },
+    {
+      "page": "lobby",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/lobby-later.png",
+      "sha256": "13e62c62b40311df9b04c04b5a306bfed5de95c52c66f51520692e0b26ffe5c2"
+    },
+    {
+      "page": "boss_detail",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c3-boss-detail.png",
+      "sha256": "07ae92990ab498164747ff797f664d96c047ff64fe0ba63ed6a86fd809ab79a0"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c1-simulation.png",
+      "sha256": "1a598b5c88394543f5290d7822dab697189513931db4518a5f72b65e81f253f4"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c3-simulation.png",
+      "sha256": "3b476e2ebf0f5d369013f6e57156928b4801ab28bcbcb26cb0faa2758e0844f1"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c5-simulation.png",
+      "sha256": "0474e22e9f43e902fa8120375562f14ed9b35a9bf6d696bbdfae8ce6f3c30750"
+    },
+    {
+      "page": "formation",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/formation.png",
+      "sha256": "d8941f5dcdc1c944e1f77a17cacc69056d1ba182f5cbfa2f8003cc7c56e3a48c"
+    },
+    {
+      "page": "battle",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/battle.png",
+      "sha256": "2a4e594971c0fab05d9a899d34d562e7e9b1f5a038176cee279a5d32688cf4d1"
+    },
+    {
+      "page": "result",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c1-result.png",
+      "sha256": "87f9d6becb624e7f81c9346ddbbe2149c87e5880e8e836814ba31913eb556666"
+    },
+    {
+      "page": "result",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c3-result.png",
+      "sha256": "731a786da90e616d4009944693cc8a74efde4a8a63527f8f2d0ea9992895e06a"
+    },
+    {
+      "page": "result",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c5-result.png",
+      "sha256": "c4cdfa11e05ed3ae219678767f8f1d51dcf13c933dccdeff54cfcfcc19ac9e8b"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c2-simulation.png",
+      "sha256": "47cf906dc4cae8db1a8390cb727045cce51642f715c6c1f0b339cd98d1d78752"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c4-defeated-simulation.png",
+      "sha256": "6b35272aa7e74c9be233cb7872c207664c1d79ea5194e63ecff6acf911261ffa"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c5-defeated-simulation.png",
+      "sha256": "fc61bfc581d2e627575ba54034030dbbb875180d1012285d3ed54b5ad0a36b0c"
+    },
+    {
+      "page": "target",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c1-live-state-on.png",
+      "sha256": "81c8c60bfefde4ee4c4e12e3b2f02b80823eb1ebf84ce39203f1dd87ee32ea87"
+    },
+    {
+      "page": "difficulty",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/c-difficulty.png",
+      "sha256": "b1988f0990ee86da59f7beab26977c56ebd99492aa4d9fc2acfa829e2d271352"
+    },
+    {
+      "page": "lobby",
+      "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/samples/lobby-defeated.png",
+      "sha256": "90bf5ff96a4ade698dfdaef9e3ad58423c8eb008d105801cc68bfbe32f0193ae"
+    }
+  ],
+  "auto_battle": {
+    "speeds": [
+      1,
+      2
+    ],
+    "opening_guards": [
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          1176,
+          21,
+          53,
+          28
+        ],
+        "template": "clan-battle/cn-bilibili-202610141448/opening-menu.png",
+        "sha256": "557154af7021a4c28c9b2d21c703763d0977c45b42ecd55c65b468dff6e35339"
+      },
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          253,
+          18,
+          90,
+          29
+        ],
+        "template": "clan-battle/cn-bilibili-202610141448/opening-simulation.png",
+        "sha256": "280108a9cbaa5f8f22e9fb6061e0a9a647655228b562c5e5d73b632b218a7523"
+      },
+      {
+        "recognition": "OCR",
+        "roi": [
+          1080,
+          21,
+          43,
+          26
+        ],
+        "expected": "^(?:1[:：](?:[0-2][0-9]|30)|0[:：][0-5][0-9])$"
+      }
+    ],
+    "paused_guards": [
+      {
+        "recognition": "OCR",
+        "roi": [
+          580,
+          96,
+          140,
+          41
+        ],
+        "expected": "^主菜单$"
+      },
+      {
+        "recognition": "TemplateMatch",
+        "roi": [
+          253,
+          18,
+          90,
+          29
+        ],
+        "template": "clan-battle/cn-bilibili-202610141448/paused-simulation.png",
+        "sha256": "f5be087d3a59f7f5898618ce970368607784da5bfa87489cc4cbbb3b945dbe42"
+      },
+      {
+        "recognition": "OCR",
+        "roi": [
+          1081,
+          18,
+          45,
+          28
+        ],
+        "expected": "^(?:1[:：](?:[0-2][0-9]|30)|0[:：][0-5][0-9])$"
+      }
+    ],
+    "auto_on": {
+      "recognition": "TemplateMatch",
+      "roi": [
+        570,
+        459,
+        135,
+        35
+      ],
+      "template": "clan-battle/cn-bilibili-202610141448/paused-auto-on.png",
+      "sha256": "0d6f75551a9bcaafd6477c81a4bc6c990420ddc987504a830bb3aea81b0601ce"
+    },
+    "auto_off": {
+      "recognition": "TemplateMatch",
+      "roi": [
+        570,
+        459,
+        135,
+        35
+      ],
+      "template": "clan-battle/cn-bilibili-202610141448/paused-auto-off.png",
+      "sha256": "d84e0739754c252a5c47a951fa68c39fd3e52dd71294ed67afd14359adcb9a52"
+    },
+    "speed": {
+      "1": {
+        "recognition": "OCR",
+        "roi": [
+          795,
+          459,
+          90,
+          35
+        ],
+        "expected": "^1倍速$"
+      },
+      "2": {
+        "recognition": "OCR",
+        "roi": [
+          795,
+          459,
+          90,
+          35
+        ],
+        "expected": "^2倍速$"
+      },
+      "4": {
+        "recognition": "OCR",
+        "roi": [
+          795,
+          459,
+          90,
+          35
+        ],
+        "expected": "^4倍速$"
+      }
+    },
+    "set_badge": {
+      "recognition": "TemplateMatch",
+      "roi": [
+        433,
+        245,
+        50,
+        50
+      ],
+      "template": [
+        "clan-battle/cn-bilibili-202610141448/paused-set-badge.png",
+        "clan-battle/cn-bilibili-202611131613/paused-set-text.png"
+      ],
+      "sha256": [
+        "e050aa85d3613955d9d7e74ac364935fb4534ec4e3e091dad2671c78c28203e0",
+        "4e44d23199ac31a90a1de5c08cb552a653e20a14b6230c8ac4a2b15ecfbaacaa"
+      ]
+    },
+    "samples": [
+      {
+        "page": "paused",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/paused-01.png",
+        "sha256": "cfe3119f6bac08fde5880bf2936b59bca6e0939efe4ff5791616f9c2efcf9ab9"
+      },
+      {
+        "page": "paused",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/paused-02.png",
+        "sha256": "1c9fb3709372d793c9d3cbe9071326d1fbe5e8576494b859f973c537efa501fb"
+      },
+      {
+        "page": "paused",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/paused-03.png",
+        "sha256": "57e7ec71eb4a7d34daf95136b6c644fd075122d6e11d262cd0fc450e68d04d15"
+      }
+    ],
+    "paused_boss_roi": [
+      760,
+      157,
+      178,
+      40
+    ],
+    "paused_clock_alternate_roi": [
+      1077,
+      18,
+      44,
+      32
+    ]
+  },
+  "simulation_targets": [
+    {
+      "period": "2026-12",
+      "phase": "C",
+      "boss": 1,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "C",
+      "boss": 2,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "C",
+      "boss": 3,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "C",
+      "boss": 4,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "C",
+      "boss": 5,
+      "speeds": [
+        2
+      ]
+    }
+  ],
+  "daily": {
+    "version": 1,
+    "cp_semantics": "daily_earned",
+    "pages": {
+      "lobby": {
+        "labels": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              50,
+              18,
+              140,
+              50
+            ],
+            "expected": "^团队战$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              395,
+              520,
+              145,
+              36
+            ],
+            "expected": "^剩余挑战次数$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              580,
+              520,
+              145,
+              36
+            ],
+            "expected": "^剩余延长次数$"
+          }
+        ],
+        "rejects": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              576,
+              38,
+              135,
+              40
+            ],
+            "expected": "^队伍编组$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              555,
+              34,
+              180,
+              50
+            ],
+            "expected": "^确认延长$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              530,
+              95,
+              230,
+              45
+            ],
+            "expected": "^前往主线关卡$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              510,
+              32,
+              260,
+              46
+            ],
+            "expected": "^确认使用延长时间$"
+          }
+        ],
+        "fields": {
+          "remaining_count": [
+            541,
+            527,
+            28,
+            25
+          ],
+          "carry_count": [
+            751,
+            527,
+            28,
+            25
+          ],
+          "cp": [
+            678,
+            579,
+            151,
+            33
+          ]
+        }
+      },
+      "target": {
+        "labels": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              48,
+              35,
+              205,
+              62
+            ],
+            "expected": "^魔物详情$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              920,
+              200,
+              265,
+              34
+            ],
+            "expected": "^在1分30秒内有$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              920,
+              222,
+              270,
+              34
+            ],
+            "expected": "^[0-9]+位成员进入实战[。.]?$"
+          }
+        ],
+        "rejects": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              795,
+              535,
+              260,
+              42
+            ],
+            "expected": "^设定为模拟战[。.]?$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              530,
+              95,
+              230,
+              45
+            ],
+            "expected": "^前往主线关卡$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              555,
+              34,
+              180,
+              50
+            ],
+            "expected": "^确认延长$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              576,
+              38,
+              135,
+              40
+            ],
+            "expected": "^队伍编组$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              510,
+              32,
+              260,
+              46
+            ],
+            "expected": "^确认使用延长时间$"
+          }
+        ],
+        "fields": {
+          "remaining_count": [
+            1154,
+            494,
+            18,
+            21
+          ],
+          "cp": [
+            1035,
+            533,
+            155,
+            45
+          ],
+          "health": [
+            657,
+            407,
+            263,
+            25
+          ],
+          "boss": [
+            406,
+            354,
+            259,
+            26
+          ],
+          "phase": [
+            63,
+            159,
+            110,
+            31
+          ]
+        }
+      },
+      "carry_empty": {
+        "labels": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              555,
+              34,
+              180,
+              50
+            ],
+            "expected": "^确认延长$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              455,
+              345,
+              380,
+              47
+            ],
+            "expected": "^[！!]?没有已触发的延长战斗[。.]?$"
+          }
+        ],
+        "rejects": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              530,
+              95,
+              230,
+              45
+            ],
+            "expected": "^前往主线关卡$"
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              576,
+              38,
+              135,
+              40
+            ],
+            "expected": "^队伍编组$"
+          }
+        ],
+        "fields": {}
+      }
+    },
+    "samples": [
+      {
+        "page": "lobby",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d-lobby.png",
+        "sha256": "68d88350ac6e3cfb50cde724cdf998a2689fd21232322178a7bde2e610f1146c"
+      },
+      {
+        "page": "carry_empty",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d-carry-empty.png",
+        "sha256": "5d966e92bb844ca4cc8f688762ad21706329804e2ac824764e747adb6724bf0b"
+      },
+      {
+        "page": "target",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d1-formal.png",
+        "sha256": "361fadbd7d975e442b74fae9b5654c1195debe8163f9f440020075457016d709"
+      },
+      {
+        "page": "target",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d2-formal.png",
+        "sha256": "21704071b4b2fe57c9d1ea38224f289fea935772f7666b25ab2150a2096b154c"
+      },
+      {
+        "page": "target",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d3-formal.png",
+        "sha256": "e3dc4a9eaff48886450c1f9a8ef23b8092ede26c9babc0045707122d624ff0fc"
+      },
+      {
+        "page": "target",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d4-formal.png",
+        "sha256": "ffd5e21c722ee0cc906f9671ef917ecd891cbc863e41c4c9526a2ff684c79def"
+      },
+      {
+        "page": "target",
+        "path": "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/samples/d5-formal.png",
+        "sha256": "9880115d468ea09c74f3a522fd10bcbbf8d07d29387d03939331baa7f339b323"
+      }
+    ]
+  }
+}

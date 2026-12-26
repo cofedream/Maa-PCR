@@ -65,6 +65,8 @@ def test_player_result_describes_simulation_damage_not_a_clear(outcome,started,e
     ('clan_battle_timing_not_calibrated', '操作耗时'),
     ('clan_battle_timing_window_unproven', '全部操作和读回'),
     ('clan_battle_previous_result_unknown', '阻止再次开战'),
+    ('clan_battle_simulation_result_timeout', '等待模拟结算超时'),
+    ('clan_battle_simulation_result_static', '连续多次读取到相同画面'),
     ('clan_battle_switch_missed', '不补点'),
     ('clan_battle_disconnected_6002:battle_start=unknown', '自动恢复尚未完整核实'),
 ])

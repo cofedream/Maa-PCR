@@ -1,7 +1,9 @@
 """Prepare a CN clan battle season from the restored master and the previous installed layout.
 
 This offline command writes a new review directory. Its index entry grants no capabilities.
-Use replay_clan_season.py to check the candidate against current game frames.
+Edit a copy of layout-adjustments.json and pass it to --layout-adjustments to
+revise the five lobby round boxes, result verification boxes and carry counter.
+Use replay_clan_season.py to check current game frames.
 """
 import argparse
 from copy import deepcopy
@@ -15,10 +17,10 @@ import tempfile
 
 if __package__:
     from .inspect_clan_targets import cached_master_identity, database_identity, inspect
-    from .replay_clan_season import load_cases, summarize
+    from .replay_clan_season import check_observed_values, check_result_labels, load_cases, summarize
 else:
     from inspect_clan_targets import cached_master_identity, database_identity, inspect
-    from replay_clan_season import load_cases, summarize
+    from replay_clan_season import check_observed_values, check_result_labels, load_cases, summarize
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -202,7 +204,75 @@ def inherit_damage_layout(result, samples, excluded=()):
     result['damage_line'] = dict(sample_sha256=reference['sha256'], verify_roi=verification)
 
 
-def prepare(database, manifest, day, root, previous_version, layout_path, requested, *, master_cache=None):
+def layout_adjustments(profile, period, database, previous_digest, path):
+    """Restrict small turnover edits to reading geometry, never targets, labels or actions."""
+    identity = dict(version=1, period=period, content_version=str(database['content_version']),
+                    master_sha256=database['sha256'], previous_profile_sha256=previous_digest)
+    modes = {'simulation': (profile['pages']['lobby'], profile['pages']['result'])}
+    if 'daily' in profile:
+        # A read-only daily profile still owns counters, but has no execution layout.
+        execution = profile['daily'].get('execution', {})
+        modes['formal'] = execution, execution.get('pages', {}).get('result', {})
+    edits = {}
+    if path is not None:
+        data = path.read_bytes()
+        edits = _json(data)
+        if (type(edits) is not dict or type(edits.get('version')) is not int
+                or any(edits.get(k) != v for k, v in identity.items())
+                or edits.keys() - modes.keys() != identity.keys() or not modes.keys() & edits.keys()):
+            raise ValueError('Layout adjustments do not match this period, CN master and previous profile')
+
+    def region(box):
+        if (type(box) is not list or len(box) != 4 or any(type(value) is not int for value in box)
+                or min(box[:2]) < 0 or min(box[2:]) <= 0 or box[0] + box[2] > 1280 or box[1] + box[3] > 720):
+            raise ValueError('Expected an integer [x, y, width, height] within 1280x720')
+        return box
+
+    def contained(inner, outer):
+        x, y, w, h = region(outer)
+        vx, vy, vw, vh = region(inner)
+        return vx >= x and vy >= y and vx + vw <= x + w and vy + vh <= y + h
+
+    template = dict(identity)
+    for mode, (lobby, result) in modes.items():
+        changes = edits.get(mode, {})
+        if type(changes) is not dict or (mode in edits and not changes):
+            raise ValueError(f'Expected at least one adjustment for {mode}')
+        allowed = {}
+        if 'boss_slots' in lobby:
+            allowed['rounds'] = [lobby['boss_slots'][key]['round'] for key in '12345']
+        if 'damage_line' in result:
+            allowed['damage_verify'] = result['damage_line']['verify_roi']
+        if mode == 'formal':
+            fields = profile['daily']['pages']['lobby']['fields']
+            allowed['carry_count'] = fields['carry_count']
+        if changes.keys() - allowed.keys():
+            raise ValueError(f'Unsupported adjustment for {mode}')
+        if 'rounds' in changes:
+            boxes = changes['rounds']
+            if (type(boxes) is not list or len(boxes) != 5
+                    or len({tuple(region(box)) for box in boxes}) != 5):
+                raise ValueError(f'Expected five distinct round boxes for {mode}')
+            for slot, box in zip('12345', boxes, strict=True):
+                lobby['boss_slots'][slot]['round'] = box
+        if 'damage_verify' in changes:
+            primary = result['fields']['damage']
+            if changes['damage_verify'] == primary or not contained(changes['damage_verify'], primary):
+                raise ValueError(f'{mode} damage verification box must be a proper subset of the printed line')
+            result['damage_line']['verify_roi'] = changes['damage_verify']
+        if mode == 'formal' and 'carry_count' in changes:
+            if not contained(changes['carry_count'], allowed['carry_count']):
+                raise ValueError('Keep the carry count inside its own counter')
+            fields['carry_count'] = changes['carry_count']
+        if allowed:
+            template[mode] = {**allowed, **changes}
+    return template, sha(data) if path is not None else None
+
+
+def prepare(database, manifest, day, root, previous_version, layout_path, requested, *, master_cache=None,
+            adjustments_path=None):
+    if layout_path is not None and adjustments_path is not None:
+        raise ValueError('Use either --layout-profile or --layout-adjustments')
     if database is not None:
         identity = database_identity(database, manifest)
     else:
@@ -264,6 +334,11 @@ def prepare(database, manifest, day, root, previous_version, layout_path, reques
     else:
         targets = available
     profile['simulation_targets'] = targets_for(profile, season, targets)
+    edits_sha = None
+    if source_profile is None:
+        unadjusted = deepcopy(profile) if adjustments_path else None
+        template, edits_sha = layout_adjustments(profile, season['period'], identity, previous['profile_sha256'],
+                                                adjustments_path)
     profile_data = (original_layout_bytes if original_layout_bytes is not None
                     and profile == source_profile else json_bytes(profile))
     entry = dict(calibration_id=calibration_id, server='cn-bilibili', content_version=version, frame_size=[1280, 720],
@@ -293,8 +368,13 @@ def prepare(database, manifest, day, root, previous_version, layout_path, reques
                                   'Bind current result, formation and opening samples before the normal GUI trial',
                                   'Verify each requested target and capability through its GUI entry',
                                   'Review distributable assets before adding the entry to the package index'])
-    return {'profile.json': profile_data, 'index-entry.json': json_bytes(entry), 'index.json': candidate_index,
-            'turnover.json': json_bytes(report)}
+    if edits_sha:
+        report['layout_adjustments'] = dict(sha256=edits_sha, changed_fields=compare_layout(unadjusted, profile))
+    files = {'profile.json': profile_data, 'index-entry.json': json_bytes(entry), 'index.json': candidate_index,
+             'turnover.json': json_bytes(report)}
+    if source_profile is None:
+        files['layout-adjustments.json'] = json_bytes(template)
+    return files
 
 
 def save_output(output, files):
@@ -316,8 +396,8 @@ def attach_replay(files, frames, replay):
     """Link the current saved-frame run without changing the profile tested by the reader."""
     report = _json(files['turnover.json'])
     frame_bytes, replay_bytes = frames.read_bytes(), replay.read_bytes()
-    manifest, observed = load_cases(frames), _json(replay_bytes)
-    if manifest != _json(frame_bytes):
+    manifest, observed = load_cases(frames, raw=frame_bytes), _json(replay_bytes)
+    if frames.read_bytes() != frame_bytes:
         raise ValueError('Frame manifest changed during verification')
     if (observed.get('kind') != 'clan_season_layout_replay' or type(observed.get('device_inputs')) is not int
             or observed['device_inputs'] != 0 or observed.get('capabilities') != []
@@ -338,6 +418,8 @@ def attach_replay(files, frames, replay):
         if (row.get('sha256') != checked[path] or json.dumps(declared, sort_keys=True) != json.dumps(expected, sort_keys=True)
                 or 'matched' not in row or row['matched'] is not None and type(row['matched']) is not bool):
             raise ValueError('Replay case or frame changed')
+        check_observed_values(row)
+    check_result_labels(observed['cases'])
     covered = set(_json(files['profile.json'])['pages']) | {r['page'] for r in observed['cases']}
     pages = summarize(observed['cases'], sorted(covered))
     action_cases = [dict(page=f"{r['page']}/{r['action']}", expect=r['expect'], matched=r['matched'])
@@ -362,7 +444,9 @@ def main(argv=None):
                         default=datetime.now(timezone(timedelta(hours=8))).date(), help='CN date (default: today)')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1], help='baseline installation')
     parser.add_argument('--previous-version', help='defaults to the latest installed calibration up to the master version')
-    parser.add_argument('--layout-profile', type=Path, help='optional reviewed current layout overriding inherited geometry')
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument('--layout-profile', type=Path, help='reviewed current layout overriding inherited geometry')
+    layout.add_argument('--layout-adjustments', type=Path, help='edited copy of the current layout-adjustments.json')
     parser.add_argument('--target', action='append', help='candidate simulation target, e.g. D1 (repeatable)')
     parser.add_argument('--frames', type=Path, help='labeled current frame manifest paired with --replay-report')
     parser.add_argument('--replay-report', type=Path, help='attach real replay results for this exact profile')
@@ -374,7 +458,7 @@ def main(argv=None):
         parser.error('--master-cache cannot be combined with a database or --manifest')
     try:
         files = prepare(args.database, args.manifest, args.date, args.root.resolve(), args.previous_version,
-                        args.layout_profile, args.target, master_cache=args.master_cache)
+                        args.layout_profile, args.target, master_cache=args.master_cache, adjustments_path=args.layout_adjustments)
         if bool(args.frames) != bool(args.replay_report):
             raise ValueError('Pass both --frames and --replay-report')
         if args.frames:

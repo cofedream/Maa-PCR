@@ -89,6 +89,19 @@ python scripts/prepare_clan_season.py 202611131613.db --manifest manifest.json -
 
 候选目录还包含 `profile.json`、`index-entry.json` 和保留其他版本的完整 `index.json`。仅有主库时，工具保留可复用的坐标、识别和模板，更新本期 Boss、匹配文字与阶段。新候选清空旧期目标和能力。`--target` 可重复指定拟试跑目标。若一次主库更新包含两个月，或需要在同一版本补录新证据，工具按服务器、内容版本和画面尺寸替换原条目，在报告中记录原条目摘要和源索引摘要。审定替换前须核对仍要开放的本期目标和能力。同一键只保留一项。
 
+### 跨月复用已核对的识别区域
+
+`prepare_clan_season.py` 在候选目录写出 `layout-adjustments.json`。从该文件复制一份，只改已核对的轮次框、伤害复核框或补偿次数框。坐标按 1280 × 720 填写。调整表同时绑定期次、内容版本、主库文件和上一份校准档的 SHA-256。数据库版本号相同但文件摘要不同，也要重新生成并核对。不能把 `--layout-adjustments` 和 `--layout-profile` 同时传入。
+
+复核 12 月历史候选时，使用 [12 月调整表](../scripts/clan_layouts/cn-bilibili-202612111840.json) 中指定的主库及 11 月基准。即使索引已登记 12 月，也要指定 `--previous-version 202611131613`。下例里的数据库、清单、带标注的游戏原图由维护者保留在本机。
+
+```powershell
+python scripts/prepare_clan_season.py 202612111840.db --manifest manifest.json --date 2026-12-25 --previous-version 202611131613 --layout-adjustments scripts/clan_layouts/cn-bilibili-202612111840.json --output .runtime/clan-dec/review
+python scripts/replay_clan_season.py --profile .runtime/clan-dec/review/profile.json --frames frames.json --require-match --output .runtime/clan-dec/replay.json
+```
+
+调整表修改 13 个区域。完整布局候选在 55 张本机截图上由 66/89 项符合提高到 89/89。这批标注未覆盖难度菜单和支援。实际采用的 12 月校准仅开放单次模拟，另用 14 项大厅样本验证了 `daily.version=1` 的只读次数识别。完整布局候选、正式挑战和补偿执行各自需要验证，回放通过不会写入执行能力。
+
 ### 用本期原帧核对页面
 
 维护者从当期画面挑选正反例，写入 `frames.json`。`file` 相对于清单位置。`expect` 表示该画面应否通过指定页面或动作检查。可加 `boss`、`phase`，结算伤害用 `damage`，大厅五个槽位的轮次用 `slots`，按钮用 `action`。
@@ -109,7 +122,15 @@ python scripts/replay_clan_season.py --profile .runtime/clan-nov/auto/profile.js
 python scripts/prepare_clan_season.py 202611131613.db --manifest manifest.json --date 2026-11-26 --previous-version 202610141448 --target C1 --frames frames.json --replay-report .runtime/clan-nov/layout.json --output .runtime/clan-nov/replayed
 ```
 
-回放使用项目自带识别器读取保存帧，零设备输入。`matched` 表示该页的正反例均符合预期。`positive_only` 只有正例，`missing` 缺少样本，`unverified` 含未评估项或缺少正例，`changed` 至少有一项与预期不同。页面与动作分别汇总。绑定回放时，工具核对候选文件、清单和每张原帧的 SHA-256，复核每条标注和统计。
+回放使用项目自带识别器读取保存帧，零设备输入。加上 `--require-match` 后，任何一项标注不符或未能读取，程序会先写报告再返回退出码 2。未标注的页面仍需单独检查覆盖情况。
+
+| 标注页 | 正例的必填数据与核对范围 |
+| --- | --- |
+| `daily_counters` | 大厅普通余次 `remaining_count` 和补偿余次 `carry_count`，支持只读校准档。 |
+| `formal_lobby` | 两个余次和全部五个槽位的轮次 `slots`，要求有正式大厅布局。 |
+| `formal_result`、`carryover_result` | 结算伤害 `damage`。根据原始战斗记录区分普通与补偿。同一截图不能同时作为两种结算的正例。 |
+
+`matched` 表示该页的正反例均符合预期。`positive_only` 只有正例，`missing` 缺少样本，`unverified` 含未评估项或缺少正例，`changed` 至少有一项与预期不同。页面与动作分别汇总。绑定回放时，工具核对候选文件、清单和每张原帧的 SHA-256，复核每条标注和统计。
 
 10 月切到 11 月的回放用了 22 张国服原帧、31 项检查。10 月原档符合 17 项，主库更新后的候选符合 21 项。冒险、难度、编队、支援、战斗和模拟结算这六类页面可以沿用。大厅日期与槽位轮次、Boss 名牌、模拟目标状态需按当期画面调整。将已核对的 11 月布局作为 `--layout-profile` 再运行，31 项全部符合，9 类页面都通过正反例。编队开始按钮仅有正例。正式结算单独绑定 `daily.execution.samples` 的正式结果图。
 

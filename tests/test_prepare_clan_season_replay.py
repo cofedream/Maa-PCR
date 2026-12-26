@@ -98,6 +98,30 @@ def test_attach_rehashes_current_frame_bytes(replay):
         attach_replay(files, frames, path)
 
 
+@pytest.mark.parametrize(('label', 'wrong'), [
+    (dict(page='formal_result', damage=120000000), {'damage': 12000000}),
+    (dict(page='carryover_result', damage=70000000), {'damage': '70000000'}),
+    (dict(page='formal_lobby', slots=[9, 9, 10, 10, 10], remaining_count=0, carry_count=1),
+     {'slots': [9, 9, 10, 10, 10], 'remaining_count': 0, 'carry_count': True}),
+])
+def test_attach_rechecks_typed_fields_even_when_matching_and_summary_look_valid(replay, label, wrong):
+    files, frames, path, observed = replay
+    manifest = json.loads(frames.read_bytes())
+    manifest['cases'][0].update(label)
+    frames.write_bytes(encode(manifest))
+    observed['manifest_sha256'] = digest(frames.read_bytes())
+    observed['cases'][0].update(label, fields=wrong)
+    observed['pages']['boss_detail'] = 'missing'
+    observed['pages'][label['page']] = 'positive_only'
+    path.write_bytes(encode(observed))
+    with pytest.raises(ValueError, match='Replay field'):
+        attach_replay(files, frames, path)
+    observed['cases'][0]['fields'] = {k: v for k, v in label.items() if k != 'page'}
+    path.write_bytes(encode(observed))
+    attach_replay(files, frames, path)
+    assert json.loads(files['turnover.json'])['layout_replay']['pages'][label['page']] == 'positive_only'
+
+
 def test_matching_old_report_and_frame_manifest_cannot_attach_to_new_season(replay):
     files, frames, path, observed = replay
     manifest = json.loads(frames.read_bytes())

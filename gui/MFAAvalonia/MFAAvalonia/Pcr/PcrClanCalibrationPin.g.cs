@@ -3,5 +3,5 @@ namespace MFAAvalonia.Pcr;
 
 internal static class PcrClanCalibrationPin
 {
-    internal const string IndexSha256 = "f42b6c54d273fb92ed409c8f573b82a782d628f78296882b3d0ebfd979576d7e";
+    internal const string IndexSha256 = "c05c8fce85bbcf2776482a37bad4e88e7dcda608bd92de1e1f97ec1225eec7d3";
 }

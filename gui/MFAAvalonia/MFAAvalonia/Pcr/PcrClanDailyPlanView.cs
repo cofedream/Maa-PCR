@@ -99,7 +99,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         panel.Children.Add(new Expander
         {
             Header = "补偿刀的处理方式",
-            Content = Note("游戏显示补偿可用且同号 BOSS 已刷新时，才考虑继续挑战。同号目标未出现则保留。确认三次主刀都已结算后，才提醒仍有未用补偿。BOSS 死亡不能证明已获得补偿，这里不会生成出刀或补偿记录。")
+            Content = Note("正式预设只在游戏确认有补偿、同号 BOSS 已刷新时考虑继续挑战，否则保留补偿。手动配队可按返还时间查看原队挑战下一只 BOSS 的建议，需在游戏内自行确认。击杀不代表已获得补偿。")
         });
         presetControls = panel.Children.Skip(presetsStart).ToArray();
         Content = panel;
