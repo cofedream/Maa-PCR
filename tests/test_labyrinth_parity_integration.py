@@ -54,8 +54,8 @@ def test_owner_rejects_invalid_webgpu_request(options):
         parse_request(request() | options)
 
 
-@pytest.mark.parametrize(('options', 'skip'), [({}, False), ({'skip_join_animation_setup': True}, True)])
-def test_owner_reads_optional_join_animation_setup_policy(tmp_path, options, skip):
+@pytest.mark.parametrize('options', [{}, {'skip_join_animation_setup': True}, {'skip_join_animation_setup': False}])
+def test_owner_ignores_legacy_join_animation_setup_policy(tmp_path, options):
     adb = tmp_path / 'adb.exe'
     adb.write_bytes(b'offline fixture, never executed')
     value = request('cn-aligames') | options
@@ -64,7 +64,7 @@ def test_owner_reads_optional_join_animation_setup_policy(tmp_path, options, ski
     value['connection']['adb_path'] = str(adb.resolve())
     parsed = parse_request(value)
     try:
-        assert parsed.skip_join_animation_setup is skip
+        assert not hasattr(parsed, 'skip_join_animation_setup')
     finally:
         parsed.clear()
 

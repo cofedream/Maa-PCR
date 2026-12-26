@@ -66,7 +66,6 @@ class OwnedRequest:
     server: str = 'cn-bilibili'
     cpu_only: bool = False
     webgpu: bool = False
-    skip_join_animation_setup: bool = False
     access_mode: str = 'protocol'
     # 'password' keeps the existing encrypted credentials; 'device' reads the
     # signed-in client's token from the emulator (root required) and carries
@@ -108,6 +107,7 @@ def parse_request(value):
         keep_old_run = value.get('keep_old_run', access_mode == 'screen')
         cpu_only = value.get('cpu_only', False)
         webgpu = value.get('webgpu', False)
+        # Accept legacy booleans without allowing them to bypass the check.
         skip_join_animation_setup = value.get('skip_join_animation_setup', False)
         if (type(keep_old_run) is not bool or type(cpu_only) is not bool or type(webgpu) is not bool
                 or type(skip_join_animation_setup) is not bool or (cpu_only and webgpu)):
@@ -129,7 +129,7 @@ def parse_request(value):
                     or settings.strategy.shop_planning == 'adaptive'):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                skip_join_animation_setup=skip_join_animation_setup, access_mode='screen',
+                                access_mode='screen',
                                 capture_backend=capture_backend, capture_extras=capture_extras)
         keep_old_run = False  # Account mode never adopts an existing run.
         if token_source == 'device':
@@ -138,7 +138,7 @@ def parse_request(value):
             if has_credentials or 'device_token' not in allowed_modes(server):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                skip_join_animation_setup=skip_join_animation_setup, token_source='device',
+                                token_source='device',
                                 capture_backend=capture_backend, capture_extras=capture_extras)
         if 'account_password' not in allowed_modes(server):
             # Only channels configured for account/password login accept it.
@@ -151,7 +151,6 @@ def parse_request(value):
             raise ConfigurationError('invalid_configuration')
         return OwnedRequest(settings, value['account_id'], connection,
                             credentials['username'], credentials['password'], keep_old_run, server, cpu_only, webgpu,
-                            skip_join_animation_setup=skip_join_animation_setup,
                             capture_backend=capture_backend, capture_extras=capture_extras)
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError('invalid_configuration') from None
@@ -905,16 +904,11 @@ class OwnedRuntime:
     def _prepare_animation_setting(self, server):
         """Best-effort local client option; never fail the Labyrinth task.
 
-        The option only exists in the client SharedPreferences.  Reading it and
-        changing it need the device ADB root; stopping the client first keeps
-        Unity from overwriting the file from memory.  The client is started
-        later by MaaGamePort, so no launch happens here.
+        Check the local preference without changing ADB privileges. If it
+        cannot be confirmed, the in-game menu is checked on the first map.
+        MaaGamePort owns the subsequent client launch.
         """
-        if self.request.skip_join_animation_setup:
-            self.animation_setting_status = 'skipped'
-            self._log('已按当前账号设置跳过自动关闭角色加入动画。')
-            return
-        from .animation_setting import ensure_animation_off
+        from .animation_setting import ERROR_HINT, ensure_animation_off
         try:
             self.animation_setting_status = ensure_animation_off(
                 self.request.connection['adb_path'],
@@ -926,7 +920,7 @@ class OwnedRuntime:
             )
         except Exception:
             self.animation_setting_status = 'error'
-            self._log('检查黎明界角色加入动画时出错；建议在游戏内手动关闭，任务继续。')
+            self._log(ERROR_HINT)
 
     def _prepare_device_token(self, server):
         """Read the signed-in client's token (root) before connecting Maa.

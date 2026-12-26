@@ -167,9 +167,6 @@
       </WrapPanel>
      </Grid></DataTemplate>
     </ItemsControl.ItemTemplate></ItemsControl>
-    <WrapPanel Margin="4,0,0,0">
-     <CheckBox Name="SkipJoinAnimationSetupToggle" Content="我已在游戏内关闭角色加入动画" IsChecked="{Binding LabyrinthSettings.SkipJoinAnimationSetup, Mode=TwoWay}" ToolTip.Tip="在迷宫的「菜单 → 设定」选好「不播放」后再勾选，下次开始时软件会跳过这一步。" />
-    </WrapPanel>
     <TextBlock Name="FreshStartHint" IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Margin="8,0" Text="账号模式每次开始都会先放弃旧局，已打进度会丢失。是否返还通行证以游戏结算为准。" TextWrapping="Wrap" FontSize="13" Foreground="OrangeRed" />
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="8,0">
      <TextBlock Text="{Binding LabyrinthSettings.Status}" Foreground="{DynamicResource SukiLowText}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" />

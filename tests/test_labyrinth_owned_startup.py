@@ -306,18 +306,18 @@ def test_animation_setting_no_root_does_not_stop_the_run(tmp_path, monkeypatch):
     assert 'animation' not in calls
 
 
-def test_skip_join_animation_setup_bypasses_local_and_in_game_checks(tmp_path, monkeypatch):
+def test_legacy_skip_cannot_bypass_animation_checks(tmp_path, monkeypatch):
     from pcr_maa.labyrinth import animation_setting
     from pcr_maa.labyrinth.animation_ui import needs_ui_fallback
 
     owned, _, calls = runtime(tmp_path, monkeypatch)
     owned.request.skip_join_animation_setup = True
     monkeypatch.setattr(animation_setting, 'ensure_animation_off',
-        lambda *args, **kwargs: pytest.fail('automatic animation setup ran'))
+        lambda *args, **kwargs: 'error')
 
     assert owned.run() == dict(outcome='stopped', batch_complete=False)
-    assert owned.animation_setting_status == 'skipped'
-    assert not needs_ui_fallback(owned.animation_setting_status)
+    assert owned.animation_setting_status == 'error'
+    assert needs_ui_fallback(owned.animation_setting_status)
     assert 'controller' in calls and 'batch' in calls
 
 

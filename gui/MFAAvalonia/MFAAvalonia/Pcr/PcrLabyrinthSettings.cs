@@ -309,7 +309,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string[] ThirdChoices { get; } = { "必须遗物", "必须事件", "两者都行" };
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RouteHint), nameof(BattleModelHint))] private string difficulty = "1";
     [ObservableProperty] private bool reroll = true;
-    [ObservableProperty] private bool skipJoinAnimationSetup;
     // Labyrinth's own screenshot scheme. The option list, labels and note come
     // from the shared PcrCaptureScheme module; other profiles that offer the same
     // MAA-level option keep their own separately saved value.
@@ -620,7 +619,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             _ => PcrAccountChannelCatalog.AccountPassword
         };
         Difficulty=d["difficulty"]?.ToString() ?? "1"; Reroll=(bool?)d["reroll"] ?? true;
-        SkipJoinAnimationSetup=(bool?)d["skip_join_animation_setup"] ?? false;
         var captureBackend=d["capture_backend"];
         CaptureBackend=PcrCaptureScheme.Normalize(captureBackend?.Type==JTokenType.String
             ? captureBackend.Value<string>() : null);
@@ -1073,7 +1071,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             throw new InvalidOperationException(!string.IsNullOrWhiteSpace(channel?.Tip) ? channel!.Tip : "当前渠道暂不可用，请重新选择渠道。");
         var backend=PcrCaptureScheme.Require(CaptureBackend);
         var request=new JObject { ["version"]=1,["settings"]=snapshot,["server"]=Server,
-            ["keep_old_run"]=false,["skip_join_animation_setup"]=SkipJoinAnimationSetup,
+            ["keep_old_run"]=false,
             ["webgpu"]=webgpu,["cpu_only"]=cpuOnly,["capture_backend"]=backend,
             ["connection"]=new JObject { ["adb_path"]=adbPath,["serial"]=serial } };
         if (!deferCapture) PcrCaptureScheme.BindLabExtras(request);
@@ -1108,7 +1106,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         try {
             var data=Snapshot();
             SaveLegacyRouteDraft(data);
-            data["skip_join_animation_setup"]=SkipJoinAnimationSetup;
             data["token_source"]=UseDeviceToken || !CanUsePasswordLogin ? "device" : "password";
             data["capture_backend"]=PcrCaptureScheme.Require(CaptureBackend);
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();
