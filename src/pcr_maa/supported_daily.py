@@ -1135,6 +1135,14 @@ def summary(report, *, player=False):
                 }.get(reason)
                 if message:
                     messages.append(message)
+                if step['name'] in ('event', 'event_current', 'event_revival') and result.get('consumption_sent') is False:
+                    reading = result.get('reading')
+                    if reason == 'closed_home_unverified':
+                        messages.append('已确认活动未开放，但返回主页未能确认。后续任务已停止。')
+                    elif isinstance(reading, dict) and reading.get('entry_check'):
+                        messages.append('无法确认所选活动是否开放。请检查冒险页是否有弹窗，反馈时请附上冒险页截图。')
+                    elif isinstance(reading, dict) and reading.get('incomplete_reason') == 'activity_start_unknown':
+                        messages.append('进入活动前未能确认主页。请检查游戏当前页面和弹窗。')
             items = result.get('items')
             if step['name'] in REWARD_STEPS and isinstance(items, dict):
                 for key, label in (('missions', '每日任务'), ('gifts', '礼物')):

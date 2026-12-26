@@ -136,6 +136,135 @@ def test_absence_needs_three_clear_frames_and_resets(module, target, neighbour, 
     assert read(good) is not None
 
 
+class SplitStripContext(AdventureContext):
+    def __init__(self, wide, narrow, extra=()):
+        super().__init__(wide, extra)
+        self.narrow = narrow
+        self.full_reads = 0
+
+    def run_recognition(self, name, image, override=None):
+        if name == 'ScreenOCR':
+            if not override:
+                self.full_reads += 1
+            elif override[name]['roi'][0] == 350:
+                return SimpleNamespace(hit=bool(self.narrow), raw_detail={'all': self.narrow})
+        return super().run_recognition(name, image, override)
+
+
+@pytest.mark.parametrize('target', ['current', 'revival'])
+@pytest.mark.parametrize('partial', ['驾车', '车游'])
+def test_same_tile_truncated_in_one_crop_still_proves_three_observations(target, partial):
+    # The two overlapping ROIs can read the same glyphs twice, one missing a character.
+    tile = word('驾车游', [517, 581, 63, 27])
+    fragment = word(partial, [524, 590, 44, 13] if partial == '驾车' else [534, 589, 43, 13])
+    check = ActivityEntryAbsent('event', target)
+    for i, (wide, narrow) in enumerate([(tile, tile), (tile, fragment), (fragment, tile)], 1):
+        ctx = SplitStripContext([wide], [narrow])
+        result = check.analyze(ctx, SimpleNamespace(image=None))
+        assert check.absence.count == i
+        assert (result is not None) == (i == 3)
+
+
+@pytest.mark.parametrize('target,cue', [('current', '剧 情'), ('current', '情活'), ('revival', '复')])
+def test_partial_duplicate_never_hides_cues_or_a_different_tile(target, cue):
+    tile = word('驾车游', [517, 581, 63, 27])
+    good = SplitStripContext([tile], [tile])
+    check = ActivityEntryAbsent('event', target)
+
+    def read(ctx):
+        return check.analyze(ctx, SimpleNamespace(image=None))
+
+    for extra in (word('驾车', [387, 580, 45, 20]), word('驾车', [490, 570, 57, 20]),
+                  word('剧情' if target == 'current' else '复刻', score=.1),
+                  word(cue, [524, 590, 44, 13], .2), word('关闭', score=.1)):
+        assert read(good) is None and read(good) is None
+        assert read(SplitStripContext([tile], [tile, extra])) is None
+        assert read(good) is None
+        assert check.absence.count == 1
+        assert read(SplitStripContext([tile], [])) is None
+        assert check.absence.count == 0
+
+
+@pytest.mark.parametrize('target', ['current', 'revival'])
+def test_entry_and_absence_share_only_one_identical_full_frame(target, monkeypatch):
+    import numpy as np
+    from pcr_maa import player_log
+
+    logs = []
+    monkeypatch.setattr(player_log, 'text', logs.append)
+    tile = word('驾车游', [517, 581, 63, 27])
+    check = ActivityEntryAbsent('event', target)
+    entry = ActivityEventEntry(target, absence=check)
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    for i in range(3):
+        ctx = SplitStripContext([tile], [tile])
+        assert entry.analyze(ctx, SimpleNamespace(image=image)) is None
+        result = check.analyze(ctx, SimpleNamespace(image=image.copy()))
+        assert ctx.full_reads == 1 and check.pending_screen is None
+        assert (result is not None) == (i == 2)
+        assert check.absence.count == i + 1
+    assert check.checks == check.best_streak == 3
+    assert len(logs) == 1 and '连续 3 次' in logs[0]
+
+    # A second callback without a new entry pass must read again, even with identical pixels.
+    warning = SplitStripContext([tile], [tile], [word('确认')])
+    assert check.analyze(warning, SimpleNamespace(image=image)) is None
+    assert warning.full_reads == 1 and check.absence.count == 0
+    for different in (image + 1, image.reshape(8, 2, 3)):
+        ctx = SplitStripContext([tile], [tile])
+        assert entry.analyze(ctx, SimpleNamespace(image=image)) is None
+        assert check.analyze(warning, SimpleNamespace(image=different)) is None
+        assert check.absence.count == 0 and check.pending_screen is None
+    assert warning.full_reads == 3
+
+
+@pytest.mark.parametrize('has_guard', [True, False])
+def test_absence_does_not_reuse_a_guard_or_ignore_a_new_overlay(has_guard):
+    import numpy as np
+    image = np.zeros((4, 4, 3), dtype=np.uint8)
+    tile = word('驾车游')
+    ctx = SplitStripContext([tile], [tile])
+    check = ActivityEntryAbsent('event', 'current')
+    entry = ActivityEventEntry('current', absence=check)
+    for _ in range(4):
+        assert entry.analyze(ctx, SimpleNamespace(image=image)) is None
+        next_ctx = SplitStripContext([tile], [tile, word('取消', score=.2)])
+        next_ctx.adventure = has_guard
+        assert check.analyze(next_ctx, SimpleNamespace(image=image)) is None
+        assert check.absence.count == 0 and check.pending_screen is None
+
+
+@pytest.mark.parametrize('started,expected', [(False, True), (True, False)])
+def test_activity_failure_distinguishes_unconfirmed_entrance_from_a_later_stop(monkeypatch, started, expected):
+    from contextlib import nullcontext
+    from pcr_maa import activity_navigation, gui_contract, native, player_log
+    from pcr_maa.event_native import NativeEvent
+
+    checks = ActivityEntryAbsent('event', 'current')
+    checks.checks, checks.best_streak = 8, 2
+    monkeypatch.setattr(activity_navigation, 'prepare_home', lambda _: dict(
+        native_ok=True, nodes=[dict(name='ObserveHome', completed=True)]))
+    monkeypatch.setattr(activity_navigation, 'absent_entry', lambda *args: nullcontext(checks))
+    nodes = [dict(name='EventAdventure', completed=True)]
+    if started:
+        nodes.append(dict(name='EventEnter', completed=True))
+    monkeypatch.setattr(native, 'run', lambda *args, **kwargs: dict(native_ok=False, nodes=nodes))
+    logs = []
+    monkeypatch.setattr(player_log, 'text', logs.append)
+    reading = NativeEvent(None, start='home', target='current').read()
+    assert not reading['native_ok'] and ('entry_check' in reading) == expected
+    if expected:
+        assert reading['entry_check'] == dict(checks=8, best_streak=2, required=3)
+        assert len(logs) == 1 and '8 次' in logs[0] and '连续 2 次' in logs[0]
+    else:
+        assert not logs
+    report = dict(outcome='stopped', steps=[dict(name='event_current', status='stopped',
+        result=dict(outcome='reading_unknown', consumption_sent=False, reading=reading))])
+    text = gui_contract.result_text(report)
+    assert ('冒险页截图' in text) == expected
+    assert '已安全跳过' not in text and '本步未发送消费操作' in text
+
+
 @pytest.mark.parametrize('cue', ['复', '复 刻', '刻', '复刻活动即将举办'])
 def test_faint_revival_on_narrow_crop_prevents_skip(cue):
     class GlowingLabel(AdventureContext):
