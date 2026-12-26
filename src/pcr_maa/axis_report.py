@@ -138,11 +138,16 @@ def _reason(reason, readback=None):
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
             ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
+            ('axis_runner_manual_start_timeout', '等待手动开战超时。请核对游戏画面和剩余次数。'),
+            ('axis_runner_manual_start_required', '请核对当前编队和开始场景，在游戏内手动开战。'),
+            ('axis_runner_carry_time_unverified', '打轴器只接手标准 90 秒普通刀。已停在返还时间确认框，程序未确认使用返还时间。'),
+            ('axis_runner_training_formal_dialog', '训练模式出现正式挑战确认框，请在游戏内取消。'),
+            ('axis_runner_start_dialog_unexpected', '开战弹窗顺序异常。已停止，请核对游戏画面。'),
             ('axis_runner_start_page_invalid', '请按打轴器页的“开始设置”把游戏停在对应页面（魔物详情页或队伍编组页），再重新开始。'),
             ('axis_runner_start_scene_mismatch', '起始页与打轴器页“开始设置”里的场景不一致；本次未发出任何输入，请把游戏停在对应页面后重试。'),
-            ('axis_runner_start_scene_unverified', '无法从编队页确认是公会战正式战编队（未读到模拟战标记，也未读到正式战开始按钮），本次未修改编队或开战，请停在正式战编队页后重试。'),
+            ('axis_runner_start_scene_unverified', '未能确认编队页上的“战斗开始”按钮。请检查当前编队、游戏弹窗和开始设置。'),
             ('axis_runner_training_formation_unverified', '未读到训练编队的“战斗开始”按钮。本次未修改编队或开战，请核对编队页和开始设置。'),
-            ('axis_runner_formal_start_unverified', '未能识别公会战正式战的开始按钮（该场景未实机验证）；本次未发出开战输入，请手动核对编队页。'),
+            ('axis_runner_formal_start_unverified', '未能识别公会战正式战的开始按钮；本次未发出开战输入，请手动核对编队页。'),
             ('axis_runner_clan_battle_not_simulation', '未能确认公会战模拟战编队（编队页未见“设定为模拟战”或“模拟战开始”）；本次未发出开战，请确认在模拟战编队后重试。'),
             ('axis_runner_team_mismatch', '编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。'),
             ('axis_runner_character_not_found', '编队无法核对：未找到本轴角色，已停止且未继续操作。'),
@@ -173,6 +178,7 @@ def _reason(reason, readback=None):
             ('axis_runner_speed_readback_unknown', '战斗倍速读回与保存不一致，已停止且不补点。'),
             ('axis_runner_resume_unverified', '恢复战斗后读回不一致，已停止且未继续操作。'),
             ('axis_runner_result_unverified', '未能确认战斗结果页，已停止；请手动核对当前画面。'),
+            ('axis_runner_result_reward_unverified', '确认“获得挑战报酬”弹窗后仍未露出战斗结果页，已停止；请手动核对当前画面。'),
             ('axis_runner_result_', '战斗结果页读取失败，已停止；请手动核对当前画面。'),
             ('axis_runner_return_unverified', '未能确认“下一步”后的返回页面，已停止；请手动核对当前画面。'),
             ('axis_runner_disconnected_6002', '游戏已断线（6002），已停止；请手动重连并核对战斗结果。')):
@@ -203,6 +209,10 @@ def summary(report, *, player=False):
         detail.append(f"战斗内已按轴执行 {len(axis.get('executed') or [])}/{axis['total']} 步后停止。")
     if result.get('paused_for_user'):
         detail.append('已暂停战斗并发送弹窗通知，等待手动处理；程序不会补点或重试。')
+    elif result.get('battle_start') == 'player_observed':
+        detail.append('已识别到手动开战，战斗可能仍在运行，请核对游戏画面。')
+    elif result.get('battle_start') == 'awaiting_player':
+        detail.append('程序未点击开战或确认消耗次数，不会自动重试。')
     elif result.get('battle_start') == 'sent':
         detail.append('本次已发出开战，战斗可能仍在运行；程序不会补点或重试。')
     elif result.get('battle_start') == 'unknown':

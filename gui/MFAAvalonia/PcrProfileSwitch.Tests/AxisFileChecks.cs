@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -182,13 +183,25 @@ internal static class AxisFileChecks
             "import_dialog_disables_overwrite_without_active_config");
         Check(emptyImport.GetLogicalDescendants().OfType<TextBox>().Count(box => box.AcceptsReturn) == 1,
             "import_dialog_has_share_code_box");
+        var shareCodeBox = DialogContent(emptyImport).OfType<TextBox>().Single(box => box.AcceptsReturn);
+        Check(shareCodeBox.Height == 96
+            && ScrollViewer.GetVerticalScrollBarVisibility(shareCodeBox) == ScrollBarVisibility.Auto
+            && ScrollViewer.GetHorizontalScrollBarVisibility(shareCodeBox) == ScrollBarVisibility.Disabled,
+            "import_dialog_code_box_scrolls_inside_fixed_height");
+        var importGrid = (Grid)emptyImport;
+        var importBodyScroll = emptyImport.GetLogicalDescendants().OfType<ScrollViewer>()
+            .Single(scroll => ReferenceEquals(scroll.Content, shareCodeBox.GetLogicalParent()));
+        var importActions = (WrapPanel)emptyButtons[0].GetLogicalParent()!;
+        Check(importGrid.RowDefinitions.Count == 4 && Grid.GetRow(importBodyScroll) == 1
+            && Grid.GetRow(importActions) == 2,
+            "import_dialog_pins_actions_below_scrollable_body");
         Check(!DialogButtons(emptyImport)
                 .Any(button => (button.Content as string ?? "").Contains("选择轴文件", StringComparison.Ordinal)),
             "import_dialog_has_no_file_picker");
         // 导入弹窗是页面内遮罩＋卡片，不另开系统窗口。
         Call("OpenImportDialog");
         Check(Field<Grid>("dialogOverlay").IsVisible
-            && Field<Border>("dialogCard").Child is StackPanel
+            && Field<Border>("dialogCard").Child is Grid
             && Field<bool>("exchangeDialogOpen"), "import_dialog_opens_in_page");
         Call("CloseExchangeDialogs");
         Check(!Field<Grid>("dialogOverlay").IsVisible && Field<Border>("dialogCard").Child == null,
@@ -319,6 +332,50 @@ internal static class AxisFileChecks
         finally { host.Close(); }
         Check(File.Exists(Path.Combine(root, "axis-import-dialog.png")), "import_dialog_renders_in_page");
 
+        // 缩小窗口后弹窗仍受打轴器页面高度限制：卡片不超出页面视口，操作按钮保持
+        // 可见；只有说明和输入区域在弹窗内滚动。
+        var shortPage = (PcrAxisView)constructor.Invoke(new object?[]
+            { repository, PcrAxisRunner.StatePath(configDirectory), configDirectory });
+        shortPage.Background = Brushes.White;
+        var shortHost = new Window
+        {
+            Content = shortPage, Width = 800, Height = 300,
+            ShowInTaskbar = false, ShowActivated = false, Opacity = 0
+        };
+        shortHost.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            viewType.GetMethod("OpenImportDialog", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(shortPage, null);
+            shortPage.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            shortPage.UpdateLayout();
+            var shortOverlay = (Grid)viewType.GetField("dialogOverlay",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shortPage)!;
+            var shortCard = (Border)viewType.GetField("dialogCard",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shortPage)!;
+            Check(shortOverlay.IsVisible && shortCard.Bounds.Height > 0
+                && shortCard.Bounds.Height <= shortOverlay.Bounds.Height + .5
+                && shortCard.Bounds.Width <= shortOverlay.Bounds.Width + .5,
+                "short_viewport_dialog_fits");
+            var buttonRects = ((Control)shortCard.Child!).GetLogicalDescendants().OfType<Button>()
+                .Select(button =>
+                {
+                    var origin = button.TranslatePoint(new Point(0, 0), shortOverlay) ?? default;
+                    return new Rect(origin, button.Bounds.Size);
+                }).ToArray();
+            Check(buttonRects.Length == 3 && buttonRects.All(rect =>
+                    rect.Top >= -.5 && rect.Bottom <= shortOverlay.Bounds.Height + .5),
+                "short_viewport_import_buttons_stay_visible");
+            using var shortBitmap = new RenderTargetBitmap(new PixelSize(800, 300), new Vector(96, 96));
+            shortBitmap.Render(shortPage);
+            shortBitmap.Save(Path.Combine(root, "axis-import-dialog-short.png"));
+        }
+        finally { shortHost.Close(); }
+        Check(File.Exists(Path.Combine(root, "axis-import-dialog-short.png")),
+            "short_viewport_import_dialog_renders");
+
 
         Check(PcrAlphaOwner.ControllerCreations == 0 && PcrAlphaOwner.AgentCreations == 0
             && PcrAlphaOwner.Grants == 0 && PcrAlphaOwner.SessionCreations == 0,
@@ -326,9 +383,9 @@ internal static class AxisFileChecks
         Console.WriteLine($"Axis file checks passed: {count}; fixture={root}; controller/agent/grant/session starts=0");
     }
 
-    private static IEnumerable<ILogical> DialogContent(StackPanel panel)
+    private static IEnumerable<ILogical> DialogContent(Control panel)
         => panel.GetLogicalDescendants();
-    private static IEnumerable<Button> DialogButtons(StackPanel panel)
+    private static IEnumerable<Button> DialogButtons(Control panel)
         => DialogContent(panel).OfType<Button>();
 
     private static string CodeFor(JObject document, string name, string digest)

@@ -372,9 +372,9 @@ internal static class AxisRunnerChecks
         RejectStart(() => PcrAxisRunner.CreateRequest(Valid(), catalog), "unconfirmed_request_rejected",
             PcrAxisRunner.ConfigRequired);
 
-        // The starting page/scene are page-level request fields with defaults
-        // boss_detail/auto. Their value sets, dropdown order, labels and the page+scene
-        // explanation are the same contract the Python side reads.
+        // The starting page/scene are page-level request fields. The scene has no
+        // automatic/default selection: the player must choose a concrete scene and
+        // the legacy "auto" value is no longer accepted.
         Check(PcrAxisRunner.StartPageBossDetail == "boss_detail"
             && PcrAxisRunner.StartPageFormation == "formation", "start_page_values");
         Check(PcrAxisRunner.StartPages.SequenceEqual(new[]
@@ -384,24 +384,25 @@ internal static class AxisRunnerChecks
             && PcrAxisRunner.IsStartPage(PcrAxisRunner.StartPageBossDetail)
             && PcrAxisRunner.IsStartPage(PcrAxisRunner.StartPageFormation)
             && !PcrAxisRunner.IsStartPage("detail"), "start_page_default_and_values");
-        Check(PcrAxisRunner.StartSceneAuto == "auto" && PcrAxisRunner.StartSceneTraining == "training"
+        Check(PcrAxisRunner.StartSceneUnset == "" && PcrAxisRunner.LegacyStartSceneAuto == "auto"
+            && PcrAxisRunner.StartSceneTraining == "training"
             && PcrAxisRunner.StartSceneClanSimulation == "clan_simulation"
             && PcrAxisRunner.StartSceneClanFormal == "clan_formal"
             && PcrAxisRunner.StartSceneTrainingGround == "training_ground", "start_scene_values");
         Check(PcrAxisRunner.StartScenes.SequenceEqual(new[]
             {
-                PcrAxisRunner.StartSceneAuto, PcrAxisRunner.StartSceneTraining,
-                PcrAxisRunner.StartSceneClanSimulation, PcrAxisRunner.StartSceneClanFormal,
-                PcrAxisRunner.StartSceneTrainingGround
+                PcrAxisRunner.StartSceneTraining, PcrAxisRunner.StartSceneClanSimulation,
+                PcrAxisRunner.StartSceneClanFormal, PcrAxisRunner.StartSceneTrainingGround
             }), "start_scene_dropdown_order");
-        Check(PcrAxisRunner.DefaultStartScene == PcrAxisRunner.StartSceneAuto
+        Check(PcrAxisRunner.DefaultStartScene == PcrAxisRunner.StartSceneUnset
             && PcrAxisRunner.StartScenes.All(PcrAxisRunner.IsStartScene)
+            && !PcrAxisRunner.IsStartScene(PcrAxisRunner.DefaultStartScene)
+            && !PcrAxisRunner.IsStartScene(PcrAxisRunner.LegacyStartSceneAuto)
             && !PcrAxisRunner.IsStartScene("clan"), "start_scene_default_and_values");
         Check(PcrAxisRunner.StartPageLabel(PcrAxisRunner.StartPageFormation) == "队伍编组页面"
             && PcrAxisRunner.StartPageLabel(PcrAxisRunner.StartPageBossDetail) == "魔物详情页面",
             "start_page_labels");
-        Check(PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneAuto) == "自动识别"
-            && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneTraining) == "训练模式"
+        Check(PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneTraining) == "训练模式"
             && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneClanSimulation) == "公会战模拟战"
             && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneClanFormal) == "公会战正式战"
             && PcrAxisRunner.StartSceneLabel(PcrAxisRunner.StartSceneTrainingGround) == "大家的训练场",
@@ -413,24 +414,50 @@ internal static class AxisRunnerChecks
             && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTrainingGround)
                 .Contains("大家的训练场", StringComparison.Ordinal),
             "start_description_explains_page_and_scene");
-        Check(PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal)
-                .Contains("未实机验证", StringComparison.Ordinal)
-            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
-                .Contains("可能消耗真实挑战次数", StringComparison.Ordinal),
-            "start_description_warns_about_formal_battle");
+        foreach (var page in PcrAxisRunner.StartPages)
+        {
+            var formalHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanFormal);
+            var simulationHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanSimulation);
+            Check(formalHint.Contains("90 秒普通刀") && formalHint.Contains("手动点“战斗开始”")
+                && formalHint.Contains("消耗挑战次数，请自行确认") && formalHint.Contains("暂不支持补偿刀")
+                && formalHint.Contains("返还时间确认框会停止") && !formalHint.Contains("自动开战"),
+                "formal_requires_player_and_rejects_carry_" + page);
+            Check(simulationHint.Contains("确认是公会战模拟战后自动开战") && !simulationHint.Contains("普通刀"),
+                "only_verified_simulation_starts_automatically_" + page);
+            Check(new[] { formalHint, simulationHint }.All(hint => hint.Contains("支援")
+                && hint.Contains("自动确认一次") && hint.Contains("可能消耗玛那")), "one_support_warning_" + page);
+            foreach (var scene in new[] { PcrAxisRunner.StartSceneTraining, PcrAxisRunner.StartSceneTrainingGround })
+            {
+                var trainingHint = PcrAxisRunner.StartDescription(page, scene);
+                Check(trainingHint.Contains(PcrAxisRunner.StartSceneLabel(scene))
+                    && (page == PcrAxisRunner.StartPageFormation
+                        ? trainingHint.Contains("手动点“战斗开始”") && !trainingHint.Contains("自动开战")
+                        : trainingHint.Contains("识别到训练专属标记后自动开战") && trainingHint.Contains("手动开战")),
+                    "training_requires_positive_detail_or_manual_start_" + page + "_" + scene);
+            }
+        }
+        Check(PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail,
+                PcrAxisRunner.DefaultStartScene).Contains("必须手动选择", StringComparison.Ordinal)
+            && PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageFormation,
+                PcrAxisRunner.LegacyStartSceneAuto).Contains("必须手动选择", StringComparison.Ordinal),
+            "start_description_prompts_for_a_manual_scene");
         Reject(() => PcrAxisRunner.StartPageLabel("detail"), "start_page_label_rejects_unknown");
         Reject(() => PcrAxisRunner.StartSceneLabel("training_mode"), "start_scene_label_rejects_unknown");
-        Reject(() => PcrAxisRunner.StartDescription("detail", PcrAxisRunner.StartSceneAuto),
+        Reject(() => PcrAxisRunner.StartDescription("detail", PcrAxisRunner.StartSceneTraining),
             "start_description_rejects_unknown_page");
         Reject(() => PcrAxisRunner.StartDescription(PcrAxisRunner.StartPageBossDetail, "clan"),
             "start_description_rejects_unknown_scene");
         Reject(() => PcrAxisRunner.RequireStartPage("detail"), "start_page_require_rejects_unknown");
         Reject(() => PcrAxisRunner.RequireStartPage(null), "start_page_require_rejects_null");
         Reject(() => PcrAxisRunner.RequireStartScene("clan"), "start_scene_require_rejects_unknown");
+        Reject(() => PcrAxisRunner.RequireStartScene(PcrAxisRunner.LegacyStartSceneAuto),
+            "start_scene_require_rejects_legacy_auto");
+        Reject(() => PcrAxisRunner.RequireStartScene(PcrAxisRunner.StartSceneUnset),
+            "start_scene_require_rejects_unselected");
         Reject(() => PcrAxisRunner.RequireStartScene(null), "start_scene_require_rejects_null");
         Check((string?)request["start_page"] == PcrAxisRunner.DefaultStartPage
-            && (string?)request["start_scene"] == PcrAxisRunner.DefaultStartScene,
-            "request_defaults_to_boss_detail_and_auto_start");
+            && (string?)request["start_scene"] == PcrAxisRunner.StartSceneTraining,
+            "request_default_carries_an_explicit_training_scene");
         foreach (var page in PcrAxisRunner.StartPages)
         {
             foreach (var scene in PcrAxisRunner.StartScenes)
@@ -449,6 +476,12 @@ internal static class AxisRunnerChecks
             "request_rejects_unknown_start_page");
         Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
             PcrAxisRunner.DefaultStartPage, "clan"), "request_rejects_unknown_start_scene");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.DefaultStartPage, PcrAxisRunner.LegacyStartSceneAuto),
+            "request_rejects_legacy_auto_scene");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.DefaultStartPage, PcrAxisRunner.DefaultStartScene),
+            "request_rejects_unselected_scene");
 
         // RequireRequest/CreateStartRequest resolve the repository like the production
         // Owner. The test host has no repository binding file, so point that one field
@@ -494,6 +527,8 @@ internal static class AxisRunnerChecks
             RejectRequest(value => value.Remove("start_scene"), "request_missing_start_scene");
             RejectRequest(value => value["start_page"] = "detail", "request_unknown_start_page");
             RejectRequest(value => value["start_scene"] = "clan", "request_unknown_start_scene");
+            RejectRequest(value => value["start_scene"] = PcrAxisRunner.LegacyStartSceneAuto,
+                "request_legacy_auto_scene");
             RejectRequest(value => value["start_page"] = 1, "request_non_string_start_page");
             RejectRequest(value => value["start_scene"] = true, "request_non_string_start_scene");
             // Every page/scene combination the GUI can save is canonical and survives
@@ -546,12 +581,14 @@ internal static class AxisRunnerChecks
         RejectStart(() => PcrAxisRunner.RequireStartAllowed(draftStatePath, repository),
             "unconfirmed_state_requires_config", PcrAxisRunner.ConfigRequired);
         var confirmedStatePath = PcrAxisRunner.StatePath(Path.Combine(root, "state-confirmed"));
+        var confirmedDirectory = Path.Combine(root, "state-confirmed");
         PcrAxisRunner.Save(Valid(), confirmedStatePath, null, true, catalog);
         PcrAxisRunner.RequireStartAllowed(confirmedStatePath, repository);
         Check(true, "confirmed_state_allows_start");
+        PcrAxisLibrarySession.Load(confirmedDirectory).SetStartSettings(
+            PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTraining);
         WithCheckoutRepository(() =>
         {
-            var confirmedDirectory = Path.Combine(root, "state-confirmed");
             var startRequest = PcrAxisRunner.CreateStartRequest(confirmedDirectory);
             var expectedRequest = PcrAxisRunner.CreateRequest(
                 PcrAxisRunner.Read(confirmedStatePath, out _), catalog);

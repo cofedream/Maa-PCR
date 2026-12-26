@@ -44,7 +44,7 @@ def request(value=None, **changes):
               for step in document_value['axis']],
         confirmed_for=contract.fingerprint(document_value),
         adapter=contract.ADAPTER, execution_available=True, end_mode='full',
-        start_page='boss_detail', start_scene='auto')
+        start_page='boss_detail', start_scene='training')
     result.update(changes)
     return result
 
@@ -100,7 +100,7 @@ def test_start_settings_are_request_only_and_never_part_of_the_fingerprint():
     """开始设置 is chosen on the axis page for one run; it is not saved axis data."""
     saved = document()
     base = request()
-    assert base['start_page'] == 'boss_detail' and base['start_scene'] == 'auto'
+    assert base['start_page'] == 'boss_detail' and base['start_scene'] == 'training'
     for page in contract.START_PAGES:
         for scene in contract.START_SCENES:
             value = request(start_page=page, start_scene=scene)
@@ -120,7 +120,7 @@ def test_start_page_and_scene_constants_match_the_shared_spec():
     assert set(contract.START_PAGES) == {'formation', 'boss_detail'}
     assert len(set(contract.START_PAGES)) == 2
     assert contract.START_PAGES[0] == 'boss_detail'
-    assert contract.START_SCENES == ('auto', 'training', 'clan_simulation', 'clan_formal',
+    assert contract.START_SCENES == ('training', 'clan_simulation', 'clan_formal',
         'training_ground')
     for key in ('start_page', 'start_scene'):
         assert key in contract.REQUEST_KEYS
@@ -133,7 +133,7 @@ def test_invalid_start_page_rejected(page):
         contract.validate_request(request(start_page=page))
 
 
-@pytest.mark.parametrize('scene', ['', 'auto ', 'AUTO', 'clanformal', 'formal', 'training-ground',
+@pytest.mark.parametrize('scene', ['', 'auto', 'auto ', 'AUTO', 'clanformal', 'formal', 'training-ground',
                                    None, 1, True, [], {}])
 def test_invalid_start_scene_rejected(scene):
     with pytest.raises(ValueError, match='axis_request_start_scene_invalid'):

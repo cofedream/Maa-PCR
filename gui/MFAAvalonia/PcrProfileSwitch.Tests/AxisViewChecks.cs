@@ -22,6 +22,11 @@ using Newtonsoft.Json.Linq;
 // page to a PNG so the table layout can be reviewed without opening the whole GUI.
 internal static class AxisViewChecks
 {
+    private sealed class AxisCaptureContext
+    {
+        public PcrPlayerSettings PcrSettings { get; init; } = null!;
+    }
+
     internal static void Run(string sourceRoot, string directory)
     {
         var count = 0;
@@ -105,7 +110,8 @@ internal static class AxisViewChecks
             && !endModeNoteText.Text.Contains("结算页", StringComparison.Ordinal),
             "end_mode_note_does_not_list_other_modes");
         // 开始设置 sits left of 结束设置 in the same top row: two selectors with the
-        // contract's labels/order, defaulting to 魔物详情页面 + 自动识别.
+        // contract's labels/order. The page defaults to 魔物详情页面; the scene is
+        // unset and must be chosen manually (there is no 自动识别 option).
         var startPageSelector = (ComboBox)viewType
             .GetField("startPageSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         var startSceneSelector = (ComboBox)viewType
@@ -127,16 +133,18 @@ internal static class AxisViewChecks
             "start_page_selector_order_and_labels");
         Check(startSceneSelector.ItemsSource is IEnumerable<object> startSceneItems
             && startSceneItems.Select(item => item.ToString())
-                .SequenceEqual(new[] { "自动识别", "训练模式", "公会战模拟战", "公会战正式战", "大家的训练场" }),
+                .SequenceEqual(new[] { "训练模式", "公会战模拟战", "公会战正式战", "大家的训练场" }),
             "start_scene_selector_order_and_labels");
         Check(startPageSelector.SelectedIndex == 1 && startPageSelector.SelectedItem?.ToString() == "魔物详情页面"
-            && startSceneSelector.SelectedIndex == 0 && startSceneSelector.SelectedItem?.ToString() == "自动识别"
+            && startSceneSelector.SelectedIndex == -1 && startSceneSelector.SelectedItem == null
+            && startSceneSelector.PlaceholderText == "请选择场景"
             && library!.StartPage == PcrAxisRunner.DefaultStartPage
             && library.StartScene == PcrAxisRunner.DefaultStartScene,
-            "start_settings_default_to_boss_detail_and_auto");
+            "start_settings_default_to_boss_detail_and_unselected_scene");
         Check(startNote.Text == PcrAxisRunner.StartDescription(
-                PcrAxisRunner.DefaultStartPage, PcrAxisRunner.DefaultStartScene),
-            "start_note_explains_the_default_selection");
+                PcrAxisRunner.DefaultStartPage, PcrAxisRunner.DefaultStartScene)
+            && startNote.Text.Contains("必须手动选择", StringComparison.Ordinal),
+            "start_note_explains_the_missing_scene_selection");
         Check(pageRoot!.Children.OfType<TextBlock>()
                 .Any(text => text.Text?.Contains("开始设置", StringComparison.Ordinal) == true),
             "page_static_hint_uses_start_settings");
@@ -149,6 +157,28 @@ internal static class AxisViewChecks
             .GetField("candidatePanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(candidates.GetLogicalParent() is ScrollViewer { MaxWidth: 620d }, "picker_candidates_width_limited");
 
+        // 截图方案不再放在 TaskQueueView 的独立卡片里：它直接嵌在打轴器内容中，
+        // 并与 PcrSettings.ScreenshotBackend 双向绑定。
+        var viewControl = (Control)view;
+        var captureSelector = viewControl.GetLogicalDescendants().OfType<PcrCaptureSchemeSelector>().Single();
+        var directContent = (Control)((ContentControl)view).Content!;
+        Check(captureSelector.Name == "PcrAxisScreenshotSchemeSelector"
+            && directContent.GetLogicalDescendants().Contains(captureSelector),
+            "axis_content_embeds_capture_selector_directly");
+        var captureSettings = (PcrPlayerSettings)RuntimeHelpers.GetUninitializedObject(typeof(PcrPlayerSettings));
+        typeof(PcrPlayerSettings).GetField("screenshotBackend", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(captureSettings, "emulator-extras");
+        viewControl.DataContext = new AxisCaptureContext { PcrSettings = captureSettings };
+        Dispatcher.UIThread.RunJobs();
+        Check(captureSelector.Backend == "emulator-extras", "capture_selector_binds_saved_backend");
+        captureSettings.ScreenshotBackend = "raw-gzip";
+        Dispatcher.UIThread.RunJobs();
+        Check(captureSelector.Backend == "raw-gzip", "capture_selector_follows_settings");
+        captureSelector.Backend = "emulator-extras";
+        Dispatcher.UIThread.RunJobs();
+        Check(captureSettings.ScreenshotBackend == "emulator-extras", "capture_selector_writes_backend");
+        viewControl.DataContext = null;
+
         var select = viewType.GetMethod("SelectUnit", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var add = viewType.GetMethod("AddStep", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var capture = viewType.GetMethod("Capture", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -159,21 +189,26 @@ internal static class AxisViewChecks
         var toggleStepSet = viewType.GetMethod("ToggleStepSet", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var cycleStepAuto = viewType.GetMethod("CycleStepAuto", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var normalizeSeconds = viewType.GetMethod("NormalizeStepSeconds", BindingFlags.Static | BindingFlags.NonPublic)!;
-        // 战斗倍速 defaults to 1x and sits between the 轴顺序编辑器 heading and the table.
+        // 战斗倍速 defaults to 1x and sits to the right of the 还原 button.
         var speedBox = (ComboBox)viewType
             .GetField("battleSpeed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         Check(speedBox.SelectedIndex == 0, "battle_speed_defaults_to_one");
         Check(((PcrAxisDocument)capture.Invoke(view, null)!).BattleSpeed == 1, "capture_default_battle_speed");
         var speedParent = speedBox.GetLogicalParent() as Control;
-        var rootPanel = speedParent?.GetLogicalParent() as StackPanel;
+        var actionsPanel = speedParent?.GetLogicalParent() as WrapPanel;
+        var rootPanel = actionsPanel?.GetLogicalParent() as StackPanel;
         var axisFrame = (Control)viewType
             .GetField("axisFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
         var heading = rootPanel?.Children.OfType<TextBlock>().FirstOrDefault(text => text.Text == "轴顺序编辑器");
-        Check(speedParent != null && rootPanel != null && heading != null
+        var revertButton = actionsPanel?.Children.OfType<Button>()
+            .FirstOrDefault(button => (button.Content as string) == "还原");
+        Check(speedParent != null && actionsPanel != null && rootPanel != null && heading != null && revertButton != null
             && heading.GetLogicalParent() == rootPanel
-            && rootPanel.Children.IndexOf(speedParent) < rootPanel.Children.IndexOf(axisFrame)
-            && rootPanel.Children.IndexOf(heading) < rootPanel.Children.IndexOf(speedParent),
-            "battle_speed_sits_between_heading_and_axis_table");
+            && rootPanel.Children.IndexOf(actionsPanel) > rootPanel.Children.IndexOf(axisFrame)
+            && rootPanel.Children.IndexOf(actionsPanel) > rootPanel.Children.IndexOf(heading)
+            && actionsPanel.Children.IndexOf(speedParent) == actionsPanel.Children.IndexOf(revertButton) + 1
+            && actionsPanel.Children.IndexOf(speedParent) == actionsPanel.Children.Count - 1,
+            "battle_speed_sits_right_of_revert_button");
         // 4 倍速下无法逐秒读数，选项里不再提供；标签要和下拉框文字在同一水平线。
         var speedValues = speedBox.ItemsSource!.Cast<object>()
             .Select(choice => (string)choice.GetType().GetProperty("Value")!.GetValue(choice)!)
@@ -407,6 +442,10 @@ internal static class AxisViewChecks
         Check(library is { Configs.Count: 1, ActiveId: not null },
             "new_config_becomes_active");
         Check(saveButtonField.IsEnabled, "new_config_enables_saving");
+        startSceneSelector.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
+        Check(library.StartScene == PcrAxisRunner.StartSceneTraining,
+            "start_scene_switch_saves_immediately");
         var activeId = library!.ActiveId!;
         var activePath = PcrAxisLibrarySession.ConfigPath(configDirectory, activeId);
 
@@ -442,24 +481,35 @@ internal static class AxisViewChecks
             Check((string?)startRequest["end_mode"] == PcrAxisRunner.EndModeFull,
                 "saved_view_start_request_defaults_to_full_end_mode");
             Check((string?)startRequest["start_page"] == PcrAxisRunner.DefaultStartPage
-                && (string?)startRequest["start_scene"] == PcrAxisRunner.DefaultStartScene,
-                "saved_view_start_request_defaults_to_boss_detail_and_auto");
+                && (string?)startRequest["start_scene"] == PcrAxisRunner.StartSceneTraining,
+                "saved_view_start_request_carries_the_manually_selected_scene");
             // 开始设置 saves immediately too; only the index changes, so the confirmed
             // document still allows Start and the request keeps the same axis.
             startPageSelector.SelectedIndex = 0;
             Dispatcher.UIThread.RunJobs();
             Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
                 && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation
-                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.StartSceneTraining,
                 "start_page_switch_saves_immediately");
             Check(((string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
                     .GetValue(view)!).Contains("开始设置已保存", StringComparison.Ordinal),
                 "start_settings_switch_reports_status");
             Check(startNote.Text == PcrAxisRunner.StartDescription(
-                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.DefaultStartScene),
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneTraining)
+                && startNote.Text.Contains("手动点“战斗开始”"),
                 "start_note_follows_the_selection");
             startSceneSelector.SelectedIndex = 2;
             Dispatcher.UIThread.RunJobs();
+            Check(startNote.Text == PcrAxisRunner.StartDescription(
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
+                && startNote.Text.Contains("90 秒普通刀") && startNote.Text.Contains("返还时间")
+                && startNote.Text.Contains("玛那"), "formal_start_note_explains_player_action_and_support");
+            startSceneSelector.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            Check(startNote.Text == PcrAxisRunner.StartDescription(
+                    PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation)
+                && startNote.Text.Contains("自动开战") && !startNote.Text.Contains("普通刀"),
+                "simulation_clears_formal_start_note");
             Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
                 && startSceneSelector.SelectedItem?.ToString() == "公会战模拟战"
                 && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation
@@ -480,8 +530,8 @@ internal static class AxisViewChecks
             startSceneSelector.SelectedIndex = 0;
             Dispatcher.UIThread.RunJobs();
             Check(PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.DefaultStartPage
-                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.DefaultStartScene,
-                "start_settings_switch_back_to_defaults");
+                && PcrAxisLibrarySession.Load(configDirectory).StartScene == PcrAxisRunner.StartSceneTraining,
+                "start_settings_switch_back_to_boss_detail_and_training");
             // 结束设置 saves immediately; only the index changes, so the confirmed
             // document still allows Start and the request keeps the same axis.
             endModeSelector.SelectedIndex = 0;
@@ -664,10 +714,12 @@ internal static class AxisViewChecks
         var multiStartScene = (ComboBox)viewType
             .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(multiView)!;
         Check(multiStartPage.SelectedItem?.ToString() == "魔物详情页面"
-            && multiStartScene.SelectedItem?.ToString() == "自动识别", "multi_start_settings_start_at_defaults");
+            && multiStartScene.SelectedItem == null
+            && multiStartScene.PlaceholderText == "请选择场景",
+            "multi_start_settings_start_at_unselected_scene");
         multiStartPage.SelectedIndex = 0;
         Dispatcher.UIThread.RunJobs();
-        multiStartScene.SelectedIndex = 4;
+        multiStartScene.SelectedIndex = 3;
         Dispatcher.UIThread.RunJobs();
         Check(multiStartPage.SelectedItem?.ToString() == "队伍编组页面"
             && multiStartScene.SelectedItem?.ToString() == "大家的训练场"
@@ -797,17 +849,58 @@ internal static class AxisViewChecks
                 .GetValue(brokenFresh)!).IsEnabled,
             "broken_active_document_recovers_by_switching");
 
-        // 剩余秒数：固定两字符框、无加减箭头；输入超出 0～89 立即压回边界，非法文本回退。
+        // 剩余秒数：固定宽输入框、无加减箭头；显示时钟写法，数据仍按倒计时保存。
+        // 1～60 原样；61～89 显示为 91～119；输入 91～119 自动换回 61～89；
+        // 90（时钟 120）不可保存，非法文本回退到上一个有效值。
         var secondsBox = (TextBox)firstRowType.GetProperty("Seconds")!.GetValue(firstRow)!;
+        var readSeconds = viewType.GetMethod("ReadSeconds", BindingFlags.Static | BindingFlags.NonPublic)!;
+        int StoredSeconds() => (int)readSeconds.Invoke(null, new object?[] { firstRow })!;
+        void SetSeconds(string text, bool commit = false)
+        {
+            secondsBox.Text = text;
+            Dispatcher.UIThread.RunJobs();
+            if (commit)
+            {
+                normalizeSeconds.Invoke(view, new object?[] { firstRow });
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
         Check(secondsBox.Width == 72 && secondsBox.Height == 32
             && secondsBox.TextAlignment == Avalonia.Media.TextAlignment.Center,
             "seconds_fixed_width_two_digit_box");
-        secondsBox.Text = "130";
-        Dispatcher.UIThread.RunJobs();
-        Check(secondsBox.Text == "89", "seconds_typing_beyond_max_clamps_to_89");
-        secondsBox.Text = "abc";
-        normalizeSeconds.Invoke(view, new object?[] { firstRow });
-        Check(secondsBox.Text == "89", "seconds_invalid_text_falls_back_to_valid_value");
+        var secondsTip = ToolTip.GetTip(secondsBox) as string;
+        Check(secondsTip != null && secondsTip.Split('\n').Length == 5 && !secondsTip.Contains('；')
+            && secondsTip.Contains("保存为倒计时 0～89", StringComparison.Ordinal),
+            "seconds_tooltip_breaks_into_short_lines");
+        Check(secondsBox.Text == "110" && StoredSeconds() == 80,
+            "seconds_high_value_displays_clock_plus_30");
+        SetSeconds("61");
+        Check(secondsBox.Text == "91" && StoredSeconds() == 61,
+            "seconds_61_auto_converts_to_clock_91");
+        SetSeconds("89");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_89_auto_converts_to_clock_119");
+        SetSeconds("100");
+        Check(secondsBox.Text == "100" && StoredSeconds() == 70,
+            "seconds_clock_100_normalizes_to_70");
+        SetSeconds("60");
+        Check(secondsBox.Text == "60" && StoredSeconds() == 60,
+            "seconds_1_to_60_stays_unchanged");
+        SetSeconds("90");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_90_is_not_saveable_and_clamps_to_89");
+        SetSeconds("120");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_clock_120_is_not_saveable_and_clamps_to_89");
+        SetSeconds("130");
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_typing_beyond_max_clamps_to_upper_bound");
+        SetSeconds("abc", commit: true);
+        Check(secondsBox.Text == "119" && StoredSeconds() == 89,
+            "seconds_invalid_text_falls_back_to_valid_value");
+        SetSeconds("110");
+        Check(secondsBox.Text == "110" && StoredSeconds() == 80,
+            "seconds_clock_110_normalizes_back_to_80");
 
         // P1: an inline rename/delete confirm names one specific config. Switching the
         // active config through the real config dropdown while the panel is open must
@@ -931,6 +1024,11 @@ internal static class AxisViewChecks
         add.Invoke(guardView, new object?[] { new PcrAxisStep
             { RemainingSeconds = 80, UnitId = units[0], Action = PcrAxisRunner.UbAction } });
         persist.Invoke(guardView, new object?[] { true });
+        RejectGuard("尚未选择开始场景", "unselected_scene_blocks_start");
+        var guardSceneSelector = (ComboBox)viewType
+            .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guardView)!;
+        guardSceneSelector.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
         Check(Guard().ConfigId == guardId && Guard().ConfigName == LibraryOf(guardView)!.ActiveName,
             "guard_allows_the_clean_confirmed_config");
         // A dirty page would make Start run the previous save: refuse, then 还原 passes.
