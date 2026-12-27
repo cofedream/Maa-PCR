@@ -148,21 +148,26 @@ internal static class PcrClanConsumptionConsent
             || now < observed || now - observed > TimeSpan.FromSeconds(60)) throw new InvalidDataException("clan_consent_observation_expired");
         var kind = (string?)preview["kind"];
         var external = kind == "external_regular_baseline";
-        if (kind is not ("regular" or "carryover" or "external_regular_baseline") || preview["actions"] is not JArray { Count: >= 1 and <= 3 } actions
-            || !Integer(preview["max_count"], 1, 3) || !Integer(preview["remaining_count"], 0, 3) || !Integer(preview["cp"], 0, 900)
-            || (external ? (int)preview["max_count"]! != 1 || actions.Count != 3 || (int)preview["cp"]! != 900
+        var review = kind == "interrupted_regular_review";
+        if (kind is not ("regular" or "carryover" or "external_regular_baseline" or "interrupted_regular_review") || preview["actions"] is not JArray { Count: >= 1 and <= 3 } actions
+            || !Integer(preview["max_count"], review ? 0 : 1, 3) || !Integer(preview["remaining_count"], 0, 3) || !Integer(preview["cp"], 0, 900)
+            || (review ? (int)preview["max_count"]! != 0 || actions.Count != 1 || (int)preview["cp"]! != 900
+                    || (int)preview["remaining_count"]! != 3
+                : external ? (int)preview["max_count"]! != 1 || actions.Count != 3 || (int)preview["cp"]! != 900
                     || (int)preview["remaining_count"]! != 2
                 : (int)preview["max_count"]! != actions.Count)
             || kind == "regular" && actions.Count > (int)preview["remaining_count"]! || kind == "carryover" && actions.Count != 1)
             throw new InvalidDataException("clan_consent_count_invalid");
         var text = new StringBuilder($"账号 {preview["account_id"]} · {preview["period"]} · 游戏日 {preview["game_day"]}\n当前普通剩余 {preview["remaining_count"]} 次，CP {preview["cp"]}。\n");
-        text.Append(external ? "请选择今天已在程序外使用的一支队伍。仅登记已用队伍，不授权消费。\n"
+        text.Append(review ? "上次首刀已开战，等待结算超时。Maa 刚刚读到普通剩余 3 次、补偿 0 次。\n"
+                + "请确认已重启游戏，并在个人记录的实战页核实今天没有出刀记录。若仍在战斗或无法确定，请取消。\n"
+            : external ? "请选择今天已在程序外使用的一支队伍。仅登记已用队伍，不授权消费。\n"
             : kind == "regular" ? $"本次只授权以下 {actions.Count} 次普通挑战；补偿另行确认。\n" : "本次只授权以下 1 次补偿；不新增普通挑战许可。\n");
         var slots = new HashSet<int>();
         foreach (var token in actions)
         {
             if (token is not JObject action || !Keys(action, "kind", "slot", "stock_index", "boss", "round", "phase", "instance_id", "start_seconds", "source_intent_id", "source_instance_id", "using_unit", "support_unit", "support_owner_viewer_id")
-                || (string?)action["kind"] != (external ? "regular" : kind) || !Integer(action["slot"], 1, 3) || !slots.Add((int)action["slot"]!)
+                || (string?)action["kind"] != (external || review ? "regular" : kind) || !Integer(action["slot"], 1, 3) || !slots.Add((int)action["slot"]!)
                 || !Integer(action["boss"], 1, 5) || !Integer(action["round"], 1, 1000000) || !Integer(action["start_seconds"], 1, 90)
                 || action["using_unit"] is not JArray { Count: 5 } units || units.Any(uid => !Integer(uid, 1, 100000000)) || units.Values<int>().Distinct().Count() != 5
                 || action["support_unit"]!.Type != JTokenType.Null || action["support_owner_viewer_id"]!.Type != JTokenType.Null)
@@ -178,18 +183,29 @@ internal static class PcrClanConsumptionConsent
                 || phase != (string?)job["phase"] && !((string?)job["phase"] == "BC" && phase is "B" or "C" or "BC")
                 || (long)action["round"]! < (long)job["round_min"]! || job["round_max"]?.Type == JTokenType.Integer && (long)action["round"]! > (long)job["round_max"]!)
                 throw new InvalidDataException("clan_consent_job_mismatch");
-            if (kind != "carryover" ? action["stock_index"]!.Type != JTokenType.Null || action["source_intent_id"]!.Type != JTokenType.Null
+            if (kind != "carryover" ? action["stock_index"]!.Type != JTokenType.Null
+                    || (review ? !Digest(action["source_intent_id"]) : action["source_intent_id"]!.Type != JTokenType.Null)
                     || action["source_instance_id"]!.Type != JTokenType.Null || (int)action["start_seconds"]! != 90
                 : !Integer(action["stock_index"], 0, 1000000) || !Digest(action["source_intent_id"]) || action["source_instance_id"]!.Type != JTokenType.String
                     || Text(action["source_instance_id"]) == instance)
                 throw new InvalidDataException("clan_consent_consumption_mode_mismatch");
+            if (review)
+            {
+                var original = new JObject(new[] { "kind", "slot", "stock_index", "boss", "round", "phase", "instance_id", "start_seconds" }
+                    .Select(k => new JProperty(k, action[k]!.DeepClone())));
+                binding["batch_id"] = preview["batch_id"]!.DeepClone();
+                var tokenId = PcrClanGuide.Fingerprint(new JObject { ["binding"] = binding, ["action"] = original });
+                if (tokenId != (string?)action["source_intent_id"]) throw new InvalidDataException("clan_interruption_start_mismatch");
+            }
             text.Append($"\n第 {action["slot"]} 刀 · {phase} 阶段 · BOSS {action["boss"]} · 第 {action["round"]} 轮\n具体实例：{instance}\n队伍：{string.Join(" / ", units.Values<int>())}\n");
             if (kind == "carryover") text.Append($"补偿库存 {action["stock_index"]} · {action["start_seconds"]} 秒\n来源主刀：{action["source_intent_id"]}\n来源实例：{action["source_instance_id"]}\n");
         }
-        text.Append(external ? "\n仅登记今天程序外已用队伍，不记为程序结算，不授权任何新挑战或补偿。后续普通挑战仍需单独确认。\n"
+        text.Append(review ? "\n本次只核对中断，不授权出刀。确认后会再次核对次数和库存，保留原开战记录，战果未知，不计伤害。\n"
+                + "本次任务到此结束。若要继续，请重新开始任务并核对新的挑战确认单。\n"
+            : external ? "\n仅登记今天程序外已用队伍，不记为程序结算，不授权任何新挑战或补偿。后续普通挑战仍需单独确认。\n"
             : "\n只对上述实例和次数有效。目标、账号、连接、程序或校准变化即失效；未确认结果不会重发。\n");
         text.Append("等待确认最长 120 秒。账号、连接、程序或校准变化即失效；停止任务会结束本次运行。");
-        return new(kind, external ? 1 : actions.Count, text.ToString(), observed.AddSeconds(120));
+        return new(kind, review ? 0 : external ? 1 : actions.Count, text.ToString(), observed.AddSeconds(120));
     }
     internal static async Task<JObject> AuthorizeAsync(JObject request, JObject config, PcrClanCodeBinding code,
         Func<bool> sourceCurrent, Func<Preview, CancellationToken, Task<bool>> confirm, CancellationToken cancellation)
@@ -217,8 +233,9 @@ internal static class PcrClanConsumptionConsent
     internal static StackPanel Buttons(Preview preview, Action<bool> finish, Action stop)
     {
         var external = preview.Kind == "external_regular_baseline";
-        var yes = new Button { Content = preview.Kind == "regular" ? $"仅授权上述 {preview.Count} 次普通挑战" : "仅授权这 1 次补偿", IsDefault = false };
-        var no = new Button { Content = external ? "取消登记" : "取消本次消费", IsCancel = true };
+        var review = preview.Kind == "interrupted_regular_review";
+        var yes = new Button { Content = review ? "已重启并确认今日无实战记录" : preview.Kind == "regular" ? $"仅授权上述 {preview.Count} 次普通挑战" : "仅授权这 1 次补偿", IsDefault = false };
+        var no = new Button { Content = review ? "取消核对" : external ? "取消登记" : "取消本次消费", IsCancel = true };
         var stopButton = new Button { Content = "停止任务" };
         yes.Click += (_, _) => finish(true); no.Click += (_, _) => finish(false);
         stopButton.Click += (_, _) => { finish(false); stop(); };
@@ -242,7 +259,8 @@ internal static class PcrClanConsumptionConsent
             cancellation.ThrowIfCancellationRequested();
             if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop || desktop.MainWindow == null)
                 throw new InvalidDataException("clan_consent_GUI_window_missing");
-            var window = new SukiWindow { Title = preview.Kind == "external_regular_baseline" ? "确认程序外已用队伍"
+            var window = new SukiWindow { Title = preview.Kind == "interrupted_regular_review" ? "核对首刀中断"
+                    : preview.Kind == "external_regular_baseline" ? "确认程序外已用队伍"
                     : preview.Kind == "regular" ? "本次普通挑战确认" : "本次补偿消费确认",
                 Width = 820, Height = 640, MinWidth = 640, MinHeight = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
             var body = new TextBlock { Text = preview.Text, TextWrapping = TextWrapping.Wrap };

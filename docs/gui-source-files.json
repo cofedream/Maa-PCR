@@ -1053,6 +1053,7 @@
     "src/pcr_maa/clan_battle_daily.py",
     "src/pcr_maa/clan_battle_daily_native.py",
     "src/pcr_maa/clan_battle_inheritance.py",
+    "src/pcr_maa/clan_battle_interruption.py",
     "src/pcr_maa/clan_battle_native.py",
     "src/pcr_maa/clan_battle_opening_observation.py",
     "src/pcr_maa/clan_battle_recovery.py",

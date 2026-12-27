@@ -128,6 +128,42 @@ internal static class ClanConsumptionConsentChecks
         stopButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
         Check(stoppedFromDialog == 1 && clickedConsent == false, "modal_dialog_keeps_explicit_Stop_without_authorizing");
         Check(buttons.Children.OfType<Avalonia.Controls.Button>().All(button => !button.IsDefault), "no_default_keypress_authorizes_consumption");
+        JObject ReviewRequest()
+        {
+            var request = Request(); var preview = (JObject)request["preview"]!;
+            preview["kind"] = "interrupted_regular_review"; preview["max_count"] = 0;
+            var action = (JObject)preview["actions"]![0]!.DeepClone();
+            var binding = new JObject(new[] { "server", "account_id", "period", "game_day", "batch_id" }
+                .Select(k => new JProperty(k, preview[k]!.DeepClone())));
+            binding["daily_plan_hash"] = dailyHash;
+            binding["slot_confirmations"] = new JObject(plans.Properties().Select(p => new JProperty(p.Name, p.Value["confirmed_for"]!.DeepClone())));
+            var original = (JObject)action.DeepClone();
+            foreach (var key in new[] { "using_unit", "support_unit", "support_owner_viewer_id", "source_intent_id", "source_instance_id" })
+                original.Remove(key);
+            action["source_intent_id"] = PcrClanGuide.Fingerprint(new JObject { ["binding"] = binding, ["action"] = original });
+            preview["actions"] = new JArray(action);
+            return request;
+        }
+        var review = Describe(ReviewRequest());
+        Check(Description(review).Contains("个人记录") && Description(review).Contains("不授权出刀")
+            && (int)previewType.GetProperty("Count")!.GetValue(review)! == 0, "interruption_review_has_no_budget");
+        var reviewButtons = (Avalonia.Controls.StackPanel)Invoke(consentType, "Buttons", review,
+            new Action<bool>(value => clickedConsent = value), new Action(() => stoppedFromDialog++));
+        Check(reviewButtons.Children.OfType<Avalonia.Controls.Button>().All(b => !b.IsDefault)
+            && reviewButtons.Children.OfType<Avalonia.Controls.Button>().Select(b => (string?)b.Content)
+                .SequenceEqual(new[] { "停止任务", "取消核对", "已重启并确认今日无实战记录" }), "review_requires_explicit_attestation");
+        foreach (var mutation in new (string Name, Action<JObject> Change)[]
+        {
+            ("spend", v => v["max_count"] = 1), ("debit", v => v["remaining_count"] = 2), ("cp", v => v["cp"] = 899),
+            ("new_start", v => v["actions"]![0]!["source_intent_id"] = new string('1', 64)),
+            ("wrong_instance", v => v["actions"]![0]!["instance_id"] = "other"),
+            ("not_a_review", v => v["kind"] = "regular"),
+            ("carry", v => v["actions"]![0]!["stock_index"] = 2)
+        })
+        {
+            var request = ReviewRequest(); mutation.Change((JObject)request["preview"]!);
+            Reject(() => Describe(request), "interruption_" + mutation.Name);
+        }
         var external = ExternalRequest(); var externalPreview = Describe(external); var externalDescription = Description(externalPreview);
         Check(externalDescription.Contains("仅登记今天程序外已用队伍") && externalDescription.Contains("不授权消费")
             && externalDescription.Contains("不记为程序结算") && externalDescription.Contains("后续普通挑战仍需单独确认")

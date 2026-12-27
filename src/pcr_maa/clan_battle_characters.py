@@ -81,6 +81,28 @@ class ClanBattleCharacters(GuideTrialCharacters):
                 best = dict(unit_id=uid, score=score, box=box)
         return best
 
+    def carry_candidates(self, frame, roi):
+        hits = [uid for uid in self.team if self.match_carry(frame, uid, roi)]
+        x, y, w, h = roi
+        if hits or (w, h) != (65, 65):
+            return hits
+        # Downsampling can alias fine details on the compact inventory and selector.
+        # Require both scores at the same scale and location. The caller rejects ties.
+        patch = frame[y:y+h, x:x+w]
+        smooth = cv2.GaussianBlur(patch, (5, 5), .9)
+        for uid in self.team:
+            for template, tx, ty, size in self.carry_templates[uid]:
+                softened = cv2.GaussianBlur(template, (5, 5), .9)
+                scores = cv2.matchTemplate(smooth, softened, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+                if not score >= .95 or not box_inside_roi([x+dx-tx, y+dy-ty, size, size], roi):
+                    continue
+                raw = cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)
+                if raw[dy, dx] >= .80:
+                    hits.append(uid)
+                    break
+        return hits
+
     def formation(self, context, image):
         identity = self.page.read(context, image, 'formation')
         layout = self.calibration['formation']

@@ -62,6 +62,8 @@ def test_opening_timeout_is_not_a_missing_settlement(monkeypatch, retry_trial):
 
 def saved_tail(directory, fault):
     image = np.full((720, 1280, 3), 35, np.uint8)
+    if fault in ('moving', 'clock', 'damage', 'hp'):
+        image[31, 1097] = image[59, 120] = image[70, 780] = 230
     assert native.write_png(directory / 'sample.png', image)
     png = (directory / 'sample.png').read_bytes()
     if fault == 'unreadable':
@@ -78,7 +80,13 @@ def saved_tail(directory, fault):
         if fault == 'gap' and number <= 420:
             stamp -= 10 * SECOND
         if number == 420:
-            if fault == 'changed':
+            if fault in ('moving', 'blank', 'clock', 'damage', 'hp'):
+                image[568, 356, 1] += 1
+                if fault in ('clock', 'damage', 'hp'):
+                    image[{'clock': (31, 1097), 'damage': (59, 120), 'hp': (70, 780)}[fault]] = 123
+                assert native.write_png(directory / 'animated.png', image)
+                data = (directory / 'animated.png').read_bytes()
+            elif fault == 'changed':
                 image[3, 4, 0] += 1
                 assert native.write_png(directory / 'other.png', image)
                 data = (directory / 'other.png').read_bytes()
@@ -100,6 +108,7 @@ def saved_tail(directory, fault):
 
 @pytest.mark.parametrize('fault', [
     None, 'changed', 'brief', 'old', 'gap', 'unreadable', 'other_page', 'incomplete', 'failed',
+    'clock', 'hp', 'damage', 'blank',
     'reused_task', 'missing_json', 'missing_png', 'corrupt', 'previous_wait'])
 def test_only_a_long_consecutive_identical_tail_is_static(monkeypatch, retry_trial, fault):
     saved_tail(retry_trial.port.directory, fault)
@@ -107,3 +116,40 @@ def test_only_a_long_consecutive_identical_tail_is_static(monkeypatch, retry_tri
     caught = failed_wait(monkeypatch, retry_trial, error, count=31 if fault == 'previous_wait' else 32)
     assert str(caught) == (STATIC if fault is None else TIMEOUT)
     assert caught.__cause__ is error
+
+
+def test_animated_simulation_with_unchanged_hud_does_not_retry(monkeypatch, retry_trial):
+    saved_tail(retry_trial.port.directory, 'moving')
+    error = RuntimeError('guide_trial_page_timeout')
+    caught = failed_wait(monkeypatch, retry_trial, error, count=32)
+    assert str(caught) == 'clan_battle_simulation_result_header_static'
+    assert caught.__cause__ is error
+
+
+@pytest.mark.parametrize('fault', [None, 'moving', 'clock', 'hp', 'damage', 'blank', 'changed', 'missing_png', 'previous_wait'])
+def test_formal_timeout_only_classifies_current_wait(monkeypatch, tmp_path, fault):
+    saved_tail(tmp_path, fault)
+    port = NS(directory=tmp_path, sequence=402 if fault == 'previous_wait' else 401)
+    now = 1_750_000_000 * SECOND
+    error = RuntimeError('guide_trial_page_timeout')
+    calls = []
+
+    def wait(names, *, seconds):
+        nonlocal now
+        calls.append((names, seconds))
+        port.sequence = 433
+        now += seconds * SECOND
+        raise error
+
+    port.wait = wait
+    monkeypatch.setattr(backend, 'time', NS(time_ns=lambda: now))
+    pages = ['CBPage_result', 'CBDailyResultRewardObserved']
+    with pytest.raises(RuntimeError) as caught:
+        backend.NativeClanBattle._wait_for_battle_result(port, pages, formal=True)
+    assert calls == [(pages, 360)]
+    if fault in (None, 'moving'):
+        suffix = 'header_static' if fault == 'moving' else 'static'
+        assert str(caught.value) == 'clan_battle_daily_result_' + suffix
+        assert caught.value.__cause__ is error
+    else:
+        assert caught.value is error

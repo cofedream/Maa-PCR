@@ -538,3 +538,26 @@ def test_optional_execution_dialog_samples_resolve_and_keep_hash_binding(daily_e
     assert path.is_absolute() and path.is_relative_to(root)
     assert path == root / sample['path']
     assert not Path(sample['path']).is_absolute()
+
+
+def test_december_formal_scope_and_return_buttons(plan):
+    from pcr_maa.clan_battle_daily_native import require_daily_execution
+    selected = dict(plan, content_version='202612111840', period='2026-12', phase='C', boss=1)
+    profile = module.load_calibration(selected, capability='formal')
+    for capability in ('formal', 'carryover'):
+        assert profile[capability + '_targets'] == [dict(period='2026-12', phase='C', boss=n) for n in (1, 2, 3, 5)]
+        with pytest.raises(RuntimeError, match='target_uncalibrated'):
+            module.load_calibration(dict(selected, boss=4), capability=capability)
+
+    execution = profile['daily']['execution']
+    assert execution['carry_selection']['slots'][0]['time'] == [411, 247, 50, 28]
+    nodes = require_daily_execution(profile, selected)
+    assert nodes['CBDailyPostKillRead']['action'] == 'DoNothing'
+    assert nodes['CBDailyPostKillConfirm']['max_hit'] == 1
+    for name in ('post_kill_reward', 'post_kill_refund'):
+        for index in range(3):
+            assert nodes[f'CBDailyDialog_{name}_{index}']['threshold'] == .94
+        invalid = deepcopy(profile)
+        invalid['daily']['execution'][name]['target'] = [5, 5, 12, 12]
+        with pytest.raises(ValueError, match='dialog_calibration_invalid:' + name):
+            require_daily_execution(invalid, selected)

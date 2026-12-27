@@ -1043,6 +1043,25 @@ def summary(report, *, player=False):
             return '正式三刀：实际 CP 不足，本轮已停止，未执行目标已保留。补足 CP 后可再次 Start 核对接续。'
         if result.get('outcome') == 'complete' and finished:
             return '正式三刀：本批已核实完成，记录已保存。'
+        if reason == 'clan_consumption_confirmation_expired':
+            return '正式三刀：本次确认已超时，未按这份确认单出刀。再次启动时会重新核对次数和目标。'
+        if result.get('outcome') == 'interruption_reviewed':
+            return ('正式三刀：已登记首刀中断，原战果仍未知，未计伤害。两次核实普通剩余 3 次、补偿 0 次。'
+                '本次未开战。要继续，请重新开始任务并核对新的挑战确认单。')
+        if reason == 'daily_previous_result_unknown':
+            return '正式三刀：上次出刀仍有未决记录。请保留账本和日志，核对个人实战记录、剩余次数和补偿库存，勿重复出刀。'
+        step = result.get('unsettled_step')
+        if step == 'waiting_for_result':
+            if reason == 'clan_battle_daily_result_header_static':
+                return ('正式三刀：等待结算超时，画面顶部的计时、伤害和血量区域持续未变。战果未核实。'
+                    '请保留日志，核对个人实战记录、剩余次数和补偿库存，勿重复出刀。')
+            if reason == 'clan_battle_daily_result_static':
+                return ('正式三刀：等待结算超时，连续多次读取到相同画面。战果未核实。'
+                    '请保留日志，核对个人实战记录、剩余次数和补偿库存，勿重复出刀。')
+            return '正式三刀：已开战，未核实结算。若画面停滞，请先保留现场和日志，核对个人实战记录与补偿库存，勿重复出刀。'
+        if step in ('return_after_result', 'verify_inventory'):
+            where = '返回大厅时' if step == 'return_after_result' else '核对剩余次数和补偿库存时'
+            return f'正式三刀：已保存伤害，{where}停止。消耗仍未核实，请保留账本和日志，勿重复出刀。'
         return '正式三刀：已停止。未核实的次数、结果或补偿不能视为完成；请保留记录，不要删账或重发。' + ('\n原因：' + reason if reason else '')
     if report.get('selected_modules') == ['clan_battle_simulation']:
         result = report['steps'][0].get('result', {})
@@ -1064,6 +1083,7 @@ def summary(report, *, player=False):
             'clan_battle_timing_window_unproven': '同一秒内的全部操作和读回无法确认完成，此切换轴不可执行。',
             'clan_battle_previous_result_unknown': '上次模拟结果仍未决，已阻止再次开战。重启不会解除保护，请保留游戏画面和日志并反馈。',
             'clan_battle_simulation_result_timeout': '等待模拟结算超时，请核对游戏画面并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。',
+            'clan_battle_simulation_result_header_static': '等待模拟结算超时，画面顶部的计时、伤害和血量区域持续未变。请保留日志，核对游戏画面。后续模拟已暂停，程序不会自动重开。',
             'clan_battle_simulation_result_static': '等待模拟结算超时，连续多次读取到相同画面。请检查游戏和模拟器并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。',
             'clan_battle_switch_missed': '已错过目标秒数，停止且不补点。',
             'clan_battle_controls_unknown': 'SET／AUTO 状态不明，停止且不补点。',

@@ -135,7 +135,8 @@ def resolve_profile_files(root, calibration, capabilities):
             if type(daily['execution']) is not dict:
                 raise ValueError('clan_battle_daily_execution_calibration_missing')
             sample_sections.append(daily['execution'])
-            for name in ('start_confirmation', 'carry_start_confirmation', 'result_reward'):
+            for name in ('start_confirmation', 'carry_start_confirmation', 'result_reward',
+                         'post_kill_reward', 'post_kill_refund'):
                 if name in daily['execution']:
                     if type(daily['execution'][name]) is not dict:
                         raise ValueError('clan_battle_daily_dialog_calibration_invalid:' + name)

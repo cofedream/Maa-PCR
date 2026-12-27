@@ -423,7 +423,7 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
                 throw new InvalidDataException("正式开场及继承校准缺失。[clan_battle_daily_opening_calibration_missing]");
             var personal = execution.ContainsKey("used_units");
             var executionKeys = new[] { "pages", "actions", "carry_slots", "boss_slots", "formation_owner", "formation_mode", "speed_one", "opening", "samples" };
-            var optional = new[] { "start_confirmation", "carry_start_confirmation", "result_reward" }.Where(execution.ContainsKey).ToArray();
+            var optional = new[] { "start_confirmation", "carry_start_confirmation", "result_reward", "post_kill_reward", "post_kill_refund" }.Where(execution.ContainsKey).ToArray();
             if (!Keys(execution, executionKeys.Concat(personal ? new[] { "used_units" } : Array.Empty<string>())
                 .Concat(new[] { "carry_selection", "nameplate_detection_roi" }.Where(execution.ContainsKey)).Concat(optional).ToArray()))
                 throw new InvalidDataException("正式执行校准字段不完整。[clan_battle_daily_execution_calibration_missing]");
@@ -441,6 +441,9 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
                 if (execution[name] is not JObject overlay || !Keys(overlay, "labels", "target", "samples")
                     || overlay["labels"] is not JArray labels || labels.Count != (name == "result_reward" ? 2 : 3)
                     || !labels.All(DailyNode) || !Roi(overlay["target"])
+                    || (name is "post_kill_reward" or "post_kill_refund")
+                        && (!labels.All(label => (string?)label["recognition"] == "TemplateMatch")
+                            || !ContainsRoi(labels[2]!["roi"], overlay["target"]))
                     || overlay["samples"] is not JArray { Count: 1 } overlaySamples || overlaySamples[0] is not JObject sample
                     || sample["page"]?.Type != JTokenType.String || (string?)sample["page"] != name)
                     throw new InvalidDataException("正式确认或奖励页校准无效。[clan_battle_daily_overlay_calibration_invalid:" + name + "]");
