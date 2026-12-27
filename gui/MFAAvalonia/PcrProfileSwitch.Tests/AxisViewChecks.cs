@@ -503,10 +503,11 @@ internal static class AxisViewChecks
             Check(startNote.Text == PcrAxisRunner.StartDescription(
                     PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
                 && startNote.Text.Contains("手动点“战斗开始”")
-                && startNote.Text.Contains("返时留空按 1:30（90 秒）")
+                && startNote.Text.Contains("返时允许留空，留空时按 1:30（90 秒）计算")
                 && startNote.Text.Contains("返时刀") && startNote.Text.Contains("使用延长时间")
                 && startNote.Text.Contains("编队页") && startNote.Text.Contains("手动点“战斗”")
-                && startNote.Text.Contains("玛那") && !startNote.Text.Contains("必须填写"),
+                && startNote.Text.Contains("玛那") && !startNote.Text.Contains("必须填写")
+                && !startNote.Text.Contains("默认"),
                 "formal_start_note_explains_player_action_support_and_return_time");
             var battleSecondsBox = (TextBox)viewType
                 .GetField("battleSecondsBox", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
@@ -516,7 +517,7 @@ internal static class AxisViewChecks
                 .GetField("battlePreviewNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
             var commitBattle = viewType.GetMethod("CommitBattleSeconds", BindingFlags.Instance | BindingFlags.NonPublic)!;
             Check(battleSecondsBox.IsVisible && battleSecondsBox.IsEnabled && battleSecondsLabel.IsVisible
-                && battleSecondsLabel.Text == "返时" && battleSecondsBox.Watermark == "默认90"
+                && battleSecondsLabel.Text == "返时" && battleSecondsBox.Watermark == "允许留空"
                 && battleSecondsBox.Text == "" && !battlePreviewNote.IsVisible
                 && ReferenceEquals(battleSecondsBox.GetLogicalParent(), settingsLine)
                 && settingsLine!.Children.IndexOf(startSceneSelector) < settingsLine.Children.IndexOf(battleSecondsBox)
@@ -527,10 +528,11 @@ internal static class AxisViewChecks
             Check(startNote.Text == PcrAxisRunner.StartDescription(
                     PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation)
                 && startNote.Text.Contains("自动点“模拟战开始”") && !startNote.Text.Contains("普通刀")
-                && startNote.Text.Contains("返时留空按 1:30（90 秒）")
+                && startNote.Text.Contains("返时允许留空，留空时按 1:30（90 秒）计算")
                 && startNote.Text.Contains("返时刀") && startNote.Text.Contains("使用延长时间")
                 && startNote.Text.Contains("编队页") && startNote.Text.Contains("模拟战开始")
-                && startNote.Text.Contains("手动点“战斗”") && !startNote.Text.Contains("必须填写"),
+                && startNote.Text.Contains("手动点“战斗”") && !startNote.Text.Contains("必须填写")
+                && !startNote.Text.Contains("默认"),
                 "simulation_note_explains_return_time_flow");
             Check(battleSecondsBox.IsVisible && battleSecondsBox.IsEnabled && battleSecondsLabel.IsVisible
                 && battleSecondsBox.Text == "" && !battlePreviewNote.IsVisible,
@@ -1339,15 +1341,16 @@ internal static class AxisViewChecks
         Dispatcher.UIThread.RunJobs();
         Check(LibraryOf(returnView)!.StartScene == PcrAxisRunner.StartSceneClanFormal
             && returnLabel.IsVisible && returnLabel.Text == "返时"
-            && returnBox.IsVisible && returnBox.IsEnabled && returnBox.Watermark == "默认90"
+            && returnBox.IsVisible && returnBox.IsEnabled && returnBox.Watermark == "允许留空"
             && returnBox.MaxLength == 3 && returnBox.Text == "" && !returnPreview.IsVisible,
             "formal_scene_shows_enabled_empty_return_field");
         var returnStartNote = (TextBlock)viewType
             .GetField("startNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(returnView)!;
-        Check(returnStartNote.Text.Contains("返时留空按 1:30（90 秒）", StringComparison.Ordinal)
+        Check(returnStartNote.Text.Contains("返时允许留空，留空时按 1:30（90 秒）计算", StringComparison.Ordinal)
             && returnStartNote.Text.Contains("返时刀", StringComparison.Ordinal)
             && returnStartNote.Text.Contains("手动点“战斗”", StringComparison.Ordinal)
-            && !returnStartNote.Text.Contains("必须填写", StringComparison.Ordinal),
+            && !returnStartNote.Text.Contains("必须填写", StringComparison.Ordinal)
+            && !returnStartNote.Text.Contains("默认", StringComparison.Ordinal),
             "formal_note_describes_default_90_and_return_knife");
         // Empty 返时 is allowed: the formal guard builds the standard 90-second
         // request and neither the view nor the library/start helpers refuse it.
@@ -1485,8 +1488,9 @@ internal static class AxisViewChecks
             "empty_return_value_clears_saved_setting_and_preview");
         var clearedReturnStatus = (string)viewType.GetProperty("StatusText", BindingFlags.Instance | BindingFlags.Public)!
             .GetValue(returnView)!;
-        Check(clearedReturnStatus == "返时留空，按 1:30（90 秒）执行。"
-            && !clearedReturnStatus.Contains("必须填写", StringComparison.Ordinal),
+        Check(clearedReturnStatus == "返时已留空，程序内按 90 秒（1:30）执行。"
+            && !clearedReturnStatus.Contains("必须填写", StringComparison.Ordinal)
+            && !clearedReturnStatus.Contains("默认", StringComparison.Ordinal),
             "clearing_return_field_reports_default_90_without_must_fill");
         // Whitespace-only text is the same unfilled state: normalized to empty,
         // stored as null, no preview and still the default 90 seconds.
@@ -1899,19 +1903,21 @@ internal static class AxisViewChecks
             "simulation_scene_shows_enabled_empty_return_field");
         var simTip = ToolTip.GetTip(simBox) as string;
         Check(simTip != null
-            && simTip.Contains("留空按 1:30（90 秒）执行", StringComparison.Ordinal)
+            && simTip.Contains("允许留空；留空时程序内按 90 秒（1:30）执行", StringComparison.Ordinal)
+            && simTip.Contains("仅公会战正式战与模拟战显示，训练固定 90 秒", StringComparison.Ordinal)
             && simTip.Contains("返时刀填游戏内“使用延长时间”的总时长", StringComparison.Ordinal)
             && simTip.Contains("6～90 或 101～130", StringComparison.Ordinal)
             && simTip.Contains("不要带冒号", StringComparison.Ordinal)
             && simTip.Contains("任务结束自动清空", StringComparison.Ordinal)
             && !simTip.Contains("必须填写", StringComparison.Ordinal)
+            && !simTip.Contains("默认", StringComparison.Ordinal)
             && !simTip.Contains("只对公会战正式战", StringComparison.Ordinal)
             && simTip.Split('\n').Length == 3,
             "return_tooltip_is_short_and_covers_formal_and_simulation");
         Check(simStartNote.Text == PcrAxisRunner.StartDescription(
                 PcrAxisRunner.DefaultStartPage, PcrAxisRunner.StartSceneClanSimulation)
             && simStartNote.Text.Contains("自动点“模拟战开始”", StringComparison.Ordinal)
-            && simStartNote.Text.Contains("返时留空按 1:30（90 秒）", StringComparison.Ordinal)
+            && simStartNote.Text.Contains("返时允许留空，留空时按 1:30（90 秒）计算", StringComparison.Ordinal)
             && simStartNote.Text.Contains("返时刀", StringComparison.Ordinal)
             && simStartNote.Text.Contains("使用延长时间", StringComparison.Ordinal)
             && simStartNote.Text.Contains("编队页", StringComparison.Ordinal)
@@ -1919,6 +1925,7 @@ internal static class AxisViewChecks
             && simStartNote.Text.Contains("支援", StringComparison.Ordinal)
             && simStartNote.Text.Contains("可能消耗玛那", StringComparison.Ordinal)
             && !simStartNote.Text.Contains("必须填写", StringComparison.Ordinal)
+            && !simStartNote.Text.Contains("默认", StringComparison.Ordinal)
             && !simStartNote.Text.Contains("返时栏", StringComparison.Ordinal),
             "simulation_start_note_shows_return_flow_from_boss_detail");
         // Simulation with an empty/blank 返时 also starts with the standard 90
@@ -2150,11 +2157,12 @@ internal static class AxisViewChecks
             Check(axisSummary.StartsWith("本次：打轴器", StringComparison.Ordinal)
                 && axisSummary.Contains("正式战由你手动开战", StringComparison.Ordinal)
                 && axisSummary.Contains("模拟战自动点“模拟战开始”", StringComparison.Ordinal)
-                && axisSummary.Contains("返时留空按 1:30（90 秒）", StringComparison.Ordinal)
+                && axisSummary.Contains("返时允许留空（程序内按 90 秒计）", StringComparison.Ordinal)
                 && axisSummary.Contains("返时刀填游戏内“使用延长时间”的总时长", StringComparison.Ordinal)
                 && axisSummary.Contains("编队页", StringComparison.Ordinal)
                 && axisSummary.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
                 && axisSummary.Contains("支援可能消耗玛那", StringComparison.Ordinal)
+                && !axisSummary.Contains("默认", StringComparison.Ordinal)
                 && !axisSummary.Contains("须在返时栏填写", StringComparison.Ordinal)
                 && !axisSummary.Contains("必须填写", StringComparison.Ordinal)
                 && !axisSummary.Contains("只接 90 秒普通刀", StringComparison.Ordinal)

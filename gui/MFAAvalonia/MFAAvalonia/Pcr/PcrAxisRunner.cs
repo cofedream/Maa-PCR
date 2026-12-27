@@ -997,7 +997,7 @@ public static class PcrAxisRunner
         var formation = pageValue == StartPageFormation;
         var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
         const string support = "如选用支援，程序识别到借用弹窗会自动确认一次，可能消耗玛那。";
-        const string returnHint = "返时留空按 1:30（90 秒）；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”。";
+        const string returnHint = "返时允许留空，留空时按 1:30（90 秒）计算；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”。";
         return sceneValue switch
         {
             StartSceneClanFormal => opening + "公会战正式战由你手动点“战斗开始”。" + returnHint
@@ -1090,7 +1090,7 @@ public static class PcrAxisRunner
 
     // clan_formal and clan_simulation use the 返时栏 (T=90 is the ordinary/standard
     // run); training and training_ground are fixed to 90 and ignore any stored
-    // value. An unfilled clan value (null) runs the standard 90 seconds.
+    // value. An unfilled clan value (null) is treated as the standard 90 seconds.
     public static bool SupportsBattleSeconds(string? startScene)
         => startScene is StartSceneClanFormal or StartSceneClanSimulation;
 
@@ -1380,8 +1380,8 @@ public static class PcrAxisRunner
     // Builds the request for an explicit Start from the confirmed document of the
     // active library config (or the legacy single file while the library does not
     // exist yet) together with the page-level ending and starting settings stored in
-    // the index, including the optional 返时 total. An unfilled 返时 runs the
-    // standard 90 seconds; every failure stays fail-closed with the existing
+    // the index, including the optional 返时 total. An unfilled 返时 is treated as
+    // the standard 90 seconds; every failure stays fail-closed with the existing
     // codes, and a return run (T<90) with no executable row is refused before any
     // request can be sent.
     public static JObject CreateStartRequest(string configDirectory)
@@ -1585,7 +1585,7 @@ public static class PcrAxisRunner
     // the start prechecks. The old 4x / >85 refusals keep their exact order and
     // codes; a direct document path (startScene null) has no page-level 返时 and
     // keeps the standard 90-second behavior. An unfilled clan 返时 (null) is also
-    // the standard 90-second flow; only an explicit T<90 requires formation and at
+    // treated as the standard 90-second flow; only an explicit T<90 requires formation and at
     // least one executable row.
     internal static void RequireExecutable(PcrAxisDocument document, string? startScene, string? startPage,
         int? storedBattleSeconds)

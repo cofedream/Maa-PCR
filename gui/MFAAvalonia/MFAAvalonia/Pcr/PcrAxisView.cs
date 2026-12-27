@@ -298,7 +298,7 @@ public sealed partial class PcrAxisView : UserControl
                 "打轴器配置“" + name + "”已在其他窗口修改，页面还是旧内容，因此拒绝开始。"
                 + "请在打轴器页点“还原”重新载入并核对后再开始任务。");
         // 返时 rules are checked here before the request exists (zero input): an
-        // unfilled clan 返时 (null) runs the standard 90 seconds; an explicit
+        // unfilled clan 返时 (null) is treated as the standard 90 seconds; an explicit
         // return mode (T<90) only starts from the formation page and needs at
         // least one executable row. The shared check also keeps the old 4x / >85
         // refusals at this entry.
@@ -618,8 +618,8 @@ public sealed partial class PcrAxisView : UserControl
         line.Children.Add(startSceneSelector);
         // 返时栏 sits right beside 开始设置 and is only shown/enabled for
         // 公会战正式战与模拟战. Training scenes are fixed to 90 seconds and never
-        // keep a visible value. Empty means unfilled and runs the standard 90
-        // seconds; valid values are validated and saved on commit (LostFocus /
+        // keep a visible value. Empty is allowed and is treated as the standard 90
+        // seconds inside the program; valid values are validated and saved on commit (LostFocus /
         // Enter / Start) without touching the axis document.
         battleSecondsLabel = new TextBlock
         {
@@ -629,13 +629,13 @@ public sealed partial class PcrAxisView : UserControl
         line.Children.Add(battleSecondsLabel);
         battleSecondsBox = new TextBox
         {
-            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "默认90",
+            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "允许留空",
             VerticalAlignment = VerticalAlignment.Center, IsVisible = false, IsEnabled = false
         };
         AutomationProperties.SetName(battleSecondsBox, "打轴器返时秒数");
         ToolTip.SetTip(battleSecondsBox, string.Join("\n", new[]
         {
-            "留空按 1:30（90 秒）执行；仅公会战正式战与模拟战显示，训练固定 90 秒。",
+            "允许留空；留空时程序内按 90 秒（1:30）执行。仅公会战正式战与模拟战显示，训练固定 90 秒。",
             "返时刀填游戏内“使用延长时间”的总时长，可填 6～90 或 101～130，不要带冒号。",
             "任务结束自动清空。"
         }));
@@ -855,7 +855,7 @@ public sealed partial class PcrAxisView : UserControl
         status.Text = library.BattleSeconds is { } saved
             ? "返时设置已保存为 " + PcrAxisRunner.FormatBattleClock(saved) + "（"
                 + saved.ToString(CultureInfo.InvariantCulture) + " 秒）；本场任务结束后会自动清空。"
-            : "返时留空，按 1:30（90 秒）执行。";
+            : "返时已留空，程序内按 90 秒（1:30）执行。";
     }
 
     // Normalizes on LostFocus / Enter / before Start: valid text is shown in clock
