@@ -252,7 +252,13 @@ def test_area_and_refresh_policy_limits_and_balance_floor_are_applied_per_shop()
     assert model['refresh_cost'] == 600
     stopped = project_score(SCORE, 5, 0, dict(state, shop_strategy=dict(
         state['shop_strategy'], refresh_min_balance=50_000)))['economy']
-    assert stopped['refresh_cost'] == 0
+    # Stop three has exactly enough after one relic and one imprint.
+    # Refresh now instead of buying out both rows and missing the floor.
+    first = stopped['shops'][0]
+    assert stopped['refresh_cost'] == first['refresh_cost'] == 300
+    assert first['initial'] - sum(first['prices'][:2]) - first['refresh_cost'] == 50_000
+    too_high = dict(state, shop_strategy=dict(state['shop_strategy'], refresh_min_balance=60_000))
+    assert project_score(SCORE, 5, 0, too_high)['economy']['refresh_cost'] == 0
     no_shops = project_score(SCORE, 5, 0, dict(state, buy_relics=False))
     assert no_shops['shop_score'] == no_shops['remaining_shops'] == 0
     assert no_shops['economy']['refresh_cost'] == no_shops['economy']['shop_cost'] == 0
@@ -265,9 +271,12 @@ def test_old_equal_share_reserve_and_first_area_refresh_are_retired():
     route = path('17', '17', '18')
     state = dict(units=15, gold=6600, refresh_shop=True, shop_strategy=dict(ADAPTIVE, refresh_from_area=1))
     first, last = project_score(route, 1, 0, state)['economy']['shops']
-    assert first['reserved'] == 0 and first['prices'] == [1800, 1800, 2800]
+    assert first['reserved'] == 0 and first['prices'] == [1800, 1800, 1200]
     assert first['refreshes'] == 0 and first['refresh_cost'] == 0
-    assert first['balance'] == last['initial'] == 200
+    assert first['balance'] == last['initial'] == 1800
+    assert last['prices'] == [1800] and last['balance'] == 0
+    assert project_score(route, 1, 0, state)['shop_score'] > project_score(
+        route, 1, 0, dict(state, shop_strategy={}))['shop_score']
 
 
 @pytest.mark.parametrize('settings', [None, 'legacy', 'adaptive', Strategy(

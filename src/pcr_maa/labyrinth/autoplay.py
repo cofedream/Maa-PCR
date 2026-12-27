@@ -73,6 +73,17 @@ def _poll_pause(tasker,batch,node,reason):
             time.sleep(min(.05, end - now, deadline - now))
 
 
+def retry_plan(strategy, boss, switched, retries):
+    """Use the same retry limit for a speculative lineup and an actual defeat."""
+    fallback = (boss and strategy.boss_mode == 'single' and not switched
+                and strategy.single_boss_fallback_to_multi_after_three_failures)
+    if fallback and retries >= strategy.single_boss_retry_count_before_multi:
+        return 0, True
+    limit = max(1 if boss else 2, 2 if strategy.reroll_after_three_battle_failures else 0,
+                strategy.single_boss_retry_count_before_multi if fallback else 0)
+    return (retries + 1, False) if retries < limit else None
+
+
 def remaining_shops_in_route(route,node,*,settings=None):
     """Count later shops on the selected path, not alternative branches."""
     nodes=getattr(route,'nodes',())
@@ -595,7 +606,12 @@ class MaaRunActions:
 
     def choose_reward(self,kind,route,node,reward_id):
         if kind=='link_reward':
-            result=self.link.choose(self.batch,route.enter_id,reward_id)
+            def planning():
+                from .roles import configured_optimizer
+                from .event_context import protocol_forecast
+                optimizer = configured_optimizer(self.batch.settings.strategy)
+                return optimizer.profiles, tuple(self.owned + self.role_pending), protocol_forecast(self, route, node)
+            result=self.link.choose(self.batch,route.enter_id,reward_id,planning=planning)
             self.acquisition_active=True
             closed_signature=tuple(result['closed_reward_signature'])
             _,following=self._after_item_close(route,node,closed_signature,
@@ -741,6 +757,8 @@ class MaaRunActions:
         if self.team is None:raise BatchStopped('team_not_prepared')
         self.battle_result_scene=None
         def read(enter,block):
+            if planner and planner.work:
+                planner.during_battle(node)
             started=native.active_now();deadline=min(native.RUN_DEADLINE.get(),started+300)
             token=native.RUN_DEADLINE.set(deadline);team_grace=True;team_visible_since=started
             last=None;observations=0;stalls=0
@@ -813,6 +831,7 @@ class MaaRunActions:
 
     def shop(self,route,node):
         from .rewards import forecast_for_reward
+        from .event_context import protocol_boundary
         from .shop_execution import MaaShop
         self.shop_adapter=MaaShop(self.tasker,self.stamp,timings=self.batch.timings)
         remaining=remaining_shops_in_route(route,node,settings=self.batch.settings)
@@ -821,6 +840,7 @@ class MaaRunActions:
             buy_relics=self.batch.settings.buy_relics,refresh_shop=self.batch.settings.refresh_shop,area=node.area,
             locked_focus=self.relic_focus,priority=self.batch.settings.strategy.relic_mark_priority,characters=self.characters,
             final_shop=remaining==0,remaining_shops=remaining,owned_relic_ids=tuple(sorted(self.owned_relic_ids)),
+            forecast=protocol_boundary(self, route, node),
             reward_forecast=lambda **facts: forecast_for_reward(self, route, node, kind='shop', **facts))
         equipment_state.shop_result(self.batch,route,node,result)
         if ((getattr(self.batch,'score',None) is not None or getattr(self,'score_assets_enabled',False))
@@ -1259,16 +1279,12 @@ class AutoplayRunner:
                     strategy=batch.settings.strategy
                     boss=node.block_type==8
                     switched=node.block_id in getattr(self.actions,'force_multi_blocks',set())
-                    fallback=(boss and strategy.boss_mode=='single' and not switched
-                        and strategy.single_boss_fallback_to_multi_after_three_failures)
-                    switch=fallback and retries>=strategy.single_boss_retry_count_before_multi
-                    limit=max(1 if boss else 2,2 if strategy.reroll_after_three_battle_failures else 0,
-                        strategy.single_boss_retry_count_before_multi if fallback else 0)
-                    if (not getattr(self,'owned_defeat',False) or retries>=limit and not switch
+                    plan = retry_plan(strategy, boss, switched, retries)
+                    if (not getattr(self, 'owned_defeat', False) or plan is None
                             or 'RETRY' not in scene.payload.get('controls',{})):
                         return self._result(handle,route,'defeated',scene)
                     if getattr(batch,'score',None) is not None:batch.score.budget.check_time()
-                    next_retry=0 if switch else retries+1
+                    next_retry, switch = plan
                     scene=self._do(batch,route,scene,'retry_battle',{'team','normal_challenge','ex_challenge','boss_challenge'},
                         extra=dict(block_id=node.block_id,retry=next_retry,boss_fallback_to_multi=switch))
                     if switch:
@@ -1337,6 +1353,8 @@ class AutoplayRunner:
                             if retry:
                                 result=self._result(handle,route,'score_retire_requested',scene)
                                 return score.request_retire(route,result,retry)
+                        if nxt is not None and nxt.block_type == 8 and self.cursor.index + 2 == len(route.nodes):
+                            score.before_final_boss(route)
                     previous=self.cursor.index
                     scene=self._move(batch,route,scene,located=located)
                     if self.cursor.index!=previous:
@@ -1391,6 +1409,8 @@ class AutoplayRunner:
                         if node.block_type in (2,3) and getattr(batch,'score',None) is not None:
                             batch.score.revived_blocks.add(node.block_id)
                     elif result.get('outcome')!='won':raise BatchStopped('battle_result_unknown')
+                    elif node.block_type in (2, 3, 8) and getattr(batch, 'score', None) is not None:
+                        batch.score.won_blocks.add(node.block_id)
                     self.cursor.node_finished=True
                     if node.block_type==8 and self.cursor.index==len(route.nodes)-1:
                         self.cursor.final_boss_won=True;self.cursor.final_settlement_phase='before_score'

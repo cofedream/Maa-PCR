@@ -14,7 +14,7 @@ from pcr_maa.labyrinth.routes import Policy
 from pcr_maa.preset_execution import Journal
 from test_labyrinth import Port
 from test_labyrinth_autoplay import make, route_for, sequence
-from test_labyrinth_screen_run import request_body
+from test_labyrinth_legacy_checkpoint import request_body
 
 
 def summaries(folder):

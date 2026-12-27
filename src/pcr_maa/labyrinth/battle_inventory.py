@@ -19,8 +19,8 @@ from .readback import single_task_node
 from .relic_recognition import load_catalog
 from .roster import _PAGE, roster_pipeline
 from .scene import _primitive, runtime_resource
-from .screen_inventory import status_tab_selected
-from .screen_inventory_relics import _ANCHOR
+from .inventory_view import status_tab_selected
+from .inventory_view import RELIC_TAB_ANCHOR as _ANCHOR
 
 
 _NAME = 'LabyModelRelics'

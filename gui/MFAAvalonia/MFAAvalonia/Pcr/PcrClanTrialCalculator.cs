@@ -34,6 +34,8 @@ internal static class PcrClanTrialCalculator
         return new((bool)value["enabled"]!, (string)value["executable"]!);
     }
 
+    internal static string ExecutableForReuse(string directory) => LocalExecutable(ReadSettings(directory).Executable);
+
     private static string LocalExecutable(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||

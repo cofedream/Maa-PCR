@@ -19,6 +19,7 @@ class EventForecast:
     target: int | None = None
     battle: dict = field(default_factory=dict)
     future_shop_areas: tuple[int, ...] | None = None
+    recruit_gains: dict = field(default_factory=dict, compare=False)
 
     @property
     def wallet(self):
@@ -90,6 +91,13 @@ class Continuation:
         policy = _Policy.read(state.get('shop_strategy'))
         discount = 10 * (state.get('guild_id') == 3 or 40003 in (state.get('owned_relic_ids') or ()))
         discount += 25 * (21 in (state.get('enhance_node_ids') or ()))
+        if policy.adaptive:
+            from .shop_budget import plan
+            from .shop_planning import future_stops
+            stops = future_stops(self.forecast)
+            points, _, _ = plan((stops[0]._replace(income=wallet),) + stops[1:],
+                                100 - discount, minimum=policy.refresh_min_balance)
+            return points * self.rate // 100
         points = 0
         for i, area in enumerate(self.shops):
             allowed, refresh = area_shop_options(area, refresh_shop=state.get('refresh_shop', True))

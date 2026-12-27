@@ -19,7 +19,8 @@ from .batch import BatchStopped
 from .scene import (MaaSceneRuntime, OBSERVATION_TIMEOUT_SECONDS, _primitive,
                     _box, _complete_ocr_miss, runtime_resource, _RULES)
 from .strategies import Relic, MARKS
-from .shop_planning import area_shop_options, choose_shop, offer_tier, refresh_floor
+from .shop_budget import FEES
+from .shop_planning import area_shop_options, choose_shop, future_stops, offer_tier, refresh_floor
 from .relics import Word,_attribute,RelicIconCapture,THRESHOLD,relic_catalog
 from .timing import Timings
 from .shop_viewport import shop_scroll_position, lower_row_offsets, lower_sold_slots, top_sold_slots
@@ -1187,7 +1188,7 @@ class MaaShop:
 
     def run(self,batch,enter_id,block_id,*,owned=(),stacks=None,context=None,buy_relics=True,refresh_shop=False,
             area=None,locked_focus=None,priority=(),characters=None,final_shop=False,remaining_shops=None,
-            owned_relic_ids=(),reward_forecast=None):
+            owned_relic_ids=(),reward_forecast=None,forecast=None):
         if self.blocked:raise BatchStopped('shop_blocked')
         self.observer.stopped = self.scene.stopped = self.scene.observer.stopped = batch.stopped
         observed_stacks = None if stacks is None else dict(stacks)
@@ -1201,6 +1202,11 @@ class MaaShop:
         collected = {rid for rid in owned_relic_ids if type(rid) is int and rid > 0}
         seen_names = set()
         lower_floor = None
+        adaptive = strategy_value(strategy, 'shop_planning') == 'adaptive'
+        mode = strategy_value(getattr(batch.settings, 'policy', None), 'mode', 'smart_score')
+        future = future_stops(forecast) if adaptive and buy_relics else ()
+        rows = {}
+        roster = None
 
         def ready(value):
             viewport = value.get('viewport', 'absent')
@@ -1244,14 +1250,38 @@ class MaaShop:
                 floor = refresh_floor(items)
                 if lower_floor is not None:
                     floor = min(floor, lower_floor)
+                if adaptive and viewport in ('top', 'bottom') and characters is not None:
+                    rows[viewport] = offers, floor, fee
+                    if (viewport == 'top' and 'bottom' not in rows and balance > 0
+                            and needs_lower_row(items)):
+                        current, receipt = self._change_row(batch, enter_id, block_id, current, 'bottom')
+                        continue
+                    if 'top' in rows and 'bottom' in rows:
+                        # The lower three cards include any imprints that have
+                        # moved into the top row. Never count them twice.
+                        top, upper_floor, fee = rows['top']
+                        bottom, lower_floor, _ = rows['bottom']
+                        offers = [i for i in top if i['kind'] == 'relic'] + bottom
+                        floor = min(upper_floor, lower_floor)
+                if adaptive and any(i['kind'] == 'role_imprint' for i in offers):
+                    from .recruitment import Roster
+                    from .roles import load_optimizer
+                    if roster is None or roster.owned != frozenset(roles):
+                        roster = Roster(load_optimizer().profiles, roles, forecast)
                 plan = choose_shop(area=area, balance=balance, offers=offers, final_shop=final_shop,
-                                   refresh_price=fee, floor=floor)
+                                   refresh_price=fee, floor=floor, adaptive=adaptive, future=future,
+                                   later_fees=FEES[cycle+1:refresh_limit or len(FEES)], minimum=minimum_balance,
+                                   roster=roster, mode=mode, focus=locked_focus)
+                if plan.offer is not None and not any(plan.offer is item for item in items):
+                    target = 'top' if viewport == 'bottom' else 'bottom'
+                    current, receipt = self._change_row(batch, enter_id, block_id, current, target)
+                    continue
                 selected = plan.offer
                 # The first three cards can hide the entire random-imprint row.
                 # A visible title alone is not a quote. Return to the top before
                 # refreshing or spending spare coins on a three-star relic.
                 ordinary = selected and offer_tier(selected) != 3
-                if (not ordinary and viewport == 'top' and lower_floor is None
+                if (not adaptive and not ordinary and viewport == 'top' and lower_floor is None
                         and characters is not None and balance > 0 and needs_lower_row(items)):
                     current, receipt = self._change_row(batch, enter_id, block_id, current, 'bottom')
                     continue
@@ -1277,6 +1307,7 @@ class MaaShop:
                 if plan.action == 'refresh':
                     result = self._refresh(batch, enter_id, block_id, current, cycle) or {}
                     current = None
+                    rows.clear()
                     if result.get('refresh_refused') is True:
                         refresh_unavailable = True
                         continue
@@ -1319,6 +1350,13 @@ class MaaShop:
                     clicked_purchase=batch.transaction('purchase',fields_purchase,lambda oid:self.purchase_once(quote,oid,batch=batch))
                     result=batch.observation(self.purchase_readback(batch,quote,clicked_purchase),**fields_purchase)
                 purchased.append(result)
+                # A paid card can compact the shelf. Never execute another
+                # purchase from this observation. Only the unscrolled upper
+                # relic row can still inform a comparison from below.
+                rows.pop('bottom', None)
+                if viewport != 'bottom':
+                    rows.clear()
+                    lower_floor = None
                 close_fields=dict(enter_id=enter_id,item_id=identifier,navigation_target='shop')
                 complete=_readback(result['native'])
                 confirm=complete['words']['Confirm'][0]['box']

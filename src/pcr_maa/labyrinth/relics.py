@@ -917,6 +917,8 @@ class MaaRelicReward:
         strategy=getattr(batch.settings,'strategy',None)
         priority=priority or strategy_value(strategy,'relic_mark_priority',())
         with self.timings.measure('strategy'):
+            if callable(planning) and all(o.identity is not None for o in offers):
+                planning = planning()
             selected = choose_offer(offers, observed_stacks, area=area,
                                     locked_focus=locked_focus, priority=priority, planning=planning,
                                     explain=getattr(batch, 'emit_log', None))

@@ -8,12 +8,12 @@ from dataclasses import replace
 from operator import itemgetter
 
 from .route_geometry import can_move
-from .route_planning import BOSS, EX, SHOP, START, _layout
+from .route_planning import BOSS, EVENT, EX, SHOP, _layout
 from .routes import BOSSES, SMART_MODE, Node, Policy, Route, select_route
 from .run_statistics import _MIN_SAMPLES
 from .score_economy import OpeningProjections, project_score
 from .score_history import _wilson_upper
-from .score_screening import advise, calibration, opening_floor, potential
+from .score_screening import advise, calibration, competitive_floor, opening_floor, potential, qualifying_score, route_floor
 
 
 # Bound both work on the DAG and the number of economic projections. Reaching
@@ -94,12 +94,11 @@ def _forward(route, difficulty, policy, offset):
 def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node], edges, roots):
     """One representative per distinct economic outcome, never per complete path.
 
-    project_score only observes type counts within a floor between shops. Keep
-    all START and SHOP boundaries, including consecutive ones. A digit per node
-    type in base (map size + 1) encodes those counts without carries or hashing.
-    The prefix, including its actual inventory, is shared by every alternative.
+    Between shops, battle income and guaranteed drops depend only on counts.
+    Events depend on their area, shops on both area and order. Encode counts
+    in base (map size + 1) so distinct wallets cannot collide.
     """
-    weights = tuple((len(nodes) + 1) ** kind for kind in range(BOSS + 1))
+    weights = tuple((len(nodes) + 1) ** kind for kind in range(BOSS + 6))
     states = {None: {(0,): ()}}
     # Each parent copies its child tails into new tuples. Drop a child table
     # after its last consumer, keeping the roots for the ordered final pass.
@@ -112,8 +111,8 @@ def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node],
     for uid in reversed(edges):  # _forward inserts the live subgraph in topological order
         node = nodes[uid]
         kind = node.block_type
-        boundary = (0, -kind) if kind in (START, SHOP) else None
-        delta = weights[kind]
+        boundary = (0, -node.area) if kind == SHOP else None
+        delta = weights[BOSS + node.area if kind == EVENT else kind]
         result = {}
         size = 0
         for child in edges[uid]:
@@ -196,6 +195,8 @@ def _impossible(row, target):
 def _compare(rows, difficulty, policy, active_target, *, minimum_expected=0):
     """Retain one leader per kind of evidence, without storing every shop simulation."""
     smart = policy.score_screening == 'smart'
+    relative = (policy.split_budget and not policy.opening_min_score
+                and 0 < minimum_expected < opening_floor(policy.target_score))
 
     def rank(row, odds, clears):
         expected = row['calibrated_score'] if smart else row['expected_score']
@@ -214,7 +215,9 @@ def _compare(rows, difficulty, policy, active_target, *, minimum_expected=0):
         # Apply the raw floor before any statistical adjustment, both inside
         # a cohort and when comparing its leader with the other cohorts.
         # If no route qualifies, preserve the previous ranking for the report.
-        return (row['expected_score'] >= minimum_expected,
+        value = qualifying_score(row, adaptive=policy.split_budget and not policy.opening_min_score)
+        floor = route_floor(row, policy.target_score, minimum_expected) if relative else minimum_expected
+        return (value >= floor,
                 not _impossible(row, active_target), not screened, chance, adjusted, expected,
                 difficulty == 5 and row['ex_battles'] >= 6, row['conservative_score'],
                 -row.get('risk', 0), row['upper_score'])
@@ -296,7 +299,7 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
         history = None
     target = policy.target_score
     smart = policy.score_screening == 'smart'
-    if smart and (state is None or isinstance(state, dict)):
+    if smart and (state is None or isinstance(state, dict) and not state.get("smart_scenarios")):
         state = dict(state or {}, smart_scenarios=True)
     assessments = {}
     evidence = {}
@@ -341,15 +344,15 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
 
     old = {}
     try:
-        if not offset and (state is None or isinstance(state, dict)):
+        if not offset and not isinstance(state, OpeningProjections) and (state is None or isinstance(state, dict)):
             state = OpeningProjections(state)
         old = project(route)
         active = target if old['confirmed_score'] < target else 0
-        minimum_expected = 0
-        if (not offset and policy.mode == SMART_MODE and smart
+        minimum_expected = policy.opening_min_score if not offset else 0
+        if (not minimum_expected and not offset and policy.mode == SMART_MODE and smart
                 and policy.score_action in ('opening', 'continuous') and policy.score_max_rerolls > 0
                 and state.get('allow_opening_reroll', True) is True):
-            minimum_expected = opening_floor(target)
+            minimum_expected = competitive_floor(target, state.get('opening_peers'))
         best, forecast, bounds = _compare(forecasts(old), difficulty, policy, active,
                                           minimum_expected=minimum_expected)
     except _BudgetExceeded:
@@ -372,6 +375,16 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
                     report['pace_gain'] = gain
         report.update(reference)
     report.update(forecast if changed else old)
+    if not offset and minimum_expected and state.get("opening_peers") is not None:
+        report.update(opening_threshold=route_floor(report, target, minimum_expected),
+                      opening_comparisons=len(state['opening_peers']))
+    if not offset and getattr(state, 'last_nodes', None) is not None:
+        # The caller owns its explanation, including the two nested ledgers.
+        from copy import deepcopy
+        for key in ('economy', 'upper_economy'):
+            if key in report:
+                report[key] = deepcopy(report[key])
+        state.last_nodes = None
     report.update(complete=True, changed=changed, reason=reason,
                   gain=report['expected_score'] - old['expected_score'], **bounds)
     # Reroll maps stay on the original economic fast path. Once an actual

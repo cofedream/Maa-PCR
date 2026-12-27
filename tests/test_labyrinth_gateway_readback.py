@@ -25,7 +25,8 @@ def wire(monkeypatch):
     client._sdk_uid, client._sdk_access_key = 'test-uid', 'test-access-key'
     client._expected_viewer_id = client.auth.viewer_id = 123
     client.auth.headers.update({'SID': 'old-id', 'REQUEST-ID': 'old-request'})
-    probe = SimpleNamespace(client=client, generation=client.session_generation, sessions=[],
+    client.passports = 43
+    probe = SimpleNamespace(balance=43, client=client, generation=client.session_generation, sessions=[],
                             calls=[], headers=[], replies=[], auth=[], waits=[], logs=[],
                             login_error=None, login_viewer=123, hook=None)
 
@@ -58,6 +59,9 @@ def wire(monkeypatch):
             return SimpleNamespace(is_risk=False)
         if name == 'CheckGameStartRequest':
             return SimpleNamespace(now_tutorial=True)
+        if name == 'LoadIndexRequest':
+            items = [] if probe.balance is None else [SimpleNamespace(id=99013, stock=probe.balance)]
+            return SimpleNamespace(item_list=items)
         if name == 'HomeIndexRequest':
             client.auth.viewer_id = probe.login_viewer
             client.auth.headers.update({'SID': 'new-id', 'REQUEST-ID': 'new-request'})
@@ -257,7 +261,7 @@ def test_renewed_generation_must_not_change_between_idle_reads(wire):
 
 def test_retire_returns_the_original_idle_readback_and_only_retries_the_read(wire):
     idle = dict(enter_id=0, guild_id=3, labyrinth_enhance_node_list=[11, 21])
-    wire.replies = [reply({}), reply(status=502), reply(idle)]
+    wire.replies = [reply(dict(reward_list=[dict(id=99013, count=1, stock=44)])), reply(status=502), reply(idle)]
     assert asyncio.run(wire.client.retire_and_readback(777)) == idle
     assert wire.calls == ['retire', 'top', 'top'] and not wire.auth
     assert wire.client.session_generation is wire.generation
@@ -278,3 +282,46 @@ def test_owner_stop_cancels_inner_read_retry(wire):
     wire.replies = [reply(status=502), reply(status=502), reply(dict(enter_id=0))]
     failed_enter(wire, 'stopped', stopped=lambda: len(wire.waits) >= 2)
     assert wire.calls == ['enter', 'top']
+
+
+@pytest.mark.parametrize('after', [None, 0, 42, 43, 45, 100, True])
+def test_empty_top_alone_cannot_prove_a_refund(wire, after):
+    wire.replies = [reply({}), reply(dict(enter_id=0))]
+    wire.balance = after
+    with pytest.raises(protocol.ProtocolFailure, match='passport_unverified'):
+        asyncio.run(wire.client.retire(777))
+    assert wire.calls == ['retire', 'top'] and wire.auth == ['LoadIndexRequest']
+    assert wire.client.phase == 'closed' and wire.client.refund is None
+
+
+@pytest.mark.parametrize('bad', [dict(count=0), dict(count=True), dict(stock=43), dict(stock=None)])
+def test_inconsistent_refund_is_not_overridden_by_another_read(wire, bad):
+    row = dict(id=99013, count=1, stock=44)
+    row.update(bad)
+    wire.replies = [reply(dict(reward_list=[row])), reply(dict(enter_id=0))]
+    with pytest.raises(protocol.ProtocolFailure, match='passport_unverified'):
+        asyncio.run(wire.client.retire(777))
+    assert not wire.auth and wire.calls == ['retire', 'top']
+
+
+def test_startup_refund_can_use_missing_reward_inventory_readback(wire):
+    wire.balance = 44
+    wire.replies = [reply({}), reply(dict(enter_id=0))]
+    assert asyncio.run(wire.client.retire(777)) is True
+    assert wire.client.refund == dict(enter_id=777, after=44, expected=44, source='inventory')
+    assert wire.calls == ['retire', 'top'] and wire.auth == ['LoadIndexRequest']
+
+
+@pytest.mark.parametrize('before', [99, None])
+def test_unknown_or_full_inventory_prevents_retire(wire, before):
+    wire.client.passports = before
+    with pytest.raises(protocol.ProtocolFailure, match='passport_unverified'):
+        asyncio.run(wire.client.retire(777))
+    assert wire.calls == []
+
+
+def test_refund_must_stay_in_same_game_day(wire, monkeypatch):
+    monkeypatch.setattr(protocol, '_game_day', lambda: wire.client._balance_day + 1)
+    with pytest.raises(protocol.ProtocolFailure, match='passport_unverified'):
+        asyncio.run(wire.client.retire(777))
+    assert wire.calls == []

@@ -20,22 +20,24 @@ _CLIENT_AFTER_PROTOCOL = frozenset({'client_stop_after_protocol', 'client_start_
 
 
 class RestartTarget:
-    """The server run pinned by the first authenticated TOP of one Start.
-
-    Automatic retries reuse the same object so a fresh login may retry the
-    pinned run, but a different non-zero run is left untouched for the player.
-    """
-    __slots__ = ('enter_id',)
-
+    """One explicit Start may issue at most one startup RETIRE."""
     def __init__(self):
-        self.enter_id = None
+        self.enter_id = self.expected = None
+        self.sent = False
 
     def observe(self, top):
         enter_id = top['enter_id']
         if self.enter_id is None:
             self.enter_id = enter_id
-        elif enter_id and enter_id != self.enter_id:
+        elif enter_id and (self.sent or enter_id != self.enter_id):
             raise BatchStopped('restart_state_changed')
+        if self.sent and self.expected is not None and top.get('passports') != self.expected:
+            raise BatchStopped('passport_unverified')
+
+    def retiring(self, top):
+        self.sent = True
+        if top.get('passports') is not None:
+            self.expected = top['passports'] + 1
 
 
 def _intent_enter_id(intent):
@@ -211,14 +213,7 @@ def _usable_tail_or_stop(journal, binding, operation=None):
 
 
 def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, retry_target=None):
-    """keep_old_run is off: the authenticated server state alone decides.
-
-    A new player request may retire the current run. Automatic retries of
-    that request may retire the same pinned run again under a fresh session,
-    within the caller's attempt budget, but must not discard a different run.
-    Earlier intents are never rewritten as success; unverifiable state stops
-    before any input.
-    """
+    """A new Start may retire an active run. Automatic retries only reconcile it."""
     with journal.locked(), recovery.locked():
         retiring = _usable_tail_or_stop(recovery, binding, 'restart_retire')
         pending = _usable_tail_or_stop(journal, binding)
@@ -239,6 +234,8 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, r
             progress(dict(stage='retiring'))
             batch = Batch(request.settings, port, recovery, binding, stopped=stop)
             enter = top['enter_id']
+            if retry_target is not None:
+                retry_target.retiring(top)
             try:
                 batch.transaction('restart_retire', dict(enter_id=enter),
                                   lambda oid: port.retire(enter, oid))
@@ -247,7 +244,7 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, r
                     raise
                 from .protocol import ProtocolFailure
                 if (isinstance(error, ProtocolFailure)
-                        and str(error) in ('network_failed', 'network_or_protocol_failed')):
+                        and str(error) in ('network_failed', 'network_or_protocol_failed', 'passport_unverified')):
                     raise
                 raise BatchStopped('restart_retire_unknown') from error
             batch.checkpoint()

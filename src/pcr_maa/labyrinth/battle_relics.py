@@ -9,7 +9,7 @@ import numpy as np
 from .batch import BatchStopped
 from .config import valid_guild_id
 from .relic_recognition import load_catalog
-from .screen_inventory import status_tab_selected
+from .inventory_view import status_tab_selected
 
 
 # Known layout in 1920x1080 coordinates. Maa supplies a 720p frame.

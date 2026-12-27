@@ -1,4 +1,4 @@
-"""Within-game ordinary fight rewards, for a separate next-shop projection.
+"""Isolate fight payouts and use only ordinary wins for next-shop pace.
 
 A correct enemy prediction does not establish the eventual fight timer. Only
 an isolated, confirmed win between two verified map balances is evidence.
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from .batch import GameRunSession
 from .equipment_state import _receipt
-from .route_planning import NORMAL
+from .route_planning import BOSS, EX, NORMAL, START
 from .routes import Route
 from .score_economy import battle_payout, project_score
 
@@ -38,6 +38,20 @@ class _Wallet:
     gold: int
     units: int
     relics: int
+
+
+def _earned(kind, delta, guild, enhancements):
+    """Inference from isolated coins, not direct timer or team observation."""
+    if delta <= 0:
+        return
+    bonuses = {NORMAL: (0,), EX: (300,), BOSS: (2300, 1400, 0)}
+    matches = [(i, s) for i, fixed in enumerate(bonuses[kind], 1) for s in range(91)
+               if battle_payout(s, guild, enhancements, fixed=fixed) == delta]
+    if not matches:
+        return
+    # A first team at zero seconds and a second at ninety pay the same.
+    team, seconds = matches[0] if len(matches) == 1 else (None, None)
+    return dict(income=delta, inferred_seconds=seconds, inferred_team=team if kind == BOSS else None)
 
 
 class NormalReturns:
@@ -71,7 +85,8 @@ class NormalReturns:
             return
         i = len(before.prefix)
         if (i >= len(route.nodes) or route.nodes[:i] != before.prefix or node is not route.nodes[i]
-                or node.block_type != NORMAL or node.area != before.prefix[-1].area
+                or node.block_type not in (NORMAL, EX, BOSS) or node.area != before.prefix[-1].area
+                or node.block_type == BOSS and node.area != 3
                 or node.block_id not in before.prefix[-1].next_ids
                 or not _receipt(self.batch, route, node, result) or result['frame'] <= before.frame
                 or type(result.get('enter_id')) is not int or type(result.get('block_id')) is not int
@@ -99,16 +114,21 @@ class NormalReturns:
         self._before = current
         if pending is not None:
             before, node, frame = pending
-            if (current.frame >= frame and current.prefix[:-1] == before.prefix and current.prefix[-1] is node
-                    and current.units == before.units + 1 and current.relics == before.relics):
-                delta = current.gold - before.gold
-                # Exact inversion also covers guild 9 and enhancement 41.
-                # A zero delta could be a stale frame or an uncredited victory.
-                seconds = next((s for s in range(1, 91)
-                                if battle_payout(s, state['guild_id'], enhancements) == delta), None)
-                if seconds is not None:
-                    self._count += 1
-                    self._total += seconds
+            kind = node.block_type
+            tail = current.prefix[len(before.prefix):]
+            crossed = len(tail) == 2 and tail[1].block_type == START and tail[1].area == node.area + 1
+            if (current.frame >= frame and current.prefix[:len(before.prefix)] == before.prefix
+                    and (len(tail) == 1 or crossed) and tail[0] is node
+                    and current.units == before.units + (2 if kind == BOSS else 1)
+                    and current.relics == before.relics + (kind != NORMAL)):
+                earned = _earned(kind, current.gold - before.gold, state['guild_id'], enhancements)
+                if earned:
+                    stats = getattr(self.batch, 'statistics', None)
+                    if stats:
+                        stats.event('battle_income', block_id=node.block_id, **earned)
+                    if kind == NORMAL:
+                        self._count += 1
+                        self._total += earned['inferred_seconds']
         if self._count < 2:
             return {}
         # Two reference clears damp the effect of early, unusually fast fights.

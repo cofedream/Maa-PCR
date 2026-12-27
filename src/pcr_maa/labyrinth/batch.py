@@ -170,7 +170,8 @@ class Batch:
                 # Preserve the selected route, its estimate and the game result.
                 pass
         self.statistics.begin(self.journal.directory,self.binding.account_id,guild_id,
-                              self.settings.difficulty,route,policy,summary=summary)
+                              self.settings.difficulty,route,policy,summary=summary,
+                              goal=self.score.goal.row if self.score else None)
         if self.score is not None and self.score.report is not None:
             self.statistics.forecast(route,self.score.report)
 
@@ -194,6 +195,7 @@ class Batch:
             self.invalidate_game_session()
             raise BatchStopped('observation_unknown')
         self.last_frame=value['frame']
+        if self.score:self.score.goal.observe(value)
         self.statistics.observation(value)
         if _trace:
             detail=self._trace_detail(value,expected)
@@ -324,13 +326,13 @@ class Batch:
                 lambda oid:self.port.retire(enter_id,oid),operation_id=operation_id)
             self.observation(self.port.top(),enter_id=0,**({'fresh_start':True} if self.score else {}))
         else:
-            from .acquisition import GatewayIdle,GatewayOpening
+            from .acquisition import GatewayIdle
             recover=self._low_opening(window,operation_id)
             try:
                 self.transaction('retire',dict(enter_id=enter_id),
                     lambda oid:self.port.retire_screened(window,enter_id,oid,recover=recover),
                     operation_id=operation_id,before_intent=lambda:self.port.check_fast_retire(self,window))
-            except (GatewayIdle,GatewayOpening) as lost:
+            except GatewayIdle as lost:
                 if not recover:raise BatchStopped('restart_state_changed') from None
                 self._recover_screened(lost,window,operation_id)
 
@@ -345,34 +347,16 @@ class Batch:
                 and window.enhancements is not None and score_reason(score.policy,score.report)=='smart_low')
 
     def _recover_screened(self,lost,window,oid):
-        from .acquisition import GatewayIdle
-        from .restart import _archive,_supersede,is_superseded_history
+        from .restart import _archive
         self.checkpoint()
         ack=window.ack
         pending=self.journal.last_event()
         if pending!=dict(state='in_flight',operation='retire',operation_id=oid,
                          binding=self.binding.payload(),enter_id=ack.enter_id):
             raise BatchStopped('restart_records_invalid')
-        if type(lost) is GatewayIdle:
-            top=self.observation(self.port.consume_gateway_idle(lost,oid),enter_id=0,fresh_start=True)
-            _archive(self.journal,pending,top,session_reestablished=True)
-            self.emit_log('重新登录后两次确认空局，原撤退结果保留为未知。继续筛图，重刷次数照常计算。')
-            return
-
-        def guard():
-            self.port.check_gateway_opening(lost,window,oid)
-            if not self._low_opening(window,oid):raise BatchStopped('score_retire_unverified')
-        def before_intent():
-            guard()
-            if not is_superseded_history(self.journal.last_event(),pending):
-                raise BatchStopped('restart_records_invalid')
-        guard()
-        top=self.observation(lost.top,enter_id=ack.enter_id,guild_id=ack.guild_id,
-                             difficulty=ack.difficulty,fresh_start=False)
-        _supersede(self.journal,pending,top)
-        self.emit_log('重新登录后核实仍为同一张未推进的低分图，原撤退结果保留为未知。独立撤退一次。')
-        self.transaction('retire',dict(enter_id=ack.enter_id,previous_operation_id=oid),
-            lambda new_oid:self.port.retire_rechecked(lost,new_oid),before_intent=before_intent)
+        top=self.observation(self.port.consume_gateway_idle(lost,oid),enter_id=0,fresh_start=True)
+        _archive(self.journal,pending,top,session_reestablished=True)
+        self.emit_log('重新登录后已核实票数恢复且两次确认空局。原请求保留为未知，继续筛图。')
 
     def _archive_gateway(self,lost,oid,guild_id):
         from .restart import _archive
@@ -479,7 +463,9 @@ class Batch:
                 # Keep the complete map in the protocol. Maa independently
                 # proves only the fresh opening's current marker plus invitation.
                 if self.score:self.score.budget.check_time()
+                if self.score:self.score.goal.phase('handoff')
                 self.progress(dict(stage='handoff',guild_id=guild_id,completed=dict(self.completed)))
+                self.opening_route = route
                 live=self.observation(self.port.handoff(route,self),enter_id=route.enter_id,guild_id=guild_id,
                     difficulty=self.settings.difficulty,game_account_id=self.binding.account_id,
                     protocol_current_block_id=observed.get('protocol_current_block_id',observed['current_block_id']),protocol_map_sha256=observed['map_sha256'],
@@ -580,7 +566,9 @@ class Batch:
                             self._ready(record)
                             self.checkpoint()
                             record.checkpoint(self.settings.payload(),'acquiring',self.completed,self.failed)
+                            if self.score:self.score.goal.start(goal.guild_id)
                             route=self.acquire(goal.guild_id)
+                            if self.score:self.score.goal.phase('playing')
                             self._begin_statistics(route,goal.guild_id)
                             record.checkpoint(self.settings.payload(),'playing',self.completed,self.failed)
                             self.progress(dict(stage='playing',guild_id=goal.guild_id,completed=dict(self.completed)))
@@ -589,6 +577,7 @@ class Batch:
                             result=self.observation(self.port.play(route,self),enter_id=route.enter_id,
                                 guild_id=goal.guild_id,difficulty=self.settings.difficulty)
                             if self.score and result.get('outcome')=='score_retire_requested':
+                                self.score.goal.phase('restart')
                                 self.score.retire(route.enter_id,goal.guild_id,result.get('score_retire_reason'),result=result)
                                 self._ready(record)
                                 continue
@@ -602,12 +591,19 @@ class Batch:
                                 self.completed,self.failed=completed,failed
                                 self.statistics.finish('failed')
                                 if self.score:
+                                    self.score.goal.defeat()
+                                    self.score.goal.phase('restart')
+                                    if goal.mode == 'attempts':
+                                        self.score.goal.finish('defeated')
                                     # An actual defeat can count towards an attempts goal.
                                     # A fresh retry, if needed, has its own reservation.
                                     if all(self.completed[g.guild_id]>=g.clears for g in self.settings.goals):
                                         self.emit_log('已确认战败，尝试次数已完成，不再开局。')
                                         break
-                                    if not self.score.budget.automatic:raise BatchStopped('failed_max_retry')
+                                    budget = self.score.budget
+                                    if not (budget.policy.split_budget or budget.automatic):
+                                        raise BatchStopped('failed_max_retry')
+                                    budget.check_retry('defeated')
                                     self.score.retire(route.enter_id,goal.guild_id,'defeated')
                                     self._ready(record)
                                     continue
@@ -628,9 +624,12 @@ class Batch:
                             record.append('cleared',enter_id=route.enter_id,guild_id=goal.guild_id,
                                 difficulty=self.settings.difficulty,frame=result['frame'],completed=completed)
                             self.completed=completed
+                            stop = self.score.settled(self.statistics.settled_score()) if self.score else None
                             self.statistics.finish('cleared')
                             self._ready(record)
                             self.progress(dict(stage='cleared',guild_id=goal.guild_id,completed=dict(self.completed)))
+                            if stop:
+                                raise BatchStopped(stop)
                     outcome='complete'
                 except Exception as error:
                     from pathlib import Path
@@ -646,7 +645,7 @@ class Batch:
                         item=dict(error_type=type(cause).__name__)
                         reason=str(cause) if isinstance(cause,BatchStopped) else cause.receipt.get('reason') if isinstance(cause,NativeInputNotSent) else None
                         if isinstance(cause,ProtocolFailure) and cause.args in (('network_failed',),('network_or_protocol_failed',),
-                                ('gateway_active_run',),('stopped',)):
+                                ('gateway_active_run',),('passport_unverified',),('stopped',)):
                             reason=cause.args[0]
                         if type(reason) is str and re.fullmatch('[a-z][a-z0-9_]{0,95}',reason):item['reason']=reason
                         causes.append(item);cause=cause.__cause__ or cause.__context__
@@ -660,6 +659,7 @@ class Batch:
                     if outcome=='adapter_failed' and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',kind):
                         phase=self.timings.phase[0] if self.timings.phase else '未记录'
                         self.emit_log(f'黎明界批次异常（阶段 {phase}，异常类型 {kind}）。')
+                if self.score:self.score.goal.finish(outcome)
                 finish_timings=getattr(self.port,'finish_timings',None)
                 if callable(finish_timings):finish_timings()
                 result=dict(outcome=outcome,completed=dict(self.completed),batch_complete=outcome=='complete')

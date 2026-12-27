@@ -342,7 +342,9 @@ def test_history_does_not_change_with_budget_and_separates_gameplay():
     assert strategy_key(config) != strategy_key(settings(min_ex_battles=2))
     old_shop = replace(config.strategy, shop_planning='adaptive', area3_shop_min_relic_rarity=3,
                        refresh_from_area=1)
-    assert strategy_key(config) == strategy_key(replace(config, strategy=old_shop))
+    assert strategy_key(config) != strategy_key(replace(config, strategy=old_shop))
+    assert strategy_key(config) == strategy_key(replace(config, strategy=replace(
+        old_shop, shop_planning='legacy')))
     limited = replace(config.strategy, shop_refresh_limit=1)
     assert strategy_key(config) != strategy_key(replace(config, strategy=limited))
 

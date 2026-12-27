@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from pcr_maa.labyrinth import opening, roles, screen_opening_invite, strategies
+from pcr_maa.labyrinth import opening, roles, strategies
 from pcr_maa.labyrinth.config import Strategy
 
 
@@ -20,20 +20,6 @@ def _settings(guild, saved):
     strategy = Strategy.parse({'opening_rosters': saved, 'guild_units': {str(guild): ROSTERS[guild]}})
     assert strategy.payload()['opening_rosters'] == saved
     return NS(strategy=Strategy.parse(strategy.payload()))
-
-
-def _screen_picks(settings, guild, visible):
-    selected = []
-    for _ in range(4):
-        before = dict(scene='opening', guild_id=guild, opening_step='select',
-                      opening_selected=selected, visible_roles=visible)
-        action = screen_opening_invite.choose(NS(settings=settings), before,
-                                              dict(opening_active=True, guild_id=guild), None)
-        if action is None or action['type'] == 'opening_invite':
-            return selected, action
-        assert action['type'] == 'opening_select'
-        selected.append(action['role'])
-    pytest.fail('opening never reached a three-person invitation')
 
 
 def _protocol_picks(monkeypatch, settings, guild, visible):
@@ -88,20 +74,12 @@ def _protocol_picks(monkeypatch, settings, guild, visible):
     (8, {'8': OLD_GUILD_8}, (), ['1038', '1026', '1128']),
     (8, {'2': [['1089'], ['1088'], ['1003']]}, (), ['1033', '1026', '1038']),
 ])
-def test_both_modes_keep_slot_order_and_respect_saved_choices(monkeypatch, guild, saved, missing, expected):
+def test_protocol_keeps_slot_order_and_respect_saved_choices(monkeypatch, guild, saved, missing, expected):
     settings = _settings(guild, saved)
     visible = [uid for uid in ROSTERS[guild] if uid not in missing]
     assert _protocol_picks(monkeypatch, settings, guild, visible) == expected
-    picks, action = _screen_picks(settings, guild, visible)
-    assert picks == expected and action['type'] == 'opening_invite'
     if str(guild) not in saved:
         assert strategies.opening_roster(guild, visible) == tuple(expected)
-
-
-def test_old_custom_single_healer_does_not_inherit_a_default_fallback():
-    settings = _settings(2, {'2': [['1089'], ['1088'], ['1003']]})
-    picks, action = _screen_picks(settings, 2, ['1089', '1002', '1003'])
-    assert action is None and picks == ['1089', '1003']
 
 
 def test_no_unrelated_substitute_or_second_healer():
@@ -114,8 +92,7 @@ def test_no_unrelated_substitute_or_second_healer():
 def test_default_trio_selectable_from_gui_list_for_every_departure(guild):
     trio = strategies.opening_roster(guild, ROSTERS[guild])
     assert trio and len(set(trio)) == 3
-    port = NS(settings=_settings(guild, {}))
-    assert screen_opening_invite._slots(port, guild) == opening.UPSTREAM_OPENING_SLOTS[guild]
+    assert guild in opening.UPSTREAM_OPENING_SLOTS
 
 
 @pytest.mark.parametrize('variant', ['11', '31', '61'])
@@ -135,3 +112,20 @@ def test_park_distinguishes_the_two_mahiru_forms(monkeypatch, character_pack, va
                if c['trusted'] and c['attribute'] == 'WIND']
     assert visible == ['1128', '1038', '1033']
     assert strategies.next_opening_role(8, visible, ()) == '1033'
+
+
+@pytest.mark.parametrize('guild', range(1, 11))
+def test_auto_trio_stays_in_its_guild_and_does_not_invite_the_grant(guild):
+    from pcr_maa.labyrinth.opening import automatic_slots
+    from test_labyrinth_score_economy import path
+
+    optimizer = roles.configured_optimizer()
+    roster = ROSTERS[guild]
+    for mode in ('smart_score', 'stable', 'fast'):
+        suggestion = automatic_slots(optimizer, path('1224', '1325', '18'), guild, roster, set(roster[:8]), mode)
+        chosen = (tuple(slot[0] for slot in suggestion) if suggestion
+                  else strategies.opening_roster(guild, roster))
+        assert len(set(chosen)) == len(chosen) == 3 and set(chosen) <= set(roster)
+        assert not set(chosen).intersection(strategies.GRANTED.get(guild, ()))
+    assert automatic_slots(optimizer, path('14', '14', '18'), guild, roster, set(), 'smart_score') is None
+    assert automatic_slots(optimizer, path('12', '12', '18'), guild, None, set(), 'smart_score') is None

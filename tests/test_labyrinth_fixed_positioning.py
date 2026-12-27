@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import native
-from pcr_maa.labyrinth import autoplay, direct_positioning, map_layout, screen_map_survey, scene
+from pcr_maa.labyrinth import autoplay, direct_positioning, map_layout, scene
 from pcr_maa.labyrinth.autoplay import MaaNodeNavigator, NodePixels
 from pcr_maa.labyrinth.routes import Node, Route
 from pcr_maa.labyrinth.scene import MaaSceneRuntime
@@ -185,8 +185,7 @@ def test_expected_row_uses_the_master_platform_rows():
     assert [map_layout.slot_box_top(3, row) for row in (3, 2, 1)] == [86, 261, 436]
     assert [map_layout.slot_box_top(2, row) for row in (2, 1)] == [161, 361]
     assert map_layout.slot_box_top(1, 1) == 261 and map_layout.slot_box_top(5, 1) is None
-    assert screen_map_survey._ROW_Y is map_layout.ROW_Y
-    assert screen_map_survey.LAYOUT_VERSION == map_layout.LAYOUT_VERSION == '202611131613'
+    assert map_layout.LAYOUT_VERSION == '202611131613'
 
 
 @pytest.mark.parametrize('row,expected_top', [(3, 86), (2, 261), (1, 436)])

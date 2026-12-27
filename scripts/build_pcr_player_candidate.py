@@ -365,6 +365,10 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
             raise ValueError('duplicate_package_path: ' + name)
         input_names.add(name.casefold())
         inputs[name] = (source, hashlib.sha256(source.read_bytes()).hexdigest())
+    if __name__ == '__main__':
+        from source_delivery import LABYRINTH_REPLAY_ONLY
+    else:
+        from scripts.source_delivery import LABYRINTH_REPLAY_ONLY
     def tree(source, relative, *, exclude=()):
         if not Path(source).is_dir():
             raise ValueError('player_input_directory_missing: ' + str(relative))
@@ -372,7 +376,7 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
             sub = path.relative_to(source)
             if any(part in exclude for part in sub.parts) or path.suffix == '.pyc':
                 continue
-            if path.is_file():
+            if path.is_file() and (Path(relative)/sub).as_posix() not in LABYRINTH_REPLAY_ONLY:
                 add(path, Path(relative)/sub)
     for path in sorted(app.iterdir()):
         if path.name != 'MFAAvalonia.exe' and path.is_file() and (path.suffix in ('.dll', '.exe') or path.name.endswith(('.deps.json', '.runtimeconfig.json'))):
@@ -394,7 +398,7 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
     for name in ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py', 'start-alpha-owned-agent.py',
                  'player-maintenance.py', 'start-labyrinth-owned-agent.py', 'read-guide-snapshot.py',
                  'init-character-data.py',
-                 'prepare-clan-guide.py', 'read-clan-trial-proofs.py', 'install_labyrinth_decision.py',
+                 'prepare-clan-guide.py', 'read-clan-trial-proofs.py',
                  'prepare_labyrinth_model.py'):
         add(ROOT/'scripts'/name, 'scripts/'+name)
     # Private resources stay in a local-only candidate. Publication is a separate gate.
@@ -404,7 +408,7 @@ def build(app, output, *, bind_checkout=False, vc_redist=None, revision=None, pl
         add(ROOT/name, name)
     tree(ROOT/'docs/licenses', 'licenses/project')
     tree(ROOT/'licenses/local-services', 'licenses/local-services')
-    for name in ('REUSE.md', 'OFFLINE_UPDATES.md', 'CLAN_CALCULATOR.md', 'LABYRINTH_INTEGRATION.md', 'SOURCE_AND_LICENSES.md'):
+    for name in ('REUSE.md', 'OFFLINE_UPDATES.md', 'CLAN_CALCULATOR.md', 'LABYRINTH_INTEGRATION.md', 'LABYRINTH_SCORE.md', 'SOURCE_AND_LICENSES.md'):
         add(ROOT/'docs'/name, 'docs/'+name)
     add(ROOT/'docs/PLAYER_GUIDE.md', '使用说明.md')
     add(ROOT/'gui/MFAAvalonia/LICENSE', 'licenses/MFAAvalonia-LICENSE.txt')

@@ -288,10 +288,20 @@ class ModelPair:
                          for k in ('p_win', 'p_win_epistemic_std', 'damage_ratio')),
                      'prediction_readback_changed')
         _check_time(deadline)
+        finalists = sorted(scores, key=priority, reverse=True)[:3]
+        if self.catalog.rows.get('quests', {}).get(context['quest_id'], {}).get('quest_type') == 1:
+            # Give a fast ordinary team a place in the simulation, as long
+            # as both estimates are close to the strongest team's odds.
+            floor = min(.95, min(a['p_win'], b['p_win']))
+            safe = [t for t in scores if min(v['p_win'] for v in scores[t]) >= floor]
+            fastest = max(safe, key=lambda t: min(v['win_remaining_seconds'] for v in scores[t]))
+            if fastest not in finalists:
+                finalists[-1] = fastest
         return winner, dict(
             candidates=len(scores), eligible=legal, excluded=len(rejected), exhaustive=len(scores) == legal,
             roster_covered=covered,
             changed_from_nearest_loss=min((5 - len(x.intersection(winner)) for x in losses), default=None),
             rank_value=min(a['p_win'], b['p_win']), append_score=a['p_win'], refresh_score=b['p_win'],
             estimated_only=True, candidates_scored=tuple(scores),
+            finalists=tuple(finalists),
         )

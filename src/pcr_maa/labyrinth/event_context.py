@@ -90,7 +90,7 @@ def protocol_boundary(actions, route, node, *, event_start=False):
 
     score = getattr(batch, 'score', None)
     state = dict(forecast.state)
-    if node.block_type == 6 or (event_start and node.block_type == 5):
+    if node.block_type in (4, 6) or (event_start and node.block_type == 5):
         # map_assets keys both counters and the shop receipt by enter_id and
         # block_id. An earlier opening or a nearby node cannot donate a wallet.
         state.update(map_assets(actions, route, route.nodes[index - 1]))
@@ -115,8 +115,15 @@ def protocol_boundary(actions, route, node, *, event_start=False):
 def protocol_forecast(actions, route, node):
     from .event_battle import battle_inputs
     forecast = protocol_boundary(actions, route, node, event_start=True)
-    if forecast.route is not None and node.block_type == 5:
-        return replace(forecast, battle=battle_inputs(actions, route, node))
+    if forecast.route is not None and node.block_type in (4, 5):
+        facts = battle_inputs(actions, route, node)
+        state = forecast.state
+        if 'relic_ids' in facts:
+            state = dict(state, owned_relic_ids=facts['relic_ids'])
+        forecast = replace(forecast, state=state, battle=facts)
+        work = getattr(getattr(actions, 'battle_planner', None), 'work', None)
+        if work and 'models' in facts:
+            return replace(forecast, recruit_gains=work.recruit_gains(forecast))
     return forecast
 
 
@@ -148,57 +155,3 @@ def legal_controls(event_id, controls, forecast):
         raise BatchStopped('event_strategy_unknown')
     budget = forecast.spendable if forecast is not None else None
     return [c for c in controls if condition_met(1, PRINCIPAL.get(c['choice_id'], 0), budget)]
-
-
-def screen_balance(before, progress):
-    if (progress.get('shop_balance_due') or before.get('event_id') in _CHAIN_EVENTS
-            or progress.get('pending') or progress.get('pending_action')):
-        return None
-    # Screen mode carries the latest observed amount. Once a move is recorded,
-    # require this event's origin map rather than a leftover from an older map.
-    move = progress.get('move_target')
-    if move:
-        from .event_funds import departure_balance
-        gold = departure_balance(progress, before.get('event_id'))
-        return gold if before.get('gold', gold) == gold else None
-    if progress.get('decision_run_id') or progress.get('last_action'):
-        return None  # An interrupted run without its map origin has no current wallet.
-    return _amount(before.get('gold', progress.get('gold')))
-
-
-def screen_budget(before, progress):
-    from .event_funds import screen_floor
-    exact = screen_balance(before, progress)
-    return exact if exact is not None else screen_floor(before, progress)
-
-
-def screen_forecast(settings, before, progress, owned):
-    """Screen mode knows this encounter, not a full route or future shops."""
-    source = (progress.get('move_target') or {}).get('map') or {}
-    area = before.get('region', source.get('region', progress.get('region')))
-    guild_id = before.get('actual_guild_id', progress.get('actual_guild_id'))
-    forecast = base_forecast(settings, area, guild_id, owned)
-    state = dict(forecast.state)
-    gold = screen_balance(before, progress)
-    if gold is not None:
-        state.update(gold=gold, gold_verified=True)
-    for key, count, ids in (('units', 'unit_count', 'owned_unit_ids'), ('relics', 'relic_count', 'owned_relic_ids')):
-        observed = before.get(count, source.get(count))
-        full = before.get(ids, progress.get(ids))
-        if type(observed) is int and 0 <= observed <= 999:
-            state[key] = observed
-        elif isinstance(full, list) and all(type(n) is int and n > 0 for n in full):
-            state[key] = len(full)
-    state['inventory_verified'] = 'units' in state and 'relics' in state
-    state['owned_relic_ids'] = tuple(before.get('owned_relic_ids', progress.get('owned_relic_ids',
-                                              progress.get('known_relic_ids', ()))) or ())
-    difficulty = before.get('actual_difficulty', progress.get('actual_difficulty'))
-    if type(difficulty) is int and 1 <= difficulty <= 5:
-        forecast = replace(forecast, difficulty=difficulty)
-    forecast = bind_event(replace(forecast, state=state, battle=dict(unavailable_reason='model_unavailable')),
-                          before['event_id'])
-    if gold is None:
-        floor = screen_budget(before, progress)
-        if floor is not None:
-            forecast = replace(forecast, state=dict(forecast.state, event_gold_floor=floor))
-    return forecast

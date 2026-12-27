@@ -56,7 +56,8 @@ def refresh_floor(items):
     return max(floors, default=1200)
 
 
-def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_shop=False):
+def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_shop=False,
+                adaptive=False, future=(), minimum=0, later_fees=(), roster=None, mode='smart_score', focus=None):
     """Choose among verified visible items. A roster cap never stops recruitment.
 
     Within a class use the cheapest quote and stable display order. An imprint
@@ -85,6 +86,10 @@ def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_
         else:
             continue
         ranked.append((rank, price, item))
+    if adaptive and len(ranked) <= 6:
+        fee = refresh_price if can_refresh and type(refresh_price) is int and refresh_price > 0 else None
+        return _compare_stock(ranked, area, balance, fee, floor or refresh_floor(offers), future,
+                              minimum, later_fees, roster, mode, focus)
     best = min(ranked, key=lambda row: row[:2], default=None)
     if best is None or best[0] == 4:
         if floor is None:
@@ -97,3 +102,122 @@ def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_
     rank, _, item = best
     reason = ('购买一星遗物', '购买二星遗物', '购买随机角色印记', '末店余款购买三星遗物')[rank - 1]
     return ShopDecision('buy', reason, item, ROLE_POINTS if rank == 3 else RELIC_POINTS)
+
+
+def future_stops(forecast):
+    """Turn a confirmed suffix into future income. Today's wallet is always excluded."""
+    from .score_economy import project_score
+    from .shop_budget import FEES, Stop
+
+    if not forecast or not forecast.shops:
+        return ()
+    state = forecast.state
+    strategy = state.get('shop_strategy')
+    from .roles import strategy_value
+    limit = strategy_value(strategy, 'shop_refresh_limit', 0) or len(FEES)
+    gains = [0] * len(forecast.shops)
+    if forecast.route is not None and forecast.offset is not None:
+        report = project_score(forecast.route, forecast.difficulty, forecast.offset,
+                               dict(state, gold=0, gold_verified=True, pending_rewards=True))
+        change = 0
+        for index, visit in enumerate(report['economy']['shops']):
+            gains[index] = visit['initial'] - change
+            change = visit['balance']
+    return tuple(Stop(area, income, FEES[:limit] if area_shop_options(
+        area, refresh_shop=state.get('refresh_shop', True))[1] else ())
+        for area, income in zip(forecast.shops, gains))
+
+
+def _recruit_gain(cards, roster):
+    """Count each missing unit at most once, even across overlapping pools."""
+    if roster is None:
+        return float(len(cards)), 0
+    chances, unknown, missing = {}, 0, set()
+    present = {roster.roles.get(key) for key in roster.owned}
+    for item in cards:
+        role = item.get('role_class')
+        pool = roster.groups.get(role) if role else roster.everyone
+        if not pool:
+            unknown += 1
+            continue
+        if role and role not in present and pool - roster.owned:
+            missing.add(role)
+        for uid in pool - roster.owned:
+            chances[uid] = chances.get(uid, 1.) * (1 - 1 / len(pool))
+    return unknown + sum(1 - chance for chance in chances.values()), len(missing)
+
+
+def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, roster, mode, focus):
+    """At most six visible cards. Enumerate once, optimize projected suffixes by DP."""
+    from itertools import combinations
+    from .decision import Decision, DecisionPolicy
+    from .shop_budget import Stop, plan
+    from .relic_planning import mark_gain
+
+    percent = floor // 12
+    # Highest priority first within a basket. A subsequent transaction always
+    # starts from fresh quotes, never from an earlier position or drawing.
+    stock = [row[2] for row in sorted(ranked, key=lambda row: row[:2])]
+    rows = []
+    for count in range(len(stock) + 1):
+        for items in combinations(stock, count):
+            spent = sum(item['price'] for item in items)
+            if spent > cash:
+                continue
+            relics = [item for item in items if item['kind'] == 'relic']
+            if len({item['relic'].relic_id for item in relics}) != len(relics):
+                continue
+            imprints = [item for item in items if item['kind'] == 'role_imprint']
+            added, fit = _recruit_gain(imprints, roster)
+            now = RELIC_POINTS * len(relics) + ROLE_POINTS * added
+            if count and not now:
+                continue
+            stacks = {}
+            for item in relics:
+                relic = item['relic']
+                current = stacks.get(relic.mark, item.get('current_stacks', 0))
+                trigger, useful = mark_gain(current, relic.bonus)
+                stacks[relic.mark] = current + useful
+                fit += bool(trigger) + useful + (useful > 0 and relic.mark == focus)
+            for refresh in (False, True):
+                balance = cash - spent
+                if refresh:
+                    if not fee or balance - fee < max(minimum, floor):
+                        continue
+                    balance -= fee
+                    suffix = (Stop(area, balance, later_fees),) + future
+                elif future:
+                    first = future[0]
+                    suffix = (first._replace(income=first.income + balance),) + future[1:]
+                else:
+                    suffix = ()
+                projected, change, visits = plan(suffix, percent, False, minimum) if suffix else (0, balance, ())
+                if refresh and not visits[0].prices:
+                    continue
+                total = now + projected
+                if mode == 'fast' and total == 0:
+                    continue
+                effort = count + int(refresh) + sum(len(b.prices) + b.cycles for b in visits)
+                # Break exact ties by avoiding a speculative refresh and keeping
+                # more change. The units below are actions, not simulator timings.
+                action = items[0] if items else 'refresh' if refresh else 'leave'
+                rows.append((refresh, -change, -now, Decision(
+                    action, points=total, fit=fit, cost=cash - balance, seconds=effort,
+                    reason=f'本店和后续商店合计预计 {total:.0f} 基础分')))
+    rows.sort(key=lambda row: row[:3])
+    best = DecisionPolicy.decide(mode, (row[3] for row in rows), 'shop', cash)
+    if best is None:
+        return ShopDecision('leave', '没有合适的可购商品，保留余额')
+    if best.action == 'leave':
+        reason = '留钱到后续商店，' + best.reason if future and best.points else '没有合适的可购商品，保留余额'
+        return ShopDecision('leave', reason)
+    if best.action == 'refresh':
+        return ShopDecision('refresh', '按当前报价刷新，' + best.reason)
+    item = best.action
+    if item['kind'] == 'relic':
+        description = ('一星', '二星', '三星')[offer_tier(item)-1] + '遗物'
+        points = RELIC_POINTS
+    else:
+        description = '随机角色印记'
+        points = round(ROLE_POINTS * _recruit_gain([item], roster)[0])
+    return ShopDecision('buy', f'购买{description}，' + best.reason, item, points)

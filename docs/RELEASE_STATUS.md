@@ -1,3 +1,5 @@
+> 智能冲分开发版的验证进度见[冲分方案与验证数据](LABYRINTH_SCORE.md)。下文按各版本当时的功能记录，旧版验收不覆盖本次开发改动。
+
 最新版的改动和升级方式见[更新记录](../CHANGELOG.md)与[稳定版发布页](https://github.com/shiwandehongbai/Maa-PCR/releases/latest)。
 
 # v0.4.1

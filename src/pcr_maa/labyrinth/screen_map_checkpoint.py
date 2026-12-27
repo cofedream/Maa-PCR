@@ -62,7 +62,7 @@ def _completed_action(state, move, action, before, returned):
                 from .event_outcomes import PRINCIPAL
                 uid = source['choice_id']
                 if uid in (23161, 33161) or (uid == 13161 and 'slot_receipts' in move):
-                    from .event_funds import slot_return_matches
+                    from .screen_replay_state import slot_return_matches
                     if not slot_return_matches(state, uid, amount, returned['gold']):
                         return False
                 elif returned['gold'] != gold + amount - PRINCIPAL.get(uid, 0):
@@ -211,7 +211,7 @@ def update_map_checkpoint(state, observation, *, resuming=False, previous_map=No
                 # further reward or the next area's start. Keep its original edge.
                 return False
         if not crossed and move.get('kind') == 'event':
-            from .event_funds import slot_exit_verified
+            from .screen_replay_state import slot_exit_verified
             if not slot_exit_verified(state, observation):
                 return False
         local, conflict = (None, False) if crossed else completed_encounter_return(

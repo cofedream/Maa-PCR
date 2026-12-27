@@ -204,12 +204,12 @@ def test_old_area_limits_cannot_change_refresh_areas_or_make_choice_eligible(mon
 def test_scroll_to_end_read_both_random_cards_return_to_top_once(monkeypatch, area):
     # Identical titles do not imply identical characters. Verified wallet after
     # every purchase authorizes a fresh decision, never a replayed click.
-    run, batch, state, actions, _ = visit(monkeypatch, area=area, balance=3500, final=True,
+    run, batch, state, actions, _ = visit(monkeypatch, area=area, balance=2400, final=True,
         shelf=[dict(relic(0, 2470), rarity=3)], lower=[imprint(0,1820,True), imprint(1,780), imprint(2,780)])
     result = run()
     assert [p['price'] for p in result['purchases']] == [780,780]
     assert actions == ['bottom'] + ['shop','confirmation','complete'] * 2 + ['top','leave_shop']
-    assert state['coins'] == 1940 and len(result['roles']) == 17
+    assert state['coins'] == 840 and len(result['roles']) == 17
     assert [e['state'] for e in batch.journal.events() if e['operation'] == 'shop_scroll'] == [
         'in_flight','settled','in_flight','settled']
 

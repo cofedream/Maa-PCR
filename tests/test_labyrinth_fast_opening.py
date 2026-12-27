@@ -23,7 +23,7 @@ def nodes(boss=1):
 
 
 def created(enter_id, boss=1):
-    return reply(dict(enter_id=enter_id, map_list=nodes(boss)))
+    return reply(dict(enter_id=enter_id, map_list=nodes(boss), item_list=[dict(id=99013, stock=42)]))
 
 
 def resumed(boss=1, block=101):
@@ -69,7 +69,7 @@ def run(tmp_path, wire, *, limit=2, mode='smart_score', target=12000, hook=None,
 
 @pytest.mark.parametrize('mode', ['template', 'smart_score'])
 def test_only_rejections_use_enter_map_and_one_retire_readback(tmp_path, wire, mode):
-    wire.replies = [top(), created(1), top(1), reply({}), top(), created(2, 4), top(2),
+    wire.replies = [top(), created(1), top(1), reply(dict(reward_list=[dict(id=99013, count=1, stock=43)])), top(), created(2, 4), top(2),
                     top(2), resumed(4), top(2)]
     result = run(tmp_path, wire, mode=mode)
     assert result.outcome == 'offline_handoff_boundary'
@@ -81,7 +81,7 @@ def test_only_rejections_use_enter_map_and_one_retire_readback(tmp_path, wire, m
 
 @pytest.mark.parametrize('mode', ['template', 'smart_score'])
 def test_limit_keeps_last_map_after_full_readback(tmp_path, wire, mode):
-    wire.replies = [top(), created(1), top(1), reply({}), top(), created(2), top(2),
+    wire.replies = [top(), created(1), top(1), reply(dict(reward_list=[dict(id=99013, count=1, stock=43)])), top(), created(2), top(2),
                     top(2), resumed(), top(2)]
     result = run(tmp_path, wire, mode=mode, limit=1)
     assert result.outcome == ('reroll_attempt_limit' if mode == 'template' else 'score_filter_reroll_limit')
@@ -201,7 +201,7 @@ def test_legacy_outer_retry_loop_does_not_reset_after_enter(tmp_path, wire, fail
     errors = dict(idle_at_limit=[reply(status=502), top(), top()],
                   retry_after=[reply(status=503, headers={'Retry-After': '60'})],
                   connection_lost=[Timeout('offline')])
-    wire.replies = [top(), created(1), top(1), reply({}), top()] + errors[failure]
+    wire.replies = [top(), created(1), top(1), reply(dict(reward_list=[dict(id=99013, count=1, stock=43)])), top()] + errors[failure]
     result = run(tmp_path, wire, mode='template', limit=1)
     assert result.port.entry_started and wire.calls.count('enter') == 2
     owner = object.__new__(OwnedRuntime)
@@ -241,7 +241,7 @@ def test_accepted_forecast_reused_only_with_identical_verified_inputs(tmp_path, 
 
 def test_unverified_enhancements_only_use_full_reads_for_soft_rejection(tmp_path, wire):
     wire.replies = [top(unlocks=[]), created(1, 4), top(1), top(1), resumed(4), top(1),
-                    top(1), reply({}), top(), top(), created(2, 4), top(2), top(2), resumed(4), top(2)]
+                    top(1), reply(dict(reward_list=[dict(id=99013, count=1, stock=43)])), top(), top(), created(2, 4), top(2), top(2), resumed(4), top(2)]
     result = run(tmp_path, wire, limit=1, target=50000)
     assert result.outcome == 'score_opening_below_floor'
     assert wire.calls[:7] == ['top', 'enter', 'top', 'top', 'resume', 'top', 'top']
@@ -265,9 +265,19 @@ def test_opening_progress_stop_does_not_charge_an_unsent_reservation(tmp_path, w
 def test_long_screening_summary_counts_only_actual_requests(tmp_path, wire):
     wire.replies = [top()]
     for enter in range(1, 51):
-        wire.replies.extend([created(enter), top(enter), reply({}), top()])
+        wire.replies.extend([created(enter), top(enter), reply(dict(reward_list=[dict(id=99013, count=1, stock=43)])), top()])
     wire.replies.extend([created(51), top(51), top(51), resumed(), top(51)])
     result = run(tmp_path, wire, limit=50)
     assert result.outcome == 'score_filter_reroll_limit'
     summary, = [line for line in result.logs if '筛图统计' in line]
     assert '已退 50 张' in summary and '4.0 次' in summary
+
+
+def test_refund_verifies_preopening_balance_without_extra_reads(tmp_path, wire):
+    opening = reply(dict(enter_id=1, map_list=nodes()))
+    credit = reply(dict(reward_list=[dict(id=99013, stock=43, count=1)]))
+    wire.replies = [top(), opening, top(1), credit, top(), created(2, 4), top(2),
+                    top(2), resumed(4), top(2)]
+    result = run(tmp_path, wire)
+    assert not wire.auth and wire.calls.count('enter') == 2 and wire.calls.count('retire') == 1
+    assert result.ledger[3]['result']['refund'] == dict(enter_id=1, expected=43, after=43, source='retire')

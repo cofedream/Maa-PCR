@@ -1,0 +1,100 @@
+"""Independent exhaustive checks against the shared cross-shop optimizer."""
+from itertools import combinations, product
+from types import SimpleNamespace as NS
+
+import pytest
+
+from pcr_maa.labyrinth.shop_budget import Stop, plan
+from pcr_maa.labyrinth.shop_planning import choose_shop, future_stops
+from test_labyrinth_shop_planning import imprint, relic, visit
+
+
+def subsets(items):
+    for n in range(len(items)+1):
+        yield from combinations(items, n)
+
+
+def test_all_small_wallets_match_exhaustive_two_shop_search():
+    # A real 25% discount, a three-card relic row, two random cards and a
+    # choice imprint (excluded). Area four has only the two random cards.
+    shelf = ((1350, 200), (1350, 200), (2100, 200), (900, 100), (900, 100))
+    def possibilities(items):
+        return set((sum(c for c, _ in row), sum(p for _, p in row)) for row in subsets(items))
+    first, last = possibilities(shelf), possibilities(shelf[3:])
+    for cash, earned, minimum in product(
+            (0, 899, 900, 1199, 1200, 1349, 1350, 2699, 2700, 6599, 6600, 10500), (0, 400, 1850), (0, 3800)):
+        attainable = []
+        for spent, points in first:
+            if spent > cash:
+                continue
+            remaining = cash - spent
+            refresh = [(0, 0)]
+            if remaining-300 >= max(900, minimum):
+                refresh += [(300+c, p) for c, p in first if c and 300+c <= remaining]
+            for (fee, extra), (cost, score) in product(refresh, last):
+                change = remaining-fee+earned-cost
+                if change >= 0:
+                    attainable.append((points+extra+score, change))
+        actual = plan((Stop(3, cash, (300,)), Stop(4, earned)), 75, minimum=minimum)
+        assert actual[:2] == max(attainable)
+
+
+def test_no_spending_the_next_battle_before_it_is_played():
+    result = plan((Stop(1, 899), Stop(4, 10000)), 75)
+    assert not result[2][0].prices and result[0] == 200
+    decision = choose_shop(area=1, balance=899, offers=[imprint(0, 900)], adaptive=True,
+                           future=(Stop(4, 10000),))
+    assert decision.action == 'leave'
+
+
+def test_save_for_cheaper_relic_or_buy_when_no_more_shops():
+    now = relic(0, 2100)
+    args = dict(area=3, balance=2700, offers=[now], adaptive=True, floor=900)
+    assert choose_shop(**args, future=(Stop(5, 0),)).action == 'leave'
+    assert choose_shop(**args).offer is now
+
+
+@pytest.mark.parametrize('balance, action', [(1199, 'leave'), (1200, 'refresh')])
+def test_refresh_threshold(balance, action):
+    assert choose_shop(area=3, balance=balance, offers=[], adaptive=True,
+                       floor=900, refresh_price=300).action == action
+
+
+@pytest.mark.parametrize('size, first', [(1, 'relic'), (50, 'role_imprint')])
+def test_imprint_pool_can_reverse_the_decision(size, first):
+    units = set(map(str, range(size)))
+    roster = NS(everyone=units, owned=set(), roles={}, groups={'攻击者': units})
+    stock = [relic(0, 2100)] + [dict(imprint(i, 900), role_class='攻击者') for i in range(3)]
+    result = choose_shop(area=5, balance=2700, offers=stock, adaptive=True, roster=roster, final_shop=True)
+    assert result.offer['kind'] == first
+    roster.owned = units
+    assert choose_shop(area=5, balance=2700, offers=stock, adaptive=True, roster=roster,
+                       final_shop=True).offer is stock[0]
+
+
+def test_scan_both_rows_before_paying_for_a_more_expensive_relic(monkeypatch):
+    run, _, state, actions, _ = visit(monkeypatch, area=5, balance=2700, final=True, mode='smart_score',
+        shelf=[relic(0, 2100)], lower=[imprint(i, 900) for i in range(3)])
+    assert [row['price'] for row in run()['purchases']] == [900, 900, 900]
+    assert actions[:2] == ['bottom', 'shop'] and state['coins'] == 0
+
+
+def test_refresh_is_valued_against_the_next_store_before_spending():
+    assert choose_shop(area=3, balance=2700, offers=[], adaptive=True, refresh_price=300,
+                       floor=900, future=(Stop(5, 0),)).action == 'leave'
+
+
+def test_three_star_and_imprint_beat_two_imprints_if_both_fit(monkeypatch):
+    run, _, state, _, _ = visit(monkeypatch, area=5, balance=3500, final=True,
+        shelf=[dict(relic(0, 2470), rarity=3)], lower=[imprint(1, 780), imprint(2, 780)])
+    assert sorted(p['price'] for p in run()['purchases']) == [780, 2470]
+    assert state['coins'] == 250
+
+
+def test_forecast_only_carries_net_future_gains():
+    from test_labyrinth_score_economy import path
+    from pcr_maa.labyrinth.event_forecast import EventForecast
+    route = path('17','127','178')
+    f = EventForecast(route=route, offset=2, state=dict(gold=50000, enhance_node_ids=[41],
+        shop_strategy=dict(shop_planning='adaptive')), difficulty=1)
+    assert future_stops(f) == (Stop(2, 675), Stop(3, 0, (300,600)))

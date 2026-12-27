@@ -80,7 +80,8 @@ def test_economy_compression_matches_exhaustive_paths_including_shop_boundaries(
         parts = []
         for node in path:
             segment += node.block_type == 7
-            parts.append((node.area, segment, node.block_type))
+            area = node.area if node.block_type in (5, 7) else 0
+            parts.append((area, segment, node.block_type))
         signature = tuple(sorted(parts))
         assert groups.setdefault(signature, simulated) == simulated
     selected, report = planner.plan_score(current, 1, policy, state=state)

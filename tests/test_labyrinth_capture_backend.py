@@ -166,12 +166,10 @@ def test_runtime_rejects_a_non_default_display_for_single_display_schemes(tmp_pa
     assert 'controller' not in calls
 
 
-def test_runtime_screen_mode_rejects_a_non_default_display_for_single_display_schemes(tmp_path, monkeypatch):
+def test_retired_screen_mode_cannot_start_capture(tmp_path, monkeypatch):
     owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='minicap-stream', expected_mask=32)
     owned.request.access_mode = 'screen'
-    from pcr_maa.labyrinth import screen_display
-    monkeypatch.setattr(screen_display, 'discover_display', lambda *args: (1, '42'))
-    assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)
+    assert owned.run() == dict(outcome='invalid_configuration', batch_complete=False)
     assert 'controller' not in calls
 
 

@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from pcr_maa.labyrinth import (
-    event_battle, rewards, role_planning, screen_encounters, screen_free_roles, shop_execution,
+    event_battle, rewards, role_planning, shop_execution,
 )
 from pcr_maa.labyrinth.batch import BatchStopped
 from pcr_maa.labyrinth.event_forecast import EventForecast
@@ -162,29 +162,6 @@ def test_bound_reward_must_still_be_new_visible_and_confirmed(monkeypatch, recom
         assert not clicks and not batch.journal.events()
 
 
-@pytest.mark.parametrize('known', ['owned_unit_ids', 'known_unit_ids'])
-def test_screen_pending_and_confirmed_roles_are_never_selected_twice(monkeypatch, known):
-    opt = NS(profiles={key: NS(rating=score) for key, score in [('1001', 9), ('1002', 8), ('1003', 1)]})
-    for module in (screen_encounters, screen_free_roles):
-        monkeypatch.setattr(module, 'configured_optimizer', lambda s: opt)
-    state = {known: [100101]}
-    port = NS(settings=NS(strategy={}), progress=state, suggest=lambda *a: pytest.fail('partial choice'))
-    actions = [dict(type='select_unit', choice_num=i, unit_id=100001 + i * 100) for i in range(1, 4)]
-    before = dict(scene='unit_choice', awaiting_join_ids=[100201], candidate_actions=actions)
-    snap = deepcopy((before, state))
-    opt.choose_role = lambda keys, *a, **kw: [dict(character_id=keys[0])]
-    assert screen_encounters.choose(port, before, state, None) == actions[-1]
-    with pytest.raises(BatchStopped, match='offer_changed'):
-        screen_encounters.dispatch(port, actions[1], before)
-    assert (before, state) == snap
-    free = dict(scene='free_role_reward', awaiting_join_ids=[100201], count=0, required_count=1,
-                free_selected_unit_ids=[], free_selected_roles=[], visible_unit_ids=[100101, 100201, 100301],
-                visible_role_keys={str(a['unit_id']): str(a['unit_id'] // 100) for a in actions})
-    assert screen_free_roles.choose(port, free, state, None) == dict(type='free_role_toggle', unit_id=100301)
-    with pytest.raises(BatchStopped, match='unbound'):
-        screen_free_roles.dispatch(port, dict(type='free_role_toggle', unit_id=100201), free)
-
-
 def test_random_imprint_cannot_become_a_choice_after_loading_forecast():
     batch, stamp = harness()
     shop = shop_execution.MaaShop.__new__(shop_execution.MaaShop)
@@ -194,16 +171,6 @@ def test_random_imprint_cannot_become_a_choice_after_loading_forecast():
         shop._imprint_following(batch, 1, 'item', [], NS(), dict(choice_imprint=False),
                                 lambda *args: pytest.fail('random imprint never has an authorized picker'))
     assert not batch.journal.events()
-
-
-def test_screen_uses_observed_difficulty_without_reusing_old_map_wallet_or_route():
-    settings = NS(strategy={}, difficulty=5, policy=NS(target_score=38500))
-    progress = dict(actual_difficulty=3, actual_guild_id=2, region=3, gold=7000,
-                    move_target=dict(map=dict(gold=6500, region=4)))
-    forecast = rewards.screen_role_forecast(settings, {}, progress, ('1047',))
-    assert forecast.difficulty == 3 and forecast.area == 4 and forecast.target == 38500
-    assert forecast.state['jun_owned'] and forecast.state['guild_id'] == 2
-    assert forecast.wallet is None and forecast.route is None and forecast.shops is None
 
 
 def test_shop_picker_forecasts_only_verified_joins_and_never_buys(monkeypatch):

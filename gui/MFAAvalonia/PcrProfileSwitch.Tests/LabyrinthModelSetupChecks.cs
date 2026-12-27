@@ -20,6 +20,14 @@ internal static class LabyrinthModelSetupChecks
     internal static void Run(string directory, string python)
     {
         checks = 0;
+        string Calc(uint code, string status, string version="2.11.0") =>
+            PcrLabyrinthModelSetup.DescribeCalculator(code, System.Text.Json.JsonSerializer.Serialize(new { version, status }), "secret-path");
+        Check(Calc(0, "installed").Contains("已校验") && !Calc(0,"installed").Contains("试算通过")
+            && Calc(0, "ready").Contains("试算通过") && Calc(0, "prepared").Contains("素材已准备"), "separate_calc_readiness");
+        Check(Calc(1,"busy").Contains("正在使用") && Calc(1,"network").Contains("联网失败")
+            && Calc(1,"database").Contains("初始化") && Calc(1,"resources").Contains("素材"), "calculator_failure_reasons");
+        Check(!Calc(1,"ready").Contains("试算通过") && !Calc(0,"ready","2.10.0").Contains("试算通过")
+            && !Calc(1,"secret-path").Contains("secret-path"),"calculator_version_and_privacy");
         var root = Path.Combine(Path.GetFullPath(directory), "model-setup", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "scripts"));
         string Result(string? json, uint? exit = 0, ModelLocation location = ModelLocation.Private) =>
@@ -146,6 +154,15 @@ internal static class LabyrinthModelSetupChecks
         await pending;
         Check(!waiting.Busy && !PcrProfileRunGate.Busy && PcrSoftwareUpdateService.TryReserveModelSetup(), "release_after_cancel");
         PcrSoftwareUpdateService.ReleaseModelSetup();
+        var pendingCalculator = waiting.RunSetupAsync("准备中", async token =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return "unexpected";
+        }, true);
+        Check(waiting.CalculatorBusy && waiting.CalculatorStatus == "准备中" && PcrProfileRunGate.StartBlocked, "calculator_owned");
+        await PcrLabyrinthOwner.StopForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await pendingCalculator;
+        Check(!waiting.Busy && !waiting.CalculatorBusy && !PcrProfileRunGate.Busy, "calculator_release");
     }
 
     private static async Task CheckBundled()

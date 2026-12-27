@@ -102,6 +102,7 @@ def _search(models, context, rejected, deadline, limit=4096):
         return sorted(scores, key=lambda t: (tuple(-x for x in scores[t]), t))
 
     best = None
+    leads = {}
     tested = 0
 
     def compare():
@@ -133,6 +134,9 @@ def _search(models, context, rejected, deadline, limit=4096):
                     tested += 1
                     if best is None or value > best[0]:
                         best = value, trio
+                    lead = max(trio, key=lambda t: (scores[t][2], scores[t][1]))
+                    if lead not in leads or value > leads[lead][0]:
+                        leads[lead] = value, (lead, *(t for t in trio if t != lead))
         _require(best is not None, 'no_disjoint_trio')
         return best[1]
 
@@ -158,6 +162,12 @@ def _search(models, context, rejected, deadline, limit=4096):
             break
     _check_time(deadline)
     final = sorted(trio, key=lambda t: (-scores[t][2], -scores[t][1], t))
+    # A first-team kill pays extra only before the last area. Keep two
+    # disjoint reserves even if the lead looks strong.
+    ordered = sorted(leads, key=lambda t: (scores[t][2], leads[t][0]), reverse=True)
+    if quest['area'] == 3 and context['difficulty'] > 1 and scores[ordered[0]][2] >= .8:
+        final = list(leads[ordered[0]][1])
+    alternatives = [tuple(final)] + [leads[t][1] for t in ordered if t != final[0]][:2]
     _require(len(set().union(*final)) == 15, 'invalid_final_teams')
     _require(set().union(*scores) == set(units), 'incomplete_roster_coverage')
     # Confirm the three finalists together in a new batch before touching the team page.
@@ -167,6 +177,7 @@ def _search(models, context, rejected, deadline, limit=4096):
         _require(all(abs(x - y) < 2e-5 for x, y in zip(outputs[team], fresh, strict=True)),
                  'prediction_readback_changed')
     return final, dict(candidates=len(scores), portfolio_comparisons=tested, excluded=len(rejected),
+                       alternatives=tuple(alternatives),
                        roster_covered=len(units), estimated_only=True)
 
 

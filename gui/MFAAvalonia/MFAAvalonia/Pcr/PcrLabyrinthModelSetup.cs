@@ -37,7 +37,10 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ActionText))]
     private bool busy;
     [ObservableProperty] private string status = "";
-    public string ActionText => Busy ? "正在检查更新…" : "检查模型更新";
+    [ObservableProperty] private string calculatorStatus = "尚未检查精算组件，未就绪时使用 R3。";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ActionText))]
+    private bool calculatorBusy;
+    public string ActionText => Busy && !CalculatorBusy ? "正在检查更新…" : "检查模型更新";
     public string SourceText => location switch
     {
         ModelLocation.Bundled => "内置模型 R3 · Flysky701/LimingjieNN",
@@ -46,9 +49,13 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
     };
 
     internal PcrLabyrinthModelSetup(TaskQueueViewModel owner)
-        : this(() => owner.IsLabyrinthProfile && owner.CanEditPcrTarget && !owner.LabyrinthSettings.UseScreenRoute
+        : this(() => owner.IsLabyrinthProfile && owner.CanEditPcrTarget
                 && owner.LabyrinthSettings.UseBattleModel && !PcrFormalPreflight.SettingsOnly,
-            () => Locate(Repository()), RunAsync) { }
+            () => Locate(Repository()), RunAsync)
+    {
+        if (File.Exists(Path.Combine(Repository(), ".runtime", "labyrinth-calculator", "2.11.0", "PCRCalculatorServer.exe")))
+            CalculatorStatus = "已找到本机程序，可用借用角色试算，核对国服资料和素材。";
+    }
 
     internal PcrLabyrinthModelSetup(Func<bool> canStart, Func<ModelLocation> locate, Func<CancellationToken, Task<string>> run)
     {
@@ -95,32 +102,41 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
     }
 
     [RelayCommand]
-    internal async Task PrepareAsync()
+    internal Task PrepareAsync() => RunSetupAsync(
+        "正在从 GitHub 检查更新。新模型通过推理和角色资料校验后才会启用。", run, false);
+
+    internal async Task RunSetupAsync(string progress, Func<CancellationToken, Task<string>> execute, bool calculator, int? timeoutSeconds = null)
     {
+        void Report(string text)
+        {
+            if (calculator) CalculatorStatus = text;
+            else Status = text;
+        }
         Operation operation;
         lock (PcrProfileRunGate.StartGate)
         {
             if (Busy) return;
             if (PcrProfileRunGate.Busy || !canStart() || !PcrSoftwareUpdateService.TryReserveModelSetup())
             {
-                Status = "请等任务、连接或程序更新结束后再试。";
+                Report("请等任务、连接或程序更新结束后再试。");
                 return;
             }
             current = operation = new Operation();
         }
         try
         {
+            CalculatorBusy = calculator;
             Busy = true;
             PcrProfileRunGate.Notify();
-            Status = "正在从 GitHub 检查更新。新模型通过推理和角色资料校验后才会启用。";
-            operation.Cancel.CancelAfter(TimeSpan.FromSeconds(270));
-            Status = await Task.Run(() => run(operation.Cancel.Token));
+            Report(progress);
+            operation.Cancel.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds ?? (calculator ? 640 : 270)));
+            Report(await Task.Run(() => execute(operation.Cancel.Token)));
         }
         catch (OperationCanceledException)
         {
-            Status = PcrProfileRunGate.ShutdownPending ? "已取消模型更新检查。" : "模型操作超时，请检查网络和角色资料后重试。";
+            Report(PcrProfileRunGate.ShutdownPending ? "已取消组件操作。" : "操作超时或已取消，可稍后重试。");
         }
-        catch (Exception) { Status = "模型操作未完成，请检查程序文件和目录权限后重试。"; }
+        catch (Exception) { Report("组件操作未完成，请检查程序文件和目录权限后重试。"); }
         finally
         {
             lock (PcrProfileRunGate.StartGate)
@@ -133,6 +149,7 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
             location = locate();
             OnPropertyChanged(nameof(SourceText));
             Busy = false;
+            CalculatorBusy = false;
             PcrProfileRunGate.Notify();
         }
     }
@@ -146,7 +163,13 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
         return await ExecuteAsync(root, PcrRuntimePaths.ResolvePython(root), cancellation);
     }
 
-    internal static async Task<string> ExecuteAsync(string root, string python, CancellationToken cancellation)
+    internal static Task<string> ExecuteAsync(string root, string python, CancellationToken cancellation) =>
+        ExecuteChildAsync(root, python, [Path.Combine(root, Script), "--update", "--check-database"],
+            (code, output, failure) => Describe(code, output, failure, Locate(root)), InvalidResult, cancellation);
+
+    private static async Task<string> ExecuteChildAsync(string root, string python, string[] arguments,
+        Func<uint?, string?, string?, string> describe, string invalid, CancellationToken cancellation,
+        IProgress<string>? assets = null)
     {
         cancellation.ThrowIfCancellationRequested();
         var child = new PcrWindowsChild();
@@ -160,21 +183,28 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
                 if (name.StartsWith("PCR_", StringComparison.OrdinalIgnoreCase) || name.StartsWith("MAA_", StringComparison.OrdinalIgnoreCase))
                     environment[name] = null;
             }
-            child.StartWithEnvironment(python, root, environment, "-I", "-X", "utf8", "-B", "-u",
-                Path.Combine(root, Script), "--update", "--check-database");
+            child.StartWithEnvironment(python, root, environment, ["-I", "-X", "utf8", "-B", "-u", .. arguments]);
             child.CloseInput();
             string? output = null, failure = null;
             var lines = 0;
             await foreach (var line in child.Lines.Reader.ReadAllAsync(cancellation))
             {
-                if (++lines > 32 || line.Text.Length > 4096) return InvalidResult;
+                if (++lines > 32 || line.Text.Length > 4096) return invalid;
+                if (line.Error && assets != null && line.Text.StartsWith("assets ", StringComparison.Ordinal))
+                {
+                    var parts = line.Text[7..].Split('/');
+                    if (parts.Length == 2 && int.TryParse(parts[0], out var done) && int.TryParse(parts[1], out var total)
+                        && done > 0 && total >= done && total < 1000)
+                        assets.Report($"正在准备难度 5 素材，已试算 {done}/{total} 组。");
+                    continue;
+                }
                 if (line.Error) { failure = line.Text; continue; }
-                if (output != null) return InvalidResult;
+                if (output != null) return invalid;
                 output = line.Text;
             }
             await Task.WhenAll(child.StdoutCompletion, child.StderrCompletion).WaitAsync(cancellation);
             while (!child.Exited) await Task.Delay(25, cancellation);
-            return Describe(child.ExitCode, output, failure, Locate(root));
+            return describe(child.ExitCode, output, failure);
         }
         finally { child.Dispose(); }
     }

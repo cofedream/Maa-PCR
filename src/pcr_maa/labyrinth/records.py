@@ -71,6 +71,8 @@ class RunRecord:
         allowed.update(score_ticket=reserve,score_gateway_retry=reserve,score_retry=reserve|{'enter_id','reason'},
                        score_retired={'operation_id','guild_id','enter_id','reason'})
         optional={'timings'} if stage=='finished' else {'causes'} if stage=='adapter_error' else set()
+        if stage in ('score_ticket', 'score_retry', 'score_gateway_retry'):
+            optional = {'restarts'}
         if stage not in allowed or set(fields)-optional!=allowed[stage]:raise ValueError('record_fields_invalid')
         if 'timings' in fields:
             from .timing import Timings

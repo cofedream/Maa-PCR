@@ -5,7 +5,7 @@ import pytest
 import requests
 
 from pcr_maa.labyrinth.owned_runtime import StopSignal
-from pcr_maa.labyrinth.restart import is_closed_run_history, is_superseded_history, pending_intent
+from pcr_maa.labyrinth.restart import is_closed_run_history, pending_intent
 from pcr_maa.preset_execution import Journal
 from test_labyrinth_fast_opening import created, nodes, resumed, run, top
 from test_labyrinth_gateway_readback import reply, wire
@@ -25,29 +25,20 @@ def screen(tmp_path, wire, **kwargs):
 
 
 @pytest.mark.parametrize('status', [502, 503, 504])
-@pytest.mark.parametrize('active', [False, True])
-def test_relogin_keeps_unknown_and_charges_one_reroll(tmp_path, wire, status, active):
-    wire.replies = (failure(reply(status=status)) +
-                    ([top(1), untouched(), top(1), reply({}), top()] if active else [top(), top()]) +
-                    [created(2, 4), top(2), top(2), resumed(4), top(2)])
+def test_relogin_keeps_unknown_and_charges_one_reroll(tmp_path, wire, status):
+    wire.replies = failure(reply(status=status)) + [top(), top(),
+                    created(2, 4), top(2), top(2), resumed(4), top(2)]
     result = screen(tmp_path, wire)
     assert result.outcome == 'score_opening_below_floor', result.logs[-8:]
-    assert not wire.replies and wire.calls == ['top', 'enter', 'top', 'retire'] + (
-        ['top', 'resume', 'top', 'retire', 'top'] if active else ['top', 'top']
-    ) + ['enter', 'top', 'top', 'resume', 'top']
+    assert not wire.replies and wire.calls == ['top', 'enter', 'top', 'retire', 'top', 'top',
+                                              'enter', 'top', 'top', 'resume', 'top']
     assert wire.auth.count('ToolSdkLoginRequest') == 1 and wire.waits == [1, .5]
     assert wire.headers[3]['SID'] == 'old-id' and all(h['SID'] == 'new-id' for h in wire.headers[4:])
     pending, history = result.ledger[2:4]
     assert pending['operation'] == 'retire' and pending['enter_id'] == 1
     assert history['evidence']['session_reestablished'] is True
-    if active:
-        assert is_superseded_history(history, pending)
-        new, done = result.ledger[4:6]
-        assert new['operation'] == 'retire' and new['enter_id'] == 1
-        assert new['previous_operation_id'] == pending['operation_id'] != new['operation_id']
-        assert done['operation_id'] == new['operation_id'] and done['result']['idle_verified'] is True
-    else:
-        assert is_closed_run_history(history, pending)
+    assert is_closed_run_history(history, pending)
+    assert history['evidence']['passports'] == 43
     journal = Journal(tmp_path)
     with journal.locked():
         assert pending_intent(journal, result.port.binding, preflight=True) is None
@@ -96,18 +87,18 @@ def test_hard_filters_cannot_authorize_recovery(tmp_path, wire, mode):
     assert result.ledger[-1]['state'] == 'in_flight'
 
 
-def test_second_failure_is_not_retried(tmp_path, wire):
-    wire.replies = failure() + [top(1), untouched(), top(1), reply(status=504)]
+@pytest.mark.parametrize('status', [502, 503, 504])
+def test_active_original_map_keeps_unresolved_intent_without_second_retire(tmp_path, wire, status):
+    wire.replies = failure(reply(status=status)) + [top(1), untouched(), top(1), reply(status=504)]
     result = screen(tmp_path, wire)
-    assert result.outcome == 'network_failed' and wire.auth.count('ToolSdkLoginRequest') == 1
-    assert wire.calls.count('enter') == 1 and wire.calls.count('retire') == 2
-    assert is_superseded_history(result.ledger[3], result.ledger[2])
+    assert result.outcome == 'gateway_active_run' and wire.auth.count('ToolSdkLoginRequest') == 1
+    assert wire.calls == ['top', 'enter', 'top', 'retire', 'top']
     assert result.ledger[-1]['state'] == 'in_flight'
 
 
-@pytest.mark.parametrize('fault', ['account', 'stop', 'intervening', 'pause', 'session'])
-def test_changed_owner_or_stale_proof_blocks_new_retirement(tmp_path, wire, fault):
-    wire.replies = failure() + [top(1), untouched(), top(1)]
+@pytest.mark.parametrize('fault', ['account', 'stop', 'debit', 'gift', 'unknown'])
+def test_changed_owner_or_missing_refund_blocks_new_opening(tmp_path, wire, fault):
+    wire.replies = failure() + [top(), top()]
     stop = StopSignal(io.StringIO())
     if fault == 'account':
         wire.login_viewer = 999
@@ -116,27 +107,10 @@ def test_changed_owner_or_stale_proof_blocks_new_retirement(tmp_path, wire, faul
             if index == 2:
                 stop.request()
         wire.hook = cancel
-
-    def change(line, port):
-        if '独立撤退' in line:
-            if fault == 'intervening':
-                port.client.request_sequence += 1
-            if fault == 'pause':
-                stop.paused_seconds += 1
-            if fault == 'session':
-                port.client._session_generation = object()
-
-    result = screen(tmp_path, wire, hook=change, stop=stop)
-    assert result.outcome == {'account': 'adapter_failed', 'stop': 'stopped'}.get(fault, 'restart_state_changed')
+    wire.balance = dict(debit=42, gift=44, unknown=None).get(fault, 43)
+    result = screen(tmp_path, wire, stop=stop)
+    assert result.outcome == {'account': 'adapter_failed', 'stop': 'stopped'}.get(fault, 'passport_unverified')
     assert wire.calls.count('enter') == wire.calls.count('retire') == 1
-
-
-def test_stale_resume_never_grants_new_operation(tmp_path, wire, monkeypatch):
-    from pcr_maa.labyrinth import protocol
-    monkeypatch.setattr(protocol, 'monotonic', lambda: 0.)
-    wire.replies = failure() + [top(1), untouched(), top(1)]
-    result = screen(tmp_path, wire)
-    assert result.outcome == 'restart_state_changed' and wire.calls.count('retire') == 1
     assert result.ledger[-1]['state'] == 'in_flight'
 
 

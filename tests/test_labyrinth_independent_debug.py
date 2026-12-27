@@ -71,6 +71,7 @@ def test_link_close_waits_for_a_different_business_successor(tmp_path, monkeypat
     actions = a.MaaRunActions.__new__(a.MaaRunActions)
     actions.batch, actions.tasker, actions.stamp = batch, reward.tasker, stamp
     actions.link, actions.runtime = reward, runtime
+    actions.owned, actions.role_pending = [], []
     actions.item_scene = lambda scene, *args, **kwargs: scene
     clock = [0.0]
     monkeypatch.setattr(s, 'time', NS(monotonic=lambda: clock[0]))

@@ -47,6 +47,7 @@ def opening_map():
 def fake_client():
     client = LabyrinthClient.__new__(LabyrinthClient)
     client.logged_in = True
+    client.passports = 3
     client._phase = 'protocol'
     client.lock = asyncio.Lock()
     client._active_task = None
@@ -107,6 +108,7 @@ def test_protocol_enter_accepts_tenth_guild(guild, difficulty):
     client, calls = fake_client()
     value = asyncio.run(client.enter(guild, difficulty))
     assert value['enter_id'] == 169
+    assert client._opening_balance == (169, 3)
     assert calls == [(Endpoint.ENTER, dict(guild_id=guild, difficulty=difficulty))]
 
 

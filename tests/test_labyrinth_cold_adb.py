@@ -229,8 +229,8 @@ def test_pending_ledger_blocks_even_the_preflight(direct, tmp_path):
 def test_other_modes_never_prepare_direct_adb(direct, monkeypatch, mode, backend):
     direct.owned.request.access_mode = mode
     direct.owned.request.capture_backend = backend
-    # Stop before allocating resources or reaching a screen-mode controller.
+    # Retired screen settings are rejected even before local-cache preparation.
     monkeypatch.setattr(direct.owned, '_progress',
                         lambda event: direct.owned.stop.request() if event['stage'] == 'local_cache' else None)
-    stopped(direct, 'stopped')
+    stopped(direct, 'invalid_configuration' if mode == 'screen' else 'stopped')
     assert not direct.commands and 'identity' not in direct.calls

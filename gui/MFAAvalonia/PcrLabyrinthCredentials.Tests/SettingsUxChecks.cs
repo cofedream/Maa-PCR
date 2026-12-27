@@ -46,7 +46,7 @@ internal static class SettingsUxChecks
         require(rootMarkup.Descendants().Any(node => node.Name.LocalName == "TextBlock"
                 && (string?)node.Attribute("Text") == "{Binding DevelopmentIdentitySuffix}"),
             "settings_window_title_shows_development_identity");
-        require(nodes.Count(node => node.Name.LocalName == "PcrCountInput") == 5
+        require(nodes.Count(node => node.Name.LocalName == "PcrCountInput") == 7
             && nodes.Where(node => node.Name.LocalName == "PcrCountInput")
                 .All(node => (string?)node.Attribute("ClipValueToMinMax") == "False"), "settings_numeric_inputs_preserve_invalid_drafts");
         require(new[] { "TargetScoreInput", "MinExBattlesInput", "AllowanceInput", "ScoreScreeningSelector",
@@ -59,6 +59,8 @@ internal static class SettingsUxChecks
             "boss_filters_are_separate_from_the_opening_count");
         foreach (var (name, low, high) in new[] {
             ("SmartTargetScoreInput", "1", "999999"),
+            ("OpeningMinScoreInput", "1", "999999"),
+            ("ScoreMaxRestartsInput", "0", "9999"),
             ("ScoreMaxRerollsInput", "0", "9999") })
             require(Named(name).Ancestors().Contains(Named("SmartScoreOptions"))
                 && (string?)Named(name).Attribute("Minimum") == low && (string?)Named(name).Attribute("Maximum") == high,
@@ -100,11 +102,11 @@ internal static class SettingsUxChecks
         require(settings.AccountSummary.Contains("待填写") && !settings.Status.StartsWith("已自动保存"),
             "settings_empty_account_and_unsaved_initial_state_are_explicit");
         require(settings.IsSmartScoreRoute && settings.Difficulty == "5" && settings.TargetScore == "50000"
-            && settings.ScoreMaxRerolls == "2" && settings.Reroll && (bool)settings.Snapshot()["reroll"]!
+            && settings.ScoreMaxRerolls == "100" && settings.Reroll && (bool)settings.Snapshot()["reroll"]!
             && (string?)settings.Snapshot()["route"]?["score_screening"] == "smart"
-            && (string?)settings.Snapshot()["route"]?["score_action"] == "opening"
+            && (string?)settings.Snapshot()["route"]?["score_action"] == "continuous"
             && settings.AdaptiveShop && settings.AutoEquip,
-            "fresh_profile_defaults_to_difficulty_five_and_an_opening_only_target");
+            "fresh_profile_defaults_to_difficulty_five_with_independent_limits");
         require(settings.Snapshot()["max_seconds"] == null && settings.Snapshot()["max_attempts"] == null,
             "smart_profile_has_no_secondary_limits");
         var legacyConfig = new InstanceConfiguration("pcr-settings-legacy-no-reroll");
@@ -326,11 +328,11 @@ internal static class SettingsUxChecks
             view.UpdateLayout();
             var tierHint = view.FindControl<TextBlock>("FreeRelicTierHint")!;
             var priorityHint = view.FindControl<TextBlock>("FreeRelicPriorityHint")!;
-            require(tierHint.IsEffectivelyVisible && tierHint.Text!.Contains("优先拿星级最高的")
-                && priorityHint.IsEffectivelyVisible && priorityHint.Text!.Contains("同星免费遗物")
+            require(tierHint.IsEffectivelyVisible && tierHint.Text!.Contains("4、9、15 层")
+                && priorityHint.IsEffectivelyVisible && priorityHint.Text!.Contains("收益和层数效果相近")
                 && priorityHint.Text.Contains("不影响事件选择和商店购买")
-                && ToolTip.GetTip(priorityToggle) is string tip && tip.Contains("先选最高星") && tip.Contains("同星"),
-                "only_same_tier_free_relics_consider_custom_mark_order");
+                && ToolTip.GetTip(priorityToggle) is string tip && tip.Contains("收益相近") && tip.Contains("拖动印记"),
+                "free_relics_mark_order_breaks_ties_after_effects");
             var chipTops = priority.GetVisualDescendants().OfType<Border>()
                 .Where(chip => chip.Classes.Contains("MarkChip"))
                 .Select(chip => Math.Round(chip.TranslatePoint(new Point(0, 0), priority)?.Y ?? double.NaN, 1))
@@ -400,7 +402,7 @@ internal static class SettingsUxChecks
             require(settings.IsSmartScoreRoute && customTarget.IsEffectivelyVisible && autoRetry.IsEffectivelyEnabled
                 && !view.FindControl<StackPanel>("LegacyRerollSettings")!.IsVisible
                 && view.FindControl<CheckBox>("KeepOldRunToggle") is null
-                && view.FindControl<TextBlock>("FreshStartHint") is { IsVisible: true, Text: { } warning } && warning.Contains("放弃旧局")
+                && view.FindControl<TextBlock>("FreshStartHint") is { IsVisible: true, Text: { } warning } && warning.Contains("无报酬撤退") && warning.Contains("确认返票")
                 && settings.MinExBattles == "0" && settings.ScoreMaxRerolls == "0" && settings.TargetScore == "50000",
                 "returning_to_smart_uses_one_score_and_one_count_without_restart_permission");
             customTarget.SetCurrentValue(NumericUpDown.TextProperty, "45555");
@@ -410,7 +412,9 @@ internal static class SettingsUxChecks
             var snapshot = restoredSmart.Snapshot();
             require(restoredSmart.IsSmartScoreRoute && restoredSmart.TargetScore == "45555" && restoredSmart.ScoreMaxRerolls == "340"
                 && restoredSmart.AutoScreening && (string?)snapshot["route"]?["score_screening"] == "smart"
-                && (string?)snapshot["route"]?["score_action"] == "opening" && snapshot["route"]?["score_ticket_limit"] == null
+                && (string?)snapshot["route"]?["score_action"] == "continuous"
+                && (int?)snapshot["route"]?["settlement_min_score"] == 45555
+                && (int?)snapshot["route"]?["score_max_restarts"] == 0 && snapshot["route"]?["score_ticket_limit"] == null
                 && snapshot["route"]?["score_time_limit"] == null && settings.Overview.Route.Contains("340 次"),
                 "manual_target_and_count_persist_without_additional_constraints");
             window.Width = 390;
@@ -562,15 +566,15 @@ internal static class SettingsUxChecks
             var retries = view.FindControl<PcrCountInput>("ScoreMaxRerollsInput")!;
             var preview = view.FindControl<TextBlock>("OpeningScorePreview")!;
             bool HasFloor(int floor) => preview.IsEffectivelyVisible && preview.Text == settings.OpeningScoreHint
-                && preview.Text.Contains($"原始预计分至少达到 {floor:N0} 分") && preview.Text.Contains("保留本图并停止");
+                && preview.Text.Contains($"智能筛图参考线为 {floor:N0} 分") && preview.Text.Contains("同账号战绩");
             void Edit(PcrCountInput control, string text) {
                 control.SetCurrentValue(NumericUpDown.TextProperty, text);
                 Dispatcher.UIThread.RunJobs();
             }
             require(settings.Difficulty == "5" && settings.TargetScore == "50000"
-                && input.IsEffectivelyVisible && retries.IsEffectivelyVisible && retries.Text == "2",
+                && input.IsEffectivelyVisible && retries.IsEffectivelyVisible && retries.Text == "100",
                 "new_profile_shows_editable_target_and_reroll_count");
-            require(HasFloor(49000), "default_target_shows_inclusive_uncalibrated_floor");
+            require(HasFloor(49000), "default_target_shows_calibrated_reference");
             void CaptureRoute(int level)
             {
                 var output = Path.Combine(fixtureRoot, "settings-ux");
@@ -615,7 +619,7 @@ internal static class SettingsUxChecks
                 var current = Reopen();
                 require(HasFloor(references[level]-1000), "cleared_target_restores_the_live_floor_" + level);
                 require(string.IsNullOrEmpty(input.Text) && current.TargetScore == "" && Effective(current) == references[level]
-                    && current.Snapshot()["draft_score_targets"] == null && current.ScoreMaxRerolls == "2",
+                    && current.Snapshot()["draft_score_targets"] == null && current.ScoreMaxRerolls == "100",
                     "clearing_target_restores_reference_after_blur_and_reload_" + level);
             }
             Edit(input, "999");
@@ -641,11 +645,26 @@ internal static class SettingsUxChecks
             require(Reopen().ScoreMaxRerolls == "9999", "an_added_guild_does_not_shrink_the_reroll_limit");
             Edit(retries, "0");
             var disabled = Reopen().Snapshot();
-            require(preview.Text!.Contains("不按分数筛图") && preview.Text.Contains("不自动重刷")
-                && preview.Text.Contains("路线条件仍生效") && !preview.Text.Contains("门槛") && !preview.Text.Contains("停止"),
+            require(preview.Text!.Contains("不自动换图") && preview.Text.Contains("指定 Boss"),
                 "zero_retries_does_not_claim_a_floor_or_a_low_score_stop");
-            require((bool?)disabled["reroll"] == false && (string?)disabled["route"]?["score_action"] == "hint"
-                && (int?)disabled["route"]?["target_score"] == 50000, "zero_turns_off_automatic_restarts_but_keeps_smart_routing");
+            require((bool?)disabled["reroll"] == false && (string?)disabled["route"]?["score_action"] == "continuous"
+                && (int?)disabled["route"]?["settlement_min_score"] == 50000
+                && (int?)disabled["route"]?["score_max_restarts"] == 2, "opening_off_does_not_disable_settlement");
+            var manual = view.FindControl<PcrCountInput>("OpeningMinScoreInput")!;
+            var whole = view.FindControl<PcrCountInput>("ScoreMaxRestartsInput")!;
+            var toggle = view.FindControl<CheckBox>("MinSettlementToggle")!;
+            Edit(manual, "49400");
+            Edit(whole, "0");
+            toggle.SetCurrentValue(CheckBox.IsCheckedProperty, false);
+            Dispatcher.UIThread.RunJobs();
+            var custom = Reopen().Snapshot()["route"]!;
+            require(preview.Text!.Contains("49400") && (int?)custom["opening_min_score"] == 49400
+                && (int?)custom["score_max_restarts"] == 0 && (int?)custom["settlement_min_score"] == 0,
+                "manual_opening_and_disabled_settlement_round_trip");
+            Edit(manual, "");
+            Edit(whole, "2");
+            toggle.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+            Dispatcher.UIThread.RunJobs();
             Edit(retries, "340");
             require(HasFloor(49000), "positive_retries_restore_the_live_floor");
             Edit(difficulty, "1");
@@ -653,7 +672,7 @@ internal static class SettingsUxChecks
             var primary = settings.SelectedAccount;
             settings.AddAccount();
             Dispatcher.UIThread.RunJobs();
-            require(settings.Difficulty == "5" && settings.TargetScore == "50000" && settings.ScoreMaxRerolls == "2",
+            require(settings.Difficulty == "5" && settings.TargetScore == "50000" && settings.ScoreMaxRerolls == "100",
                 "another_account_starts_on_difficulty_five_without_a_custom_target");
             Edit(difficulty, "1");
             require(settings.TargetScore == "" && Effective(settings) == 12000,

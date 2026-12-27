@@ -72,6 +72,26 @@ def _enemy(catalog, ctx, probe, key, combat):
     return 'panels_only' if server is None else 'protocol_and_panels'
 
 
+def _challenge(catalog, ctx, probe, key, combat, kind):
+    """Validate a protocol wave or a hidden ordinary pool, never infer panel stats."""
+    qid = ctx['quest_id']
+    quest = catalog.rows['quests'].get(qid)
+    _require(quest and quest['area'] == ctx['area'] and quest['quest_id'] == qid
+             and (probe.get('enter_id'), probe.get('block_id')) == key, 'quest_context_mismatch')
+    identity = probe.get('identity')
+    server = probe.get('server_quest_id')
+    if combat.boss:
+        _require(probe.get('challenge') == 'boss_challenge' and identity == 'protocol_wave'
+                 and server == qid and boss_matches(quest, ctx['difficulty'])
+                 and combat.encounter == boss_quest_encounter(ctx['area'], qid), 'boss_difficulty_mismatch')
+    else:
+        _require(kind == 'NORMAL' and probe.get('challenge') == 'normal_challenge'
+                 and quest['quest_type'] == 1
+                 and ((identity == 'normal_pool' and server is None)
+                      or (identity == 'protocol_wave' and server == qid)), 'server_quest_mismatch')
+    return identity
+
+
 class BattleSelector:
     """The owner supplies a fresh snapshot reader, never a cached recommendation.
 
@@ -79,6 +99,7 @@ class BattleSelector:
     Once accepted, a formation remains bound through its final pre-intent check.
     """
     def __init__(self, models, read_current):
+        self.work = self.match = None
         self.models = models
         self.read_current = read_current
         self.last = dict(source='rules', reason='not_prepared')
@@ -98,7 +119,9 @@ class BattleSelector:
         team, batch, key, combat = self._owner
         _require(team.selector is self and team.optimizer is self._optimizer and key in team.attempted,
                  'team_binding_changed')
-        _require(team.combat_kind == ('BOSS' if combat.boss else 'EX'), 'unsupported_combat')
+        normal = self.work is not None and team.combat_kind == 'NORMAL'
+        _require(team.combat_kind == ('BOSS' if combat.boss else 'NORMAL' if normal else 'EX'),
+                 'unsupported_combat')
         settings = batch.settings
         _require(valid_area(settings.difficulty, key[1] // 10000), 'invalid_area_or_difficulty')
         mode = strategy_value(getattr(settings, 'strategy', None), 'boss_mode', 'multi')
@@ -131,7 +154,11 @@ class BattleSelector:
         _require(len(set(effective)) == len(effective) and set(effective) <= set(roster)
                  and tuple(live.get('effective_ids', effective)) == effective, 'effective_scan_conflict')
         probe = live.get('observed_enemy')
-        identity = _enemy(self.models.catalog, ctx, probe, key, combat)
+        if self.work and type(probe) is dict and probe.get('identity'):
+            identity = _challenge(self.models.catalog, ctx, probe, key, combat, team.combat_kind)
+        else:
+            _require(not normal, 'missing_enemy_evidence')
+            identity = _enemy(self.models.catalog, ctx, probe, key, combat)
         failed = _losses(team.failed_teams, owned)
         prior = _losses(live.get('prior_losses', ()), owned)
         retry, last = team.retry_number, team.last_failed_team
@@ -143,7 +170,8 @@ class BattleSelector:
         _require(type(live.get('retry_number', retry)) is int and live.get('retry_number', retry) == retry,
                  'bad_retry_count')
         # Copy actual values before inference. A later update to the same mutable dict must be visible.
-        binding = (identity, deepcopy(probe), roster, mode, retry, failed, prior, tuple(last or ()))
+        binding = (identity, deepcopy(probe), roster, mode, retry, failed, prior,
+                   tuple(last or ()), live.get('enhancements'))
         return deepcopy(ctx), failed | prior, binding
 
     def select(self, team, batch, enter_id, block_id, combat, *, requested=1, hold_current=False):
@@ -155,12 +183,20 @@ class BattleSelector:
         self._requested = requested
         start = time.monotonic()
         try:
-            _require(hold_current is False and type(requested) is int
+            _require((hold_current is False or self.work and team.combat_kind == 'NORMAL')
+                     and type(requested) is int
                      and requested in ((1, 3) if combat.boss else (1,)), 'unsupported_combat')
             self._snapshot_at_selection = self._snapshot()
             ctx, excluded, binding = self._snapshot_at_selection
-            deadline = start + (12 if requested == 3 else 3)
-            if requested == 3:
+            deadline = start + (12 if requested == 3 or self.work and combat.boss else 4 if self.work else 3)
+            if self.work:
+                effective = tuple(_long(u) for u in combat.effective_ids)
+                held = (tuple(sorted(_long(u) for u in team.observed_start))
+                        if hold_current and not team.retry_number else ())
+                match = self.match(ctx, requested, excluded, effective, held)
+                self.active_match = match
+                groups, details = self.work.decide(self.models, match)
+            elif requested == 3:
                 groups, details = search_trio(self.models, ctx, excluded, deadline)
             else:
                 effective = tuple(_long(u) for u in combat.effective_ids)
@@ -172,6 +208,7 @@ class BattleSelector:
                      and len(set(members)) == 5 * requested and set(members) <= set(ctx['owned_unit_ids'])
                      and all(tuple(sorted(group)) not in excluded for group in groups), 'invalid_winner')
             chosen = tuple(tuple(sorted(str(u // 100) for u in group)) for group in groups)
+            lead = chosen[0]
             if combat.boss:
                 # Existing Boss safety gate applies to the lead only. Supplements remain distinct.
                 eligible = [group for group in chosen if self._optimizer.eligible(
@@ -185,6 +222,15 @@ class BattleSelector:
             decision = dict(source='model', reason='dual_catalog_ranking', identity=binding[0],
                             quest_id=ctx['quest_id'], retry_number=team.retry_number, estimated_only=True,
                             teams=[list(t) for t in chosen], candidates=details['candidates'], excluded=len(excluded))
+            if self.work:
+                for field in ('simulation', 'precomputed', 'simulated', 'trials', 'wins', 'samples',
+                              'remaining', 'deviation', 'coins', 'gear'):
+                    if field in details:
+                        decision[field] = details[field]
+                if lead != chosen[0] and decision.get('simulation') == 'adopted':
+                    decision['simulation'] = 'frontline'
+                    for field in ('wins', 'samples', 'remaining', 'deviation', 'coins', 'gear'):
+                        decision.pop(field)
             if requested == 3:
                 decision['portfolio_comparisons'] = details['portfolio_comparisons']
             _check_time(deadline)

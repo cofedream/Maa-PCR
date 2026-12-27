@@ -9,7 +9,8 @@ from .. import native, player_log
 from .autoplay import _detail
 from .batch import BatchStopped
 from .event_execution import choose_event_once
-from .event_context import condition_met, screen_balance, screen_budget, screen_forecast, unavailable_preferences
+from .event_context import condition_met, unavailable_preferences
+from .screen_replay_state import screen_balance, screen_budget, screen_forecast
 from .event_observation import DATA, NAME, catalogue
 from .event_outcomes import preferred
 from .events import Choice, Planner
