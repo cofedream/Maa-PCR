@@ -613,7 +613,7 @@ public sealed partial class PcrAxisView : UserControl
             PlaceholderText = "请选择场景"
         };
         AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择，立即保存；正式战由你手动开战，返时刀的返还确认由你手动点。");
+        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择，立即保存；正式战与模拟战都由程序自动开战，正式战返时刀的返还确认由程序自动点“战斗”。");
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
         // 返时栏 sits right beside 开始设置 and is only shown/enabled for

@@ -177,15 +177,20 @@ CLAN_LOBBY_LABELS = (
 # training ground keeps 战斗开始. Only the calibrated label text differs; the
 # clicked point still comes from the calibrated action ROI.
 START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
-# The game uses 战斗开始 for both formal and training formations. Only the
-# player may start an ambiguous formation or commit a real attempt.
-FORMAL_START_WARNING = '打轴器：正式战仅支持 90 秒普通刀。请核对目标和次数，等配队完成后再手动开战。'
+# The game uses 战斗开始 for both formal and training formations. A formal
+# scene is an explicit player choice and may consume a real attempt, so the
+# runner auto-starts it and confirms its spend/carry dialogs; training from a
+# formation page stays manual because that page cannot prove the scene.
+FORMAL_START_WARNING = ('打轴器：公会战正式战会在配队完成后自动点“战斗开始”并确认消耗挑战次数，'
+    '可能消耗真实挑战次数；请核对目标和剩余次数。')
+FORMAL_START_UNVERIFIED = '打轴器：未能识别公会战正式战的开始按钮，已停止且未发出开战输入，请核对编队页。'
 FORMAL_RETURN_WARNING = ('打轴器：正式战返时刀：本次战斗 {seconds} 秒（原 90 秒 → 整体前移 {offset} 秒），'
-    '请先在游戏内选好“使用延长时间”并停在队伍编组页；开战时请在游戏内确认“使用返还时间”并点“战斗”，'
-    '程序不会点击返还时间或开战确认。')
+    '请先在游戏内选好“使用延长时间”并停在队伍编组页；配队完成后程序会自动点“战斗开始”，'
+    '若出现返还时间确认会自动确认“战斗”。')
+AUTO_START_TIMEOUT = 45
 PLAYER_START_TIMEOUT = 90
 SIMULATION_RETURN_NOTICE = ('打轴器：返时模拟战：本次战斗 {seconds} 秒（原 90 秒 → 整体前移 {offset} 秒）；'
-    '将自动点击“模拟战开始”，若出现返还时间确认框，请在游戏内自己点“战斗”，程序不会点击确认；'
+    '将自动点击“模拟战开始”并直接进入战斗（返时模拟战不弹返还确认）；'
     '等待战斗画面最多 {wait} 秒。')
 # 开始设置 player words: the configured scene and the actually-detected variant.
 START_SCENE_LABELS = {START_SCENE_TRAINING: '训练模式',
@@ -205,7 +210,8 @@ EXTENSION_SKIP_LABEL = dict(recognition='OCR', roi=[330, 300, 180, 42],
     expected=r'^不使用延长时间$')
 EXTENSION_SKIP_BUTTON = dict(recognition='OCR', roi=[800, 370, 110, 48],
     expected=r'^挑战$')
-# 普通刀确认有时被玩家关闭。只识别，不注册确认消费的输入节点。
+# 普通刀确认有时被玩家关闭。确认框只读识别；确认按钮只在正式战自动开战时
+# 由执行器调用，点击点取同帧识别出的“战斗”文字中心。
 FORMAL_CONFIRM_TITLE_LABEL = dict(recognition='OCR', roi=[535, 175, 235, 45],
     expected=r'^团队战开始确认$')
 FORMAL_CONFIRM_MESSAGE_LABEL = dict(recognition='OCR', roi=[445, 225, 400, 50],
@@ -396,18 +402,23 @@ def build_pipeline(calibration):
     nodes['AXPage_extension'] = _group(['AXExtensionTitle', 'AXExtensionSkipLabel'])
     nodes['AXExtensionSkip'] = _custom('action', click=True, timeout=5000,
         action_name='extension_skip')
-    # Both spend dialogs are read-only. The game can also skip them altogether.
+    # Both spend dialogs are recognised read-only; their confirm buttons are
+    # clicked only by the formal auto-start flow. The game can also skip them.
     nodes['AXFormalConfirmTitle'] = _node(FORMAL_CONFIRM_TITLE_LABEL)
     nodes['AXFormalConfirmMessage'] = _node(FORMAL_CONFIRM_MESSAGE_LABEL)
     nodes['AXActionLabel_formal_confirm'] = _node(FORMAL_CONFIRM_BUTTON)
     nodes['AXPage_formal_confirm'] = _group(['AXFormalConfirmTitle',
         'AXFormalConfirmMessage', 'AXActionLabel_formal_confirm'])
+    nodes['AXFormalConfirm'] = _custom('action', click=True, timeout=5000,
+        action_name='formal_confirm')
     # 使用返还时间的团队战开始确认（补偿刀版式，提示与“战斗”按钮位置不同）。
     nodes['AXCarryConfirmTitle'] = _node(CARRY_CONFIRM_TITLE_LABEL)
     nodes['AXCarryConfirmMessage'] = _node(CARRY_CONFIRM_MESSAGE_LABEL)
     nodes['AXActionLabel_carry_confirm'] = _node(CARRY_CONFIRM_BUTTON)
     nodes['AXPage_carry_confirm'] = _group(['AXCarryConfirmTitle',
         'AXCarryConfirmMessage', 'AXActionLabel_carry_confirm'])
+    nodes['AXCarryConfirm'] = _custom('action', click=True, timeout=5000,
+        action_name='carry_confirm')
     # A clan formation containing a borrowed 支援 character asks 支援角色确认
     # right after 战斗开始 (before 团队战开始确认 in the formal scene).
     nodes['AXSupportConfirmTitle'] = _node(SUPPORT_CONFIRM_TITLE_LABEL)
@@ -1141,7 +1152,8 @@ class AxisCharacters(CustomRecognition):
                 name = params.get('action_name')
                 pages = {'challenge': 'boss_detail', 'cancel': 'formation', 'abandon': 'paused',
                          'abandon_confirm': 'abandon', 'character_detail_confirm': 'character_detail',
-                         'extension_skip': 'extension', 'support_confirm': 'support_confirm'}
+                         'extension_skip': 'extension', 'support_confirm': 'support_confirm',
+                         'formal_confirm': 'formal_confirm', 'carry_confirm': 'carry_confirm'}
                 if name not in pages:
                     return None
                 self._require_page(context, image, pages[name])
@@ -1243,7 +1255,7 @@ def _stop_notice(reason, readback=None):
     if reason == 'axis_runner_carry_time_unverified':
         return '仅支持 90 秒普通刀。检测到返还时间确认框，程序已停止，未确认使用返还时间。'
     if reason == 'axis_runner_manual_start_timeout':
-        return '等待手动确认超时（正式战手动开战，或返时模拟战的返还确认“战斗”）。请核对游戏画面；程序不会重试。'
+        return '等待手动确认超时（训练编队页手动开战）。请核对游戏画面；程序不会重试。'
     if reason == 'axis_runner_training_formal_dialog':
         return '训练模式出现正式挑战确认框，已停止。请取消该次挑战。'
     if reason.startswith('axis_runner_team_recognition_failed'):
@@ -1769,28 +1781,36 @@ class NativeAxisRunner:
             raise RuntimeError('axis_runner_start_scene_unverified:clan_formal:unknown')
 
     def _can_send_start(self):
-        return (self.start_scene == START_SCENE_CLAN_SIMULATION
+        return (self.start_scene in (START_SCENE_CLAN_SIMULATION, START_SCENE_CLAN_FORMAL)
             or (self.start_scene in (START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND)
                 and self.start_page != START_PAGE_FORMATION and self._training_detail_verified))
 
     def _await_battle(self, *, clan, manual):
         # One bounded wait covers player input and every intervening dialog.
         # Support precedes a possible spend dialog. It may be confirmed once.
-        # Neither an ordinary ticket nor carry time has a clickable action here.
-        # A return-time simulation still clicks its own 模拟战开始, but the
-        # following carry dialog is confirmed by the player, so it waits the
-        # manual-start limit instead of the ordinary auto-start 45 seconds.
-        waiting_for_player = manual or (self.return_mode
-            and self.start_scene == START_SCENE_CLAN_SIMULATION)
-        deadline = time.monotonic() + (PLAYER_START_TIMEOUT if waiting_for_player else 45)
+        # Formal auto-start confirms both the ordinary spend dialog and, in
+        # return-time mode, the carry dialog once each. A T=90 formal fight that
+        # unexpectedly shows the carry dialog still stops instead of spending
+        # return time. A return-time simulation has no carry dialog: it clicks
+        # 模拟战开始 and enters battle directly. Only a training formation start
+        # waits for the player.
+        waiting_for_player = manual
+        deadline = time.monotonic() + (
+            PLAYER_START_TIMEOUT if waiting_for_player else AUTO_START_TIMEOUT)
         targets = ['AXPage_battle']
         if clan:
             targets.append('AXPage_support_confirm')
+        formal_auto = (not manual and self.start_scene == START_SCENE_CLAN_FORMAL)
         if manual:
             targets += ['AXPage_carry_confirm', 'AXPage_formal_confirm']
-        elif waiting_for_player:
-            # Return-time simulation only: T=90 simulation keeps its old targets.
-            targets.append('AXPage_carry_confirm')
+        else:
+            if formal_auto:
+                targets.append('AXPage_formal_confirm')
+            if formal_auto:
+                # Formal auto-confirm carry; T=90 formal still watches for an
+                # unexpected carry dialog to stop safely. Simulation never
+                # shows this dialog, so it is not a wait target there.
+                targets.append('AXPage_carry_confirm')
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1802,17 +1822,11 @@ class NativeAxisRunner:
                 if waiting_for_player and str(exc).startswith('axis_runner_page_timeout:'):
                     raise RuntimeError('axis_runner_manual_start_timeout') from exc
                 raise
-            if hit == 'AXPage_carry_confirm' and self.return_mode:
-                # 返时刀 (formal manual start or simulation auto start): the
-                # player confirms "使用返还时间 → 战斗" in the game. The runner
-                # only prompts once, removes the dialog from the wait targets
-                # and never clicks it; a repeated read after removal keeps
-                # waiting silently for the battle HUD instead of prompting or
-                # looping on input.
+            if hit == 'AXPage_carry_confirm' and formal_auto and self.return_mode:
                 if 'AXPage_carry_confirm' in targets:
-                    player_log.text('打轴器：检测到返还时间确认框。请在游戏内确认“使用返还时间”并点“战斗”；'
-                        '打轴器会等到战斗画面出现后继续，程序不会点击该确认。')
-                    targets = [name for name in targets if name != 'AXPage_carry_confirm']
+                    player_log.text('打轴器：检测到“团队战开始确认：使用返还时间”，正在点击“战斗”。')
+                    self.run('AXCarryConfirm', click=True)
+                    targets.remove('AXPage_carry_confirm')
                 continue
             if hit not in targets:
                 raise RuntimeError('axis_runner_start_dialog_unexpected')
@@ -1825,11 +1839,16 @@ class NativeAxisRunner:
             if hit == 'AXPage_formal_confirm':
                 if self.start_scene != START_SCENE_CLAN_FORMAL:
                     raise RuntimeError('axis_runner_training_formal_dialog')
-                if self.return_mode:
-                    player_log.text('打轴器：请在游戏内确认本次返时刀后点“战斗”，程序不会点击开战确认。')
-                else:
-                    player_log.text('打轴器：确认是本次普通刀后，请在游戏内点“战斗”。')
-                targets = ['AXPage_battle', 'AXPage_carry_confirm']
+                if manual:
+                    if self.return_mode:
+                        player_log.text('打轴器：请在游戏内确认本次返时刀后点“战斗”，程序不会点击开战确认。')
+                    else:
+                        player_log.text('打轴器：确认是本次普通刀后，请在游戏内点“战斗”。')
+                    targets = ['AXPage_battle', 'AXPage_carry_confirm']
+                    continue
+                player_log.text('打轴器：检测到“团队战开始确认”（将消耗挑战次数），正在点击“战斗”。')
+                self.run('AXFormalConfirm', click=True)
+                targets.remove('AXPage_formal_confirm')
                 continue
             player_log.text('打轴器：检测到支援角色，正在确认借用。游戏可能扣除玛那。')
             self.run('AXSupportConfirm', click=True)
@@ -3700,9 +3719,9 @@ class NativeAxisRunner:
                     raise RuntimeError('axis_runner_start_page_invalid:' + page)
                 # The guild-battle simulation detail page and the training-ground
                 # detail page share title and 挑战 button; only the guild one shows
-                # 行会模式. Formal clan-battle pages reach the same formation page,
-                # so the simulation marker is required before any formation input
-                # unless the player is preparing a manually started formal fight.
+                # 行会模式. Formal clan-battle pages reach the same formation page;
+                # the explicit formal scene still runs its read-only formation
+                # check before any party input.
                 clan, variant = self._boss_detail_start_scene()
                 result['start_variant'] = variant
                 player_log.text('打轴器：' + self._boss_detail_start_words(clan))
@@ -3735,26 +3754,21 @@ class NativeAxisRunner:
             result['player_start_required'] = manual
             if manual:
                 self.battle_start = 'awaiting_player'
-                if self.start_scene == START_SCENE_CLAN_FORMAL:
-                    if self.return_mode:
-                        player_log.text('打轴器：五人编队已就绪。返时刀本次战斗 '
-                            + str(self.battle_seconds) + ' 秒（原 90 秒 → 整体前移 '
-                            + str(self.offset) + ' 秒），请在 ' + str(PLAYER_START_TIMEOUT)
-                            + ' 秒内核对并在游戏内手动开战：选择“使用返还时间”并点“战斗”；'
-                            '程序不会点击返还时间或开战确认。')
-                    else:
-                        player_log.text('打轴器：五人编队已就绪。请在 90 秒内核对并手动开始普通刀，'
-                            '需要时在游戏内确认消耗次数。请勿使用返还时间。')
-                else:
-                    player_log.text('打轴器：五人编队已就绪。编队页无法区分训练和正式战，'
-                        '请确认是训练后在 90 秒内手动点“战斗开始”。')
+                player_log.text('打轴器：五人编队已就绪。编队页无法区分训练和正式战，'
+                    '请确认是训练后在 90 秒内手动点“战斗开始”。')
             else:
                 if self.return_mode and self.start_scene == START_SCENE_CLAN_SIMULATION:
                     player_log.text(SIMULATION_RETURN_NOTICE.format(
                         seconds=self.battle_seconds, offset=self.offset,
-                        wait=PLAYER_START_TIMEOUT))
+                        wait=AUTO_START_TIMEOUT))
                 player_log.text('打轴器：五人编队已就绪，正在点击开始按钮。')
-                self.run('AXStartBattle', click=True)
+                try:
+                    self.run('AXStartBattle', click=True)
+                except native.NativeInputNotSent:
+                    if self.start_scene != START_SCENE_CLAN_FORMAL:
+                        raise
+                    player_log.text(FORMAL_START_UNVERIFIED)
+                    raise RuntimeError('axis_runner_formal_start_unverified') from None
             self._await_battle(clan=clan, manual=manual)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining

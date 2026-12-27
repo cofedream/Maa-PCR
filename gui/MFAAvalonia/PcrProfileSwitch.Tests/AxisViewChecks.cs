@@ -516,14 +516,16 @@ internal static class AxisViewChecks
             Dispatcher.UIThread.RunJobs();
             Check(startNote.Text == PcrAxisRunner.StartDescription(
                     PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal)
-                && startNote.Text.Contains("手动点“战斗开始”")
+                && startNote.Text.Contains("程序自动点“战斗开始”")
+                && startNote.Text.Contains("自动确认消耗挑战次数")
                 && startNote.Text.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始")
-                && startNote.Text.Contains("返还确认由你手动点“战斗”")
+                && startNote.Text.Contains("并确认返还时间")
+                && !startNote.Text.Contains("返还确认由你手动点“战斗”")
                 && startNote.Text.Contains("玛那") && !startNote.Text.Contains("必须填写")
                 && !startNote.Text.Contains("默认") && !startNote.Text.Contains("留空")
                 && !startNote.Text.Contains("程序内按") && !startNote.Text.Contains("90 秒")
                 && !startNote.Text.Contains("1:30"),
-                "formal_start_note_explains_player_action_support_and_return_time");
+                "formal_start_note_explains_auto_start_support_and_return_time");
             var battleSecondsBox = (TextBox)viewType
                 .GetField("battleSecondsBox", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
             var battleSecondsLabel = (TextBlock)viewType
@@ -544,7 +546,9 @@ internal static class AxisViewChecks
                     PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation)
                 && startNote.Text.Contains("自动点“模拟战开始”") && !startNote.Text.Contains("普通刀")
                 && startNote.Text.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始")
-                && startNote.Text.Contains("返还确认由你手动点“战斗”")
+                && startNote.Text.Contains("并直接进入战斗")
+                && !startNote.Text.Contains("并确认返还时间")
+                && !startNote.Text.Contains("返还确认由你手动点“战斗”")
                 && startNote.Text.Contains("模拟战开始") && startNote.Text.Contains("支援")
                 && startNote.Text.Contains("玛那") && !startNote.Text.Contains("必须填写")
                 && !startNote.Text.Contains("默认") && !startNote.Text.Contains("留空")
@@ -1364,7 +1368,8 @@ internal static class AxisViewChecks
         var returnStartNote = (TextBlock)viewType
             .GetField("startNote", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(returnView)!;
         Check(returnStartNote.Text.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始", StringComparison.Ordinal)
-            && returnStartNote.Text.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
+            && returnStartNote.Text.Contains("并确认返还时间", StringComparison.Ordinal)
+            && !returnStartNote.Text.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
             && !returnStartNote.Text.Contains("必须填写", StringComparison.Ordinal)
             && !returnStartNote.Text.Contains("默认", StringComparison.Ordinal)
             && !returnStartNote.Text.Contains("留空", StringComparison.Ordinal)
@@ -1943,7 +1948,9 @@ internal static class AxisViewChecks
                 PcrAxisRunner.DefaultStartPage, PcrAxisRunner.StartSceneClanSimulation)
             && simStartNote.Text.Contains("自动点“模拟战开始”", StringComparison.Ordinal)
             && simStartNote.Text.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始", StringComparison.Ordinal)
-            && simStartNote.Text.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
+            && simStartNote.Text.Contains("并直接进入战斗", StringComparison.Ordinal)
+            && !simStartNote.Text.Contains("并确认返还时间", StringComparison.Ordinal)
+            && !simStartNote.Text.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
             && simStartNote.Text.Contains("支援", StringComparison.Ordinal)
             && simStartNote.Text.Contains("可能消耗玛那", StringComparison.Ordinal)
             && !simStartNote.Text.Contains("必须填写", StringComparison.Ordinal)
@@ -2181,11 +2188,13 @@ internal static class AxisViewChecks
             var hookModel = HookModel(PcrAxisRunner.ProfileId);
             var axisSummary = hookModel.PcrSelectionSummary;
             Check(axisSummary.StartsWith("本次：打轴器", StringComparison.Ordinal)
-                && axisSummary.Contains("正式战由你手动开战", StringComparison.Ordinal)
+                && axisSummary.Contains("正式战自动开战", StringComparison.Ordinal)
                 && axisSummary.Contains("模拟战自动点“模拟战开始”", StringComparison.Ordinal)
                 && axisSummary.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始", StringComparison.Ordinal)
                 && axisSummary.Contains("编队页", StringComparison.Ordinal)
-                && axisSummary.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
+                && axisSummary.Contains("正式战返时刀的返还确认由程序自动点“战斗”", StringComparison.Ordinal)
+                && axisSummary.Contains("返时模拟战自动点“模拟战开始”后直接进入战斗", StringComparison.Ordinal)
+                && !axisSummary.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
                 && axisSummary.Contains("支援可能消耗玛那", StringComparison.Ordinal)
                 && !axisSummary.Contains("默认", StringComparison.Ordinal)
                 && !axisSummary.Contains("留空", StringComparison.Ordinal)

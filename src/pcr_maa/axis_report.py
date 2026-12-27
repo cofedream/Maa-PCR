@@ -155,7 +155,7 @@ def _reason(reason, readback=None):
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
             ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
-            ('axis_runner_manual_start_timeout', '等待手动确认超时（正式战手动开战，或返时模拟战的返还确认“战斗”）。请核对游戏画面，不要直接重启任务。'),
+            ('axis_runner_manual_start_timeout', '等待手动确认超时（训练编队页手动开战）。请核对游戏画面，不要直接重启任务。'),
             ('axis_runner_manual_start_required', '请核对当前编队和开始场景，在游戏内手动开战。'),
             ('axis_runner_carry_time_unverified', '打轴器只接手标准 90 秒普通刀。已停在返还时间确认框，程序未确认使用返还时间。'),
             ('axis_runner_battle_seconds_start_page_invalid', '返时刀必须从队伍编组页开始。请在游戏内手动选好“使用延长时间”并停在编队页后再重新开始；本次未发出任何输入。'),

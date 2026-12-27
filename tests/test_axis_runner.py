@@ -378,7 +378,7 @@ def test_pipeline_keeps_every_input_guarded(calibration):
     expected = {'AXChallenge', 'AXCancel', 'AXAbandon', 'AXAbandonConfirm', 'AXDetailConfirm',
         'AXStartBattle', 'AXEditTeam', 'AXOpenMenu', 'AXOpeningAuto', 'AXOpeningSet', 'AXOpeningSpeed',
         'AXOpeningResume', 'AXScrollTop', 'AXScrollNext', 'AXNudgeTopClip', 'AXNudgeBottomClip', 'AXResultNext',
-        'AXExtensionSkip', 'AXSupportConfirm',
+        'AXExtensionSkip', 'AXSupportConfirm', 'AXFormalConfirm', 'AXCarryConfirm',
         'AXResultRewardConfirm'}
     assert set(inputs) == expected
     for name, node in inputs.items():
@@ -924,6 +924,25 @@ def test_action_mode_clicks_the_calibrated_label(calibration, axis_request):
     assert wrong is None
 
 
+@pytest.mark.parametrize('action,page,box', [
+    ('formal_confirm', 'AXPage_formal_confirm', [735, 467, 105, 55]),
+    ('carry_confirm', 'AXPage_carry_confirm', [735, 610, 105, 55]),
+])
+def test_clan_confirm_action_clicks_the_same_frame_button_centre(calibration, axis_request,
+        action, page, box):
+    characters = module.AxisCharacters(axis_request, calibration)
+    image = sample(calibration, 'boss_detail', 'boss-detail.png')
+    label = 'AXActionLabel_' + action
+    context = FrameContext(hits={page}, boxes={label: box})
+    hit = characters.analyze(context, argv(dict(mode='action', action_name=action), image))
+    assert hit is not None
+    assert hit.box == [box[0] + box[2] // 2, box[1] + box[3] // 2, 1, 1]
+    other = 'AXPage_carry_confirm' if page != 'AXPage_carry_confirm' else 'AXPage_formal_confirm'
+    wrong = characters.analyze(FrameContext(hits={other}, boxes={label: box}),
+        argv(dict(mode='action', action_name=action), image))
+    assert wrong is None
+
+
 def test_recognition_rejects_wrong_frame_size(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     assert characters.analyze(FrameContext(hits={'AXPage_formation'}),
@@ -1023,14 +1042,17 @@ def test_real_clan_formal_return_time_dialog_frame_is_recognised(maa_axis):
         assert node_on(maa_axis, image, name)['native_ok'] is False, name
 
 
-def test_both_challenge_dialogs_are_read_only(calibration):
+def test_challenge_dialog_pages_are_read_only_and_confirm_buttons_are_click_nodes(calibration):
     nodes = module.build_pipeline(calibration)
     for k in ('formal', 'carry'):
         assert nodes['AXPage_' + k + '_confirm']['action'] == 'DoNothing'
         assert nodes['AXActionLabel_' + k + '_confirm']['action'] == 'DoNothing'
-        assert 'AX' + k.capitalize() + 'Confirm' not in nodes
-        assert not any(v.get('custom_action_param', {}).get('action_name') == k + '_confirm'
-                       for v in nodes.values() if isinstance(v.get('custom_action_param'), dict))
+        confirm = nodes['AX' + k.capitalize() + 'Confirm']
+        assert confirm['recognition'] == 'Custom'
+        assert confirm['custom_recognition'] == 'AxisCharacters'
+        assert confirm['custom_recognition_param'] == dict(mode='action', action_name=k + '_confirm')
+        assert confirm['action'] == 'Click' and confirm['target'] is True
+        assert confirm['max_hit'] == 1
 
 
 @pytest.mark.parametrize('name', ['formation.png', 'formation-five.png'])
@@ -2301,7 +2323,7 @@ def test_startup_boss_detail_clan_simulation_scene_rejects_a_training_page(calib
     [], ['AXPage_formal_confirm'], ['AXPage_support_confirm'],
     ['AXPage_support_confirm', 'AXPage_formal_confirm'],
 ])
-def test_formal_start_observes_player_without_sending_spend_inputs(calibration, tmp_path,
+def test_formal_start_auto_clicks_start_and_support_or_spend_dialogs(calibration, tmp_path,
         monkeypatch, page, prefix, nav, dialogs):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', messages.append)
@@ -2312,13 +2334,16 @@ def test_formal_start_observes_player_without_sending_spend_inputs(calibration, 
     result = runner.run_startup()
     assert result['outcome'] == 'complete'
     assert result['start_variant'] == 'clan_formal'
-    assert result['player_start_required'] and result['battle_start'] == 'player_observed'
+    assert result['player_start_required'] is False and result['battle_start'] == 'sent'
     support = ['AXSupportConfirm'] if 'AXPage_support_confirm' in dialogs else []
-    assert events == ['configure', *nav, *support, 'AXOpenMenu']
+    formal = ['AXFormalConfirm'] if 'AXPage_formal_confirm' in dialogs else []
+    assert events == ['configure', *nav, 'AXStartBattle', *support, *formal, 'AXOpenMenu']
     assert module.FORMAL_START_WARNING in messages
-    assert any('手动开始普通刀' in msg for msg in messages)
+    assert any('正在点击开始按钮' in msg for msg in messages)
+    if 'AXPage_support_confirm' in dialogs:
+        assert 'AXPage_support_confirm' not in runner.script_waits[-1]
     if 'AXPage_formal_confirm' in dialogs:
-        assert 'AXPage_support_confirm' not in runner.script_waits[-2]
+        assert 'AXPage_formal_confirm' not in runner.script_waits[-1]
 
 
 @pytest.mark.parametrize('scene', ['training', 'training_ground'])
@@ -2457,38 +2482,60 @@ def test_startup_requires_positive_training_evidence_before_any_formation_edit(
 
 
 @pytest.mark.parametrize('prefix', [[], ['AXPage_support_confirm'], ['AXPage_formal_confirm']])
-def test_carry_prompt_stops_before_combat_for_any_duration(calibration, tmp_path, prefix):
+def test_unexpected_carry_prompt_on_normal_formal_stops_before_combat(calibration, tmp_path,
+        prefix):
     request = request_from_document(document(), start_page='formation', start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=['AXPage_formation', *prefix, 'AXPage_carry_confirm'],
         choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     runner.read_clock = lambda: pytest.fail('Duration is not known before confirming carry')
-    runner.pause_for_user = lambda: pytest.fail('Do not touch a spending dialog')
+    runner.pause_for_user = lambda: dict(attempted=True, paused=False, page=None)
     runner.inputs.append('AXEditTeam')
     result = runner.run_startup()
     assert result['outcome'] == 'stopped'
     assert result['error'] == 'axis_runner_carry_time_unverified'
-    assert result['battle_start'] == 'awaiting_player'
-    assert events == ['configure'] + (['AXSupportConfirm'] if 'AXPage_support_confirm' in prefix else [])
+    assert result['battle_start'] == 'sent'
+    clicked = (['AXSupportConfirm'] if 'AXPage_support_confirm' in prefix else []) \
+        + (['AXFormalConfirm'] if 'AXPage_formal_confirm' in prefix else [])
+    assert events == ['configure', 'AXStartBattle', *clicked]
+    assert 'AXCarryConfirm' not in events
 
 
-@pytest.mark.parametrize('prefix,unexpected', [
-    (['AXPage_support_confirm'], 'AXPage_support_confirm'),
-    (['AXPage_formal_confirm'], 'AXPage_formal_confirm'),
-    (['AXPage_formal_confirm'], 'AXPage_support_confirm'),
+@pytest.mark.parametrize('dialog,clicked', [
+    ('AXPage_support_confirm', 'AXSupportConfirm'),
+    ('AXPage_formal_confirm', 'AXFormalConfirm'),
 ])
-def test_formal_dialog_never_reuses_permission(calibration, tmp_path, prefix, unexpected):
+def test_repeated_formal_start_dialog_is_never_clicked_twice(calibration, tmp_path, dialog,
+        clicked):
     request = request_from_document(document(), start_page='formation', start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=['AXPage_formation', *prefix, unexpected],
+        pages=['AXPage_formation', dialog, dialog],
         choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     result = runner.run_startup()
     assert result['error'] == 'axis_runner_start_dialog_unexpected'
-    assert events == ['configure'] + (['AXSupportConfirm'] if 'AXPage_support_confirm' in prefix else [])
+    assert events == ['configure', 'AXStartBattle', clicked]
 
 
-@pytest.mark.parametrize('scene', ['training_ground', 'clan_formal'])
-def test_manual_start_timeout_and_owner_stop_do_not_fall_through(calibration, tmp_path, scene):
+@pytest.mark.parametrize('dialogs,clicks', [
+    (['AXPage_support_confirm', 'AXPage_formal_confirm'],
+     ['AXSupportConfirm', 'AXFormalConfirm']),
+    (['AXPage_formal_confirm', 'AXPage_support_confirm'],
+     ['AXFormalConfirm', 'AXSupportConfirm']),
+])
+def test_formal_start_auto_clicks_each_dialog_once_in_observed_order(calibration, tmp_path,
+        dialogs, clicks):
+    request = request_from_document(document(), start_page='formation', start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation', *dialogs, 'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result['battle_start'] == 'sent'
+    assert events == ['configure', 'AXStartBattle', *clicks, 'AXOpenMenu']
+
+
+@pytest.mark.parametrize('scene', ['training', 'training_ground'])
+def test_manual_training_start_timeout_and_owner_stop_do_not_fall_through(calibration,
+        tmp_path, scene):
     for reason in ('axis_runner_page_timeout:AXPage_battle', 'owner_stopped'):
         request = request_from_document(document(), start_page='formation', start_scene=scene)
         runner, events, _ = start_script_runner(calibration, request, tmp_path,
@@ -2533,8 +2580,9 @@ def test_startup_clan_simulation_also_confirms_the_support_borrow_dialog(calibra
     assert runner.script_waits[3] == ('AXPage_battle',)
 
 
-def test_manual_start_is_also_guarded_at_dispatch(calibration, tmp_path):
-    for scene in ('training', 'training_ground', 'clan_formal'):
+def test_manual_start_is_guarded_at_dispatch_only_for_training_from_formation(
+        calibration, tmp_path):
+    for scene in ('training', 'training_ground'):
         request = request_from_document(document(), start_page='formation', start_scene=scene)
         runner = runner_for(calibration, request, tmp_path)
         runner.checkpoint = lambda: None
@@ -2542,6 +2590,9 @@ def test_manual_start_is_also_guarded_at_dispatch(calibration, tmp_path):
             runner.run('AXStartBattle', click=True)
         assert runner.battle_start == 'not_sent'
         assert runner.inputs == []
+    formal = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal')
+    assert runner_for(calibration, formal, tmp_path)._can_send_start() is True
 
 
 def test_startup_formation_formal_scene_rejects_a_confirmed_simulation_formation(
@@ -2618,7 +2669,8 @@ def test_action_label_is_scoped_to_selected_scene(calibration, tmp_path, scene):
     assert bool(re.fullmatch(expected, '战斗开始')) is (scene != 'clan_simulation')
     assert bool(re.fullmatch(expected, '模拟战开始')) is (scene == 'clan_simulation')
     assert not any(re.fullmatch(expected, s) for s in ['挑战', '实战', '消耗挑战次数'])
-    assert 'AXFormalConfirm' not in nodes and 'AXCarryConfirm' not in nodes
+    for name in ('AXFormalConfirm', 'AXCarryConfirm'):
+        assert nodes[name]['action'] == 'Click' and nodes[name]['target'] is True
 
 
 def test_startup_non_formal_start_button_unrecognised_keeps_the_raw_error(calibration,
@@ -2639,6 +2691,30 @@ def test_startup_non_formal_start_button_unrecognised_keeps_the_raw_error(calibr
     assert result['outcome'] == 'stopped'
     assert result['error'] == 'native_input_not_sent'
     assert result['battle_start'] == 'not_sent'
+
+
+def test_formal_start_button_unrecognised_stops_without_any_start_input(calibration,
+        tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', messages.append)
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=FORMATION_PAGES, choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+
+    def run(node, *, click=False, record=True, tolerate_failure=False):
+        events.append(node)
+        if node == 'AXStartBattle':
+            raise module.native.NativeInputNotSent(dict(native_ok=False, nodes=[]))
+        return dict(native_ok=True, nodes=[dict(name=node, completed=True)])
+
+    runner.run = run
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_formal_start_unverified'
+    assert result['battle_start'] == 'not_sent'
+    assert events == ['configure', 'AXStartBattle']
+    assert module.FORMAL_START_UNVERIFIED in messages
 
 
 def test_startup_formation_start_closure_returns_to_the_clan_lobby(calibration, tmp_path,
@@ -5423,7 +5499,7 @@ def test_return_mode_start_page_fallback_is_refused_with_zero_input(calibration,
     assert not (tmp_path / 'owned' / 'report.json').exists()
 
 
-def test_return_mode_manual_start_and_warning_speak_return_time(calibration, tmp_path,
+def test_return_mode_auto_start_and_warning_speak_return_time(calibration, tmp_path,
         monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', messages.append)
@@ -5434,28 +5510,24 @@ def test_return_mode_manual_start_and_warning_speak_return_time(calibration, tmp
     runner.read_clock = lambda: 70
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result.get('error') is None
-    assert result['player_start_required'] is True
-    assert result['battle_start'] == 'player_observed'
+    assert result['player_start_required'] is False
+    assert result['battle_start'] == 'sent'
     assert result['battle_seconds'] == 70 and result['offset'] == 20
     assert module.FORMAL_RETURN_WARNING.format(seconds=70, offset=20) in messages
     assert module.FORMAL_START_WARNING not in messages
-    assert any('返还时间确认框' in message and '请在游戏内确认“使用返还时间”并点“战斗”' in message
-        and '程序不会点击该确认' in message for message in messages)
-    assert any('返时刀本次战斗 70 秒' in message and '使用返还时间' in message
-        and '90 秒内核对并在游戏内手动开战' in message
-        and '不会点击返还时间或开战确认' in message for message in messages)
-    # T is the battle duration, never the wait limit for the player to start.
-    assert not any('70 秒内手动开战' in message or '70 秒内核对' in message
+    assert any('团队战开始确认：使用返还时间' in message and '正在点击“战斗”' in message
         for message in messages)
+    assert any('五人编队已就绪，正在点击开始按钮。' in message for message in messages)
     text = '\n'.join(messages)
     assert '仅支持 90 秒普通刀' not in text and '请勿使用返还时间' not in text
     assert '普通刀' not in text
-    # The carry dialog only triggers a prompt; the runner sends no input for it
-    # and waits until the player reveals the battle HUD.
-    assert events == ['configure', 'AXOpenMenu']
+    assert '归还确认' not in text and '返还时间确认框' not in text
+    assert '不会点击' not in text and '手动开战' not in text
+    # The formal return-time fight auto-clicks 战斗开始 and confirms the carry dialog.
+    assert events == ['configure', 'AXStartBattle', 'AXCarryConfirm', 'AXOpenMenu']
 
 
-def test_return_mode_waits_through_formal_and_carry_dialogs_without_clicking(calibration,
+def test_return_mode_auto_clicks_formal_and_carry_dialogs(calibration,
         tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', messages.append)
@@ -5467,12 +5539,15 @@ def test_return_mode_waits_through_formal_and_carry_dialogs_without_clicking(cal
     runner.read_clock = lambda: 70
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result.get('error') is None
-    assert result['battle_start'] == 'player_observed'
-    assert events == ['configure', 'AXOpenMenu']
-    assert any('返还时间确认框' in message for message in messages)
-    # The carry dialog only prompts once; the runner never clicks it and then
-    # waits for the battle HUD the player reveals.
-    assert sum('返还时间确认框' in message for message in messages) == 1
+    assert result['player_start_required'] is False
+    assert result['battle_start'] == 'sent'
+    assert events == ['configure', 'AXStartBattle', 'AXFormalConfirm', 'AXCarryConfirm',
+        'AXOpenMenu']
+    assert sum('检测到“团队战开始确认”（将消耗挑战次数）' in message
+        for message in messages) == 1
+    assert sum('检测到“团队战开始确认：使用返还时间”' in message
+        for message in messages) == 1
+    assert not any('返还时间确认框' in message for message in messages)
 
 
 @pytest.mark.parametrize('seconds,clock', [
@@ -5512,7 +5587,7 @@ def test_opening_window_rejects_reads_outside_battle_time_minus_five_to_battle_t
     assert result['outcome'] == 'stopped'
     assert result['error'] == 'axis_runner_opening_window_missed:' + str(clock)
     assert result['pause_seconds'] == clock
-    assert events == ['configure']
+    assert events == (['configure', 'AXStartBattle'] if seconds < 90 else ['configure'])
 
 
 def test_return_mode_still_rejects_original_axis_steps_above_eighty_five(calibration, tmp_path):
@@ -5626,14 +5701,13 @@ def test_simulation_return_mode_steps_and_evidence_match_the_shared_conversion(
 
 
 @pytest.mark.parametrize('prefix', [[], ['AXPage_support_confirm']])
-def test_simulation_return_mode_auto_starts_and_waits_for_player_carry_confirm(
+def test_simulation_return_mode_auto_starts_and_enters_battle_directly(
         calibration, tmp_path, monkeypatch, prefix):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', messages.append)
     request = simulation_return_axis_request([row(85, UNITS[0]), row(70, UNITS[2])])
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=['AXPage_formation', *prefix, 'AXPage_carry_confirm', 'AXPage_battle',
-            'AXPage_paused'],
+        pages=['AXPage_formation', *prefix, 'AXPage_battle', 'AXPage_paused'],
         choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
     runner.read_clock = lambda: 70
     result = runner.run_startup()
@@ -5641,32 +5715,25 @@ def test_simulation_return_mode_auto_starts_and_waits_for_player_carry_confirm(
     assert result['start_scene'] == 'clan_simulation'
     assert result['start_variant'] == 'clan_simulation'
     assert result['player_start_required'] is False
-    # The program still clicked 模拟战开始 itself; the player only confirms carry.
     assert result['battle_start'] == 'sent'
     assert result['battle_seconds'] == 70 and result['offset'] == 20
     support = ['AXSupportConfirm'] if prefix else []
     assert events == ['configure', 'AXStartBattle', *support, 'AXOpenMenu']
+    # 模拟战开始 enters battle directly; simulation never shows a carry dialog.
+    assert runner.script_waits[1] == ('AXPage_battle', 'AXPage_support_confirm')
+    assert all('AXPage_carry_confirm' not in wait for wait in runner.script_waits)
     assert 'AXCarryConfirm' not in events
-    # The first await includes the carry target only while the player has not
-    # confirmed it yet; once seen, the dialog is removed from the wait targets
-    # (no busy loop, no repeated prompt) and the runner only waits for combat.
-    assert runner.script_waits[1] == (
-        'AXPage_battle', 'AXPage_support_confirm', 'AXPage_carry_confirm')
-    carry_index = 1 + len(prefix)
-    assert 'AXPage_carry_confirm' in runner.script_waits[carry_index]
-    assert 'AXPage_carry_confirm' not in runner.script_waits[carry_index + 1]
     assert module.SIMULATION_RETURN_NOTICE.format(seconds=70, offset=20,
-        wait=module.PLAYER_START_TIMEOUT) in messages
-    assert any('等待战斗画面最多 90 秒' in message for message in messages)
+        wait=module.AUTO_START_TIMEOUT) in messages
+    assert any('等待战斗画面最多 45 秒' in message for message in messages)
+    assert any('直接进入战斗（返时模拟战不弹返还确认）' in message
+        for message in messages)
     assert any('返时刀本次战斗 70 秒' in message and '本场可执行 2 步' in message
         for message in messages)
-    carry_messages = [message for message in messages
-        if '检测到返还时间确认框' in message]
-    assert len(carry_messages) == 1
-    assert ('请在游戏内确认“使用返还时间”并点“战斗”' in carry_messages[0]
-        and '程序不会点击该确认' in carry_messages[0])
     assert any('五人编队已就绪，正在点击开始按钮。' in message for message in messages)
     text = '\n'.join(messages)
+    assert '程序不会点击确认' not in text and '请在游戏内自己点' not in text
+    assert '请在游戏内确认' not in text and '团队战开始确认' not in text
     assert module.FORMAL_RETURN_WARNING.format(seconds=70, offset=20) not in messages
     assert module.FORMAL_START_WARNING not in messages
     assert '普通刀' not in text and '仅支持 90 秒普通刀' not in text
@@ -5755,12 +5822,15 @@ def test_simulation_return_mode_training_scene_stays_refused_before_any_input(ca
 
 
 @pytest.mark.parametrize('seconds,start_scene,expected_limit,includes_carry,error', [
-    (70, 'clan_simulation', module.PLAYER_START_TIMEOUT, True,
-        'axis_runner_manual_start_timeout'),
-    (90, 'clan_simulation', 45, False, 'axis_runner_page_timeout:AXPage_battle'),
-    (70, 'clan_formal', module.PLAYER_START_TIMEOUT, True,
-        'axis_runner_manual_start_timeout')])
-def test_auto_start_await_battle_wait_limit_is_ninety_only_for_simulation_return_mode(
+    (70, 'clan_simulation', module.AUTO_START_TIMEOUT, False,
+        'axis_runner_page_timeout:AXPage_battle'),
+    (90, 'clan_simulation', module.AUTO_START_TIMEOUT, False,
+        'axis_runner_page_timeout:AXPage_battle'),
+    (70, 'clan_formal', module.AUTO_START_TIMEOUT, True,
+        'axis_runner_page_timeout:AXPage_battle'),
+    (90, 'clan_formal', module.AUTO_START_TIMEOUT, True,
+        'axis_runner_page_timeout:AXPage_battle')])
+def test_auto_start_await_battle_uses_45_seconds_for_all_auto_scenes(
         calibration, tmp_path, monkeypatch, seconds, start_scene, expected_limit,
         includes_carry, error):
     request = axis_request_for([row(85, UNITS[0])], battle_seconds=seconds,
@@ -5774,15 +5844,15 @@ def test_auto_start_await_battle_wait_limit_is_ninety_only_for_simulation_return
         raise RuntimeError('axis_runner_page_timeout:AXPage_battle')
 
     runner.wait = wait
-    # Only simulation return mode and the formal manual start use the manual
-    # path here; ordinary simulation T=90 auto-start keeps its 45 s limit.
-    manual = start_scene == 'clan_formal'
+    # All auto-start paths (including return-time simulation and formal) use the
+    # 45 s limit; only a training formation start waits 90 s for the player.
     with pytest.raises(RuntimeError) as info:
-        runner._await_battle(clan=True, manual=manual)
+        runner._await_battle(clan=True, manual=False)
     assert str(info.value) == error
     names, waited = seen[0]
     assert names[0] == 'AXPage_battle' and 'AXPage_support_confirm' in names
     assert ('AXPage_carry_confirm' in names) is includes_carry
+    assert ('AXPage_formal_confirm' in names) is (start_scene == 'clan_formal')
     assert waited == pytest.approx(expected_limit)
 
 
@@ -5810,37 +5880,46 @@ def test_standard_simulation_auto_start_keeps_its_carry_dialog_behavior(calibrat
     assert '返时刀本次战斗' not in text
 
 
-@pytest.mark.parametrize('scene', ['clan_simulation', 'clan_formal'])
-def test_return_mode_repeated_carry_reads_prompt_once_and_never_click_or_loop(
-        calibration, tmp_path, monkeypatch, scene):
+def test_simulation_return_mode_unexpected_carry_dialog_stops_without_clicking(
+        calibration, tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', messages.append)
     request = axis_request_for([row(85, UNITS[0])], battle_seconds=70,
-        start_page='formation', start_scene=scene)
-    hits = dict(AXTrainingStart='AXTrainingStart')
-    if scene == 'clan_simulation':
-        hits['AXSimulationMarker'] = 'AXSimulationMarker'
+        start_page='formation', start_scene='clan_simulation')
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation', 'AXPage_carry_confirm', 'AXPage_battle',
+            'AXPage_paused'],
+        choose=scene_choose(AXSimulationMarker='AXSimulationMarker'))
+    runner.read_clock = lambda: pytest.fail('No battle HUD was reached')
+    runner.pause_for_user = lambda: dict(attempted=True, paused=False, page=None)
+    result = runner.run_startup()
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_start_dialog_unexpected'
+    assert result['player_start_required'] is False
+    assert result['battle_start'] == 'sent'
+    assert events == ['configure', 'AXStartBattle']
+    assert 'AXCarryConfirm' not in events
+    assert not any('团队战开始确认：使用返还时间' in message for message in messages)
+
+
+def test_formal_return_mode_carry_is_clicked_once_and_repeated_read_never_reclicks(
+        calibration, tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', messages.append)
+    request = axis_request_for([row(85, UNITS[0])], battle_seconds=70,
+        start_page='formation', start_scene='clan_formal')
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
         pages=['AXPage_formation', 'AXPage_carry_confirm', 'AXPage_carry_confirm',
             'AXPage_carry_confirm', 'AXPage_battle', 'AXPage_paused'],
-        choose=scene_choose(**hits))
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
     runner.read_clock = lambda: 70
     result = runner.run_startup()
     assert result['outcome'] == 'complete' and result.get('error') is None
-    expected = ['configure']
-    if scene == 'clan_simulation':
-        expected.append('AXStartBattle')
-        assert result['player_start_required'] is False
-        assert result['battle_start'] == 'sent'
-    else:
-        assert result['player_start_required'] is True
-        assert result['battle_start'] == 'player_observed'
-    assert events == [*expected, 'AXOpenMenu']
-    assert 'AXCarryConfirm' not in events
-    # The dialog is announced once even though the same frame/dialog is read
-    # again while the player has not clicked 战斗 yet.
-    assert sum('检测到返还时间确认框' in message for message in messages) == 1
-    assert sum('程序不会点击该确认' in message and '检测到返还时间确认框' in message
+    assert result['battle_start'] == 'sent'
+    # The first carry dialog is confirmed once; a repeated read after it leaves
+    # the wait targets keeps waiting silently and never clicks again.
+    assert events == ['configure', 'AXStartBattle', 'AXCarryConfirm', 'AXOpenMenu']
+    assert sum('检测到“团队战开始确认：使用返还时间”' in message
         for message in messages) == 1
 
 

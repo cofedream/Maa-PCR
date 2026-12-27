@@ -1645,7 +1645,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.UsesLegacyAttemptTarget ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? "正在读取会战执行模式";
-            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 正式战由你手动开战，模拟战自动点“模拟战开始”；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”；支援可能消耗玛那。";
+            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 正式战自动开战，模拟战自动点“模拟战开始”；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，正式战返时刀的返还确认由程序自动点“战斗”，返时模拟战自动点“模拟战开始”后直接进入战斗；支援可能消耗玛那。";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;

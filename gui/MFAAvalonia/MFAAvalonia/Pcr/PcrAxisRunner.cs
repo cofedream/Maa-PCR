@@ -987,7 +987,8 @@ public static class PcrAxisRunner
         StartSceneTrainingGround => "大家的训练场",
         _ => throw new InvalidDataException("打轴器开始场景无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。")
     };
-    // A saved scene determines who starts the battle. It never grants a challenge or carry.
+    // A saved scene determines who starts the battle; formal auto-start confirms
+    // its own spend/carry dialogs and may consume real attempts or return time.
     public static string StartDescription(string page, string scene)
     {
         var pageValue = RequireStartPage(page);
@@ -997,10 +998,13 @@ public static class PcrAxisRunner
         var formation = pageValue == StartPageFormation;
         var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
         const string support = "如选用支援，程序识别到借用弹窗会自动确认一次，可能消耗玛那。";
-        const string returnHint = "返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”。";
+        const string returnHint = "返时刀填游戏内“使用延长时间”的总时长并从编队页开始，配队后程序自动点“模拟战开始”并直接进入战斗。";
+        const string formalReturnHint = "返时刀填游戏内“使用延长时间”的总时长并从编队页开始，配队后程序自动点“战斗开始”并确认返还时间。";
         return sceneValue switch
         {
-            StartSceneClanFormal => opening + "公会战正式战由你手动点“战斗开始”。" + returnHint
+            StartSceneClanFormal => opening
+                + "公会战正式战由程序自动点“战斗开始”，并自动确认消耗挑战次数（会消耗真实次数）。"
+                + formalReturnHint
                 + Environment.NewLine + support,
             StartSceneClanSimulation => opening + "公会战模拟战由程序自动点“模拟战开始”。" + returnHint
                 + Environment.NewLine + support,
