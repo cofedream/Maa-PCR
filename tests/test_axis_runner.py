@@ -21,6 +21,10 @@ TEAM = [133101, 106701, 180601, 132001, 118101]
 # Reviewed guild-battle simulation frames: the axis runner accepts their boss
 # detail page as a start page and confirms the page 下一步 returned to.
 CLAN_SAMPLES = ROOT / 'assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/samples'
+# Real 2026-12-27 guild-battle formal frame at countdown 03: the boss is already
+# defeated, so the HUD has left for the WIN! animation but the RESULT page has
+# not appeared yet. The frame lacks both battle-HUD and result-page markers.
+WIN_ANIMATION_FRAME = ROOT / 'tests/data/axis-win-animation-20261227.png'
 
 
 def document():
@@ -1163,6 +1167,17 @@ def test_tick_reports_an_unknown_page_without_failing_the_node(maa_axis, calibra
     assert module._detail(receipt)['page'] == 'unknown'
 
 
+def test_tick_reports_win_animation_as_battle_ending(maa_axis):
+    """A defeated boss shows WIN! before RESULT; that is battle end, not a lost HUD."""
+    image = native.read_image(WIN_ANIMATION_FRAME)
+    detail = module._detail(node_on(maa_axis, image, 'AXBattleTick'))
+    assert detail['page'] == 'ending'
+    assert detail['result'] is False
+    # The WIN! banner is not the result page yet: formal rewards/fields are not
+    # read until AXPage_result itself appears.
+    assert node_on(maa_axis, image, 'AXPage_result')['native_ok'] is False
+
+
 def test_local_battle_label_matches_the_calibrated_pages(calibration):
     # The hot tick loop matches the battle HUD label locally instead of one
     # nested native recognition; every calibrated page must agree with it.
@@ -1661,6 +1676,29 @@ def test_pause_at_01_falls_back_when_the_battle_ends_first(calibration, tmp_path
     assert runner.pause_at_01() is None
 
 
+def test_pause_at_01_accepts_real_win_animation_as_battle_ended(tmp_path, calibration):
+    """2026-12-27 live: boss defeated at 03; WIN! frames must not become HUD errors."""
+    image = native.read_image(WIN_ANIMATION_FRAME)
+    result_image = sample(calibration, 'result', 'result.png')
+    resource = native.load_resource()
+    tasker = native.bind(resource, SavedImages([
+        [image.copy() for _ in range(3)] + [result_image]]))
+    request = axis_request_for([row(55, UNITS[0])], end_mode='pause_01')
+    runner = module.NativeAxisRunner(tasker, tmp_path, request, calibration)
+    try:
+        runner.configure()
+        assert runner.pause_at_01() is None
+        assert runner.tick_count == 1
+        assert runner.read_failures == 0
+        page = runner.wait_result(seconds=10, next_step=False)
+        assert page['page'] == 'result'
+        assert runner.tick_count == 4
+        assert runner.read_failures == 0
+    finally:
+        tasker.post_stop().wait()
+        resource.unregister_custom_recognition('AxisCharacters')
+
+
 def test_pause_at_01_does_not_retry_a_menu_click_that_was_sent(calibration, tmp_path):
     runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
     runner._poll_tick = lambda: ready_tick(1)
@@ -1985,10 +2023,12 @@ def test_startup_result_mode_early_end_stays_on_the_result_page(calibration, tmp
     assert len(waits) == 1 and waits[0]['next_step'] is False
     assert waits[0]['seconds'] == module.BATTLE_END_SECONDS
     assert any('已读取结果页并停留在结果页' in message for message in messages)
+    assert any('伤害合计 100' in message and '本次无需人工处理' in message
+        for message in messages)
 
 
-def test_startup_pause_01_mode_early_end_reports_the_missed_damage(calibration, tmp_path,
-        monkeypatch):
+def test_startup_pause_01_mode_early_end_reports_the_result_page_damage(
+        calibration, tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(module.player_log, 'text', lambda message: messages.append(message))
     request = request_from_document(document(), end_mode='pause_01')
@@ -2004,7 +2044,9 @@ def test_startup_pause_01_mode_early_end_reports_the_missed_damage(calibration, 
     assert result['outcome'] == 'complete' and result['supported_chain_complete'] is False
     assert result['cleanup'] == dict(attempted=True, page='AXPage_result', battle_ended=True)
     assert result['returned_to_list'] is False and 'AXResultNext' not in events
-    assert any('未能读到 01 秒的伤害合计' in message for message in messages)
+    assert any('伤害合计 100' in message and '已读取结果页并停留在结果页' in message
+        for message in messages)
+    assert not any('未能读到 01 秒的伤害合计' in message for message in messages)
 
 
 def test_startup_happy_path_sequence(calibration, axis_request, tmp_path, monkeypatch):
@@ -4532,6 +4574,21 @@ def test_wait_result_next_step_false_logs_the_result_page_ending(calibration, tm
     runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(detail)
     assert runner.wait_result(seconds=5, next_step=False) == detail
     assert messages == ['打轴器：已读取战斗结果页，按结束设置停在结果页，不点击“下一步”。']
+
+
+def test_wait_result_polls_through_win_animation_before_reading_the_result(
+        calibration, tmp_path, monkeypatch):
+    monkeypatch.setattr(module.player_log, 'text', lambda message: None)
+    runner = axis_runner(calibration, axis_request_for([row(55, UNITS[0])]), tmp_path)
+    ticks = iter([
+        dict(page='ending', result=False, remaining_seconds=None, auto=None),
+        dict(page='ending', result=False, remaining_seconds=None, auto=None),
+        dict(page='result', result=True, remaining_seconds=None, auto=None),
+    ])
+    runner._tick = lambda: next(ticks)
+    detail = result_page_detail()
+    runner.run = lambda node, *, click=False, record=True, tolerate_failure=False: receipt_detail(detail)
+    assert runner.wait_result(seconds=5, next_step=False) == detail
 
 
 def formal_result_runner(calibration, tmp_path):

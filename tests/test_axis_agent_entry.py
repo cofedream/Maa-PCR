@@ -588,10 +588,12 @@ def test_axis_result_mode_early_end_summary_stays_on_the_result_page():
     text = gui_contract.result_text(report)
     assert '战斗在轴走完前结束' in text and '停留在结果页' in text
     assert '未点击“下一步”' in text and '无需人工处理' in text
+    assert ('已读取结果页：战斗结束（未显示胜利），伤害合计 100，获得分数 200，'
+            '伤害比例 1.00%') in text
     assert '返回列表' not in text and '训练场列表' not in text and '已停止' not in text
 
 
-def test_axis_pause_01_early_end_summary_reports_the_missed_second():
+def test_axis_pause_01_early_end_summary_reports_the_result_page_damage():
     module = __import__('pcr_maa.agent_entry', fromlist=['_axis_early_end_clean'])
     report = axis_report(dict(outcome='complete', supported_chain_complete=False,
         error=None, battle_start='sent', end_mode='pause_01',
@@ -606,7 +608,29 @@ def test_axis_pause_01_early_end_summary_reports_the_missed_second():
     text = gui_contract.result_text(report)
     assert '战斗在轴走完前结束' in text and '未等到 01 秒' in text
     assert '停留在结果页' in text and '无需人工处理' in text
+    assert ('已读取结果页：战斗结束（未显示胜利），伤害合计 100，获得分数 200，'
+            '伤害比例 1.00%') in text
+    assert '未能读到 01 秒的伤害合计' not in text
     assert '返回列表' not in text and '训练场列表' not in text
+
+
+@pytest.mark.parametrize('mode', ['pause_01', 'result'])
+def test_axis_early_end_uses_result_page_fields_like_result_mode(mode):
+    """Real 2026-12-27 16/18-step run: show RESULT damage instead of missing 01 damage."""
+    result = dict(outcome='complete', supported_chain_complete=False, error=None,
+        battle_start='player_observed', end_mode=mode,
+        early_end=dict(reason='axis_runner_battle_finished_early:step=16:remaining=None',
+            step=16, executed=16, total=18),
+        cleanup=dict(attempted=True, page='AXPage_result', battle_ended=True),
+        axis=dict(total=18, executed=[dict(index=index) for index in range(16)]),
+        result_page=dict(page='result', title='WIN!', victory=True, damage=353894147,
+            score=None, ratio=None, unconfirmed=['score', 'ratio']),
+        returned_to_list=False)
+    text = gui_contract.result_text(axis_report(result))
+    assert '战斗在轴走完前结束' in text
+    assert ('已读取结果页：胜利，伤害合计 353894147，未确认：获得分数、伤害比例') in text
+    assert '未点击“下一步”' in text and '停留在结果页' in text and '无需人工处理' in text
+    assert '未能读到 01 秒的伤害合计' not in text
 
 
 def test_axis_pause_01_fallback_summary_reports_the_result_page():
@@ -620,6 +644,8 @@ def test_axis_pause_01_fallback_summary_reports_the_result_page():
     text = gui_contract.result_text(report)
     assert '已按结束设置“01暂停”结束' in text
     assert '战斗没有等到 01 秒' in text and '未点击“下一步”' in text
+    assert ('已读取结果页：战斗结束（未显示胜利），伤害合计 100，获得分数 200，'
+            '伤害比例 1.00%') in text
     assert '返回列表' not in text and '已停止' not in text
 
 

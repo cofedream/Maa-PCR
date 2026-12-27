@@ -16,6 +16,7 @@ import numpy as np
 from maa.custom_recognition import CustomRecognition
 
 from . import native, player_log
+from .axis_report import result_page_text
 from .axis_contract import (DELAY_UNIT_ID, END_MODE_FULL, END_MODE_PAUSE_01, END_MODE_RESULT,
     MAX_BATTLE_SECONDS, MIN_BATTLE_SECONDS, RETURN_TIME_SCENES, START_PAGE_FORMATION,
     START_SCENE_CLAN_FORMAL, START_SCENE_CLAN_SIMULATION, START_SCENE_TRAINING,
@@ -1042,6 +1043,13 @@ class AxisCharacters(CustomRecognition):
                  and self._hit(context, image, 'AXPage_result_reward'))):
             return dict(page='result', paused=False, result=True, damage=None, same_frame=True,
                 source='maa', frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
+        if self._hit(context, image, 'AXResultTitleWin'):
+            # A defeated boss shows WIN! (or LOSE! on a wipe) while the HUD is
+            # already gone. The RESULT page is still ahead: report a distinct
+            # battle-ending transition, never result=True before AXPage_result.
+            return dict(page=TICK_PAGE_ENDING, paused=False, result=False, damage=None,
+                same_frame=True, source='maa',
+                frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
         return dict(page='unknown', paused=False, result=False, damage=None, same_frame=True,
             source='maa', frame_pixel_sha256=hashlib.sha256(image.tobytes()).hexdigest())
 
@@ -1271,6 +1279,10 @@ HUD_TICK_PAGE_UNKNOWN = 'axis_runner_tick_page_unknown'
 HUD_TICK_CLOCK_UNKNOWN = 'axis_runner_tick_clock_unknown'
 HUD_TICK_AUTO_UNKNOWN = 'axis_runner_tick_auto_unknown'
 HUD_TICK_CLOCK_AUTO_UNKNOWN = 'axis_runner_tick_clock_auto_unknown'
+# The calibrated WIN!/LOSE! title is visible during the battle-ending animation
+# before AXPage_result appears. That transition has already left the HUD, so it
+# must hand off to wait_result instead of counting as an unreadable HUD tick.
+TICK_PAGE_ENDING = 'ending'
 
 
 def _hud_tick_problem(tick):
@@ -1318,7 +1330,7 @@ def _readback_mismatch(expected, actual):
 
 
 class AxisBattleFinished(RuntimeError):
-    """The battle reached its result page before the axis was finished."""
+    """The battle reached its ending animation or result before the requested end."""
 
     def __init__(self, tick, *, step=None):
         super().__init__('axis_runner_battle_finished_early')
@@ -2486,7 +2498,11 @@ class NativeAxisRunner:
                 and tick.get('auto') is not None):
             self._reset_read_failures()
             return tick
-        if tick.get('result') is True:
+        if tick.get('result') is True or tick.get('page') == TICK_PAGE_ENDING:
+            # The result page and the WIN!/LOSE! animation both mean the battle
+            # has ended. Stop counting HUD failures and let the caller read the
+            # result page (axis execution records it as an early end; 01暂停
+            # falls back to staying on the result page without reading damage).
             raise AxisBattleFinished(tick)
         self.read_failures += 1
         reason, missing = _hud_tick_problem(tick)
@@ -3275,6 +3291,8 @@ class NativeAxisRunner:
             self.checkpoint()
             try:
                 tick = self._poll_tick()
+            except AxisBattleFinished:
+                raise
             except RuntimeError:
                 time.sleep(.2)
                 continue
@@ -3824,13 +3842,14 @@ class NativeAxisRunner:
                 # requirement).
                 result['outcome'] = 'complete'
                 result['supported_chain_complete'] = False
+                result_words = result_page_text(result.get('result_page'))
                 if mode == END_MODE_FULL:
                     result['cleanup'] = dict(attempted=True,
                         page=result['return_page'], battle_ended=True)
                     player_log.text('打轴器：战斗在轴走完前结束（'
                         + str(len(evidence.get('executed') or [])) + '/'
                         + str(evidence.get('total')) + ' 步），已读取结果页并返回；'
-                        '本次无需人工处理。')
+                        + result_words + '；本次无需人工处理。')
                 else:
                     # 结算页 / 01暂停: the end setting stops on the result page, so
                     # 下一步 is never clicked. The ending page is recorded as the
@@ -3842,9 +3861,8 @@ class NativeAxisRunner:
                         battle_ended=True)
                     player_log.text('打轴器：战斗在轴走完前结束（'
                         + str(len(evidence.get('executed') or [])) + '/'
-                        + str(evidence.get('total')) + ' 步），已读取结果页并停留在结果页'
-                        + ('；未能读到 01 秒的伤害合计' if mode == END_MODE_PAUSE_01 else '')
-                        + '；本次无需人工处理。')
+                        + str(evidence.get('total')) + ' 步），已读取结果页并停留在结果页；'
+                        + result_words + '；本次无需人工处理。')
         except Exception as exc:
             result['error'] = str(exc) or type(exc).__name__
             result['axis'] = self.axis_evidence

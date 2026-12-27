@@ -81,29 +81,35 @@ def _ending_text(result):
     """The second console line: how the selected 结束设置 stopped the task."""
     mode = _end_mode(result)
     early = isinstance(result.get('early_end'), dict) and bool(result['early_end'].get('reason'))
+    result_words = result_page_text(result.get('result_page'))
     if early:
-        if mode == 'pause_01':
-            return ('打轴器：战斗在轴走完前结束，未等到 01 秒；已读取结果页并停留在结果页'
-                '（未点击“下一步”），无需人工处理。')
-        if mode == 'result':
-            return ('打轴器：战斗在轴走完前结束；已读取结果页并停留在结果页'
-                '（未点击“下一步”），无需人工处理。')
-        return '打轴器：战斗在轴走完前结束；' + _return_text(result) + '无需人工处理。'
+        prefix = ('打轴器：战斗在轴走完前结束，未等到 01 秒'
+            if mode == 'pause_01' else '打轴器：战斗在轴走完前结束')
+        if mode == 'full':
+            return (prefix + '；已读取结果页：' + result_words + '；'
+                + _return_text(result) + '无需人工处理。')
+        return (prefix + '；已读取结果页：' + result_words
+            + '；未点击“下一步”，停留在结果页，无需人工处理。')
     if mode == 'pause_01':
         text = _pause_text(result)
         if text is not None:
             return '打轴器：' + text
         return ('打轴器：已按结束设置“01暂停”结束：战斗没有等到 01 秒，'
-            '已读取结果页并停留在结果页（未点击“下一步”）。')
+            '已读取结果页：' + result_words
+            + '；未点击“下一步”，停留在结果页。')
     if mode == 'result':
-        return ('打轴器：已按结束设置“结算页”结束：' + _result_text(result.get('result_page'))
+        return ('打轴器：已按结束设置“结算页”结束：' + result_words
             + '；未点击“下一步”，任务停留在结果页。')
-    return ('打轴器：已按结束设置“全流程”结束：' + _result_text(result.get('result_page'))
+    return ('打轴器：已按结束设置“全流程”结束：' + result_words
         + '；' + _return_text(result))
 
 
-def _result_text(page):
-    """Player words for the calibrated result page; unknown fields stay unconfirmed."""
+def result_page_text(page):
+    """Player words for the calibrated result page; unknown fields stay unconfirmed.
+
+    Shared by the saved-report ending and the live early-end notification so both
+    read the same victory/damage/score/ratio fields from the actual result page.
+    """
     if not isinstance(page, dict):
         return '未读取战斗结果页'
     if page.get('victory') is True:
@@ -245,7 +251,7 @@ def summary(report, *, player=False):
     elif result.get('battle_start') == 'not_sent':
         detail.append('本次未发出开战。')
     if isinstance(result.get('result_page'), dict):
-        detail.append('已读取战斗结果页：' + _result_text(result['result_page']) + '。')
+        detail.append('已读取战斗结果页：' + result_page_text(result['result_page']) + '。')
     cleanup = result.get('cleanup')
     if isinstance(cleanup, dict):
         page = cleanup.get('page')
