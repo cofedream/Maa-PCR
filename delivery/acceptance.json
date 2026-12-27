@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
   "status": "passed",
-  "expected_version": "v0.4.1",
-  "verified_at_utc": "2026-12-27T15:04:14.746607+00:00",
-  "base_release_manifest_sha256": "00a5909fa9c58ab2da6a1d02125ab00f4e0ea566169e37c673b9882509a70f17",
-  "accepted_owned_payload_sha256": "fe138f22ebbd4bc9b3b1e1d61f36b275d3752a27f404ade760eda3e0de94c0c7",
-  "accepted_staging_manifest_sha256": "8fed226b2a836e3c4e22080b49a28f6ca0b54e50992f23e293207ed398bbe6f1",
+  "expected_version": "v0.4.0",
+  "verified_at_utc": "2026-12-26T12:14:58.994493+00:00",
+  "base_release_manifest_sha256": "c604bebeefc96e9d2ce985f63ab9dfaa87c4c38c4d78b44bc05a999c6d5481c7",
+  "accepted_owned_payload_sha256": "51d461fed95bd501342f1f69a62237105dde9ff9086ae1b0f536f7ab75ff9a44",
+  "accepted_staging_manifest_sha256": "2a332498afc13844d52007e1d55e866f87a9fd622aa58d92c2e825326447fb57",
   "accepted_ci_artifact": {
     "repository": "shiwandehongbai/Maa-PCR",
-    "run_id": 52115334976,
+    "run_id": 51938230211,
     "run_attempt": 1,
-    "artifact_id": 17980068311,
-    "source_commit": "25e4be42e6369fdb9272f735cc756d942c552229",
+    "artifact_id": 17909068847,
+    "source_commit": "07dd3921033f807d08b1357ec757446459671086",
     "runtime_archive": {
-      "name": "Maa-PCR-v0.4.1-win-x64.zip",
-      "size": 330908431,
-      "sha256": "7f5bfcf9eb35d699068143bbc20c54bfa64be0579de67b43887d067c563e957e"
+      "name": "Maa-PCR-v0.4.0-win-x64.zip",
+      "size": 330699494,
+      "sha256": "21033fc3775741a8c215e49bc34db0cb19204794ae810e8a7b380f79a1c1c9eb"
     }
   },
   "offline_tests_passed": true,
@@ -24,7 +24,7 @@
   "gui_verified": true,
   "clean_build_verified": true,
   "public_tests": {
-    "passed": 15307,
+    "passed": 14308,
     "skipped": 488,
     "failed": 0,
     "errors": 0
@@ -37,9 +37,20 @@
   },
   "release_scope": {
     "pull_requests": [
-      141
+      88,
+      123,
+      137,
+      139,
+      140
     ],
-    "base_upgrade": "v0.4.0",
+    "adapted_pull_requests": [
+      137
+    ],
+    "issue_changes": [
+      136,
+      138
+    ],
+    "base_upgrade": "v0.3.4",
     "upgrade_routes": [
       "delta",
       "full"
@@ -49,40 +60,42 @@
     "bundled_model": "Flysky701/LimingjieNN R3",
     "model_golden_cases_per_route": 7,
     "current_clan_calibration": [
-      "simulation",
-      "formal",
-      "carryover"
+      "simulation"
     ],
-    "artifact_digest": "sha256:a199ea57eb84180f01d1822fcccef6edcfff6cf3e8a7829b95de14945465dd42"
+    "artifact_digest": "sha256:0a2845c1a0ea3f0f7e49601cf60534c1c0bb42c3d12cd9affdbb837f31d8bc55"
   },
   "limits": [
-    "Two synthetic Windows installations exercised full and delta upgrades and rollback. The settings diagnostic ran in isolation. Normal restart was intercepted.",
-    "No live account or game was used during package acceptance. A compatible old READY checkpoint was read without starting it. Changed settings can prevent resumption.",
-    "Labyrinth forecasts and screening results do not establish a guaranteed final score. Gateway recovery for a low scoring opening was regression tested offline.",
-    "December Bilibili formal combat is limited to C1, C2, C3 and C5 with owned teams. Earlier C1, C2 and C5 normal and carryover battles finished in separate segments. One continuous six-battle run was not verified.",
-    "Daily sweep and animation permission optimizations were not tested with live spending during release acceptance."
+    "Two synthetic Windows installations exercised both upgrades and rollback. The settings diagnostic ran in isolation. Normal restart was intercepted.",
+    "No account or game was used for package acceptance. The old READY checkpoint was read without starting it.",
+    "The seasonal event entry guard used offline replays. The original missing-event report had no failure frame.",
+    "December Bilibili C4 simulation stopped without a verified result. Its pending record remains unresolved. The current clan battle page does not execute formal attacks.",
+    "Issue 138 was reproduced on a synthetic nameplate. The separate live link attempt before the fix did not draw this variant. The actual stalled image is unavailable.",
+    "The join animation was switched off and read back in a separate guarded live test. No combat occurred. The pass was returned. The final no-root preflight was replayed using recorded frames.",
+    "Unrecognized scene references and both feedback export paths were checked offline with synthetic data.",
+    "Axis clock conversion and the device-state change were verified with offline GUI and subprocess checks.",
+    "The adapted axis flow requires the player to start and confirm a standard formal attack. No new live formal or carryover attack was performed during integration."
   ],
   "receipts_sha256": {
-    "run.json": "ce700ec14299e4b60671069dabfca07243163bee9dcf3e529af5d24846fe6b4a",
-    "artifact.json": "476a709135f777f19b4373dfc382f5347ca0c0a354fb5f974aeb6ed1a26280a0",
-    "qa-review.json": "b2f7c17708005b4cffc18576616c1f0fee59b7f12693b324a625e89912d11b11",
-    "ci/public-tests.xml": "2b0195223971c091fc5c5171a65d852618d98c2a10c9e4a356286f8a13a8184a",
-    "ci/bundled-runtime.xml": "fce52f35597a4abae7f96c44149fe0986f8ea730c67256a9e668e0abcf14a63b",
-    "ci/build/BUILD_RECEIPT.json": "f14011c9d6caa7dfa98e6e8fda83971eefdefa2cd6ac7b644a9044c2d9bd7c3f",
-    "ci/build/SOURCE_ALIGNMENT.json": "3bdc31beffba2fbfce5d86c794779ff27ebc24380b50a070c8c9870e54ae2bdc",
-    "delta/private-before.json": "2a1d4c798c1c74b736e8a7208e1fb8518c7733b6172be8a583f980211cfdca5d",
-    "delta/rollback.json": "029a61bb561fa7a44c2430d97b869dc255c0b7b7190b2c676327202150fc50b4",
-    "delta/upgrade.json": "bd55e32bb3f69b0b1f28cb47d9460632b3b8111a2e106a1e8e73c7cf37a6a388",
-    "delta/gui.json": "55a154bc41c5fb4a4471f8b9ee271b96747492a10edfae426b5985c8612071c6",
+    "run.json": "d811e19f0857fa195abcb57a74b20693d388e25e1f5739c4e16436c124a466b1",
+    "artifact.json": "00225e7d31f440e92d52ccd9a6c633456e293fba699670cd21641e018c023484",
+    "qa-review.json": "d0ad128ae23a6b52127b83a478cff4293db5bc942563afa47e7348cce90ac599",
+    "ci/public-tests.xml": "9738ee85e877f194187107c13154ff608455281f83d83e19c5d0d326dc3f4de3",
+    "ci/bundled-runtime.xml": "c8689b2ee367b15cbd7a44f21e2c7a6ea016ab9acb684bed4e2904aa3ad6cc27",
+    "ci/build/BUILD_RECEIPT.json": "f62af227ccff986df321fc7fce91872971195c5df675c55391872554454120a4",
+    "ci/build/SOURCE_ALIGNMENT.json": "da620b5d516deea0b82f72c19017747ba001c5ab22063ef78d24a7f91cb15200",
+    "delta/private-before.json": "55ee75d0808deacce91e2358fd8f63d511fdbc9876a5b17a1996f6bbb6ba9501",
+    "delta/rollback.json": "1edcd25f0cc314ee57e887c56ea92199f5804b83fe5a7317b0f596276831fb95",
+    "delta/upgrade.json": "01cf5d4b853ddaa85a23d6d22877a3c462008e2d56710d98600e4ef895dacb32",
+    "delta/gui.json": "315424138c3f7087f689340f4c0a83dcbed262d8de6fe2d4c600300ce79ffbe6",
     "delta/legacy-restore.json": "387b5a663f85fb91bdc1e8a61f25c0b905c9f9509326513af495a4271f8aeef9",
     "delta/model.json": "ed12d367469847a1206f4c102e7c9de2908db756ba2e336e6216e64df6705d45",
-    "delta/installed.json": "e85c894a96d032483e1afa23cced2629a23fc0b14eebd448eb349867d3fe8451",
-    "full/private-before.json": "38b455253dcf068ccca2e47271e2e3088e4b56ad04d2a954b8ded7f03b774a21",
-    "full/rollback.json": "029a61bb561fa7a44c2430d97b869dc255c0b7b7190b2c676327202150fc50b4",
-    "full/upgrade.json": "bd8910b116b487c8af69e0a6d9f8394fe2efaecfaa8a9d9873724e0e78604d66",
-    "full/gui.json": "23ca45aff8142322fc86264ba81f307f3f611c6d1fad715adb1a9ec4f7c27b83",
+    "delta/installed.json": "dc3f9b9ff7c752fe3752eb9d86c5befa81c42ee88d0ac2666f82c2bbfe4aa0b5",
+    "full/private-before.json": "b2bc2e53b8c4dd0ec7ce4484f948cd3927831f9c3b44c911fa0f1d5fa825e2b7",
+    "full/rollback.json": "1edcd25f0cc314ee57e887c56ea92199f5804b83fe5a7317b0f596276831fb95",
+    "full/upgrade.json": "55f859be1f701dc0b27d3957d55e1cb88c41438cfc1873a011b9dfa8c6d7290f",
+    "full/gui.json": "92236aa0964793f6789024d656f3260a3f8e43f57ba4c2a69b5cd8c007754833",
     "full/legacy-restore.json": "387b5a663f85fb91bdc1e8a61f25c0b905c9f9509326513af495a4271f8aeef9",
     "full/model.json": "ed12d367469847a1206f4c102e7c9de2908db756ba2e336e6216e64df6705d45",
-    "full/installed.json": "ea0ff25e0f28e426fd08dcfbf884803b847dfb59416518e878fdfc8862ace5de"
+    "full/installed.json": "3bcecebd8a47769e2f3577ebc1b94539fb1115750d35da4cfa5e99a2610e855c"
   }
 }

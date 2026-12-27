@@ -48,6 +48,11 @@ def _index(snapshot):
             if file_digest(stream, 'sha256').hexdigest() != snapshot.sha256 or not _same_master(path, before):
                 return None
             rows = read_labyrinth_ex_quest_enemies(path, regions=range(1, 6))
+            # A same-size SQLite write can leave timestamps unchanged on Windows.
+            # Check the content again before caching the query result.
+            stream.seek(0)
+            if file_digest(stream, 'sha256').hexdigest() != snapshot.sha256:
+                return None
             after = os.fstat(stream.fileno())
             if (not _same_master(path, before)
                     or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
