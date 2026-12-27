@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from pcr_maa.labyrinth import event_pool
 from pcr_maa.labyrinth.batch import Binding, GameRunSession
 from pcr_maa.labyrinth.score_economy import battle_payout, project_score
 from pcr_maa.labyrinth.score_planning import plan_score
@@ -49,7 +50,7 @@ class Replay:
         return self.observe(index+1, gold=self.state['gold'] + delta, units=self.state['units'] + 1)
 
 
-def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop():
+def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop(monkeypatch):
     # Same business node types and balances as a D5 replay. The arena paid
     # 970, but neither its bonus nor its fight belongs in a normal sample.
     replay = Replay(path('125246', '1426346', '1264378', '14352367', '12636378'))
@@ -58,10 +59,25 @@ def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop():
     hint = replay.win(3, 810)
     assert hint == dict(normal_samples=2, normal_remaining_seconds=63)
     actual = dict(replay.state, **hint)
-    assert preview(replay.route, 5, 4, actual) == dict(**hint, next_shop_block_id=30601,
-        next_shop_gold=7000, pace_shop_gold=7360, pace_score=47200)
+    paced = preview(replay.route, 5, 4, actual)
+    with monkeypatch.context() as without_draws:
+        without_draws.setattr(event_pool, 'ROOTS', {})
+        control = project_score(replay.route, 5, 4, actual)
+        old_pace = preview(replay.route, 5, 4, actual)
+    assert old_pace == dict(**hint, next_shop_block_id=30601,
+                            next_shop_gold=7000, pace_shop_gold=7360, pace_score=47200)
     before = project_score(replay.route, 5, 4, replay.state)
-    assert before['expected_score'] == 47000
+    assert before['no_event_score'] == control['expected_score'] == 47000
+    # The one future draw is in area 4, after the next shop. It adds 306
+    # expected points directly. Its mean coins allow a two-star relic in
+    # place of an imprint at the final shop, worth another 200 points.
+    ledger = before['economy']
+    assert before['remaining_events'] == 1 and ledger['event_gold'] == 1063
+    direct = int(200 * ledger['event_units'] + 400 * ledger['event_relics'])
+    assert direct == 306 and before['shop_score'] - control['shop_score'] == 200
+    assert before['expected_score'] == before['no_event_score'] + direct + 200
+    assert paced == dict(old_pace, pace_score=old_pace['pace_score'] + direct + 200)
+    assert paced['pace_score'] - before['expected_score'] == 200
     assert before == project_score(replay.route, 5, 4, actual)
     assert before['economy']['gold'] == actual['gold'] == 4600
     assert not replay.observe(4)  # Duplicate events cannot add a sample.

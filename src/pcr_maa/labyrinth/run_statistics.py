@@ -215,7 +215,7 @@ def _forecast_fields(report):
                   probability_upper_percent=float(upper) if supported else None)
     # Save the raw forecast for future residuals. The optional personal
     # reference and independent scenarios are not additional observations.
-    for key in ('calibrated_score', 'combat_score', 'event_score'):
+    for key in ('calibrated_score', 'combat_score', 'event_score', 'no_event_score'):
         value = _number(report.get(key), 0)
         if (value is not None and result['conservative_score'] is not None
                 and result['upper_score'] is not None

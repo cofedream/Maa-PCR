@@ -360,8 +360,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty] private string area3ShopMinRelicRarity = "0";
     [ObservableProperty] private string normalWinRate = "95";
     [ObservableProperty] private string extremeWinRate = "70";
-    public string[] EventChainPolicies { get; } = { "自动（按价值模型）", "优先继续", "优先停止" };
-    [ObservableProperty] private string eventChainPolicy = "自动（按价值模型）";
+    public string[] EventChainPolicies { get; } = { PcrLabyrinthEventSetting.AutoLabel, "优先继续", "优先停止" };
+    [ObservableProperty] private string eventChainPolicy = PcrLabyrinthEventSetting.AutoLabel;
     public ObservableCollection<PcrLabyrinthEventSetting> EventChoiceItems { get; } = new();
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasEventChoicesStatus))]

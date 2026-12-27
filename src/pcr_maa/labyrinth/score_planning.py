@@ -360,4 +360,22 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
     report.update(forecast if changed else old)
     report.update(complete=True, changed=changed, reason=reason,
                   gain=report['expected_score'] - old['expected_score'], **bounds)
+    # Reroll maps stay on the original economic fast path. Once an actual
+    # fork is reached, recover any equal-score paths with different known
+    # enemies that the economic key did not need to distinguish.
+    if (offset and smart and policy.mode == SMART_MODE and not changed and len(roots) > 1
+            and isinstance(state, dict) and 'route_battle' in state
+            and reason in ('unchanged', 'same_next', 'insufficient_gain')):
+        from .route_battle import refine_fork
+        alternative, details = refine_fork(route, offset, difficulty, state, nodes, edges, roots)
+        if alternative is not route:
+            try:
+                comparison = project(alternative)
+            except (LookupError, OSError, TypeError, ValueError, ArithmeticError):
+                comparison = None
+            if comparison == old:
+                report.update(details, changed=True, reason='battle_advantage')
+                return alternative, report
+            details = dict(route_battle_reason='economy_changed')
+        report.update(details)
     return best if changed else route, report

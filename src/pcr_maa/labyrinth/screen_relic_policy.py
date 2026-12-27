@@ -4,7 +4,9 @@ from .strategies import MARKS
 
 
 def policy(strategy, progress):
+    from .relic_planning import from_screen
     return dict(
+        planning=lambda: from_screen(progress),
         area=progress.get('region'), locked_focus=progress.get('relic_focus'),
         priority=strategy_value(strategy, 'relic_mark_priority', ()),
     )

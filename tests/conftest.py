@@ -89,6 +89,7 @@ def character_pack():
 # Modules outside this set stay offline; new role-data consumers should either
 # request the ``character_pack`` fixture directly or be added here.
 CHARACTER_PACK_TEST_MODULES = frozenset({
+    'test_axis_runner',
     'test_character_catalog',
     'test_clan_battle_daily_native',
     'test_clan_battle_native',

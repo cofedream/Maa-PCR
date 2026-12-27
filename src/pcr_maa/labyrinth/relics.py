@@ -7,7 +7,7 @@ missing. A trusted identity gates the click with the same-frame catalog icon id,
 so OCR glyph loss can neither block nor widen the intended card; only an
 untrusted icon (or an absent pack) keeps the exact text identity. Card names
 identify only this visible offer; they are not protocol item IDs. Free rewards
-use the catalog tier and only the visible marks for tie-breaking. Acquisition
+compare equal-tier options only after establishing the maximum star tier. Acquisition
 matches the current selected icon and a new quantity result; the native click
 ACK commits only the input, before that independent business observation.
 """
@@ -402,7 +402,8 @@ def relic_offers(receipt, *, with_icons=False):
     return offers
 
 
-def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, priority=()):
+def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, priority=(),
+                 planning=None, explain=None):
     """Check the printed stacks and identity evidence before choosing a free relic."""
     offers, stacks = _validate_offers(offers)
     if observed_stacks is not None:
@@ -418,7 +419,7 @@ def choose_offer(offers, observed_stacks=None, *, locked_focus=None, area=None, 
             or type(priority) not in (tuple, list) or any(type(m) is not str for m in priority)
             or len(set(priority)) != len(priority) or set(priority) - set(MARKS)):
         raise BatchStopped('relic_strategy_unknown')
-    return choose_relic(offers, priority=priority)
+    return choose_relic(offers, priority=priority, planning=planning, explain=explain)
 
 
 def _pattern(text):
@@ -892,7 +893,8 @@ class MaaRelicReward:
         return read_item_reward_through_connection(self.tasker, self.timings, batch,
             lambda: self._run('LabyRelicObtainedObserved'), source='relic_reward', reason='relic_result_unknown')
 
-    def choose(self, batch, enter_id, reward_id, area, observed_stacks=None, *, locked_focus=None, priority=(), offers=None, on_offers=None, defer_following=False):
+    def choose(self, batch, enter_id, reward_id, area, observed_stacks=None, *, locked_focus=None,
+               priority=(), offers=None, on_offers=None, defer_following=False, planning=None):
         if (type(enter_id) is not int or enter_id <= 0 or type(reward_id) is not str
                 or not reward_id or len(reward_id) > 128 or any(ord(c) < 32 for c in reward_id)):
             raise BatchStopped('relic_reward_identity_required')
@@ -916,7 +918,8 @@ class MaaRelicReward:
         priority=priority or strategy_value(strategy,'relic_mark_priority',())
         with self.timings.measure('strategy'):
             selected = choose_offer(offers, observed_stacks, area=area,
-                                    locked_focus=locked_focus, priority=priority)
+                                    locked_focus=locked_focus, priority=priority, planning=planning,
+                                    explain=getattr(batch, 'emit_log', None))
         if selected is None:
             raise BatchStopped('relic_rarity_unknown')
         identity = selected.identity
@@ -1228,7 +1231,7 @@ def _read_relic_business(tasker,batch,mode,*,timings=None):
     if mode == 'map' and getattr(resource, '_labyrinth_score_assets_installed', False) is True:
         policy = getattr(getattr(batch, 'settings', None), 'policy', None)
         model = getattr(getattr(batch, '_battle_support', None), 'models', None)
-        observer.read_assets = getattr(policy, 'mode', None) == SMART_MODE or model is not None
+        observer.read_assets = getattr(policy, 'mode', None) == SMART_MODE or model is not None or getattr(batch, 'event_asset_read', False) is True
     observer.stopped=batch.stopped;batch.checkpoint()
     receipt=native.run(tasker,'LabyRelicBusiness'+mode.title());batch.checkpoint()
     node=next((row for row in receipt.get('nodes',[]) if row.get('name')=='LabyRelicBusiness'+mode.title() and row.get('completed') is True),None)

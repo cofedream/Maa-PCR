@@ -127,9 +127,13 @@ def test_unknown_event_mix_is_not_assumed_to_be_a_map_victory():
     route = path('15', '15', '18')
     report = project_score(route, 1, 0, dict(guild_id=9, enhance_node_ids=[]))
     assert report['ex_battles'] == 0 and report['risk'] == report['remaining_events'] == 2
-    assert report['economy']['battle_gold'] == report['economy']['event_gold'] == 0
-    assert report['upper_economy']['event_units'] == 4 and report['upper_economy']['event_gold'] == 280
-    assert report['upper_score'] - report['expected_score'] == 400
+    assert report['economy']['battle_gold'] == 0
+    # Guild nine. Area one averages 259 coins, area two 420. The arenas
+    # grant collections and coins but no extra map win points.
+    assert report['economy']['event_gold'] == 679
+    assert report['expected_score'] - report['no_event_score'] == 420
+    assert report['upper_score'] - report['no_event_score'] == 600
+    assert report['upper_economy']['event_relics'] == 2
     assert not report['upper_certified']
 
 
@@ -143,7 +147,8 @@ def test_favorable_scenario_named_recruit_is_unique_and_an_arena_is_not_an_ex_no
     assert ideas['ex_battles'] == 0 and ideas['risk'] == 3
     assert ideas['upper_economy']['event_units'] == 7
     assert ideas['upper_economy']['event_relics'] == 2
-    assert ideas['upper_score'] - ideas['expected_score'] == 2200
+    assert ideas['upper_score'] - ideas['no_event_score'] == 2200
+    assert ideas['no_event_score'] < ideas['expected_score'] < ideas['upper_score']
     owned = project_score(route, 5, 0, dict(state, jun_owned=True))
     assert owned['upper_score'] == ideas['upper_score'] - 200
     assert not owned['upper_economy']['event_cases'][0]['includes_jun']

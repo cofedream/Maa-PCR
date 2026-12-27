@@ -222,7 +222,9 @@ def _advance(saved, action, before, after):
     _keep_facts(updated, after)
     if (updated.get('move_target') or {}).get('kind') == 'event':
         from .screen_event_battle import track_event_battle
+        from .event_funds import track_screen_funds
         track_event_battle(saved, action, before, after, updated)
+        track_screen_funds(saved, action, before, after, updated)
     elif (updated.get('move_target') or {}).get('kind') == 'boss':
         from .screen_boss_area_transfer import track_boss_rewards
         track_boss_rewards(saved, action, before, after, updated)

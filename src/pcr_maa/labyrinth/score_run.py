@@ -78,9 +78,9 @@ def strategy_key(settings, enhancements=None, *, battle_profile=None):
     for key in ('auto_database_update', 'response_interval_ms', 'use_battle_model',
                 'shop_planning', 'refresh_from_area', 'area3_shop_min_relic_rarity'):
         strategy.pop(key, None)
-    # Do not use v0.4.0 forecast errors to judge a different purchase policy.
-    # Earlier games remain readable, with their original settings and keys.
-    row = dict(version=2, strategy=strategy, enhancements=enhancements,
+    # Older forecasts omitted unrevealed event income. Never apply the
+    # resulting residual a second time to an event-aware projection.
+    row = dict(version=3, strategy=strategy, enhancements=enhancements,
                buy=settings.buy_relics, refresh=settings.refresh_shop,
                third=policy.third_choice, area3=policy.area3_bosses, area5=policy.area5_bosses,
                min_ex=policy.min_ex_battles)
@@ -131,6 +131,9 @@ def describe(report, stage):
             report.get('missing_assets'), f'可比 {total} 局')
         goal += (f'，达标率约 {p:.1f}%（{total} 局）' if p is not None
                  else f'，达标率未知（{evidence}）')
+    control = report.get('no_event_score')
+    if report.get('offset') == 0 and type(control) is int and control != estimate:
+        goal += f'，不计后续事件时预计 {control:,} 分'
     reference = report.get('calibrated_score')
     if type(reference) is int and reference != estimate:
         direct, nearby = report['calibration_samples'], report['calibration_nearby']
@@ -218,7 +221,7 @@ class ScoreRun:
 
     def _state(self, guild_id):
         return dict(guild_id=guild_id, enhance_node_ids=self.enhancements, buy_relics=self.settings.buy_relics,
-                    allow_opening_reroll=self.budget.automatic,
+                    allow_opening_reroll=self.budget.automatic, route_mode=self.policy.mode,
                     refresh_shop=self.settings.refresh_shop, shop_strategy=self.settings.strategy)
 
     def _advice(self, report, stage, *, opening):
@@ -327,7 +330,16 @@ class ScoreRun:
                     self.high_water[key] = state[key]
         if self.returns is not None:
             state.update(self.returns.observe(route, offset, state))
+        from .route_battle import battle_inputs, verified_switch
+        state['owned_relic_ids'] = tuple(sorted(getattr(actions, 'owned_relic_ids', ())))
         with self.batch.timings.measure('strategy'):
+            if len(node.next_ids) > 1 and not state.get('conflict'):
+                snapshot = state['route_battle'] = battle_inputs(actions, route, node)
+                relics = snapshot.get('relic_ids')
+                if ('unavailable_reason' not in snapshot and state.get('inventory_verified')
+                        and isinstance(relics, tuple) and len(relics) == state.get('relics')
+                        and set(state['owned_relic_ids']).issubset(relics)):
+                    state['owned_relic_ids'] = relics
             selected, report = plan_score(route, self.settings.difficulty, self.policy,
                                           offset=offset, state=state, history=self.history)
         self.batch.checkpoint()
@@ -357,11 +369,16 @@ class ScoreRun:
                     or not edge_declared(node, selected.nodes[offset]) or selected.nodes[offset].area != node.area
                     or selected.nodes[offset] == route.nodes[offset] or report.get('complete') is not True
                     or report.get('changed') is not True or not (
-                        report.get('reason') == 'target_recovered' or report.get('gain', 0) > 200)):
+                        report.get('reason') == 'target_recovered' or report.get('gain', 0) > 200
+                        or verified_switch(report))):
                 raise BatchStopped('game_session_unknown')
             self.changes += 1
             self.batch.emit_log(f"第 {node.area} 区改线 · 下一格 {route.nodes[offset].block_id} → "
                                 f"{selected.nodes[offset].block_id}，预计通关分变化 {report['gain']:+,}。")
+            if verified_switch(report):
+                self.batch.emit_log(
+                    f"两条路线预计同分，近期单队预测胜率变化 {100 * report['battle_win_delta']:+.1f} 个百分点，"
+                    f"胜利耗时变化 {-report['battle_seconds_saved']:+.1f} 秒。")
             # Replace just the validated suffix on the retained handle. Original
             # ownership, launch, map fingerprint and accepted frame are unchanged.
             self.batch.require_game_session(handle, route)

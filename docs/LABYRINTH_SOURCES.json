@@ -44,7 +44,7 @@
           "sha256": "666522d3bf9a49d89223645fb66096ede579aee6082bdd67a723728fbf2c1226"
         }
       ],
-      "local_sha256": "73a46a06295d414b1eedff05d05e18c313c5168c456d06f116bc7ae0f364732f",
+      "local_sha256": "5c1fc10a7356b2e6c5a20bb7c82e7247dc3caeaeb91f25f323c21449dc1b8015",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -72,7 +72,7 @@
           "sha256": "b2a35d7ddc4795d7c4976d611933daef99a1a7f84e24dc81fc8830262be400dd"
         }
       ],
-      "local_sha256": "de12fc471dead17abde4c1e4c83d2132ca1ba0d05b243a0f4d279e39d899f640",
+      "local_sha256": "ab5acaa7bc5f1cb953fcb0406162ccc06ad3785441f040a73568ae478020b54e",
       "production_runtime": true,
       "upstream_updates": [
         {
@@ -98,7 +98,7 @@
           "sha256": "011a9260ff65b477dc203573954c780863c11ac23466cb1707f10810af7ed6b4"
         }
       ],
-      "local_sha256": "43c13e8d66c339e2ff6e57dd699860a06e1b5e04dcde2d97b2cd048e974ba76a",
+      "local_sha256": "2790920478310744788f7631cd00a388cab7fdc167259861ff62b556cecea1c0",
       "production_runtime": true
     },
     {
@@ -276,7 +276,7 @@
           "sha256": "689293e2a9d7ca87d8fc19ba26b4f7939d4a628b4f19828ac6f50c2ceea41b9c"
         }
       ],
-      "local_sha256": "d4cb1a79d0b412b019f97ca14fecc45afcb19b85bdd8a705bed23803e01cd238",
+      "local_sha256": "578aae74b0b8b63cd40bd45475f6857f2e4596fed10ffb59e346fc0a062a3b4d",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true,
       "upstream_updates": [
@@ -321,7 +321,7 @@
           "sha256": "689293e2a9d7ca87d8fc19ba26b4f7939d4a628b4f19828ac6f50c2ceea41b9c"
         }
       ],
-      "local_sha256": "5a952105d9e71827fe086d7d90741dccc71c8eed1c1eb3e8e26d11b1f640d5f5",
+      "local_sha256": "195f9130a01beb5439e47f5c0d927c098eab6ba1cb8883c575dddfdad6e15b50",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true
     },
@@ -372,7 +372,7 @@
           "sha256": "9f65df1a08613f39e93f8d6c707b4a0533db39df596623b686999a2933dff6cc"
         }
       ],
-      "local_sha256": "4bb17cecf1cf08d0338a2231b98b2794eff2e402ed2166d6571279a03b271b35",
+      "local_sha256": "f8c3f458f4edaa2405582151aa14e5b87d33a4fc9037d0a101bce2b1e01dc3d0",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true,
       "upstream_updates": [
@@ -573,7 +573,7 @@
           "sha256": "e7da2292dc287a47f8884ed646060e2d01ad7ae61a17ceadb338d73c4ac8db10"
         }
       ],
-      "local_sha256": "9d691e0178ed7c13f0b16be10be9af92dd1b174ca88afa6902e75565c2ae35bf",
+      "local_sha256": "6e65b0d808079a36d3f45107357a682e349263f26627fbf6357cd131fe4b9b3b",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true
     },
@@ -608,7 +608,7 @@
           "sha256": "16d25ebafa401dfaf0f3a879684dcc32c032e89b03ab837615a5f12c240ac11c"
         }
       ],
-      "local_sha256": "cd506aa6eca9ebe37fc6c7d6ee4b0e3140fa4bb7a81691447d7b0e6258875f1b",
+      "local_sha256": "a879dadc8dac8fe2be3f95421f9b8b623c8b622d172f559b286120c1aec6ee56",
       "combined_distribution_compatibility": "not-established",
       "production_runtime": true
     },
@@ -893,7 +893,7 @@
     "curated_overrides": "src/pcr_maa/character/overrides.json (aliases and element attribute retained from the previous reviewed LandosolRoster-derived catalog; identities absent from the CN unlock table kept as extraCharacters)"
   },
   "release_status": "r38_user_approved_reused_clear_delivery",
-  "updated_at": "2026-12-27T07:31:56.105718+00:00",
+  "updated_at": "2026-12-27T08:43:12.183835+00:00",
   "asset_packages": [
     {
       "local_root": "assets/resource/image/labyrinth",
@@ -2163,7 +2163,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/autoplay.py",
-      "local_sha256": "4bb17cecf1cf08d0338a2231b98b2794eff2e402ed2166d6571279a03b271b35",
+      "local_sha256": "f8c3f458f4edaa2405582151aa14e5b87d33a4fc9037d0a101bce2b1e01dc3d0",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2217,7 +2217,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/event_execution.py",
-      "local_sha256": "5a952105d9e71827fe086d7d90741dccc71c8eed1c1eb3e8e26d11b1f640d5f5",
+      "local_sha256": "195f9130a01beb5439e47f5c0d927c098eab6ba1cb8883c575dddfdad6e15b50",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2229,7 +2229,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/events.py",
-      "local_sha256": "43c13e8d66c339e2ff6e57dd699860a06e1b5e04dcde2d97b2cd048e974ba76a",
+      "local_sha256": "2790920478310744788f7631cd00a388cab7fdc167259861ff62b556cecea1c0",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2343,19 +2343,19 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/relics.py",
-      "local_sha256": "cd506aa6eca9ebe37fc6c7d6ee4b0e3140fa4bb7a81691447d7b0e6258875f1b",
+      "local_sha256": "a879dadc8dac8fe2be3f95421f9b8b623c8b622d172f559b286120c1aec6ee56",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
     {
       "local": "src/pcr_maa/labyrinth/rewards.py",
-      "local_sha256": "9d691e0178ed7c13f0b16be10be9af92dd1b174ca88afa6902e75565c2ae35bf",
+      "local_sha256": "6e65b0d808079a36d3f45107357a682e349263f26627fbf6357cd131fe4b9b3b",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
     {
       "local": "src/pcr_maa/labyrinth/roles.py",
-      "local_sha256": "de12fc471dead17abde4c1e4c83d2132ca1ba0d05b243a0f4d279e39d899f640",
+      "local_sha256": "ab5acaa7bc5f1cb953fcb0406162ccc06ad3785441f040a73568ae478020b54e",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2409,7 +2409,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/run_statistics.py",
-      "local_sha256": "4a82bfeed95ec295ae1171859ea80408b7becd90dfadbad89ee4d6084c8b82ab",
+      "local_sha256": "6ad0c017aa28a787c4a7fb9943d1fa2319535fe2391bfc6d74db631f443e0e68",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2457,7 +2457,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/score_economy.py",
-      "local_sha256": "c47104664cbab2879a88b9f41c55dc81a52dc49cacc04360fa3f8a52b3943c4c",
+      "local_sha256": "af6a90a1027180193d025857dfb1bb4d6b1c18c9f6ff19b9b6d885f2990b1339",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2469,13 +2469,13 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/score_planning.py",
-      "local_sha256": "591e19daa0a7d11ea11c60ae028ab76c0199be962da5ee724842e7c66c320ab7",
+      "local_sha256": "ef7a754dc527e9245993ed11a0db78d8e022062bc0679bf7dd920b9241bb5ba5",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
     {
       "local": "src/pcr_maa/labyrinth/score_run.py",
-      "local_sha256": "7c44942144ac59846beb17cfb7de43a333b18ead17c9417eab12e6bbae42dd18",
+      "local_sha256": "16305d468763b0242faf05f9c14b965198abdf69d3fe2f0f67e665d79c2edef7",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2505,7 +2505,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/shop_execution.py",
-      "local_sha256": "d4cb1a79d0b412b019f97ca14fecc45afcb19b85bdd8a705bed23803e01cd238",
+      "local_sha256": "578aae74b0b8b63cd40bd45475f6857f2e4596fed10ffb59e346fc0a062a3b4d",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -2523,7 +2523,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/strategies.py",
-      "local_sha256": "73a46a06295d414b1eedff05d05e18c313c5168c456d06f116bc7ae0f364732f",
+      "local_sha256": "5c1fc10a7356b2e6c5a20bb7c82e7247dc3caeaeb91f25f323c21449dc1b8015",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3315,7 +3315,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthEvents.cs",
-      "local_sha256": "1a58fee5db08c0c46391cfb5540c94a9d2668181c54071736fd40ba6bb224056",
+      "local_sha256": "c242d77440f16f128767c899bfe5c40bee5b0c8ad70542918ce8c524687256c0",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3357,7 +3357,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthSettings.cs",
-      "local_sha256": "589308f7bba44da27c2bbb6fbd5c0a7f57a3e576ccbc861ce77e0a45922855b2",
+      "local_sha256": "830ddfeaed774aba4c1cbd53937f88e0898c3a0e7ff0e9f966eb0316a79d98f4",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3375,7 +3375,7 @@
     },
     {
       "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthView.axaml",
-      "local_sha256": "b39171ccbf30d6bf518e9600fa41c0c5393b6f0ebb62e19afe6789a46871e30c",
+      "local_sha256": "dead20ed14befefa7aae0daf0bd149095b8b94185ea3a13d2effd4881e9033b2",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3531,13 +3531,13 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/screen_relic_policy.py",
-      "local_sha256": "e3bab55c56441f7cae38096db77ba390ef1694b35939317e6f3172b0a2f42f35",
+      "local_sha256": "d9dd9080b2932a048ba78e90fd555d377b71030ec9b94f43731e52c064d3d1f8",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
     {
       "local": "src/pcr_maa/labyrinth/screen_run.py",
-      "local_sha256": "de8f60624eed2d81c09274d38e8dce163e3ded9586d9733f36bd7a21d1ada718",
+      "local_sha256": "56945421c82d14031655625b2ba7730fdf64ee19a44d762c2911d48f1188a527",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },
@@ -3558,6 +3558,102 @@
       "local_sha256": "415c01563d32113453395cfdab05ec05867e8d358f1045db774d5a66a0cd52c5",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
+    },
+    {
+      "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/PcrMarkPriorityList.axaml",
+      "local_sha256": "829b3a79e9a422fde2f758ecb7cc1c91bc292c50c9b2a30bb1871acc8b9c6980",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "gui/MFAAvalonia/MFAAvalonia/Pcr/labyrinth-guilds.json",
+      "local_sha256": "38f579c1fb1a1d36971162f0941fcf39d023d8a6429a7da84c0351cdef0cb408",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_battle.py",
+      "local_sha256": "15d41fe020328f122de6d3534878d37887fc1088edb585b97ccc802a35f990eb",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_context.py",
+      "local_sha256": "f46becd52dfc57c4b4ddf16296d55f52dc7cdb1761a5d097b0287f5de8cd649c",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_forecast.py",
+      "local_sha256": "5b30dd65da426ca4b69dac6b280f3e653fac215958063ed4680d1f1d0ddfba24",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_funds.py",
+      "local_sha256": "dcad46a30dadaaa1cad789e293b48428901184908a6ade39bbdde7b36aed1cef",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_outcomes.py",
+      "local_sha256": "b43de81f2ff2bea23e26c82bc6844907f652ea366797d30a429ae5f37340cf14",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_planning.py",
+      "local_sha256": "1c7dec2f1cfb9de10e8fb66c9d13843cde621eb551c1e1b10f04bc04c7a9fbe2",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/event_pool.py",
+      "local_sha256": "03b76a9698d8f362ec2e4922dee9940936d3bd277fcc0e8eb420204bdddd27e7",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/relic_planning.py",
+      "local_sha256": "8d18978da8b42710eb0ff71b396868e57015a97adf64a937022b55de3961255e",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/role_planning.py",
+      "local_sha256": "bf9c4496df27ec9650d5d4dfe2e2d582c14c7d0ebde7d0a2fca54a9a9ad1df50",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/route_battle.py",
+      "local_sha256": "f57009c46da40eeecca916095b34f7de2461677f4a386fcc4007034193ae43c9",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/screen_encounters.py",
+      "local_sha256": "9edf0dbe0ea7e731e22a4f500082a02a11abf4df7a6d1512633774f16d4b5153",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/screen_event_choice.py",
+      "local_sha256": "ea0bf23861994c753a553e8319e533a7c8bd552c83e0618845fb47ca00099ce4",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/screen_free_roles.py",
+      "local_sha256": "b39902bd529148b196448bed9d4b51d2355277892f478053be0f254bfd7776fb",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
+    },
+    {
+      "local": "src/pcr_maa/labyrinth/screen_map_checkpoint.py",
+      "local_sha256": "127bf61fa3398519ab3559b717d2982377937b83bb03bc3e3a34ccce3dd15526",
+      "kind": "frozen-labyrinth-source-file",
+      "production_runtime": true
     }
   ],
   "redistribution_permission_established": false,
@@ -3566,7 +3662,7 @@
   "live_two_run_cycle_verified": false,
   "documentation": {
     "current": "docs/LABYRINTH_INTEGRATION.md",
-    "current_sha256": "a3e10c0c86cdb1d3a80018f6c750ab828fcdddb5fc46a3de378b3d3fe2e1ff57",
+    "current_sha256": "2b3018bbc896f1fc36602269eb7b272ff8666700fb6dd451268048a5cb9d1d4c",
     "history": "docs/LABYRINTH_INTEGRATION_HISTORY.md",
     "history_sha256": "6b0cce9d25a4b0ce1600bd40699df01bd2efa411bb7cd4594d9998d57c5abfc4",
     "history_preserved_as_original_bytes": true,
@@ -3624,8 +3720,50 @@
     "packaged_documentation_sha256": {
       "docs/LABYRINTH_INTEGRATION_HISTORY.md": "31142da3e39fefb1b1559ef03885c6391d3c72297c5cda355e21455264d9742d",
       "docs/LABYRINTH_UPSTREAM_COVERAGE.md": "32e760ea2e406c75826b6aa173e2167b6133659372b018dbc8c5eecd3a4a6a6f",
-      "docs/LABYRINTH_UPSTREAM_PARITY.md": "d81728268508fa36032d5c3a4af92d7f2caf84f5c781caf72166dab6aeba37f3",
-      "docs/LABYRINTH_INTEGRATION.md": "a3e10c0c86cdb1d3a80018f6c750ab828fcdddb5fc46a3de378b3d3fe2e1ff57"
+      "docs/LABYRINTH_UPSTREAM_PARITY.md": "a1d124c8522a2925f5dee8931999f8648591829362567914fdd287364c4ec505",
+      "docs/LABYRINTH_INTEGRATION.md": "2b3018bbc896f1fc36602269eb7b272ff8666700fb6dd451268048a5cb9d1d4c"
     }
+  },
+  "decisions_preview": {
+    "version": "v0.4.902",
+    "reference": "Flysky701/LimingjieDesktop",
+    "commit": "6271e88f03948c622f64126cbc16b37b24d50bc3",
+    "license": "CC BY-NC-SA 4.0",
+    "attribution": "Copyright (c) 2026 wbero and project contributors.",
+    "sources": {
+      "LabyrinthEventChoicePlanner.kt": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthEventChoicePlanner.kt",
+        "git_blob": "0a4b8451a31c976739146d0eb1180b5bdd28b9ad"
+      },
+      "MarginalEval.kt": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/MarginalEval.kt",
+        "git_blob": "11d0ba9ea40a4a9bb6802b0d6db3c36f11082da2"
+      },
+      "OfficialRouteSolver.kt": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/OfficialRouteSolver.kt",
+        "git_blob": "6cefccbc965c2e0da04278f05e1b82b9b82327bc"
+      },
+      "KNOWN_LIMITATIONS.md": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/docs/KNOWN_LIMITATIONS.md",
+        "git_blob": "8e713bcc098579400b7a5f9183f4ceca67b448df"
+      },
+      "LICENSE": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/LICENSE",
+        "git_blob": "80a657046b86e3628384f5ba87e39ad0f79e1d62"
+      },
+      "UnknownEventPool.kt": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/kernel/planning/UnknownEventPool.kt",
+        "git_blob": "53b1c567566f5e0a1e4866e15200afaed54ad44b"
+      },
+      "LabyrinthRoleRewardChoicePlanner.kt": {
+        "url": "https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthRoleRewardChoicePlanner.kt",
+        "git_blob": "65bc48368025f1402581fba31e98efd449736c50"
+      }
+    },
+    "changes": "CN outcomes, player overrides, chained rewards, verified funds, filtered role offers, free relic tiers, bounded forecasts, and verified single-team comparisons at forks. The Kotlin application is not bundled.",
+    "estimates": "Equal weights by area for unrevealed events. Third-round 33161 stake modeled conservatively, not verified.",
+    "validation": "Offline maps, event and reward replay, GUI compatibility, and difficulty 5 opening with no rerolls. Battle result unavailable after an animation stalled. No full clear or live score improvement claimed.",
+    "live_full_clear_verified": false,
+    "released": false
   }
 }

@@ -83,6 +83,16 @@ internal static class SettingsUxChecks
         require(nodes.Any(node => node.Name.LocalName == "TextBlock" && (string?)node.Attribute("Text") == "遗物印记优先级"),
             "settings_relic_priority_title");
 
+        var removedInputs = new[] { "BaselineLastArea", "BaselineTarget", "DebuffPivotMinimum", "DebuffPivotTolerance" };
+        require(!nodes.Attributes().Any(attribute => removedInputs.Any(key => attribute.Value.Contains(key)))
+            && !nodes.Attributes().Any(attribute => new[] { "事件估值", "层数目标", "弱体落后", "转追弱体", "基础目标层数" }
+                .Any(term => attribute.Value.Contains(term))),
+            "retired_stack_and_debuff_inputs_and_obsolete_event_claims_are_absent");
+        require(Array.IndexOf(nodes, Named("FreeRelicTierHint")) < Array.IndexOf(nodes, Named("RelicPriorityInput"))
+            && Array.IndexOf(nodes, Named("RelicPriorityInput")) < Array.IndexOf(nodes, Named("ShopPurchasesToggle"))
+            && Named("FreeRelicPriorityHint").Ancestors().Contains(Named("RelicSettings")),
+            "mark_order_is_grouped_with_free_relics_above_shop_options");
+
         const string id = "pcr-settings-ux";
         var config = new InstanceConfiguration(id);
         var vm = owner(config);
@@ -127,7 +137,40 @@ internal static class SettingsUxChecks
         settings.SaveCommand.Execute(null);
         require(settings.SaveButtonText == "重新保存" && !settings.AccountSummary.Contains("未保存")
             && owner(new InstanceConfiguration(id)).LabyrinthSettings.Username == "fixture-ui-save-retry", "settings_credential_retry_clears_failure_and_reopens");
-        require(settings.EventChainPolicy == settings.EventChainPolicies[0], "settings_event_chain_policy_defaults_auto");
+        require(settings.EventChainPolicy == "自动（按预计收益）"
+            && settings.EventChainPolicies.SequenceEqual(new[] { "自动（按预计收益）", "优先继续", "优先停止" })
+            && (string?)settings.Snapshot()["strategy"]?["event_chain_policy"] == "auto",
+            "settings_event_chain_policy_defaults_auto");
+        foreach (var (policy, label) in new[] { ("auto", "自动（按预计收益）"), ("continue", "优先继续"), ("stop", "优先停止") })
+        {
+            var legacyId = "pcr-legacy-events-" + policy;
+            var old = new InstanceConfiguration(legacyId);
+            var originalStrategy = new JObject {
+                ["normal_win_rate"] = 83, ["extreme_win_rate"] = 37,
+                ["baseline_last_area"] = 5, ["baseline_target"] = 2,
+                ["debuff_pivot_minimum"] = 13, ["debuff_pivot_tolerance"] = 0,
+                ["event_chain_policy"] = policy,
+                ["event_choice_overrides"] = new JObject { ["1105"] = 11052, ["2315"] = 23151 }
+            };
+            old.SetValueAndPersist(PcrLabyrinthSettings.Key, new JObject {
+                ["version"] = 1, ["goals"] = new JArray(new JObject { ["guild_id"] = 1, ["clears"] = 1 }),
+                ["strategy"] = originalStrategy
+            }.ToString(Newtonsoft.Json.Formatting.None));
+            var priorSettings = owner(old).LabyrinthSettings;
+            require(priorSettings.EventChainPolicy == label && priorSettings.NormalWinRate == "83"
+                && priorSettings.ExtremeWinRate == "37" && priorSettings.Overview.Events.Contains(label)
+                && priorSettings.Overview.Events.Contains("已指定 2 个事件")
+                && priorSettings.EventChoiceItems.Single(item => item.EventId == "2315").SelectedChoiceId == 23151,
+                "old_event_ids_and_rates_reopen_with_current_labels_" + policy);
+            priorSettings.SaveCommand.Execute(null);
+            var current = owner(new InstanceConfiguration(legacyId)).LabyrinthSettings;
+            var serialized = current.Snapshot()["strategy"]!;
+            require((int?)serialized["baseline_last_area"] == 5 && (int?)serialized["baseline_target"] == 2
+                && (int?)serialized["debuff_pivot_minimum"] == 13 && (int?)serialized["debuff_pivot_tolerance"] == 0,
+                "removed_inputs_keep_legacy_values_after_save_" + policy);
+            require(originalStrategy.Properties().All(pair => JToken.DeepEquals(pair.Value, serialized[pair.Name]))
+                && !serialized.ToString().Contains("按预计收益"), "event_wire_keys_are_independent_of_display_text_" + policy);
+        }
         settings.EventChainPolicy = settings.EventChainPolicies[1];
         require(settings.Snapshot()["strategy"]?["event_chain_policy"]?.ToString() == "continue"
             && owner(new InstanceConfiguration(id)).LabyrinthSettings.EventChainPolicy == settings.EventChainPolicies[1],
@@ -138,7 +181,8 @@ internal static class SettingsUxChecks
             && !settings.EventChoiceItems.Any(item => singleOptionEvents.Contains(item.EventId)),
             "settings_event_choice_catalogue_lists_only_multi_option_events");
         var battleEvent = settings.EventChoiceItems.Single(item => item.EventId == "1105");
-        require(battleEvent.Choices.Length == 3 && battleEvent.Selected == battleEvent.Choices[0],
+        require(battleEvent.Choices.Length == 3 && settings.EventChoiceItems.All(item =>
+                item.Selected == "自动（按预计收益）" && item.Selected == item.Choices[0] && item.Hint.Contains("预计收益")),
             "settings_event_choice_defaults_auto");
         battleEvent.Selected = battleEvent.Choices[2];
         require((settings.Snapshot()["strategy"]?["event_choice_overrides"] as JObject)?["1105"]?.Value<int>() == 11052,
@@ -189,6 +233,7 @@ internal static class SettingsUxChecks
             CheckGoalModeSettings(view, vm, owner, require);
             CheckRouteCompatibility(view, vm, owner, require);
             CheckOpeningBudget(view, vm, owner, require, fixtureRoot);
+            CheckEventChoices(view, window, settings, require, fixtureRoot);
             var reroll = view.FindControl<PcrCountInput>("MaxAttemptsInput")!;
             var selector = view.FindControl<ComboBox>("RouteModeSelector")!;
             require(!reroll.IsEffectivelyVisible && selector.SelectedItem as string == "智能冲分"
@@ -279,6 +324,13 @@ internal static class SettingsUxChecks
             Thread.Sleep(500);
             Dispatcher.UIThread.RunJobs();
             view.UpdateLayout();
+            var tierHint = view.FindControl<TextBlock>("FreeRelicTierHint")!;
+            var priorityHint = view.FindControl<TextBlock>("FreeRelicPriorityHint")!;
+            require(tierHint.IsEffectivelyVisible && tierHint.Text!.Contains("优先拿星级最高的")
+                && priorityHint.IsEffectivelyVisible && priorityHint.Text!.Contains("同星免费遗物")
+                && priorityHint.Text.Contains("不影响事件选择和商店购买")
+                && ToolTip.GetTip(priorityToggle) is string tip && tip.Contains("先选最高星") && tip.Contains("同星"),
+                "only_same_tier_free_relics_consider_custom_mark_order");
             var chipTops = priority.GetVisualDescendants().OfType<Border>()
                 .Where(chip => chip.Classes.Contains("MarkChip"))
                 .Select(chip => Math.Round(chip.TranslatePoint(new Point(0, 0), priority)?.Y ?? double.NaN, 1))
@@ -287,15 +339,25 @@ internal static class SettingsUxChecks
             var priorityOutput = Path.Combine(fixtureRoot, "settings-ux");
             Directory.CreateDirectory(priorityOutput);
             var settingsScroll = view.FindControl<ScrollViewer>("SettingsScroll")!;
-            if (priority.TranslatePoint(new Point(0, 0), (Visual)settingsScroll.Content!) is { } priorityTop)
-                settingsScroll.Offset = new Vector(0, Math.Max(0, priorityTop.Y - 180));
-            Dispatcher.UIThread.RunJobs();
-            view.UpdateLayout();
-            require(settingsScroll.Offset.Y > 0, "settings_relic_priority_frame_scrolled");
-            using (var pageFrame = new RenderTargetBitmap(new PixelSize(960, 900)))
+            foreach (var width in new[] { 390, 960 })
             {
+                window.Width = width;
+                Dispatcher.UIThread.RunJobs();
+                view.UpdateLayout();
+                if (relicSettings.TranslatePoint(new Point(0, 0), (Visual)settingsScroll.Content!) is { } top)
+                    settingsScroll.Offset = new Vector(0, Math.Max(0, top.Y - 6));
+                Dispatcher.UIThread.RunJobs();
+                view.UpdateLayout();
+                require(settingsScroll.Offset.Y > 0 && priorityHint.TextLayout.Height <= priorityHint.Bounds.Height + 1,
+                    "settings_relic_priority_text_fits_" + width);
+                var chips = priority.GetVisualDescendants().OfType<Border>().Where(chip => chip.Classes.Contains("MarkChip")).ToArray();
+                require(chips.Length == 5 && chips.All(chip => chip.TranslatePoint(new Point(0, 0), priority) is { } at
+                    && at.X >= 0 && at.X + chip.Bounds.Width <= priority.Bounds.Width + 1
+                    && at.Y >= 0 && at.Y + chip.Bounds.Height <= priority.Bounds.Height + 1),
+                    "all_five_mark_priorities_fit_" + width);
+                using var pageFrame = new RenderTargetBitmap(new PixelSize(width, 900));
                 pageFrame.Render(view);
-                pageFrame.Save(Path.Combine(priorityOutput, "labyrinth-relic-priority.png"));
+                pageFrame.Save(Path.Combine(priorityOutput, width == 960 ? "labyrinth-relic-priority.png" : "labyrinth-relic-priority-390.png"));
             }
             var input = view.FindControl<PcrCountInput>("DifficultyInput")!;
             var blur = typeof(PcrCountInput).GetMethod("OnLostFocus", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -411,6 +473,72 @@ internal static class SettingsUxChecks
             frame.Save(Path.Combine(output, "labyrinth-basic.png"));
         }
         finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+    }
+
+    private static void CheckEventChoices(PcrLabyrinthView view, Window window, PcrLabyrinthSettings settings,
+        Action<bool, string> require, string fixtureRoot)
+    {
+        var section = view.FindControl<Expander>("EventSettings")!;
+        var chain = view.FindControl<ComboBox>("EventChainPolicySelector")!;
+        var scroll = view.FindControl<ScrollViewer>("SettingsScroll")!;
+        var texts = new[] { "EventBenefitHint", "EventPaymentHint", "EventRiskHint", "EventOverrideHint" }
+            .Select(name => view.FindControl<TextBlock>(name)!).ToArray();
+        var previous = settings.EventChainPolicy;
+        var output = Path.Combine(fixtureRoot, "settings-ux");
+        Directory.CreateDirectory(output);
+        try
+        {
+            section.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(400);
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+            chain.SetCurrentValue(ComboBox.SelectedItemProperty, "优先停止");
+            Dispatcher.UIThread.RunJobs();
+            require((string?)settings.Snapshot()["strategy"]?["event_chain_policy"] == "stop",
+                "continuous_event_selector_still_supports_stop");
+            chain.SetCurrentValue(ComboBox.SelectedItemProperty, "自动（按预计收益）");
+            Dispatcher.UIThread.RunJobs();
+            require((string?)settings.Snapshot()["strategy"]?["event_chain_policy"] == "auto"
+                && settings.Overview.Events.Contains("自动（按预计收益）"),
+                "continuous_event_selector_switches_back_to_auto");
+            require(new[] { "金币余额", "剩余商店", "角色和遗物", "战斗风险", "目标分" }.All(term => texts[0].Text!.Contains(term))
+                && texts[1].Text!.Contains("金币不足") && texts[1].Text!.Contains("只选免费选项")
+                && texts[1].Text!.Contains("没有可用选项时停止") && texts[2].Text!.Contains("模型不可用")
+                && texts[2].Text!.Contains("填写的胜率") && texts[3].Text!.Contains("手动指定的选项优先于连续事件设置")
+                && texts[3].Text!.Contains("先看连续事件设置，再按预计收益自动选择"),
+                "event_guidance_explains_limited_funds_risk_estimates_and_manual_priority");
+            foreach (var width in new[] { 390, 960 })
+            {
+                window.Width = width;
+                Dispatcher.UIThread.RunJobs();
+                view.UpdateLayout();
+                if (section.TranslatePoint(new Point(0, 0), (Visual)scroll.Content!) is { } top)
+                    scroll.Offset = new Vector(0, Math.Max(0, top.Y - 6));
+                Dispatcher.UIThread.RunJobs();
+                view.UpdateLayout();
+                var selectors = view.FindControl<ItemsControl>("EventChoicesInput")!
+                    .GetVisualDescendants().OfType<ComboBox>().Append(chain).ToArray();
+                require(selectors.Length == settings.EventChoiceItems.Count + 1
+                    && selectors.All(c => c.IsEffectivelyVisible && (string?)c.SelectedItem == "自动（按预计收益）"
+                        && c.Bounds.Width > 200 && c.Bounds.Width < width)
+                    && texts.All(t => t.IsEffectivelyVisible && t.TextWrapping == TextWrapping.Wrap
+                        && t.Bounds.Width <= width && t.TextLayout.Height <= t.Bounds.Height + 1),
+                    "event_labels_and_wrapped_descriptions_fit_" + width);
+                using var frame = new RenderTargetBitmap(new PixelSize(width, 900));
+                frame.Render(view);
+                frame.Save(Path.Combine(output, $"labyrinth-events-{width}.png"));
+            }
+        }
+        finally
+        {
+            settings.EventChainPolicy = previous;
+            section.IsExpanded = false;
+            window.Width = 960;
+            scroll.Offset = default;
+            Dispatcher.UIThread.RunJobs();
+            view.UpdateLayout();
+        }
     }
 
     private static void CheckOpeningBudget(PcrLabyrinthView view, TaskQueueViewModel previous,

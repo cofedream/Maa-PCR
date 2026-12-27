@@ -419,7 +419,8 @@ class Optimizer:
                             return plan
         return isolated_retry if isolated else self.best(ids,recovery,battle=True,excluded=excluded)
 
-    def choose_role(self,candidates,acquired,c,weights=(1,.35,.2)):
+    def choose_role(self,candidates,acquired,c,weights=(1,.35,.2),*,deadline=None):
+        from time import monotonic
         if not candidates or len(set(candidates))!=len(candidates):return None
         owned=tuple(x for x in acquired if x not in candidates)
         if any(x not in self.profiles for x in set(owned)|set(candidates)):return None
@@ -440,6 +441,10 @@ class Optimizer:
                     team_pool=tuple(x for x in remaining if x!=candidate) if layer<placement else remaining
                     if layer<placement and len(team_pool)<5:break
                     required=(candidate,) if layer==placement else ()
+                    # Reward planning alone supplies a deadline. Discard a
+                    # partial comparison rather than favouring earlier cards.
+                    if deadline is not None and monotonic() >= deadline:
+                        return None
                     team=choose(team_pool, required)
                     if team is None:break
                     teams.append(team);remaining=tuple(x for x in remaining if x not in team.members)

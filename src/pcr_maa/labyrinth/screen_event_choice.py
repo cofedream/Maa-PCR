@@ -5,12 +5,14 @@ import json
 from types import SimpleNamespace
 
 from maa.custom_recognition import CustomRecognition
-from .. import native
+from .. import native, player_log
 from .autoplay import _detail
 from .batch import BatchStopped
 from .event_execution import choose_event_once
+from .event_context import condition_met, screen_balance, screen_budget, screen_forecast, unavailable_preferences
 from .event_observation import DATA, NAME, catalogue
-from .events import CHAIN_DECISIONS, Choice, Planner
+from .event_outcomes import preferred
+from .events import Choice, Planner
 from .roles import Context, configured_optimizer, strategy_value
 from .scene import _primitive, runtime_resource
 from .screen_readback import is_read_miss
@@ -224,50 +226,46 @@ def observe(port, scene):
     actions = [dict(type='event_select', event_id=event_id, choice_id=c['choice_id'])
                for c in controls if c['enabled_confidence'] >= .35]
     return dict(scene='event', event_id=event_id, frame=event['frame_pixel_sha256'],
-                options=list(options.values()), controls=controls, candidate_actions=actions)
+                options=[dict(row) for row in options.values()], controls=controls, candidate_actions=actions)
 
 
-def _configured_choice(strategy, event_id, eligible):
-    override = strategy_value(strategy, 'event_choice_overrides', {})
-    configured = override.get(str(event_id), override.get(event_id))
-    chain = strategy_value(strategy, 'event_chain_policy', 'auto')
-    preferred = (configured,) + CHAIN_DECISIONS.get(event_id, {}).get(chain, ())
-    for choice_id in preferred:
-        if choice_id in eligible:
-            return choice_id
-
-    return None
-
-
-def _policy_choice(strategy, before, progress, eligible):
-    # Only run a roster/mark utility comparison when both facts were read in this run.
-    owned = before.get('owned_unit_ids', progress.get('owned_unit_ids'))
-    marks = before.get('marks', progress.get('marks'))
-    if (isinstance(owned, list) and all(type(uid) is int and uid >= 100000 and uid % 100 == 1 for uid in owned)
-            and isinstance(marks, dict) and set(marks) == set(MARKS)):
-        from .character_recognition import canonical_id
-        keys = ('normal_win_rate', 'extreme_win_rate', 'baseline_last_area', 'baseline_target',
-                'debuff_pivot_minimum', 'debuff_pivot_tolerance')
-        defaults = (95, 70, 3, 4, 12, 2)
-        kwargs = {k: strategy_value(strategy, k, v) for k, v in zip(keys, defaults)}
-        planner = Planner(configured_optimizer(strategy), area=before.get('region', progress.get('region')),
-                          priority=strategy_value(strategy, 'relic_mark_priority', ()), **kwargs)
-        choices = [Choice(c['choice_id'], c['slot'], tuple(c['box']), c['enabled_confidence'])
-                   for c in before['controls'] if c['choice_id'] in eligible]
-        picked = planner.decide(before['event_id'], choices, [canonical_id(str(uid // 100)) for uid in owned],
-                                Context(), marks, trusted=True)
-        if picked and picked.action_safe:
-            return picked.choice.choice_id
-    return next((o['choice_id'] for o in before['options']
-                 if o['choice_id'] in eligible and o['condition_type'] == 0), None)
+def _policy_choice(settings, before, progress, eligible):
+    from .character_recognition import canonical_id
+    strategy = strategy_value(settings, 'strategy')
+    ids = before.get('owned_unit_ids', progress.get('owned_unit_ids', progress.get('known_unit_ids', ())))
+    if not isinstance(ids, (tuple, list)):
+        ids = ()
+    owned = tuple(dict.fromkeys(canonical_id(str(uid // 100)) for uid in ids
+                               if type(uid) is int and 100000 <= uid < 100000000 and uid % 100 == 1))
+    marks = before.get('marks', progress.get('relic_stacks', progress.get('marks'))) or {}
+    marks = {mark: value for mark, value in marks.items()
+             if mark in MARKS and type(value) is int and 0 <= value <= 30} if isinstance(marks, dict) else {}
+    forecast = screen_forecast(settings, before, progress, owned)
+    planner = Planner(configured_optimizer(strategy), area=forecast.area,
+                      route_mode=strategy_value(strategy_value(settings, 'policy'), 'mode', 'value'),
+                      normal_win_rate=strategy_value(strategy, 'normal_win_rate', 95),
+                      extreme_win_rate=strategy_value(strategy, 'extreme_win_rate', 70),
+                      chain_policy=strategy_value(strategy, 'event_chain_policy', 'auto'),
+                      event_choice_overrides=strategy_value(strategy, 'event_choice_overrides', {}))
+    choices = [Choice(c['choice_id'], c['slot'], tuple(c['box']), c['enabled_confidence'])
+               for c in before['controls'] if c['choice_id'] in eligible]
+    picked = planner.decide(before['event_id'], choices, owned, Context(), marks, trusted=True, forecast=forecast)
+    if not picked or not picked.action_safe or picked.choice not in choices:
+        return None
+    return picked
 
 
 def _eligible(before, progress):
-    gold = before.get('gold', progress.get('gold'))
-    enabled = {a['choice_id']: a for a in before['candidate_actions']}
-    return {o['choice_id']: enabled[o['choice_id']] for o in before['options'] if o['choice_id'] in enabled
-            and (o['condition_type'] == 0 or (o['condition_type'] == 1 and type(gold) is int
-                                               and gold >= o['condition_value']))}
+    gold = screen_budget(before, progress)
+    options = _option_data().get(before.get('event_id'), {})
+    if not options or before.get('options') != list(options.values()):
+        return {}
+    available = {c['choice_id'] for c in before['controls'] if c['choice_id'] in options
+                 and options[c['choice_id']]['choice_num'] == c['slot'] + 1 and c['enabled_confidence'] >= .35}
+    return {a['choice_id']: a for a in before['candidate_actions'] if a.get('choice_id') in available
+            and a.get('event_id') == before['event_id'] and a.get('type') == 'event_select'
+            and condition_met(options[a['choice_id']]['condition_type'],
+                              options[a['choice_id']]['condition_value'], gold)}
 
 
 def choose(port, before, progress, decision):
@@ -284,22 +282,41 @@ def choose(port, before, progress, decision):
     if before['scene'] != 'event':
         return None
     eligible = _eligible(before, progress)
+    event_id = before['event_id']
+    settings = getattr(port, 'settings', None)
+    strategy = strategy_value(settings, 'strategy')
+    overrides = strategy_value(strategy, 'event_choice_overrides', {}) or {}
+    chain = strategy_value(strategy, 'event_chain_policy', 'auto')
+    skipped = unavailable_preferences(event_id, strategy, eligible, screen_budget(before, progress),
+                                      lower_bound=screen_balance(before, progress) is None)
+
+    def selection(uid, reason):
+        if skipped:
+            reason = f'{skipped}，{reason}'
+        player_log.text(f'事件 {event_id} 选择 {uid}，{reason}')
+        return eligible[uid]
+
     if not eligible:
+        player_log.text(f'事件 {event_id} 没有可用选项' + (f'，{skipped}' if skipped else ''))
         return None
-    if len(eligible) == 1:
-        return next(iter(eligible.values()))
-    strategy = strategy_value(port.settings, 'strategy')
-    configured = _configured_choice(strategy, before['event_id'], eligible)
+    configured = preferred(event_id, eligible, overrides, chain)
     if configured is not None:
-        return eligible[configured]
+        manual = overrides.get(str(event_id), overrides.get(event_id))
+        return selection(configured, '按单事件指定' if manual == configured else '按连续事件策略')
+    if len(eligible) == 1:
+        return selection(next(iter(eligible)), '仅此项可用')
     if decision is not None and all(type(o['unit_id']) is int for o in before['options']):
-        data = dict(event_id=before['event_id'], options=before['options'])
+        data = dict(event_id=event_id, options=before['options'])
         advice = port.suggest(decision, 'event', data, before, progress)
         if isinstance(advice, dict) and advice.get('action') == 'select' and type(advice.get('choice_num')) is int:
             for option in before['options']:
                 if option['choice_num'] == advice['choice_num'] and option['choice_id'] in eligible:
-                    return eligible[option['choice_id']]
-    return eligible.get(_policy_choice(strategy, before, progress, eligible))
+                    return selection(option['choice_id'], '按决策服务建议')
+    picked = _policy_choice(settings, before, progress, eligible)
+    if picked is None:
+        player_log.text(f'事件 {event_id} 无法确认安全选项' + (f'，{skipped}' if skipped else ''))
+        return None
+    return selection(picked.choice.choice_id, getattr(picked, 'explanation', '') or '按智能决策')
 
 
 def dispatch(port, action, before):

@@ -1,7 +1,8 @@
 """Screen-only ordinary self-pick tickets. Each action sends at most one input."""
 from .batch import BatchStopped
 from .character_recognition import canonical_id, game_unit_id
-from .roles import configured_optimizer
+from .rewards import ranked_role, screen_held, screen_role_forecast, screen_roster
+from .roles import Context, configured_optimizer, strategy_value
 
 
 SCENES = frozenset({'free_role_reward'})
@@ -71,9 +72,12 @@ def _actions(view, owned):
     selected = view.get('free_selected_unit_ids')
     if view.get('scene') not in SCENES or selected is None or len(set(selected)) != view['count']:
         return []
+    excluded = set(owned) | set(view.get('awaiting_join_ids') or ())
+    if excluded.intersection(selected):
+        return []
     if view['count'] == view['required_count']:
         return [dict(type=_INVITE, unit_ids=selected)]
-    eligible = [uid for uid in view['visible_unit_ids'] if uid not in selected and uid not in owned]
+    eligible = [uid for uid in view['visible_unit_ids'] if uid not in selected and uid not in excluded]
     result = [dict(type=_TOGGLE, unit_id=uid) for uid in eligible]
     if view.get('thumb') is not None and view['thumb'] < .98:
         result.append(dict(type=_SCROLL))
@@ -81,25 +85,30 @@ def _actions(view, owned):
 
 
 def choose(port, before, progress, decision):
-    # A ticket number and the complete server-side candidate list aren't visible on this page.
-    # The existing local choice rule ranks the observed, selectable characters.
-    actions = _actions(before, (progress or {}).get('owned_unit_ids') or ())
+    # The complete server-side candidate list is not visible on this page.
+    progress = progress or {}
+    actions = _actions(before, screen_held(before, progress))
     if not actions or actions[0]['type'] == _INVITE:
         return actions[0] if actions else None
-    optimizer = configured_optimizer(getattr(port.settings, 'strategy', None))
-    picks = []
+    strategy = strategy_value(port.settings, 'strategy')
+    optimizer = configured_optimizer(strategy)
+    picks = {}
     for action in actions:
         if action['type'] == _TOGGLE:
-            profile = optimizer.profiles.get(before['visible_role_keys'][str(action['unit_id'])])
+            key = before['visible_role_keys'][str(action['unit_id'])]
+            profile = optimizer.profiles.get(key)
             if profile is not None and profile.rating is not None:
-                picks.append((profile.rating, action))
+                picks[key] = action
     if picks:
-        return max(picks, key=lambda pair: pair[0])[1]
+        owned = screen_roster(optimizer, before, progress)
+        role = ranked_role(optimizer, picks, owned, Context(), strategy=strategy, free=True,
+                           forecast=screen_role_forecast(port.settings, before, progress, owned))
+        return picks.get(role)
     return next((action for action in actions if action['type'] == _SCROLL), None)
 
 
 def dispatch(port, action, before):
-    if action not in _actions(before, (port.progress or {}).get('owned_unit_ids') or ()):
+    if action not in _actions(before, screen_held(before, port.progress or {})):
         raise BatchStopped('free_role_action_unbound')
     selected = sorted(before['free_selected_roles'])
     if action['type'] == _TOGGLE:

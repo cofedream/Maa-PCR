@@ -449,6 +449,11 @@ try
     Require(catalog.Guilds.Sum(guild => guild.Defaults.Count) == 30
         && catalog.Guilds.All(guild => guild.Defaults.Count == 3 && guild.Defaults.All(slot => slot.Count > 0)),
         "opening_catalog_builtin_defaults_cover_three_slots_per_guild");
+    Require(catalog.Guilds[1].Defaults[1].SequenceEqual(new[] { "1088", "1002" }),
+        "opening_catalog_new_year_yui_before_yui");
+    Require(catalog.Guilds[7].Defaults.All(slot => slot.Count == 1)
+        && catalog.Guilds[7].Defaults.Select(slot => slot[0]).SequenceEqual(new[] { "1033", "1026", "1038" }),
+        "opening_catalog_elizabeth_park_mahiru_rin_shiori");
     Require(catalog.Guilds[1].Defaults[2].SequenceEqual(new[] { "1003", "1801", "1225" }),
         "opening_catalog_upstream_defaults_parsed: " + string.Join(",", catalog.Guilds[1].Defaults[2]));
     Require(catalog.Guilds[4].Granted.SequenceEqual(new[] { "1068" })

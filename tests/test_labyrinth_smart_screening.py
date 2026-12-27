@@ -146,6 +146,11 @@ def test_small_personal_sample_keeps_original_error_base_and_no_probability(monk
     assert row['expected_score'] == row['map_expected_score'] == 43800
     row.update(reason='possible', rerolls=0, tickets=1)
     assert '个人参考 44,000' in describe(row, '开局')
+    row['no_event_score'] = 41_000
+    assert '不计后续事件时预计 41,000 分' in describe(row, '开局')
+    assert _forecast_fields(row)['no_event_score'] == 41_000
+    assert 'no_event_score' not in _forecast_fields(dict(row, no_event_score=99_999))
+    assert '不计后续事件' not in describe(dict(row, offset=1), '行进中')
     record = _forecast_fields(row)
     assert record['calibrated_score'] == 44000 and record['expected_score'] == 43800
     assert record['samples'] == 1 and record['probability_percent'] is None

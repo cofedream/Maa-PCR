@@ -474,6 +474,74 @@ def _verified_offers(items, balance, collected, seen_names, allow_imprints, view
     return offers
 
 
+def _verified_shop_balance(reading):
+    amount = reading.get('balance')
+    reads = reading.get('balance_reads') or ()
+    return (reading.get('state') == 'shop' and reading.get('same_frame') is True
+            and type(amount) is int and amount >= 0 and isinstance(reads, (tuple, list))
+            and sum(type(n) is int and n == amount for n in reads) >= 2
+            and all(n is None or type(n) is int and n == amount for n in reads))
+
+
+def _bottom_imprint_row(reading):
+    """Bind all three slots, including sold seals. Only the button boxes may move."""
+    if (not isinstance(reading, dict) or reading.get('source') != 'maa' or reading.get('status') != 'observed'
+            or reading.get('viewport') != 'bottom' or reading.get('stock_state') != 'exhausted'
+            or not _verified_shop_balance(reading)):
+        return None
+    items, buttons = reading.get('items'), reading.get('buttons')
+    if not isinstance(items, list) or not isinstance(buttons, dict) or len(buttons) != 3:
+        return None
+    cards = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        slot, box = item.get('slot'), item.get('box')
+        if (type(slot) is not int or slot not in range(3) or slot in cards or not _box(box)
+                or item.get('kind') != 'role_imprint' or item.get('verified') is not True
+                or item.get('currency') != 'run_coins' or item.get('balance') != reading['balance']
+                or not item.get('item_id') or type(item.get('price')) is not int or item['price'] <= 0
+                or not isinstance(item.get('name'), str)):
+            return None
+        identity = imprint_identity(item['name'])
+        x, _, width, _ = _READS[f'Buy{slot}'][1]
+        if (not identity or any(item.get(k) != v for k, v in identity.items())
+                or not (x <= box[0] and box[0] + box[2] <= x + width
+                        and 476 <= box[1] and box[1] + box[3] <= 579)):
+            return None
+        cards[slot] = item
+    for slot in range(3):
+        # The native JSON round trip stringifies numeric keys.
+        button = buttons.get(str(slot), buttons.get(slot))
+        if not isinstance(button, dict) or type(button.get('enabled')) is not bool:
+            return None
+        item = cards.get(slot)
+        if item is None:
+            if button.get('sold') is not True or button['enabled']:
+                return None
+        elif (button.get('sold') or button.get('box') != item['box']
+              or item.get('purchasable') is not (button['enabled'] and item['price'] <= reading['balance'])):
+            return None
+    return cards
+
+
+def _proposal_recognition_missed(error):
+    cause = error.__cause__
+    if error.args != ('native_input_not_sent',) or not isinstance(cause, native.NativeInputNotSent):
+        return False
+    receipt = cause.receipt
+    proof = receipt.get('native_evidence')
+    nodes = receipt.get('nodes')
+    return (receipt.get('input_execution') == 'not_sent'
+            and receipt.get('native_ok') is False and receipt.get('tasker_inited') is True
+            and type(receipt.get('task_id')) is int and receipt['task_id'] > 0
+            and isinstance(nodes, list) and all(isinstance(n, dict) and n.get('action') is None for n in nodes)
+            and receipt.get('pre_input_validation_failed') is not True
+            and isinstance(proof, dict) and proof.get('entry') == 'LabyShopActionOnce'
+            and all(proof.get(k) is True for k in ('started', 'finished', 'failed', 'recognition_failed'))
+            and proof.get('action_started') is False)
+
+
 class ShopRecognition(CustomRecognition):
     def __init__(self,stopped=None,*,icon_capture=None,catalog=None):
         super().__init__();self.stopped=stopped;self.icon_capture=icon_capture;self.catalog=catalog
@@ -829,7 +897,9 @@ class MaaShop:
             if lower:
                 if not imprint_identity(name or '') or imprint_identity(name)['choice_imprint']:
                     raise native.NativeInputNotSent(dict(input_execution='not_sent', reason='shop_input_unknown'))
-                roi[1], roi[3] = 476, 103
+                # Match the shelf reader's button-sized OCR window. Keep the
+                # final same-frame title, wallet, price and 5px box checks.
+                roi[1] = max(476, min(579 - roi[3], box[1] + box[3] // 2 - roi[3] // 2))
             if not (roi[1] <= box[1] and box[1]+box[3] <= roi[1]+roi[3]):
                 raise native.NativeInputNotSent(dict(input_execution='not_sent', reason='shop_input_unknown'))
         elif state=='refresh':roi=_READS['Refresh'][1]
@@ -894,6 +964,42 @@ class MaaShop:
         batch.observation(self.stamp(operation_id=clicked['operation_id'], **fields, native=receipt,
             input_native=clicked['input_native'], source='maa'), **fields)
         return after, receipt
+
+    def _propose_item(self, batch, *, enter_id, current, receipt, selected, fields):
+        """Open a quote. A failed recognition may refresh a bottom imprint's location once."""
+        def proposal(oid):
+            sent = self._input('shop', selected['box'], name=selected['name'], price=selected['price'],
+                               purchase_balance=current['balance'])
+            return self.stamp(operation_id=oid, **fields, native=sent, input_native=sent,
+                              input_action_verified=True, source='maa')
+
+        try:
+            clicked = batch.transaction('shop_proposal', fields, proposal)
+        except BatchStopped as error:
+            if not _proposal_recognition_missed(error) or selected.get('choice_imprint') is not False:
+                raise
+            prior = _bottom_imprint_row(current)
+            slot = selected['slot']
+            if not prior or prior.get(slot) != selected or not selected['purchasable']:
+                raise
+            batch.checkpoint()
+            batch.emit_log(f'下排第 {slot + 1} 格购买按钮未点出，重新核对货架和余额')
+            fresh, fresh_receipt = self._capture_bounded(SHOP_READ_BUDGET)
+            batch.checkpoint()
+            cards = _bottom_imprint_row(fresh)
+            if (not cards or prior.keys() != cards.keys()
+                    or fresh_receipt['task_id'] in (receipt['task_id'], error.__cause__.receipt['task_id'])
+                    or any(dict(item, box=None) != dict(cards[i], box=None) for i, item in prior.items())):
+                batch.emit_log('未能确认仍是同一排商品和余额，停止购买')
+                raise
+            batch.observation(self.stamp(enter_id=enter_id, phase='shop_recheck', native=fresh_receipt,
+                                         source='maa'), enter_id=enter_id, phase='shop_recheck')
+            current, receipt, selected = fresh, fresh_receipt, cards[slot]
+            batch.emit_log(f'货架核对一致，重新打开下排第 {slot + 1} 格的购买确认框，仅尝试一次')
+            # The old intent is settled as not_sent. Use a new operation ID and
+            # the normal same-frame guard. Never retry a confirmation or payment.
+            clicked = batch.transaction('shop_proposal', fields, proposal)
+        return clicked, current, receipt, selected
 
     def purchase_once(self,quote,operation_id,*,batch=None):
         if self.blocked or self.pending is None:raise BatchStopped('shop_purchase_unbound')
@@ -1021,7 +1127,7 @@ class MaaShop:
                 input_native=clicked['input_native']),**fields)
         raise BatchStopped('shop_refresh_result_unknown')
 
-    def _imprint_following(self,batch,enter_id,identifier,owned,characters,selected):
+    def _imprint_following(self,batch,enter_id,identifier,owned,characters,selected,reward_forecast=None):
         from .rewards import MaaRoleReward
         if characters is None:raise BatchStopped('character_callback_unavailable')
         pending=[];joined=[];scene=self.scene.wait_for(batch,{'shop','joined','free_role_reward','event_animation'},source='shop_complete',accept=lambda value:value.kind!='shop',timeout=30,reason='shop_imprint_result_unknown',acquisition_fields=dict(source='maa',enter_id=enter_id,item_id=identifier))
@@ -1032,7 +1138,9 @@ class MaaShop:
                 return joined
             if scene.kind=='free_role_reward':
                 if not selected['choice_imprint']:raise BatchStopped('shop_imprint_result_unknown')
-                reward=MaaRoleReward(self.tasker,self.stamp,timings=self.timings,characters=characters)
+                forecast = reward_forecast(tuple(owned) + tuple(joined)) if reward_forecast else None
+                reward=MaaRoleReward(self.tasker,self.stamp,timings=self.timings,characters=characters,
+                                     forecast=forecast)
                 reward_id=identifier if not pending and not joined else f'{identifier}:free:{step}'
                 result=reward.choose_free(batch,enter_id,reward_id,tuple(owned)+tuple(joined)+tuple(pending),defer_joined=True)
                 pending.extend(result['roles_pending']);scene=result['following_scene'];continue
@@ -1079,7 +1187,7 @@ class MaaShop:
 
     def run(self,batch,enter_id,block_id,*,owned=(),stacks=None,context=None,buy_relics=True,refresh_shop=False,
             area=None,locked_focus=None,priority=(),characters=None,final_shop=False,remaining_shops=None,
-            owned_relic_ids=()):
+            owned_relic_ids=(),reward_forecast=None):
         if self.blocked:raise BatchStopped('shop_blocked')
         self.observer.stopped = self.scene.stopped = self.scene.observer.stopped = batch.stopped
         observed_stacks = None if stacks is None else dict(stacks)
@@ -1158,7 +1266,8 @@ class MaaShop:
                 amount = selected['price'] if selected else fee if plan.action == 'refresh' else None
                 estimate = (f'，预计新增 {plan.estimated_base_points} 基础分（以实际新增为准）'
                             if plan.estimated_base_points else '')
-                batch.emit_log(f"第 {area} 区商店余额 {balance} 币，" + plan.reason
+                position = f'（下排第 {selected["slot"] + 1} 格）' if selected and viewport == 'bottom' else ''
+                batch.emit_log(f"第 {area} 区商店余额 {balance} 币，" + plan.reason + position
                                + (f'，报价 {amount} 币' if amount is not None else '') + estimate)
                 stats = getattr(batch, 'statistics', None)
                 if stats is not None:
@@ -1182,11 +1291,8 @@ class MaaShop:
                 identity=selected['relic'].relic_id if selected['kind']=='relic' else selected['item_id']
                 identifier=f'{enter_id}:{block_id}:{cycle}:{len(purchased)}:{identity}'
                 fields=dict(enter_id=enter_id,item_id=identifier,phase='shop_confirmation')
-                def proposal(oid):
-                    sent=self._input('shop',selected['box'],name=selected['name'],price=selected['price'],
-                                     purchase_balance=current['balance'])
-                    return self.stamp(operation_id=oid,**fields,native=sent,input_native=sent,input_action_verified=True,source='maa')
-                clicked=batch.transaction('shop_proposal',fields,proposal)
+                clicked, current, receipt, selected = self._propose_item(
+                    batch, enter_id=enter_id, current=current, receipt=receipt, selected=selected, fields=fields)
                 dialog,dialog_receipt=self._wait_state(batch,'confirmation',accept=_quote_readable,
                     reason='shop_quote_unknown')
                 _,amount=confirmation_terms(dialog)
@@ -1221,7 +1327,19 @@ class MaaShop:
                     return self.stamp(operation_id=oid,**close_fields,native=sent,input_native=sent,input_action_verified=True,source='maa')
                 clicked=batch.transaction('shop_purchase_close',close_fields,close)
                 if selected['kind']=='role_imprint':
-                    joined=self._imprint_following(batch,enter_id,identifier,roles,characters,selected)
+                    def picker_forecast(roster):
+                        # Only a real choice page reaches here. A random imprint
+                        # cannot be promoted to a choice by a model prediction.
+                        paid = dict(gold=quote['balance'], price=quote['price'], name=quote['name'])
+                        verified = (_verified_shop_balance(current)
+                                    and paid_details_match(complete, paid, require_all=True))
+                        relics = [p.get('relic_id') for p in purchased if p.get('mark') is not None]
+                        return reward_forecast(shop=dict(
+                            owned=roster, stacks=observed_stacks,
+                            gold=quote['balance'] - quote['price'] if verified else None,
+                            relic_ids=relics if all(type(r) is int and r > 0 for r in relics) else None))
+                    joined=self._imprint_following(batch,enter_id,identifier,roles,characters,selected,
+                                                   picker_forecast if reward_forecast else None)
                     roles.extend(role for role in joined if role not in roles)
                 expected_balance=quote['balance']-quote['price']
                 current,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
@@ -1260,13 +1378,8 @@ class MaaShop:
             # Only a final, cross-checked shelf is an absolute wallet snapshot.
             # A successful leave or an expected debit alone cannot supply it.
             wallet = {}
-            amount = current.get('balance')
-            reads = current.get('balance_reads') or ()
-            if (current.get('state') == 'shop' and current.get('same_frame') is True
-                    and type(amount) is int and amount >= 0 and isinstance(reads, (tuple, list))
-                    and sum(type(n) is int and n == amount for n in reads) >= 2
-                    and all(n is None or type(n) is int and n == amount for n in reads)):
-                wallet = dict(gold=amount, gold_verified=True)
+            if _verified_shop_balance(current):
+                wallet = dict(gold=current['balance'], gold_verified=True)
             return dict(result,stacks=observed_stacks,roles=roles,purchases=purchased,refresh_performed=refreshed,
                         focus=locked_focus,calibrated_marks=sorted(calibrated_marks),**wallet)
         except BaseException:self.blocked=True;raise
