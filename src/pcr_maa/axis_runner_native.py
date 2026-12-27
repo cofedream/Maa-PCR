@@ -654,6 +654,10 @@ class AxisCharacters(CustomRecognition):
         # with no saved frame.
         self.pause_frame = None
         self.pause_frame_sha256 = None
+        # 暂停菜单的槽位→角色顺序只在首次 read_paused 时用头像模板定位一次；
+        # 同场后续直接复用这个内存顺序，SET/AUTO/倍速/时钟仍每次重新读取。
+        # 不落盘、不进报告；新的 AxisCharacters/新一场从 None 重新定位。
+        self.paused_team_order = None
 
     def _templates(self, marker):
         names, digests = _names(marker), _digests(marker)
@@ -773,17 +777,30 @@ class AxisCharacters(CustomRecognition):
     # ---- paused controls ----------------------------------------------
     def read_paused(self, context, image):
         self._require_page(context, image, 'paused')
-        scale = self.paused['team_scale']
-        frame = cv2.resize(image, None, fx=scale, fy=scale)
-        members = []
-        for index, roi in enumerate(self.paused['team_slots']):
-            scaled = [int(round(value * scale)) for value in roi]
-            matches = [row for uid in self.team if (row := self.match(frame, uid, scaled))]
-            if len(matches) != 1:
-                raise RuntimeError('axis_runner_paused_portrait_unknown:' + str(index))
-            members.append(matches[0]['unit_id'])
-        if len(set(members)) != 5 or set(members) != set(self.slots):
-            raise RuntimeError('axis_runner_paused_team_mismatch')
+        if self.paused_team_order is None:
+            # First paused-menu read in this run: locate the five avatars and
+            # prove a unique five-member set. Only that proven order is cached;
+            # a failed lookup (exception/multiple/no match/set mismatch) leaves
+            # the cache empty so the next read locates again.
+            scale = self.paused['team_scale']
+            frame = cv2.resize(image, None, fx=scale, fy=scale)
+            located = []
+            for index, roi in enumerate(self.paused['team_slots']):
+                scaled = [int(round(value * scale)) for value in roi]
+                matches = [row for uid in self.team if (row := self.match(frame, uid, scaled))]
+                if len(matches) != 1:
+                    raise RuntimeError('axis_runner_paused_portrait_unknown:' + str(index))
+                located.append(matches[0]['unit_id'])
+            if len(set(located)) != 5 or set(located) != set(self.slots):
+                raise RuntimeError('axis_runner_paused_team_mismatch')
+            # The placement is proven now; a later SET/AUTO/speed read failure
+            # does not invalidate it, so keep this order for the rest of the run.
+            self.paused_team_order = list(located)
+        # Same run, later reads: reuse the measured slot→unit order without
+        # resizing the frame, matching avatars or re-checking the member set.
+        # The page guard above and every mutable control/clock read below still
+        # run on the current paused image, so click confirmation stays authoritative.
+        members = list(self.paused_team_order)
         badge_base = self.paused['set_badge']['roi']
         sets, slot_evidence = [], []
         for index in range(5):

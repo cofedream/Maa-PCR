@@ -628,6 +628,234 @@ def test_paused_read_reports_exact_opening_state(calibration, axis_request):
     assert after['auto'] is True and after['battle_speed'] == 2
 
 
+def test_paused_read_locates_avatars_once_then_reuses_the_order_but_reads_state(
+        calibration, axis_request, monkeypatch):
+    characters = module.AxisCharacters(axis_request, calibration)
+    expected = axis_contract.slots_of(axis_request)
+    assert characters.paused_team_order is None
+    calls = []
+    original_match = characters.match
+
+    def counting_match(frame, uid, roi, **kwargs):
+        calls.append((uid, tuple(roi)))
+        return original_match(frame, uid, roi, **kwargs)
+
+    characters.match = counting_match
+    before = characters.read_paused(
+        FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'},
+            words={'AXBattleClock': '0:59'}),
+        sample(calibration, 'paused', 'paused-before.png'))
+    assert before['unit_ids'] == expected
+    assert characters.paused_team_order == expected
+    assert characters.paused_team_order is not before['unit_ids']
+    assert len(calls) == 25
+    assert set(before) == {'unit_ids', 'sets', 'auto', 'battle_speed', 'paused',
+        'remaining_seconds', 'same_frame', 'source', 'slot_evidence', 'frame_pixel_sha256'}
+    assert before['paused'] is True and before['remaining_seconds'] == 59
+    assert len(before['slot_evidence']) == 5
+    # After the first successful location, the same characters never resize the
+    # frame or match avatars again, yet every mutable state is read fresh.
+    calls.clear()
+    characters.match = lambda *args, **kwargs: pytest.fail(
+        'cached paused order must not match avatars again')
+    monkeypatch.setattr(module.cv2, 'resize', lambda *args, **kwargs: pytest.fail(
+        'cached paused order must not resize the frame again'))
+    original_score = characters._score
+
+    def flipped_auto_score(frame, template, roi):
+        if template is characters.paused_auto[True]:
+            return .1
+        if template is characters.paused_auto[False]:
+            return .95
+        return original_score(frame, template, roi)
+
+    characters._score = flipped_auto_score
+    after = characters.read_paused(
+        FrameContext(hits={'AXPage_paused', 'AXPausedSpeed1'},
+            words={'AXBattleClock': '1:02'}),
+        sample(calibration, 'paused', 'paused-after.png'))
+    assert calls == [] and characters.paused_team_order == expected
+    assert after['unit_ids'] == expected and set(after) == set(before)
+    # SET badges, AUTO, speed and clock were all re-read on the second call.
+    assert after['sets'] == [False, True, True, False, True]
+    assert after['auto'] is False and after['battle_speed'] == 1
+    assert after['remaining_seconds'] == 62 and after['paused'] is True
+    assert len(after['slot_evidence']) == 5
+
+
+def test_each_axis_characters_instance_reidentifies_the_paused_order(calibration, axis_request):
+    first = module.AxisCharacters(axis_request, calibration)
+    first.read_paused(FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'}),
+        sample(calibration, 'paused', 'paused-before.png'))
+    assert first.paused_team_order == axis_contract.slots_of(axis_request)
+    second = module.AxisCharacters(axis_request, calibration)
+    assert second.paused_team_order is None
+    calls = []
+    original_match = second.match
+
+    def counting_match(frame, uid, roi, **kwargs):
+        calls.append(uid)
+        return original_match(frame, uid, roi, **kwargs)
+
+    second.match = counting_match
+    state = second.read_paused(FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'}),
+        sample(calibration, 'paused', 'paused-before.png'))
+    assert len(calls) == 25
+    assert second.paused_team_order == state['unit_ids'] == axis_contract.slots_of(axis_request)
+
+
+@pytest.mark.parametrize('failure', ['no_match', 'multiple', 'set_mismatch', 'exception',
+    'wrong_page'])
+def test_failed_first_paused_location_is_not_cached_and_can_retry(calibration, axis_request,
+        failure):
+    characters = module.AxisCharacters(axis_request, calibration)
+    before = sample(calibration, 'paused', 'paused-before.png')
+    context = FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'})
+    original_match = characters.match
+    calls = []
+    read_context = context
+    if failure == 'no_match':
+        characters.match = lambda *args, **kwargs: calls.append(1) or None
+        expected = 'axis_runner_paused_portrait_unknown:0'
+    elif failure == 'multiple':
+        characters.match = lambda frame, uid, roi, **kwargs: calls.append(uid) or {
+            'unit_id': uid}
+        expected = 'axis_runner_paused_portrait_unknown:0'
+    elif failure == 'set_mismatch':
+        team = list(characters.team)
+        targets = [team[0], team[0], team[2], team[3], team[4]]
+
+        def mismatch_match(frame, uid, roi, **kwargs):
+            slot = len(calls) // len(team)
+            calls.append(uid)
+            return {'unit_id': uid} if uid == targets[slot] else None
+
+        characters.match = mismatch_match
+        expected = 'axis_runner_paused_team_mismatch'
+    elif failure == 'exception':
+        def crash(*args, **kwargs):
+            calls.append(1)
+            raise RuntimeError('axis_runner_paused_portrait_unknown:0')
+
+        characters.match = crash
+        expected = 'axis_runner_paused_portrait_unknown:0'
+    else:
+        characters.match = lambda *args, **kwargs: calls.append(1) or pytest.fail(
+            'the paused page guard must fail before avatar matching')
+        expected = 'axis_runner_page_unknown:paused'
+        read_context = FrameContext(hits={'AXPausedSpeed2'})
+    with pytest.raises(RuntimeError, match=expected):
+        characters.read_paused(read_context, before)
+    assert characters.paused_team_order is None
+    if failure == 'wrong_page':
+        assert calls == []
+    else:
+        assert calls
+    # Retrying with working recognition locates the team again and caches only
+    # after the portrait order is proven.
+    characters.match = original_match
+    state = characters.read_paused(context, before)
+    assert state['unit_ids'] == axis_contract.slots_of(axis_request)
+    assert characters.paused_team_order == state['unit_ids']
+
+
+@pytest.mark.parametrize('failure', ['set_unknown', 'controls_unknown'])
+def test_later_paused_control_read_failure_keeps_the_proven_team_order(calibration,
+        axis_request, failure):
+    characters = module.AxisCharacters(axis_request, calibration)
+    context = FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'})
+    before = sample(calibration, 'paused', 'paused-before.png')
+    first = characters.read_paused(context, before)
+    assert characters.paused_team_order == first['unit_ids']
+    original_score = characters._score
+    if failure == 'set_unknown':
+        characters._score = lambda *args, **kwargs: None
+        expected = 'axis_runner_paused_set_unknown'
+    else:
+        def auto_unknown(frame, template, roi):
+            if template is characters.paused_auto[True] or template is characters.paused_auto[False]:
+                return None
+            return original_score(frame, template, roi)
+
+        characters._score = auto_unknown
+        expected = 'axis_runner_paused_controls_unknown'
+    characters.match = lambda *args, **kwargs: pytest.fail(
+        'cached order must not be matched again on a control read failure')
+    with pytest.raises(RuntimeError, match=expected):
+        characters.read_paused(context, before)
+    # The proven placement survives a later SET/AUTO read failure.
+    assert characters.paused_team_order == first['unit_ids']
+    characters._score = original_score
+    again = characters.read_paused(context, before)
+    assert again['unit_ids'] == first['unit_ids'] == characters.paused_team_order
+    assert again['sets'] == [False] * 5 and again['auto'] is True
+    assert again['battle_speed'] == 2
+
+
+def test_cached_paused_read_still_requires_the_paused_page(calibration, axis_request):
+    characters = module.AxisCharacters(axis_request, calibration)
+    before = sample(calibration, 'paused', 'paused-before.png')
+    first = characters.read_paused(FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'}),
+        before)
+    characters.match = lambda *args, **kwargs: pytest.fail(
+        'cached paused order must not match avatars again')
+    with pytest.raises(RuntimeError, match='^axis_runner_page_unknown:paused$'):
+        characters.read_paused(FrameContext(hits={'AXPausedSpeed2'}), before)
+    assert characters.paused_team_order == first['unit_ids']
+
+
+def test_first_read_caches_the_order_once_avatar_location_succeeds_even_if_a_control_read_fails(
+        calibration, axis_request):
+    characters = module.AxisCharacters(axis_request, calibration)
+    context = FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'})
+    before = sample(calibration, 'paused', 'paused-before.png')
+    characters._score = lambda *args, **kwargs: None
+    with pytest.raises(RuntimeError, match='^axis_runner_paused_set_unknown$'):
+        characters.read_paused(context, before)
+    # The avatar placement was already proven before the SET badge read failed.
+    assert characters.paused_team_order == axis_contract.slots_of(axis_request)
+
+
+def test_cached_paused_order_still_drives_opening_toggle_and_readback(calibration,
+        axis_request, monkeypatch):
+    characters = module.AxisCharacters(axis_request, calibration)
+    before = sample(calibration, 'paused', 'paused-before.png')
+    after = sample(calibration, 'paused', 'paused-after.png')
+    context = FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'})
+    first = characters.read_paused(context, before)
+    assert characters.paused_team_order == first['unit_ids']
+    characters.match = lambda *args, **kwargs: pytest.fail(
+        'cached paused order must not match avatars again')
+    monkeypatch.setattr(module.cv2, 'resize', lambda *args, **kwargs: pytest.fail(
+        'cached paused order must not resize the frame again'))
+    controls = characters.paused['controls']
+    # opening_read reads the current SET/AUTO/clock on the paused image.
+    read = characters.analyze(
+        FrameContext(hits={'AXPage_paused', 'AXPausedSpeed2'}, words={'AXBattleClock': '0:47'}),
+        argv(dict(mode='opening_read'), after))
+    assert read is not None and read.detail['unit_ids'] == first['unit_ids']
+    assert read.detail['sets'] == [False, True, True, False, True]
+    assert read.detail['auto'] is True and read.detail['remaining_seconds'] == 47
+    # Toggle offers still require the measured previous state; click targets are
+    # the calibrated constants, not re-located from the cached portrait order.
+    toggle = characters.analyze(context, argv(dict(mode='opening_set', slot=1, previous=False,
+        desired=True), before))
+    assert toggle is not None
+    assert toggle.box == [controls['set_slot_base'][0] + 116, controls['set_slot_base'][1], 6, 6]
+    wrong = characters.analyze(context, argv(dict(mode='opening_set', slot=1, previous=True,
+        desired=False), before))
+    assert wrong is None
+    auto = characters.analyze(context, argv(dict(mode='opening_auto', previous=True,
+        desired=False), before))
+    assert auto is not None and auto.box == list(controls['auto'])
+    speed = characters.analyze(context, argv(dict(mode='opening_speed', battle_speed=2), before))
+    assert speed is not None and speed.box == list(controls['speed'])
+    resume = characters.analyze(context, argv(dict(mode='opening_resume', battle_speed=2), before))
+    assert resume is not None and resume.box == list(controls['resume'])
+    # Readback validation still fails closed on a mismatched expected state.
+    assert characters.analyze(context, argv(dict(mode='opening_read', auto=False), before)) is None
+
+
 def test_battle_read_verifies_resumed_state(calibration, axis_request):
     characters = module.AxisCharacters(axis_request, calibration)
     context = FrameContext(hits={'AXPage_battle'}, words={'AXBattleClock': '1:23'})
