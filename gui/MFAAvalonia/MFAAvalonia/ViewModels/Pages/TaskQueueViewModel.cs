@@ -1530,6 +1530,13 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     internal PcrAxisStartGuard PcrAxisStartGuardForStart() => PcrAxisStartGuard?.Invoke()
         ?? throw new InvalidOperationException(
             "打轴器页面尚未载入，任务尚未开始。请先打开打轴器页，核对五人和轴并点“核对保存”后再开始。");
+    // The real end of an axis run is signalled by MaaProcessor's run finalizer, not
+    // by IsRunning: Owner startup temporarily sets IsRunning true and then false
+    // before the task is handed to the Processor, and a manual Stop may set it
+    // false long before cleanup completes. The queue view subscribes here to
+    // refresh the axis page after the finalizer has cleared the stored 返时.
+    internal Action? PcrAxisRunEnded { get; set; }
+    internal void NotifyPcrAxisRunEnded() => PcrAxisRunEnded?.Invoke();
     private PcrLabyrinthSettings? _labyrinthSettings;
     public PcrLabyrinthSettings LabyrinthSettings => _labyrinthSettings ??= new(this);
     internal void HideLabyrinthCredentials() => _labyrinthSettings?.HideCredentials();
@@ -1638,7 +1645,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.UsesLegacyAttemptTarget ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? "正在读取会战执行模式";
-            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 正式战只接 90 秒普通刀，请在游戏内手动开战并确认。借用支援可能消耗玛那。";
+            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 公会战正式战与模拟战须在返时栏填写本次返时（普通刀/普通模拟填 130 或 90）；正式战由你在游戏内手动开战，普通刀勿确认返还；返时刀与返时模拟的返还确认由你手动确认，返时模拟仍自动点“模拟战开始”。借用支援可能消耗玛那。";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;

@@ -4782,6 +4782,14 @@ public class MaaProcessor
     {
         var viewModel = ViewModel;
         var feedbackRun = viewModel?.CurrentPcrFeedbackRun ?? 0;
+        // The real end of an axis run (success, failure or manual stop) is this
+        // finalizer: it is reached after the task was handed to the Processor even
+        // when Stop already set IsRunning false before cleanup, and it is never
+        // reached by Owner startup's temporary IsRunning false or a pre-handoff
+        // start failure. _isTaskRunActive is still 1 here for a real run and false
+        // for an idle Stop (tray/monitor/dispose before any run started), which
+        // must not consume a 返时 the user just filled in for the next run.
+        FinishAxisRun(viewModel, InstanceId, Volatile.Read(ref _isTaskRunActive) == 1);
         var completedAxisDevice = status == MFATask.MFATaskStatus.SUCCEEDED
             && viewModel is { IsConnected: true, IsAxisProfile: true, CurrentDevice: AdbDeviceInfo target }
             ? target : null;
@@ -4800,6 +4808,25 @@ public class MaaProcessor
             needsFailureMessage && string.IsNullOrWhiteSpace(viewModel?.PcrRunSummary) ? failureMessage : null);
         // Finish this run's diagnostics before another run can replace the log.
         EndTaskRun(feedbackRun, completedAxisDevice);
+    }
+
+    // Single cleanup point for the axis profile's page-level 返时. Only a real run
+    // (runActive, read from _isTaskRunActive before EndTaskRun clears it) clears
+    // battle_seconds; an idle Stop that merely passes through this finalizer keeps
+    // the value the user may have just filled in for the next run and notifies
+    // nobody. A real run removes battle_seconds from library.json (other page
+    // settings and the confirmed axis stay untouched) and posts the explicit
+    // run-ended notification to the queue view model on the UI thread. Returning
+    // early for other profiles keeps their run endings from touching an axis
+    // setting. Failures only log a warning: a cleanup problem must never block run
+    // finalization or resource release.
+    internal static void FinishAxisRun(TaskQueueViewModel? viewModel, string instanceId, bool runActive)
+    {
+        if (!runActive) return;
+        if (instanceId != MFAAvalonia.Pcr.PcrAxisRunner.ProfileId && viewModel is not { IsAxisProfile: true }) return;
+        try { MFAAvalonia.Pcr.PcrAxisLibrarySession.ClearBattleSecondsAfterRun(MFAAvalonia.Helper.AppPaths.ConfigDirectory); }
+        catch (Exception ex) { LoggerHelper.Warning("打轴器返时设置清理失败：" + ex.Message); }
+        if (viewModel != null) MFAAvalonia.Helper.DispatcherHelper.PostOnMainThread(viewModel.NotifyPcrAxisRunEnded);
     }
 
     private MaaJobStatus AbortCurrentTasker()

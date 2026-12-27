@@ -127,6 +127,14 @@ public sealed partial class PcrAxisView : UserControl
             HorizontalAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
         };
         public Border SecondsCell { get; set; } = null!;
+        // Read-only 返时 preview shown under the editable 剩余 input. Hidden for
+        // ordinary runs and for 返时 T=90; never part of the saved document.
+        public TextBlock Preview { get; } = new()
+        {
+            FontSize = 10, TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center, IsVisible = false,
+            Margin = new Thickness(0, 1, 0, 0)
+        };
         public Border TriggerCell { get; set; } = null!;
         public Border AutoCell { get; set; } = null!;
         public Border OperationCell { get; set; } = null!;
@@ -199,6 +207,10 @@ public sealed partial class PcrAxisView : UserControl
     private ComboBox endModeSelector = null!;
     private TextBlock startNote = null!;
     private TextBlock endModeNote = null!;
+    private TextBox battleSecondsBox = null!;
+    private TextBlock battleSecondsLabel = null!;
+    private TextBlock battlePreviewNote = null!;
+    private bool battleSecondsBusy;
     private Button newConfigButton = null!;
     private Button renameConfigButton = null!;
     private Button deleteConfigButton = null!;
@@ -235,6 +247,10 @@ public sealed partial class PcrAxisView : UserControl
     // The page settings live in the index, outside the document fingerprint.
     internal PcrAxisStartGuard RequireStartGuard()
     {
+        // A valid value is saved while typing; commit here normalizes the shown
+        // clock notation and restores the last valid value if the raw text is
+        // invalid or empty (empty = unfilled). This happens before any Start check.
+        CommitBattleSeconds();
         if (!loaded || library?.ActiveId is not { } activeId)
             throw new InvalidOperationException(
                 "打轴器还没有可执行的配置，任务尚未开始。请先在打轴器页新建配置、选好五人和轴并点“核对保存”。");
@@ -265,9 +281,10 @@ public sealed partial class PcrAxisView : UserControl
                 "打轴器尚未选择开始场景，任务尚未开始。请先在打轴器页的“开始设置”里手动选择场景（训练模式、公会战模拟战、公会战正式战或大家的训练场），再重新开始。");
         if ((startPageSelector.SelectedItem as Choice)?.Value != current.StartPage
             || (startSceneSelector.SelectedItem as Choice)?.Value != current.StartScene
-            || (endModeSelector.SelectedItem as Choice)?.Value != current.EndMode)
+            || (endModeSelector.SelectedItem as Choice)?.Value != current.EndMode
+            || current.BattleSeconds != library?.BattleSeconds)
             throw new InvalidOperationException(
-                "打轴器的开始页面、开始场景或结束设置已变化。请点“还原”，核对开始和结束设置后再开始。");
+                "打轴器的开始页面、开始场景、结束设置或返时设置已变化。请点“还原”，核对开始、结束和返时设置后再开始。");
         string stamp;
         try { (_, stamp) = current.Read(activeId); }
         catch (Exception ex)
@@ -280,8 +297,15 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器配置“" + name + "”已在其他窗口修改，页面还是旧内容，因此拒绝开始。"
                 + "请在打轴器页点“还原”重新载入并核对后再开始任务。");
+        // 返时 rules are checked here before the request exists (zero input): a
+        // clan battle (formal or simulation) needs a filled 返时, return mode only
+        // starts from the formation page, and return mode needs at least one
+        // executable row. The
+        // shared check also keeps the old 4x / >85 refusals at this entry.
+        PcrAxisRunner.RequireExecutable(document, current.StartScene, current.StartPage, current.BattleSeconds);
+        var battleSeconds = PcrAxisRunner.ResolveBattleSeconds(current.StartScene, current.BattleSeconds);
         return new PcrAxisStartGuard(activeId, name, PcrAxisRunner.CreateRequest(
-            document, catalog, current.EndMode, current.StartPage, current.StartScene));
+            document, catalog, current.EndMode, current.StartPage, current.StartScene, battleSeconds));
     }
 
     public PcrAxisView() : this(null) { }
@@ -589,9 +613,41 @@ public sealed partial class PcrAxisView : UserControl
             PlaceholderText = "请选择场景"
         };
         AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择。设置会立即保存，每次正式战仍需在游戏内手动开战。");
+        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择。设置会立即保存；正式战仍需在游戏内手动开战，返时模拟战的返还确认由玩家手动完成。");
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
+        // 返时栏 sits right beside 开始设置 and is only shown/enabled for
+        // 公会战正式战与模拟战. Training scenes are fixed to 90 seconds and never
+        // keep a visible value. Empty means unfilled; valid values are validated
+        // and saved on commit (LostFocus / Enter / Start) without touching the axis
+        // document.
+        battleSecondsLabel = new TextBlock
+        {
+            Text = "返时", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(18, 0, 6, 0), IsVisible = false
+        };
+        line.Children.Add(battleSecondsLabel);
+        battleSecondsBox = new TextBox
+        {
+            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "未填写",
+            VerticalAlignment = VerticalAlignment.Center, IsVisible = false, IsEnabled = false
+        };
+        AutomationProperties.SetName(battleSecondsBox, "打轴器返时秒数");
+        ToolTip.SetTip(battleSecondsBox, string.Join("\n", new[]
+        {
+            "对公会战正式战与模拟战显示和生效；训练模式和大家的训练场固定按 90 秒执行，不显示本栏",
+            "每次正式战或模拟战开始前必须填写：普通刀/普通模拟（1:30）填 130 或 90；返时刀/返时模拟填游戏内“使用延长时间”的总时长",
+            "可输入倒计时 6～90，或三位时钟写法 101～130（例如 1:10 填 110 或 70）；不要带冒号",
+            "界面显示：6～60 原样，61～90 加 40 显示为 101～130（70 显示 110，90 显示 130）",
+            "91～100、131 及以上、0～5、非数字或带冒号都会被拒绝并回退到编辑前的有效值；留空表示未填写",
+            "离开输入框、按 Enter 或点“开始任务”时校验并保存到 library.json 的页面设置；本场任务结束后自动清空，下一场需重新填写"
+        }));
+        battleSecondsBox.LostFocus += (_, _) => CommitBattleSeconds();
+        battleSecondsBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) CommitBattleSeconds();
+        };
+        line.Children.Add(battleSecondsBox);
         var label = new TextBlock
         {
             Text = "结束设置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
@@ -607,6 +663,12 @@ public sealed partial class PcrAxisView : UserControl
         endModeSelector.SelectionChanged += (_, _) => { if (!endModeBusy) OnEndModeSelectionChanged(); };
         line.Children.Add(endModeSelector);
         panel.Children.Add(line);
+        // Read-only preview header next to the start settings: only for
+        // clan_formal with a saved T<90. Never written to the document.
+        battlePreviewNote = Note("");
+        battlePreviewNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
+        battlePreviewNote.IsVisible = false;
+        panel.Children.Add(battlePreviewNote);
         // Each explanation follows its own current selection instead of listing every
         // option: the starting note explains page+scene, the ending note the ending.
         startNote = Note("");
@@ -636,6 +698,7 @@ public sealed partial class PcrAxisView : UserControl
             startSceneSelector.SelectedItem = sceneItems.FirstOrDefault(item => item.Value == scene);
             startSceneSelector.IsEnabled = library != null;
             startNote.Text = PcrAxisRunner.StartDescription(page, scene);
+            RefreshBattleSecondsField();
         }
         finally { startModeBusy = false; }
     }
@@ -652,6 +715,7 @@ public sealed partial class PcrAxisView : UserControl
             var scene = library?.StartScene ?? PcrAxisRunner.DefaultStartScene;
             startSceneSelector.SelectedItem = sceneItems.FirstOrDefault(item => item.Value == scene);
             startNote.Text = PcrAxisRunner.StartDescription(page, scene);
+            RefreshBattleSecondsField();
         }
         finally { startModeBusy = false; }
     }
@@ -734,6 +798,155 @@ public sealed partial class PcrAxisView : UserControl
         }
         status.Text = "开始设置已保存为“" + PcrAxisRunner.StartPageLabel(page.Value) + " · "
             + (scene == PcrAxisRunner.StartSceneUnset ? "尚未选择场景" : PcrAxisRunner.StartSceneLabel(scene)) + "”。";
+        RefreshConfigBar();
+    }
+
+    // ---- 返时栏: input, commit-time page-level save and read-only preview ----
+    // The field is visible/enabled only for 公会战正式战与模拟战 while a library
+    // is loaded. Its text comes from the saved page-level value; training scenes
+    // hide it (and ignore any stored number) so they run with the fixed 90s.
+    private void RefreshBattleSecondsField()
+    {
+        if (battleSecondsBox == null || battleSecondsLabel == null) return;
+        var supported = library != null && PcrAxisRunner.SupportsBattleSeconds(library.StartScene);
+        battleSecondsLabel.IsVisible = supported;
+        battleSecondsBox.IsVisible = supported;
+        battleSecondsBox.IsEnabled = supported;
+        SetBattleSecondsText(supported ? PcrAxisRunner.BattleSecondsInputText(library!.BattleSeconds) : "");
+    }
+
+    private void SetBattleSecondsText(string text)
+    {
+        if (battleSecondsBox == null) return;
+        battleSecondsBusy = true;
+        try { if (battleSecondsBox.Text != text) battleSecondsBox.Text = text; }
+        finally { battleSecondsBusy = false; }
+    }
+
+    private void ResetBattleSecondsText()
+        => SetBattleSecondsText(library != null && PcrAxisRunner.SupportsBattleSeconds(library.StartScene)
+            ? PcrAxisRunner.BattleSecondsInputText(library.BattleSeconds) : "");
+
+    // Text is only validated/saved on commit (LostFocus, Enter or the Start
+    // guard). Typing must stay free-form: saving a parseable prefix would make an
+    // invalid full input such as 91 roll back to the just-saved prefix 9 instead of
+    // the value that was stored before editing.
+    private void PersistBattleSeconds(int? seconds)
+    {
+        if (library == null)
+        {
+            status.Text = "配置列表尚未载入，返时设置未保存。";
+            ResetBattleSecondsText();
+            return;
+        }
+        if (library.BattleSeconds == seconds)
+        {
+            SetBattleSecondsText(PcrAxisRunner.BattleSecondsInputText(seconds));
+            RefreshBattlePreview();
+            return;
+        }
+        try { library.SetBattleSeconds(seconds); }
+        catch (Exception ex)
+        {
+            status.Text = "返时设置保存失败：" + ex.Message;
+            ResetBattleSecondsText();
+            RefreshBattlePreview();
+            return;
+        }
+        SetBattleSecondsText(PcrAxisRunner.BattleSecondsInputText(library.BattleSeconds));
+        RefreshBattlePreview();
+        status.Text = library.BattleSeconds is { } saved
+            ? "返时设置已保存为 " + PcrAxisRunner.FormatBattleClock(saved) + "（"
+                + saved.ToString(CultureInfo.InvariantCulture) + " 秒）；本场任务结束后会自动清空。"
+            : "返时设置已清空；公会战正式战或模拟战开始前必须填写返时。";
+    }
+
+    // Normalizes on LostFocus / Enter / before Start: valid text is shown in clock
+    // notation and saved; empty means unfilled; invalid text is rejected and the
+    // field falls back to the last valid stored value instead of clamping it.
+    private void CommitBattleSeconds()
+    {
+        if (battleSecondsBusy || library == null) return;
+        if (!PcrAxisRunner.SupportsBattleSeconds(library.StartScene)) return;
+        if (PcrAxisRunner.TryParseBattleSecondsInput(battleSecondsBox.Text, out var parsed))
+        {
+            PersistBattleSeconds(parsed);
+            return;
+        }
+        ResetBattleSecondsText();
+        RefreshBattlePreview();
+        status.Text = "返时输入无效：只能填 6～90 的倒计时或 101～130 的三位时钟写法（例如 1:10 填 110 或 70，不要带冒号）；已回退到上一个有效值。";
+    }
+
+    // Read-only preview driven only by the saved page-level value: active when
+    // the scene is 公会战正式战 or 公会战模拟战 and saved T<90. The editor keeps
+    // showing and editing the original 90-second axis; rows whose actual target
+    // would be <=0 are dimmed and marked 本场不执行. Nothing here changes the
+    // document.
+    private void RefreshBattlePreview()
+    {
+        if (battlePreviewNote == null) return;
+        var active = library != null && PcrAxisRunner.SupportsBattleSeconds(library.StartScene)
+            && library.BattleSeconds is { } saved && saved < PcrAxisRunner.BattleSecondsStandard;
+        if (!active)
+        {
+            battlePreviewNote.IsVisible = false;
+            battlePreviewNote.Text = "";
+            foreach (var row in stepRows) ApplyStepBattlePreview(row, null, true);
+            return;
+        }
+        var battle = library!.BattleSeconds!.Value;
+        var seconds = stepRows.Select(ReadSeconds).ToList();
+        var executable = seconds.Count(value => PcrAxisRunner.IsBattleStepExecutable(value, battle));
+        battlePreviewNote.Text = PcrAxisRunner.BattlePreviewHeader(battle, executable, seconds.Count);
+        battlePreviewNote.IsVisible = true;
+        for (var index = 0; index < stepRows.Count; index++)
+        {
+            var runnable = PcrAxisRunner.IsBattleStepExecutable(seconds[index], battle);
+            ApplyStepBattlePreview(stepRows[index], PcrAxisRunner.BattlePreviewRow(seconds[index], battle), runnable);
+        }
+    }
+
+    private static void ApplyStepBattlePreview(StepRow row, string? text, bool executable)
+    {
+        if (text == null)
+        {
+            row.Preview.IsVisible = false;
+            row.Preview.Text = "";
+            row.Seconds.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiText"));
+            row.Seconds.Opacity = 1;
+            row.Trigger.Opacity = 1;
+            row.Auto.Opacity = 1;
+            row.Delete.Opacity = 1;
+            for (var order = 1; order <= 5; order++) row.Positions[order].Toggle.Opacity = 1;
+            return;
+        }
+        row.Preview.IsVisible = true;
+        row.Preview.Text = text;
+        row.Preview.Bind(TextBlock.ForegroundProperty,
+            new DynamicResourceExtension(executable ? "SukiPrimaryColor" : "SukiLowText"));
+        row.Seconds.Bind(TemplatedControl.ForegroundProperty,
+            new DynamicResourceExtension(executable ? "SukiText" : "SukiLowText"));
+        row.Seconds.Opacity = 1;
+        var dim = executable ? 1d : 0.5d;
+        row.Trigger.Opacity = dim;
+        row.Auto.Opacity = dim;
+        row.Delete.Opacity = dim;
+        for (var order = 1; order <= 5; order++) row.Positions[order].Toggle.Opacity = dim;
+    }
+
+    // Called by the task-queue view when an axis run really ends (success, failure
+    // or manual stop) and by the view when it is shown again: re-reads the library
+    // so the cleared 返时 field and its preview disappear even when the clearing
+    // happened through the static run-end hook while this page was hidden.
+    internal void RefreshAfterRunEnd()
+    {
+        try { library = PcrAxisLibrarySession.Load(configDirectory, statePath); }
+        catch (Exception ex)
+        {
+            status.Text = "任务结束后刷新返时设置失败：" + ex.Message;
+            return;
+        }
         RefreshConfigBar();
     }
 
@@ -825,6 +1038,7 @@ public sealed partial class PcrAxisView : UserControl
         RefreshStartSettingsSelectors();
         RefreshEndModeSelector();
         RefreshSummary();
+        RefreshBattlePreview();
     }
 
     private void OnConfigSelectionChanged()
@@ -1120,6 +1334,7 @@ public sealed partial class PcrAxisView : UserControl
         }
         finally { displaying = wasDisplaying; }
         RefreshSummary(document);
+        RefreshBattlePreview();
     }
 
     internal void Persist(bool confirm)
@@ -1374,7 +1589,12 @@ public sealed partial class PcrAxisView : UserControl
 
     private void BuildStepControls(StepRow row)
     {
-        row.SecondsCell = TableCell(row.Seconds, false, new Thickness(4, 3));
+        // The editable 剩余 input stays on top; a read-only 返时 preview line may
+        // appear directly below it (hidden unless a return-mode preview is active).
+        var secondsContent = new StackPanel();
+        secondsContent.Children.Add(row.Seconds);
+        secondsContent.Children.Add(row.Preview);
+        row.SecondsCell = TableCell(secondsContent, false, new Thickness(4, 3));
         row.AutoCell = TableCell(row.Auto, false, new Thickness(4, 4));
         row.TriggerCell = TableCell(row.Trigger, false, new Thickness(3, 3));
         row.Trigger.Bind(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension("SukiPrimaryColor"));
@@ -1757,6 +1977,7 @@ public sealed partial class PcrAxisView : UserControl
         dirty = true;
         RefreshSummary();
         status.Text = "内容已修改，请重新核对保存。";
+        RefreshBattlePreview();
     }
 
     private void RefreshSummary()
