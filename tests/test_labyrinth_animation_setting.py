@@ -125,7 +125,7 @@ def test_client_flush_before_exit_keeps_other_preferences():
     assert adb.xml == setting.rewrite_off(flushed)
 
 
-def test_slow_animation_probe_stops_at_shared_budget_before_applying(monkeypatch):
+def test_animation_read_timeout_skips_identity_probe(monkeypatch):
     from pcr_maa.labyrinth.animation_ui import needs_ui_fallback
     elapsed = 0
     calls = []
@@ -140,8 +140,8 @@ def test_slow_animation_probe_stops_at_shared_budget_before_applying(monkeypatch
 
     result = setting.ensure_animation_off('unused', 'serial', PKG, log=logs.append, runner=slow,
         before_apply=lambda: calls.append(('unexpected mutation', 0)))
-    assert calls == [(['exec-out', 'cat'], 20), (['shell', 'id'], 10)]
-    assert elapsed == 30 and result == 'probe_timeout'
+    assert calls == [(['exec-out', 'cat'], 20)]
+    assert elapsed == 20 and result == 'probe_timeout'
     assert needs_ui_fallback(result)
     assert len(logs) == 1 and '任务继续' in logs[0]
 
@@ -228,9 +228,9 @@ def test_animation_check_leaves_normal_adb_alone_even_if_root_would_succeed(read
     logs = []
     result = setting.ensure_animation_off('C:/adb.exe', 'serial', PKG,
         log=logs.append, runner=adb)
-    assert result == 'no_root' and needs_ui_fallback(result)
+    assert result == ('no_root' if readable else 'unknown') and needs_ui_fallback(result)
     assert not adb.root and adb.xml == XML
-    assert adb.calls == [['exec-out', 'cat', PREF], ['shell', 'id']]
+    assert adb.calls == [['exec-out', 'cat', PREF]] + ([['shell', 'id']] if readable else [])
     assert len(logs) == 1 and '地图' in logs[0] and '手动' not in logs[0]
 
 
@@ -260,9 +260,9 @@ def test_denied_exec_out_is_not_mistaken_for_a_prefs_document():
     logs = []
     result = setting.ensure_animation_off('C:/adb.exe', 'serial', PKG,
         log=logs.append, stopped=lambda: False, runner=adb)
-    assert result == 'no_root'
-    assert adb.calls == [['exec-out', 'cat', PREF], ['shell', 'id']]
-    assert any('root' in line and '地图' in line for line in logs)
+    assert result == 'unknown'
+    assert adb.calls == [['exec-out', 'cat', PREF]]
+    assert logs == [setting.UNKNOWN_HINT]
 
 
 def test_already_off_skips_client_and_write():
