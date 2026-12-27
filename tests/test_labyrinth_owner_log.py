@@ -9,7 +9,7 @@ from test_labyrinth import Port
 
 def run_batch(tmp_path, port, log, settings=None):
     journal = Journal(tmp_path)
-    return Batch(settings or Settings((Goal(1, 1),)), port, journal, port.binding,
+    return Batch(settings or Settings((Goal(1, 1),), difficulty=1), port, journal, port.binding,
                  log=log).run()
 
 
@@ -41,10 +41,20 @@ def test_failed_log_delivery_never_changes_the_batch_result(tmp_path):
 def test_reroll_decision_and_stop_reason_are_traced(tmp_path):
     lines = []
     port = Port(bad=True)
-    result = run_batch(tmp_path, port, lines.append, Settings((Goal(1, 1),), reroll=False))
+    result = run_batch(tmp_path, port, lines.append, Settings((Goal(1, 1),), difficulty=1, reroll=False))
     assert result['outcome'] == 'opening_not_matching'
-    assert '第 1 次开局候选不符合路线计划，已关闭“重新开局”，本次结束' in lines
+    assert '第 1 次开局候选不符合路线计划，未开启重刷，保留本图并停止。' in lines
     assert '本次停止：opening_not_matching（位置 ' in '\n'.join(lines)
+
+
+def test_last_map_log_matches_the_retained_opening(tmp_path):
+    lines = []
+    port = Port(bad=True)
+    config = Settings((Goal(1, 1),), difficulty=1, max_attempts=1)
+    result = run_batch(tmp_path, port, lines.append, config)
+    assert result['outcome'] == 'reroll_attempt_limit'
+    assert '第 1 次开局候选不符合路线计划，已达重刷上限，保留本图并停止。' in lines
+    assert port.retires == 0 and not any('撤退后重开' in line for line in lines)
 
 
 def test_trace_never_carries_exception_text(tmp_path):

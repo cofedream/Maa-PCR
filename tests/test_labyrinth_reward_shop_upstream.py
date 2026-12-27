@@ -5,7 +5,7 @@ import pytest
 from pcr_maa.labyrinth import rewards,shop_execution as shops
 from pcr_maa.labyrinth.batch import Batch,Binding,BatchStopped
 from pcr_maa.labyrinth.scene import Scene
-from pcr_maa.labyrinth.strategies import MARKS,Relic,choose_relic
+from pcr_maa.labyrinth.strategies import MARKS,Relic,relic_focus
 from test_labyrinth_autoplay import receipt as native_receipt
 
 class Journal:
@@ -97,12 +97,10 @@ def test_printed_shop_layers_calibrate_history_and_conflict_is_not_silently_summ
  items.append(dict(kind='relic',relic=Relic('c','会心',1),current_stacks=10))
  with pytest.raises(BatchStopped,match='relic_stacks_conflicting'):shops.calibrated_stacks({},items)
 
-def test_configured_pivot_and_locked_focus_survive_no_focus_offer():
+def test_event_utility_retains_its_configured_pivot_and_locked_focus():
  stacks=dict(zip(MARKS,(4,4,4,10,6)))
- offers=[Relic('a','强化',1),Relic('b','弱体',1)]
- assert choose_relic(stacks,offers,area=5,locked_focus='强化').focus=='强化'
- assert choose_relic(stacks,offers,area=5,locked_focus='强化',debuff_pivot_minimum=6,debuff_pivot_tolerance=4).focus=='弱体'
- assert choose_relic(stacks,[Relic('a','加速',1)],area=5,locked_focus='强化').focus=='强化'
+ assert relic_focus(stacks,locked_focus='强化')==('强化',False)
+ assert relic_focus(stacks,locked_focus='强化',debuff_pivot_minimum=6,debuff_pivot_tolerance=4)==('弱体',True)
 
 @pytest.mark.parametrize('remaining',[1,2])
 def test_multi_choice_selection_is_pending_until_actual_joined(monkeypatch,remaining):
@@ -282,7 +280,7 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
  shop.stamp=stamp;shop.blocked=False;shop.pending=None;shop.spent=set();shop.observer=NS();shop.timings=NS()
  stock=[dict(kind='role_imprint',slot=i,item_id=str(i),name='攻击型职能的随机印记',price=780,purchasable=True,choice_imprint=False,box=[233+i*384,320,100,40]) for i in range(3)]
  current=dict(state='shop',items=stock,balance=2000,refresh_allowed=True,words={'Refresh':[word('用300更新')]});phase=['shop'];selected=[None];log=[]
- relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,rarity=3,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
+ relic=dict(kind='relic',slot=0,name='实际遗物',price=400,currency='run_coins',verified=True,purchasable=True,rarity=2,box=[233,320,100,40],current_stacks=current_stacks,relic=dict(relic_id='observed',mark='会心',bonus=2))
  def capture():
   if phase[0]=='shop':return dict(current),{}
   title='confirmation' if phase[0]=='confirmation' else 'complete'
@@ -296,6 +294,7 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
   elif state=='confirmation':phase[0]='complete';current['balance']-=400
   elif state=='complete':
    phase[0]='shop'
+   relic['relic']['relic_id']='observed-'+str(log.count('complete'))
    if log.count('complete')==purchases:
     current['items']=[]
     if purchases==3:
@@ -324,7 +323,7 @@ def test_shared_shop_loop_refreshes_exhausted_cycle_then_buys_fresh_relic(monkey
  actual=shop.run(batch,1,area*10000+601,stacks=dict.fromkeys(MARKS,0),area=area,refresh_shop=True)
  assert log==['refresh']+['shop','confirmation','complete']*purchases+(['recheck'] if purchases==3 else [])
  assert actual['refresh_performed'] and actual['stacks']['会心']==expected and len(actual['purchases'])==purchases
- assert current['balance']==1700-400*purchases and actual['focus']==('会心' if current_stacks<15 else '加速')
+ assert current['balance']==1700-400*purchases and actual['focus'] is None
  assert actual['calibrated_marks']==['会心']
 
 @pytest.mark.parametrize('page',['battle','boss'])
@@ -355,7 +354,7 @@ def test_event_run_reads_configured_win_rates_without_touching_unknown_retry(mon
  from pcr_maa.labyrinth.events import Choice
  batch,stamp=harness(NS(normal_win_rate=42,extreme_win_rate=13,event_chain_policy='continue',event_choice_overrides={'1105':11052}));adapter=events.MaaEvent.__new__(events.MaaEvent)
  adapter.stamp=stamp;adapter.blocked=False;adapter.attempted=set();adapter.observer=NS();adapter.timings=NS(measure=lambda _:nullcontext())
- current=dict(event_id=1105,trusted=True,choices=[dict(choice_id=11051,slot=0,box=[1,1,20,20],enabled_confidence=1)])
+ current=dict(event_id=1105,trusted=True,same_frame=True,choices=[dict(choice_id=11051+i,slot=i,box=[1,1+i*40,20,20],enabled_confidence=1) for i in range(2)])
  adapter.capture=lambda:(current,{})
  adapter.tasker=NS(resource=NS(override_pipeline=lambda _:True))
  adapter.scene=NS(observer=NS(),wait_for=lambda *a,**k:Scene('map',{},dict(area=1)))
@@ -370,31 +369,34 @@ def test_event_run_reads_configured_win_rates_without_touching_unknown_retry(mon
  assert len(batch.journal.events())==2
 
 @pytest.mark.parametrize('policy',[dict(baseline_target=7),dict(area=4,baseline_last_area=3),dict(debuff_pivot_minimum=6,debuff_pivot_tolerance=4),dict(priority=('弱体',)),dict(locked_focus='弱体')])
-def test_all_event_relic_effects_use_same_configured_focus_and_phase(policy):
+def test_event_estimates_ignore_legacy_stack_fifteen_and_focus_bonuses(policy):
  from pcr_maa.labyrinth.events import Planner
- stacks=dict(zip(MARKS,(2,4,4,10,6))) if 'area' in policy else dict(zip(MARKS,(4,4,4,10,6)));base=Planner(NS())
- changed=Planner(NS(),**policy)
- assert changed.relic_utility('弱体',1,stacks)!=base.relic_utility('弱体',1,stacks) or changed.relic_utility('加速',1,stacks)!=base.relic_utility('加速',1,stacks)
- assert changed.coins(1000,stacks)==1000/1800*max(2.5,max(changed.relic_utility(m,1,stacks) for m in MARKS))
- assert changed.random_relic(1,stacks)==sum(changed.relic_utility(m,1,stacks) for m in MARKS)/len(MARKS)
+ from pcr_maa.labyrinth.roles import Context
+ optimizer=NS(profiles={})
+ base=Planner(optimizer,area=policy.get('area'))
+ changed=Planner(optimizer,**policy)
+ ids=(11111,11112)
+ ordinary=base.utilities(ids,(),Context(),dict.fromkeys(MARKS,4))
+ near_fifteen=changed.utilities(ids,(),Context(),dict.fromkeys(MARKS,14))
+ assert set(ordinary)==set(ids) and near_fifteen==ordinary
 
 
 def event_retry_harness(monkeypatch,following='map'):
  from pcr_maa.labyrinth import event_execution as events
- batch,stamp=harness();adapter=events.MaaEvent.__new__(events.MaaEvent)
+ batch,stamp=harness(NS(event_choice_overrides={'1108':11082}));adapter=events.MaaEvent.__new__(events.MaaEvent)
  adapter.stamp=stamp;adapter.blocked=False;adapter.attempted=set();adapter.observer=NS();adapter.timings=NS(measure=lambda _:nullcontext())
- current=dict(event_id=1314,trusted=True,choices=[dict(choice_id=11111,slot=0,box=[1,1,20,20],enabled_confidence=1),dict(choice_id=11082,slot=1,box=[1,40,20,20],enabled_confidence=1)])
+ current=dict(event_id=1108,trusted=True,same_frame=True,choices=[dict(choice_id=11082,slot=0,box=[1,1,20,20],enabled_confidence=1),dict(choice_id=11081,slot=1,box=[1,40,20,20],enabled_confidence=1)])
  captured=[];adapter.capture=lambda:captured.append(1) or (dict(current),{})
  selected=[];adapter.tasker=NS(resource=NS(override_pipeline=lambda nodes:selected.append(nodes['LabyEventSelectGuard']['custom_recognition_param']['slot']) or True))
  clock=[0];monkeypatch.setattr(events,'time',NS(monotonic=lambda:clock[0]))
  monkeypatch.setattr('pcr_maa.native.active_now',events.time.monotonic)
  monkeypatch.setattr(events,'configured_optimizer',lambda _:NS(profiles={}))
  monkeypatch.setattr(events.native,'run',lambda *a,**k:dict(native_ok=True,nodes=[dict(name='LabyEventSelectOnce',completed=True,action=dict(success=True))]))
- same=Scene('event',{},dict(event=dict(event_id=1314,trusted=True)))
+ same=Scene('event',{},dict(event=dict(event_id=1108,trusted=True)))
  waits=[]
  def wait_for(b,allowed,**kw):
   waits.append(kw)
-  assert kw['acquisition_fields']['event_id']==1314
+  assert kw['acquisition_fields']['event_id']==1108
   if len(waits)==1:
    clock[0]=5.9;assert not kw['accept'](same)
    clock[0]=6;assert kw['accept'](same)
@@ -445,11 +447,11 @@ def test_single_event_still_requires_valid_evidence_and_respects_rejection(monke
 def test_fixed_upstream_event_timeout_retires_once_then_new_transaction(monkeypatch):
  adapter,batch,current,selected,captured,waits=event_retry_harness(monkeypatch)
  result=adapter.run(batch,1,20303,stacks={})
- assert result['page']=='map' and result['choices_attempted']==[11082,11111]
+ assert result['page']=='map' and result['choices_attempted']==[11081,11082]
  assert selected==[0,1] and len(captured)==4
  assert result['event_rejections'][0]['rejection_basis']=='fixed_upstream_commit_timeout'
  settled=[e for e in batch.journal.events() if e['state']=='settled']
- assert [e['choice_id'] for e in settled]==[11111,11082]
+ assert [e['choice_id'] for e in settled]==[11082,11081]
  assert len({e['operation_id'] for e in settled})==2 and not adapter.blocked
 
 
@@ -494,7 +496,7 @@ def test_fixed_upstream_event_all_choices_retired_never_resends(monkeypatch):
  from pcr_maa.labyrinth import event_execution as events
  clock=[0];monkeypatch.setattr(events,'time',NS(monotonic=lambda:clock[0]))
  monkeypatch.setattr('pcr_maa.native.active_now',events.time.monotonic)
- same=Scene('event',{},dict(event=dict(event_id=1314,trusted=True)))
+ same=Scene('event',{},dict(event=dict(event_id=1108,trusted=True)))
  def wait_for(b,allowed,**kw):
   clock[0]+=6;assert kw['accept'](same);return same
  adapter.scene.wait_for=wait_for

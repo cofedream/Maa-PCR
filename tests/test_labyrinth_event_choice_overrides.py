@@ -4,7 +4,7 @@ import json,sys
 import pytest
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'src'))
 from pcr_maa.labyrinth.config import Strategy
-from pcr_maa.labyrinth.events import Choice,Planner
+from pcr_maa.labyrinth.events import Choice,Planner,EventForecast,Evaluation
 from pcr_maa.labyrinth.strategies import MARKS
 
 CATALOGUE=json.loads((ROOT/'assets/labyrinth/event-recognition.json').read_text(encoding='utf-8'))
@@ -14,12 +14,13 @@ def button(choice_id,slot,enabled=1.0):return Choice(choice_id,slot,(0,0,20,20),
 
 def planner(overrides,utilities,*,chain_policy='auto'):
     value=Planner(object(),chain_policy=chain_policy,event_choice_overrides=overrides)
-    value.utilities=lambda ids,*a,**k:{choice_id:utilities.get(choice_id,0) for choice_id in ids}
+    value.evaluations=lambda ids,*a,**k:{uid:Evaluation(utilities.get(uid,0),0,0,'fixture') for uid in ids}
     return value
 
 def decide(value,event_id,choice_ids,*,rejected=frozenset()):
     choices=[button(choice_id,index) for index,choice_id in enumerate(choice_ids)]
-    return value.decide(event_id,choices,(),object(),dict.fromkeys(MARKS,0),trusted=True,rejected=rejected)
+    return value.decide(event_id,choices,(),object(),dict.fromkeys(MARKS,0),trusted=True,rejected=rejected,
+                        forecast=EventForecast(state=dict(gold=6000, gold_verified=True)))
 
 @pytest.mark.parametrize('event_id,choice_ids',CASES)
 def test_every_catalogue_choice_can_be_configured(event_id,choice_ids):

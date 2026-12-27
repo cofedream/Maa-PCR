@@ -1,11 +1,16 @@
 """Score advice for the unified screen, independent of withdrawal permissions.
 
 Known rules define the scenarios, not their probabilities.  Keep historical
-residuals anchored to the uncorrected, wallet-constrained forecast.  The
-historical D5 39,800 -> 44,000 miss sets a floor for the opening buffer.
+residuals anchored to the uncorrected, wallet-constrained forecast.  Only
+the raw estimate of the chosen route can satisfy the opening threshold.
 """
 
-OPENING_MARGIN = 4200
+OPENING_MARGIN = 1000
+
+
+def opening_floor(target):
+    """Minimum unadjusted estimate for a new automatically screened opening."""
+    return max(0, target - OPENING_MARGIN)
 
 
 def calibration(history, offset, ex):
@@ -34,7 +39,7 @@ def advise(row, evidence, offset):
     row.update(calibrated_score=min(row['upper_score'], max(row['conservative_score'], base + shift)),
                calibration_samples=direct, calibration_nearby=nearby)
     if not offset:
-        row['opening_margin'] = max(OPENING_MARGIN, upside)
+        row['opening_margin'] = OPENING_MARGIN
 
 
 def potential(row, target):
@@ -51,20 +56,18 @@ def potential(row, target):
 
 
 def opening_reason(report, target):
-    """All paths must miss both protections. No estimates can end a started map."""
+    """Historical adjustments and alternate routes never lower this route's floor."""
     if report.get('offset') != 0 or type(report.get('offset')) is not int:
         return 'upper_unknown'
     chosen, expected, high, bound, margin = (report.get(k) for k in (
         'expected_score', 'map_expected_score', 'upper_score', 'map_upper_score', 'map_opening_margin'))
     if (not all(type(v) is int for v in (chosen, expected, high, bound, margin))
             or not (0 < chosen <= expected <= bound and chosen <= high <= bound
-                    and OPENING_MARGIN <= margin <= 6000)
-            or report.get('enhancements_known') is not True):
+                    and (margin in (OPENING_MARGIN, 2000) or 4200 <= margin <= 6000))):
         return 'incomplete'
-    if bound >= target:
-        return 'possible'
-    if expected + margin >= target:
-        return 'within_margin'
-    if report.get('map_observed_hit') is True:
-        return 'history_support'
+    # Accept older reports for comparison, but never use their larger margin.
+    if chosen >= opening_floor(target):
+        return 'possible' if chosen >= target else 'within_margin'
+    if report.get('enhancements_known') is not True:
+        return 'incomplete'
     return 'smart_low'

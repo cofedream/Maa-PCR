@@ -223,6 +223,39 @@ def repair_legacy_maafw_metadata(player):
         return False
 
 
+# A v0.4.0 importer only accepts a higher, three-part numeric version.
+# Only these explicitly marked trials may return to the stable channel.
+# _version verifies that each semantic tag has the corresponding revision.
+SHOP_PREVIEW = 'labyrinth-shop-v1'
+SHOP_PREVIEW_VERSIONS = ('v0.4.901', 'v0.4.902', 'v0.4.903')
+SHOP_PREVIEW_BASE = '00a5909fa9c58ab2da6a1d02125ab00f4e0ea566169e37c673b9882509a70f17'
+
+
+def is_shop_preview(old):
+    return (old.get('preview_channel') == SHOP_PREVIEW
+            and old.get('preview_base_sha256') == SHOP_PREVIEW_BASE
+            and old.get('status') == 'release_staging' and old.get('distribution_ready') is False
+            and _version(old)['version'] in SHOP_PREVIEW_VERSIONS)
+
+
+def shop_preview_return(old, revision):
+    # Do not allow a later trial to roll back to an earlier trial.
+    return type(revision) is int and 4000 < revision < 4901 and is_shop_preview(old)
+
+
+def _preview_to_release(old, new):
+    """Only a complete accepted release can replace the opted-in shop preview."""
+    checks = new.get('release_checks')
+    return (shop_preview_return(old, _version(new)['revision'])
+            and new.get('status') == 'player_test_release' and new.get('distribution_ready') is True
+            and 'preview_channel' not in new and new.get('blockers') == []
+            and type(checks) is list and bool(checks)
+            and all(type(c) is dict and set(c) == {'name', 'sha256'}
+                    and type(c['name']) is str and c['name'] and type(c['sha256']) is str
+                    and re.fullmatch('[0-9a-f]{64}', c['sha256']) for c in checks)
+            and any(c['name'] == 'acceptance.json' for c in checks))
+
+
 def _accepted_promotion(old_version, new):
     new_version = _version(new)
     old_candidate = re.fullmatch(
@@ -447,7 +480,8 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
         transition = _r54_to_r52(r54_release_transition, old, old_bytes, new, new_bytes)
         candidate = _same_revision_candidate(candidate_replacement, old, old_bytes, new, new_bytes)
         _require(transition or (candidate and new_version['revision'] == old_version['revision'])
-            or (not candidate and new_version['revision'] > old_version['revision']),
+            or (not candidate and new_version['revision'] > old_version['revision'])
+            or (PATCH not in names and _preview_to_release(old, new)),
             'update_not_newer')
         _require(new['layout'] == old['layout'], 'update_layout_mismatch')
         changed = sorted(name for name in new_rows if old_rows.get(name) != new_rows[name])
@@ -628,7 +662,8 @@ def recover_update(player, *, process_probe=None, candidate_replacement=None,
     candidate = _same_revision_candidate(candidate_replacement, old, old_bytes, new, new_bytes)
     _require(old['layout'] == new['layout']
         and (transition or (candidate and new_version['revision'] == old_version['revision'])
-        or (not candidate and new_version['revision'] > old_version['revision'])),
+        or (not candidate and new_version['revision'] > old_version['revision'])
+        or _preview_to_release(old, new)),
         'invalid_recovery_versions')
     changed = sorted(name for name in new_rows if old_rows.get(name) != new_rows[name])
     removed = sorted(set(old_rows).difference(new_rows))

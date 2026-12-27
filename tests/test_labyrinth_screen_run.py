@@ -263,12 +263,12 @@ def store(path):
                           ordinary_settings().payload())
 
 
-def play(port, ledger):
+def play(port, ledger, *, settings=None):
     from pcr_maa.labyrinth.screen_run import run_screen_batch
     now = [0.0]
     def sleep(seconds):
         now[0] += seconds
-    return run_screen_batch(port, None, ledger, ordinary_settings(), account_id=123,
+    return run_screen_batch(port, None, ledger, settings or ordinary_settings(), account_id=123,
                             checkpoint=lambda: None, clock=lambda: now[0], sleep=sleep)
 
 
@@ -281,6 +281,60 @@ def test_paid_click_is_reconciled_after_new_owner_then_clear_count_advances_once
     result = play(game, reopened)
     assert result['batch_complete'] and reopened.finished and reopened.completed == {'1': 1}
     assert reopened.pending is None and game.shop_inputs == game.clear_readbacks == 1
+
+
+@pytest.mark.parametrize('seconds,before,after', [(1800, 100, 100), (1, 1, 1), (1800, 100, 1), (30, 5000, 1)])
+def test_legacy_screen_limits_resume_paid_readback_without_replaying_click(tmp_path, seconds, before, after):
+    binding = dict(server='cn-bilibili', device='offline', account_id=123)
+    selected = dict(ordinary_settings().payload(), max_attempts=after)
+    original = dict(selected, max_seconds=seconds, max_attempts=before)
+    old = ScreenRunStore(tmp_path, binding, original)
+    game = Screen(after_click='crash')
+    with pytest.raises(BatchStopped, match='stopped'):
+        play(game, old, settings=Settings.parse(original))
+    raw = old.path.read_bytes()
+    pending = old.pending
+    assert pending and game.shop_inputs == 1
+    reopened = ScreenRunStore(tmp_path, binding, selected, reconcile_joined_only=True)
+    assert reopened.run_id == old.run_id and reopened.revision == old.revision
+    assert reopened.pending == pending and not reopened.reconcile_only and not reopened.goal_switch
+    assert reopened.saved_settings == original and reopened.selected_settings == selected
+    assert old.path.read_bytes() == raw
+    result = play(game, reopened, settings=Settings.parse(selected))
+    assert result['batch_complete'] and reopened.finished and reopened.completed == {'1': 1}
+    assert reopened.pending is None and game.shop_inputs == game.clear_readbacks == 1
+    assert reopened.saved_settings == original
+
+
+@pytest.mark.parametrize('section,key,value', [
+    ('binding', 'account_id', 456), ('binding', 'device', 'other'), ('binding', 'server', 'other'),
+    ('new', 'difficulty', 2), ('goal', 'clears', 2), ('new', 'buy_relics', False),
+    ('old', 'refresh_shop', False), ('old', 'refresh_shop', 1), ('strategy', 'boss_mode', 'single'),
+    ('route', 'area3_bosses', [312505]), ('route', 'mode', 'template'),
+    ('old', 'reroll', True), ('new', 'reroll', True), ('old', 'reroll', None), ('new', 'reroll', None),
+    ('old', 'max_attempts', True), ('old', 'max_attempts', 5001), ('old', 'max_attempts', 0),
+    ('new', 'max_attempts', True), ('new', 'max_attempts', 2), ('new', 'max_attempts', 1.0),
+    ('old', 'max_seconds', None), ('old', 'max_seconds', True), ('old', 'max_seconds', 0),
+    ('old', 'max_seconds', 1801), ('old', 'max_seconds', 1800.0), ('new', 'max_seconds', 1),
+    ('new', 'extra', 'unexpected'),
+])
+def test_legacy_screen_limits_cannot_hide_changed_binding_or_policy(tmp_path, section, key, value):
+    binding = dict(server='cn-bilibili', device='offline', account_id=123)
+    target = binding.copy()
+    original = dict(ordinary_settings().payload(), max_seconds=1800)
+    selected = dict(ordinary_settings().payload(), max_attempts=1)
+    changed = {'binding': target, 'old': original, 'new': selected, 'goal': selected['goals'][0],
+               'strategy': selected['strategy'], 'route': selected['route']}[section]
+    if value is None:
+        del changed[key]
+    else:
+        changed[key] = value
+    old = ScreenRunStore(tmp_path, binding, original)
+    old.begin(dict(type='shop_buy_confirm'), dict(scene='shop'))
+    raw = old.path.read_bytes()
+    with pytest.raises(BatchStopped, match='screen_checkpoint_binding_changed'):
+        ScreenRunStore(tmp_path, target, selected, reconcile_joined_only=True)
+    assert old.path.read_bytes() == raw and old.pending
 
 
 def test_unchanged_purchase_is_preserved_across_restart_without_retry(tmp_path):
@@ -509,7 +563,7 @@ def test_regular_game_can_outlast_the_opening_reroll_budget(tmp_path):
     ledger = store(tmp_path)
     result = run_screen_batch(game, None, ledger, ordinary_settings(), account_id=123,
                               checkpoint=lambda: None, clock=lambda: now[0], sleep=next_observation)
-    assert now[0] == 2160 and now[0] > ordinary_settings().max_seconds
+    assert now[0] == 2160  # Longer than the old 30-minute opening deadline.
     assert result['batch_complete'] and ledger.completed == {'1': 1} and game.fights == 8
 
 

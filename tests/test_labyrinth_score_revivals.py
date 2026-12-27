@@ -11,7 +11,7 @@ from pcr_maa.labyrinth.score_run import ScoreRun, score_reason
 from test_labyrinth_autoplay import make, receipt, route_for
 from test_labyrinth_score_history import ACCOUNT, load, report
 from test_labyrinth_score_planning import _baseline, _map, _policy
-from test_labyrinth_score_run import settings
+from test_labyrinth_score_run import historical_settings
 
 
 HUD = dict(units=44, relics=40, inventory_verified=True, gold=0, gold_verified=True)
@@ -113,7 +113,7 @@ def test_autoplay_revive_to_item_reward_and_next_map_never_retires_on_uncertain_
              ('area_transition', {}), ('map', dict(area=3)), ('boss_challenge', {}),
              ('team', {}), ('battle_victory', {}), ('final_clear', {}), ('home', {})]
     runner, batch, runtime, _, actions = make(tmp_path, route, pages)
-    batch.settings = settings(score_action='hint' if event else 'continuous', score_screening='strict',
+    batch.settings = historical_settings(score_action='hint' if event else 'continuous', score_screening='strict',
                               target_score=50000)
     score = batch.score = ScoreRun(batch)
     score.opening = route

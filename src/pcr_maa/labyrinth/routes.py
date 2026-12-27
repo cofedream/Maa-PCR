@@ -1,7 +1,7 @@
 """Adapted from wbero/limingjie-assistant RouteSearch.kt (CC BY-NC-SA 4.0).
 Pinned provenance is recorded in docs/LABYRINTH_SOURCES.json.
 """
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from functools import lru_cache
 
 AREA_REQUIREMENTS = {
@@ -14,10 +14,12 @@ SMART_MODE = 'smart_score'
 SCORE_LIMITS = {
     'score_min_probability': (1, 100),
     'score_max_rerolls': (0, 9999),
-    'score_time_limit': (60, 86_400),
-    'score_ticket_limit': (1, 10000),
 }
-SCORE_FIELDS = frozenset(('score_action', 'score_screening', 'score_estimate_filter', *SCORE_LIMITS))
+# Existing history rows can be replayed directly via Policy(**record).
+# Accept retired caps as constructor inputs only; they never bound a batch.
+RETIRED_SCORE_LIMITS = {'score_time_limit': (60, 86_400), 'score_ticket_limit': (1, 10000)}
+SCORE_FIELDS = frozenset(('score_action', 'score_screening', 'score_max_rerolls'))
+LEGACY_SCORE_FIELDS = frozenset(('score_estimate_filter', 'score_min_probability', *RETIRED_SCORE_LIMITS))
 
 
 def max_ex_battles(difficulty):
@@ -71,10 +73,10 @@ class Policy:
     score_estimate_filter: bool = False
     score_min_probability: int = 5
     score_max_rerolls: int = 2
-    score_time_limit: int = 5400
-    score_ticket_limit: int = 3
+    score_time_limit: InitVar[int] = 5400
+    score_ticket_limit: InitVar[int] = 3
 
-    def __post_init__(self):
+    def __post_init__(self, score_time_limit, score_ticket_limit):
         if type(self.perfect_start) is not bool: raise ValueError('invalid_route_flag')
         if self.mode not in ('value','template', SMART_MODE, *PLANNED_MODES) or self.third_choice not in ('relic','event','either'):
             raise ValueError('invalid_route_policy')
@@ -92,6 +94,10 @@ class Policy:
             raise ValueError('invalid_score_screening')
         for key, (low, high) in SCORE_LIMITS.items():
             value = getattr(self, key)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError('invalid_' + key)
+        for key, value in (('score_time_limit', score_time_limit), ('score_ticket_limit', score_ticket_limit)):
+            low, high = RETIRED_SCORE_LIMITS[key]
             if type(value) is not int or not low <= value <= high:
                 raise ValueError('invalid_' + key)
         for area,ids in ((3,self.area3_bosses),(5,self.area5_bosses)):

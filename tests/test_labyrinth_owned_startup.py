@@ -1102,16 +1102,16 @@ def test_login_communication_failure_stops_after_five_consecutive_retries(tmp_pa
 
 
 @pytest.mark.parametrize('waited', [1.0, 1.1])
-def test_retry_wait_ending_at_or_after_deadline_never_logs_in_again(tmp_path, monkeypatch, waited):
-    from dataclasses import replace
+def test_preparation_retries_keep_safety_count_after_legacy_deadline(tmp_path, monkeypatch, waited):
+    from pcr_maa.labyrinth.config import Settings
     from pcr_maa.labyrinth import owned_runtime
     from pcr_maa.labyrinth.batch import BatchStopped
     owned, events, calls = runtime(tmp_path, monkeypatch)
     clock = [0.0]
     monkeypatch.setattr(owned_runtime.time, 'monotonic', lambda: clock[0])
     monkeypatch.setattr(owned_runtime.time, 'sleep',
-        lambda _: clock.__setitem__(0, waited))
-    owned.request.settings = replace(owned.request.settings, max_seconds=1)
+        lambda _: clock.__setitem__(0, clock[0] + waited))
+    owned.request.settings = Settings.parse(dict(owned.request.settings.payload(), max_seconds=1))
     attempts = []
 
     def authenticate(binding):
@@ -1121,9 +1121,9 @@ def test_retry_wait_ending_at_or_after_deadline_never_logs_in_again(tmp_path, mo
 
     owned._authenticate = authenticate
     assert owned.run() == dict(outcome='network_failed', batch_complete=False)
-    assert attempts == [0.0]
-    assert calls.count('client') == calls.count('authenticate') == 1
-    assert [value['stage'] for value in events].count('retrying') == 1
+    assert attempts[0] == 0 and attempts[1] >= 1.
+    assert len(attempts) == calls.count('client') == calls.count('authenticate') == owned._RETRY_LIMIT
+    assert [value['stage'] for value in events].count('retrying') == owned._RETRY_LIMIT - 1
 
 
 @pytest.mark.parametrize('outcome', ['channel_credentials_invalid',

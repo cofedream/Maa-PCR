@@ -59,7 +59,13 @@ def _completed_action(state, move, action, before, returned):
                 gold = move['map'].get('gold')
                 if type(gold) is not int or type(returned.get('gold')) is not int:
                     return None
-                if returned['gold'] != gold + amount:
+                from .event_outcomes import PRINCIPAL
+                uid = source['choice_id']
+                if uid in (23161, 33161) or (uid == 13161 and 'slot_receipts' in move):
+                    from .event_funds import slot_return_matches
+                    if not slot_return_matches(state, uid, amount, returned['gold']):
+                        return False
+                elif returned['gold'] != gold + amount - PRINCIPAL.get(uid, 0):
                     return False
         elif source.get('type') != 'rest':
             return None
@@ -203,6 +209,10 @@ def update_map_checkpoint(state, observation, *, resuming=False, previous_map=No
             if terminal_move(move):
                 # An area-ending relic can briefly expose the old map before a
                 # further reward or the next area's start. Keep its original edge.
+                return False
+        if not crossed and move.get('kind') == 'event':
+            from .event_funds import slot_exit_verified
+            if not slot_exit_verified(state, observation):
                 return False
         local, conflict = (None, False) if crossed else completed_encounter_return(
             state, observation, same_binding=same_binding, resuming=resuming)

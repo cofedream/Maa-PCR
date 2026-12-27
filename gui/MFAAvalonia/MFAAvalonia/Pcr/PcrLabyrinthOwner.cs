@@ -89,6 +89,10 @@ internal static class PcrLabyrinthOwner
     private static string SettingsStatusFor(string? outcome) => outcome switch {
         "execution_not_qualified"=>"候选尚未完成地图交接、编组和连续执行验收；本次未连接或操作设备。",
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
+        "gateway_active_run"=>"重新登录后发现活动局，已保留，请先在游戏内确认。",
+        "gateway_retry_exhausted"=>"开图连续遇网关错误，已停止，请稍后重试。",
+        "score_opening_below_floor"=>"选中路线的预计分低于开打门槛，已保留本图并停止。请先在游戏内确认本局。",
+        "score_opening_unverified"=>"无法确认选中路线的预计分达到开打门槛，已保留本图并停止。请先在游戏内确认本局。",
         "score_time_limit"=>"智能冲分已到本次任务的运行时限。请核对当前进度。",
         "score_ticket_limit"=>"已达本次任务的开图上限，不代表通行证已用完。请先核对游戏进度。",
         "score_filter_ticket_limit"=>"已达开图上限，末图不符合条件。可放宽 Boss 或路线条件，重试会放弃旧局。",
@@ -96,7 +100,7 @@ internal static class PcrLabyrinthOwner
         "score_filter_goals_reserved"=>"余下开图额度需留给后续目标。可放宽 Boss 或路线条件，重试会放弃旧局。",
         "score_filter_kept"=>"开局不符合条件。可放宽 Boss、遗物／事件或最低 EX 限制，重试会放弃旧局。",
         "score_reroll_limit"=>"本次任务已达到重刷上限。可放宽筛图条件后再开始。",
-        "score_budget_unknown"=>"无法确认本次任务已用的开图或重刷额度，已停止。请核对运行记录。",
+        "score_budget_unknown"=>"无法确认本次任务的开图和重刷次数，已停止。请核对运行记录。",
         "score_retire_unknown" or "score_retire_unverified"=>"未确认智能冲分的撤退结果，已停止。请先核对游戏进度，不会重复撤退。",
         "score_old_run_protected"=>"当前局状态无法确认，已停止。请核对游戏进度，账号模式重新开始将放弃旧局。",
         "mid_run_not_supported" or "kept_existing_run"=>"当前状态无法继续，请核对进度。账号模式重新开始将放弃旧局。",
@@ -174,6 +178,7 @@ internal static class PcrLabyrinthOwner
         "mid_run_not_supported" or "kept_existing_run" => SettingsStatusFor("score_old_run_protected"),
         "kept_run_unknown" => "上次操作结果未确认。请先核对游戏进度，不会自动重发操作。",
         "opening_not_matching" => SettingsStatusFor("score_filter_kept"),
+        "score_opening_below_floor" or "score_opening_unverified" => SettingsStatusFor(outcome),
         "failed_max_retry" => "已确认战败，当前设置不允许自动重刷。请先手动处理本局。",
         "screen_display_focus_unknown" or "screen_display_activity_unknown" or "screen_display_viewport_unknown" or "screen_display_read_failed"
             => "无法确认游戏是否在所选设备的前台。请核对模拟器和游戏画面，账号模式重新开始将放弃旧局。",
@@ -182,7 +187,7 @@ internal static class PcrLabyrinthOwner
     };
 
     private static string StatusFor(string? outcome) => outcome switch {
-        "opening_not_matching"=>"当前开局候选不符合路线计划，且未开启“重新开局(REROLL)”，本次已停止。可开启“重新开局”后再次开始。",
+        "opening_not_matching"=>"当前开局不符合路线条件，已停止。可放宽条件或提高刷开局次数上限后再次开始。",
         "reroll_attempt_limit"=>"已达到开局重试次数上限，本次已停止。请放宽路线条件或提高上限后再次开始。",
         "reroll_time_limit"=>"已达到开局重试时间上限，本次已停止。请放宽路线条件或提高上限后再次开始。",
         "opening_slots_invalid" or "opening_identity_required" or "opening_creation_identity_required"=>"开局识别出的可选角色不符合配置，本次已停止。",

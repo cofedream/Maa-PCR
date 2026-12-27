@@ -21,21 +21,21 @@ def smart(**options):
 
 
 def opening(**updates):
-    return report(**dict(dict(enhancements_known=True, map_opening_margin=4200), **updates))
+    return report(**dict(dict(enhancements_known=True, map_opening_margin=1000), **updates))
 
 
-def test_no_observations_required_and_guard_covers_real_39800_to_44000_miss():
-    policy = smart(target_score=44000)
-    assert score_reason(policy, opening()) == 'within_margin'
-    policy = replace(policy, target_score=44001)
-    row = opening(target_score=44001)
+def test_chosen_route_needs_a_raw_estimate_within_one_thousand_points():
+    policy = smart(target_score=40800)
+    row = opening(target_score=40800)
+    assert score_reason(policy, row) == 'within_margin'
+    policy = replace(policy, target_score=40801)
+    row = opening(target_score=40801)
     assert score_reason(policy, row) == 'smart_low'
-    assert score_reason(policy, dict(row, map_expected_score=39801)) == 'within_margin'
-    assert score_reason(policy, dict(row, map_upper_score=44001)) == 'possible'
-    assert score_reason(policy, dict(row, map_opening_margin=4201)) == 'within_margin'
-    # A theoretical ceiling does not meet the target and is not a reason to discard a map.
+    assert score_reason(policy, dict(row, map_expected_score=39801)) == 'smart_low'
+    assert score_reason(policy, dict(row, expected_score=39801, map_expected_score=39801)) == 'within_margin'
+    assert score_reason(policy, dict(row, map_upper_score=70000)) == 'smart_low'
+    assert score_reason(policy, dict(row, map_opening_margin=6000)) == 'smart_low'
     assert score_reason(policy, dict(row, theoretical_score=999999)) == 'smart_low'
-    assert score_reason(policy, dict(row, map_upper_score=44001, theoretical_score=1)) == 'possible'
     assert 'smart_low' in OPENING_REJECTIONS and 'smart_low' not in REJECTIONS
 
 
@@ -55,7 +55,7 @@ def test_low_empirical_odds_do_not_authorize_early_exit_in_smart_screen():
     policy = smart(target_score=50000, score_action='continuous')
     row = opening(target_score=50000, samples=100, probability_percent=0,
                   probability_upper_percent=3.8, map_probability_upper_percent=3.8)
-    assert score_reason(policy, dict(row, map_upper_score=51000)) == 'possible'
+    assert score_reason(policy, dict(row, map_upper_score=51000)) == 'smart_low'
     assert score_reason(policy, dict(row, offset=2)) == 'upper_unknown'
     assert score_reason(policy, dict(row, offset=2, map_upper_certified=True)) == 'upper_below'
     assert score_reason(policy, dict(row, offset=2, map_upper_certified=True,
@@ -73,30 +73,38 @@ class Verified(Maps):
 
 
 @pytest.mark.parametrize('action,rerolls,tickets,retries', [
-    ('hint', 2, 3, 0), ('opening', 0, 3, 0), ('continuous', 2, 1, 0),
-    ('opening', 2, 2, 1), ('continuous', 2, 3, 2)])
-def test_default_screen_needs_explicit_consent_and_plays_last_map(tmp_path, action, rerolls, tickets, retries):
+    ('hint', 2, 3, 0), ('opening', 0, 3, 0), ('continuous', 2, 1, 2),
+    ('opening', 2, 2, 2), ('continuous', 2, 3, 2)])
+def test_automatic_screen_preserves_the_last_low_map_without_playing(tmp_path, action, rerolls, tickets, retries):
     config = settings(score_screening='smart', target_score=50000, score_action=action,
                       score_max_rerolls=rerolls, score_ticket_limit=tickets)
     port = Verified()
     result, events, log = run(tmp_path, config, port)
-    assert result['batch_complete'] and port.enters == 1 + retries and port.retires == retries
+    assert result['batch_complete'] is (not retries)
+    assert port.enters == 1 + retries and port.retires == retries
     assert [e['reason'] for e in events if e['stage'] == 'score_retired'] == ['smart_low'] * retries
-    assert any('为低估预留 4,200 分' in line for line in log)
+    assert any('开打门槛 49,000 分' in line for line in log)
     assert any('达标率未知' in line for line in log)
     records = list(summaries(tmp_path))
+    assert len([s for s in records if s['outcome'] == 'score_retired']) == retries
+    if retries:
+        assert result['outcome'] == 'score_opening_below_floor' and port.active
+        assert all(item['outcome'] != 'cleared' for item in records)
+        return
     cleared, = [item for item in records if item['outcome'] == 'cleared']
     assert cleared['estimated_score'] == cleared['smart_score']['calibrated_score']
     assert cleared['smart_score']['probability_percent'] is None
-    assert cleared['smart_score']['map_opening_margin'] == 4200
-    assert len([s for s in records if s['outcome'] == 'score_retired']) == retries
+    assert cleared['smart_score']['map_opening_margin'] == 1000
 
 
 def test_unknown_enhancements_and_legacy_reroll_veto_keep_opening(tmp_path):
     config = settings(score_screening='smart', target_score=50000, score_action='continuous')
     for name, profile, port in [('unknown', config, Maps()), ('veto', replace(config, reroll=False), Verified())]:
         result, events, log = run(tmp_path / name, profile, port)
-        assert result['batch_complete'] and port.enters == 1 and not port.retires
+        assert result['batch_complete'] is (name == 'veto')
+        if name == 'unknown':
+            assert result['outcome'] == 'score_opening_unverified' and port.active
+        assert port.enters == 1 and not port.retires
         assert not any(e['stage'] == 'score_retry' for e in events)
 
 
@@ -138,20 +146,25 @@ def test_small_personal_sample_keeps_original_error_base_and_no_probability(monk
     assert row['expected_score'] == row['map_expected_score'] == 43800
     row.update(reason='possible', rerolls=0, tickets=1)
     assert '个人参考 44,000' in describe(row, '开局')
+    row['no_event_score'] = 41_000
+    assert '不计后续事件时预计 41,000 分' in describe(row, '开局')
+    assert _forecast_fields(row)['no_event_score'] == 41_000
+    assert 'no_event_score' not in _forecast_fields(dict(row, no_event_score=99_999))
+    assert '不计后续事件' not in describe(dict(row, offset=1), '行进中')
     record = _forecast_fields(row)
     assert record['calibrated_score'] == 44000 and record['expected_score'] == 43800
     assert record['samples'] == 1 and record['probability_percent'] is None
 
 
-def test_repeated_underestimates_can_only_increase_map_protection(monkeypatch):
+def test_repeated_underestimates_do_not_lower_the_gate(monkeypatch):
     _model(monkeypatch, {3: (20000, 44000, 48500, False), 2: (20000, 41400, 48900, False)})
     history = ScoreHistory()
     history._residuals[0, 0] = [6000] * 3
     history._residuals[0, 1] = [-5000] * 4
     policy = smart(target_score=50000)
     _, row = planner.plan_score(_baseline(), 1, policy, history=history)
-    assert row['map_opening_margin'] == 6000 and row['map_expected_score'] == 44000
-    assert score_reason(policy, dict(row, enhancements_known=True)) == 'within_margin'
+    assert row['map_opening_margin'] == 1000 and row['map_expected_score'] == 44000
+    assert score_reason(policy, dict(row, enhancements_known=True)) == 'smart_low'
     assert row['map_probability_upper_percent'] is None
 
 
@@ -215,8 +228,8 @@ def test_partial_search_does_not_discard_opening(monkeypatch):
     assert score_reason(policy, info) == 'incomplete'
 
 
-@pytest.mark.parametrize('count,expected', [(0, 'smart_low'), (6, 'history_support'), (30, 'history_support')])
-def test_known_historical_upside_on_any_path_protects_map_even_with_sparse_groups(monkeypatch, count, expected):
+@pytest.mark.parametrize('count', [0, 6, 30])
+def test_historical_upside_is_advisory_only(monkeypatch, count):
     _model(monkeypatch, {3: (20000, 43800, 47200, False), 2: (20000, 43000, 47000, False)})
     history = ScoreHistory()
     history._residuals[0, 1] = [0] * (30 - count) + [6200] * count
@@ -225,20 +238,33 @@ def test_known_historical_upside_on_any_path_protects_map_even_with_sparse_group
     assert info['map_probability_upper_percent'] is None
     assert info['map_observed_hit'] is bool(count)
     assert info['map_expected_score'] + info['map_opening_margin'] < policy.target_score
-    assert score_reason(policy, dict(info, enhancements_known=True)) == expected
+    assert score_reason(policy, dict(info, enhancements_known=True)) == 'smart_low'
 
 
 @pytest.mark.parametrize('goals', [
     [dict(guild_id=1, clears=1), dict(guild_id=2, clears=1)],
     [dict(guild_id=2, clears=2)], [dict(guild_id=2, clears=2, mode='attempts')]])
 @pytest.mark.parametrize('spare', [0, 1])
-def test_score_reroll_reserves_entries_for_all_outstanding_goals(tmp_path, goals, spare):
-    config = settings(goals=goals, score_screening='smart', target_score=50000,
+def test_score_rerolls_ignore_legacy_entry_caps_across_goals(tmp_path, goals, spare):
+    config = settings(goals=goals, score_screening='smart', target_score=7200,
                       score_action='continuous', score_max_rerolls=2, score_ticket_limit=2 + spare)
-    port = Verified()
+    from pcr_maa.labyrinth.snapshots import OpeningSnapshot
+    from test_labyrinth import handoff_map_nodes
+
+    class Improving(Verified):
+        def read_opening(self, enter_id):
+            if self.enters <= 2:
+                return super().read_opening(enter_id)
+            nodes = [replace(n, block_type=3) if n.block_id == 20201 else n for n in handoff_map_nodes()]
+            snapshot = OpeningSnapshot.read(self.binding.account_id, enter_id,
+                dict(enter_id=enter_id, guild_id=self.guild, difficulty=self.difficulty),
+                dict(guild_id=self.guild, block_id=0, map_list=[n.payload() for n in nodes]))
+            return self.observe(**snapshot.payload())
+
+    port = Improving()
     result, events, log = run(tmp_path, config, port)
     assert result['batch_complete'] and sum(result['completed'].values()) == 2
-    assert port.enters == 2 + spare and port.retires == spare
-    assert any('保留开图额度' in line for line in log)
-    assert len([e for e in events if e['stage'] == 'score_retired']) == spare
-    assert any(row['smart_score']['reason'] == 'goals_reserved' for row in summaries(tmp_path))
+    assert port.enters == 4 and port.retires == 2
+    assert not any('保留开图额度' in line for line in log)
+    assert len([e for e in events if e['stage'] == 'score_retired']) == 2
+    assert sorted(s['estimated_score'] for s in summaries(tmp_path)) == [5100, 5100, 6200, 6200]

@@ -224,7 +224,7 @@ def test_score_resume_uses_fresh_session_then_bound_readback_once(reason):
 
 @pytest.mark.parametrize('change', [
     dict(score_action='hint'), dict(score_action='opening'), dict(target_score=0),
-    dict(score_max_rerolls=0), dict(score_ticket_limit=1), dict(mode='score'),
+    dict(score_max_rerolls=0), dict(mode='score'),
 ])
 def test_score_permission_requires_automatic_current_policy(change):
     client, port, batch, route = session(settings=replace(PLAN, policy=replace(POLICY, **change)))

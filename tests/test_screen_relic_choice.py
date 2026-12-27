@@ -25,7 +25,7 @@ def test_selection_and_separate_close_on_saved_frames(tmp_path, monkeypatch):
     resource = native.load_resource()
     tasker = native.bind(resource, controller)
     port = SimpleNamespace(tasker=tasker, progress={}, settings=SimpleNamespace(strategy={}),
-                           suggest=lambda *args: dict(action='select', choice_num=2))
+                           suggest=lambda *args: dict(action='select', choice_num=1))
     try:
         before = screen.observe(port, SimpleNamespace(kind='relic_reward'))
         assert [choice['relic_id'] for choice in before['choices']] == [25002, 35003, 15005]
@@ -59,7 +59,7 @@ def test_selection_and_separate_close_on_saved_frames(tmp_path, monkeypatch):
         native.stop_tasker(tasker)
 
 
-def test_relic_action_rejects_invalid_remote_selection():
+def test_relic_action_requires_local_offers_even_with_a_remote_reply():
     port = SimpleNamespace(suggest=lambda *args: dict(action='select', choice_num=True))
     before = dict(scene='relic_choice', choices=[], candidate_actions=[])
     assert screen.choose(port, before, {}, object()) is None
@@ -78,14 +78,14 @@ def test_close_requires_a_recognized_following_page_or_exact_next_offer_count():
     assert not screen.reconcile(action, before, dict(scene='relic_choice', remaining=1))
 
 
-def test_visible_relic_policy_uses_only_printed_stacks_and_preserves_player_priority():
-    from pcr_maa.labyrinth.strategies import Relic, choose_relic
+def test_equal_tiers_break_ties_by_effective_gain_then_player_priority():
+    from pcr_maa.labyrinth.strategies import choose_relic
 
-    offers = [Relic('hat', '弱体', 1), Relic('ring', '守备', 1), Relic('armor', '强化', 2)]
-    counts = {'弱体': 1, '守备': 0, '强化': 0}
-    assert choose_relic(counts, offers, area=2, visible_only=True).choice == offers[1]
-    assert choose_relic(counts, offers, area=2, priority=['强化'], visible_only=True).choice == offers[2]
-    assert choose_relic({'守备': 0, '强化': 0}, offers, area=2, visible_only=True) is None
+    offers = [SimpleNamespace(mark=mark, current=current, bonus=3, rarity=3)
+              for mark, current in [('弱体', 14), ('守备', 2), ('强化', 9)]]
+    assert choose_relic(offers) is offers[1]
+    assert choose_relic(offers, priority=['弱体', '强化']) is offers[2]
+    assert choose_relic(offers, priority=['弱体']) is offers[1]
 
 
 def test_r230_selected_card_changes_to_exact_relic_award_without_resending_selection(tmp_path, monkeypatch):
@@ -240,9 +240,8 @@ def test_r112_relic_detail_miss_reclassifies_before_observing_the_next_region(tm
         monitor.close()
 
 
-def test_r195_three_verified_offers_resume_with_map_counts_or_visible_card_scores(tmp_path, monkeypatch):
+def test_r195_three_verified_offers_resume_with_highest_tier_independent_of_preview(tmp_path, monkeypatch):
     from dataclasses import replace
-    from pcr_maa import player_log
     from pcr_maa.labyrinth import relics, screen_relic_preview
     from pcr_maa.labyrinth.config import Settings
     from pcr_maa.labyrinth.screen_port import ScreenGamePort
@@ -261,8 +260,6 @@ def test_r195_three_verified_offers_resume_with_map_counts_or_visible_card_score
     controller = SavedImages([[native.read_image(frame)]])
     resource = native.load_resource(cpu_only=True)
     tasker = native.bind(resource, controller)
-    messages = []
-    monkeypatch.setattr(player_log, 'text', messages.append)
     try:
         port = ScreenGamePort(tasker, Settings.parse(row['settings']), 'cn-bilibili', lambda: False)
         port.set_progress(state)
@@ -272,24 +269,17 @@ def test_r195_three_verified_offers_resume_with_map_counts_or_visible_card_score
         offers = port._screen_relic_offers
         assert [(o.identity['id'], o.mark, o.current) for o in offers] == [
             (12004, '弱体', 1), (15002, '守备', 0), (24005, '强化', 0)]
-        assert relics.choose_offer(offers, area=2) is None
-        # With the old journal and no preview available, only the printed evidence counts.
-        assert port.choose_action(seen, state, None)['relic_id'] == 15002
-        assert any('按当前可见卡面选择第2张' in line for line in messages)
-        assert relics.choose_visible_offer(offers, area=2, priority=['强化']).identity['id'] == 24005
+        assert relics.choose_offer(offers, area=2).identity['id'] == 24005
+        assert port.choose_action(seen, state, None)['relic_id'] == 24005
         incomplete = [replace(offers[0], identity=None), *offers[1:]]
-        assert relics.choose_visible_offer(incomplete, area=2, priority=[]) is None
         with pytest.raises(BatchStopped, match='relic_identity_unknown'):
             screen._offers(SimpleNamespace(read_offers=lambda: incomplete))
-        # The preview carries only positive observations. Even without a visible critical
-        # mark, every remaining completion agrees on the second card.
-        messages.clear()
+        # Preview counters and external recommendations cannot demote the two-star card.
         monkeypatch.setattr(screen_relic_preview, 'observed_stacks', lambda *args: {'加速': 4, '弱体': 1})
-        assert port.choose_action(seen, state, None)['relic_id'] == 15002
-        assert not any('按当前可见卡面选择' in line for line in messages)
-        for slot, uid in enumerate(ids, 1):
+        assert port.choose_action(seen, state, None)['relic_id'] == 24005
+        for slot in range(1, len(ids) + 1):
             monkeypatch.setattr(port, 'suggest', lambda *args, slot=slot: dict(action='select', choice_num=slot))
-            assert port.choose_action(seen, state, object())['relic_id'] == uid
+            assert port.choose_action(seen, state, object())['relic_id'] == 24005
         assert not controller.clicks and not controller.swipes
     finally:
         assert native.stop_tasker(tasker)['idle']

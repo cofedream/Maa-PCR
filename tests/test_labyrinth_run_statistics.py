@@ -243,7 +243,7 @@ class _ReceiptPort(Port):
 
 def test_batch_commits_three_independent_results_without_touching_other_counters(tmp_path):
     port = _ReceiptPort(('defeated', 'cleared', 'stopped'))
-    batch = Batch(Settings((Goal(1, 2),)), port, Journal(tmp_path), port.binding)
+    batch = Batch(Settings((Goal(1, 2),), difficulty=1), port, Journal(tmp_path), port.binding)
     result = batch.run()
     assert result['outcome'] == 'stopped' and result['completed'] == {1: 1} and batch.failed == {1: 1}
     rows = [read(p) for p in (tmp_path/'statistics').glob('*/*.json')]
@@ -259,7 +259,7 @@ def test_batch_commits_three_independent_results_without_touching_other_counters
 def test_unwritable_history_does_not_block_batch_or_ledger(tmp_path):
     (tmp_path/'statistics').write_text('unchanged', encoding='utf-8')
     port = _ReceiptPort(('cleared', 'cleared'))
-    batch = Batch(Settings((Goal(1, 2),)), port, Journal(tmp_path), port.binding)
+    batch = Batch(Settings((Goal(1, 2),), difficulty=1), port, Journal(tmp_path), port.binding)
     result = batch.run()
     assert result['batch_complete'] and result['completed'] == {1: 2}
     assert (tmp_path/'statistics').read_text(encoding='utf-8') == 'unchanged'
@@ -281,7 +281,7 @@ def test_unresolved_retry_is_never_counted_or_replayed_on_later_launch(tmp_path)
             batch.transaction('retry_battle', dict(expected, retry=1), unresolved)
             pytest.fail('an unresolved retry must stop the batch')
 
-    journal, port, settings = Journal(tmp_path), UncertainPort(), Settings((Goal(1, 1),))
+    journal, port, settings = Journal(tmp_path), UncertainPort(), Settings((Goal(1, 1),), difficulty=1)
     first = Batch(settings, port, journal, port.binding).run()
     assert first['outcome'] == 'battle_result_unknown' and first['completed'] == {1: 0}
     before = journal.events()
@@ -304,7 +304,7 @@ def test_score_and_victory_do_not_replace_return_to_top_verification(tmp_path):
             return super().top()
 
     port = MissingTopPort(('cleared',))
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     assert result['outcome'] == 'observation_unknown' and result['completed'] == {1: 0}
     [path] = (tmp_path/'statistics').glob('*/*.json')
     data = read(path)

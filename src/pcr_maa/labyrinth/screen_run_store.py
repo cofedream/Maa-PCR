@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from ..preset_execution import Journal
 from .batch import BatchStopped
+from .records import _same_settings
 
 
 def _valid_id(value):
@@ -96,6 +97,25 @@ def _joined_operation(row):
             or state.get('last_action') != original['action'] or state.get('last_before') != original.get('before')):
         return None
     return ident
+
+
+def _legacy_screen_limits_only(saved, selected):
+    # A screen batch never rerolls. Old snapshots retained the inactive
+    # attempt count; the current GUI writes one initial attempt and no timer.
+    if (type(saved) is not dict or type(selected) is not dict
+            or 'max_seconds' not in saved or 'max_seconds' in selected
+            or saved.get('reroll') is not False or selected.get('reroll') is not False
+            or type(saved.get('route')) is not dict or saved['route'].get('mode') not in ('value', 'template')):
+        return False
+    before, after = saved.get('max_attempts'), selected.get('max_attempts')
+    if type(before) is not int or not 1 <= before <= 5000 or type(after) is not int or after not in (before, 1):
+        return False
+    expected = dict(selected, max_attempts=before)
+    if not _same_settings(saved, expected):
+        return False
+    # In particular a numeric 1 must not match a true purchase permission.
+    expected['max_seconds'] = saved['max_seconds']
+    return json.dumps(saved, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
 def _goal_changed(old, new):
@@ -238,7 +258,7 @@ class ScreenRunStore:
                 if old_binding != binding or type(old_binding.get('account_id')) is not type(binding.get('account_id')):
                     raise BatchStopped('screen_checkpoint_binding_changed')
                 old_settings = self._row['settings']
-                if old_settings != self._settings:
+                if old_settings != self._settings and not _legacy_screen_limits_only(old_settings, self._settings):
                     pending = self._row['pending']
                     if (reconcile_joined_only and type(binding.get('account_id')) is int and binding['account_id'] > 0
                             and pending is not None and pending['action'].get('type') == 'close_joined'):

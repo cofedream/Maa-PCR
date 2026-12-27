@@ -17,7 +17,7 @@ from test_labyrinth import map_nodes
 
 BINDING = Binding(123, 'synthetic')
 SERVER = get_server('cn-bilibili')
-PLAN = Settings((Goal(1, 1),))
+PLAN = Settings((Goal(1, 1),), difficulty=1)
 TOP = dict(enter_id=175, guild_id=1, difficulty=1)
 COMPONENT = SERVER.package + '/.MainActivity'
 
@@ -120,7 +120,7 @@ def prepare(folder, change=None):
     journal = prior(folder, change)
     client = Client(change)
     port = ProtocolAcquisitionPort(client, NS(server=SERVER), BINDING)
-    request = NS(settings=Settings((Goal(1, 2),)) if change=='settings' else PLAN, server=SERVER.server_id, keep_old_run=True)
+    request = NS(settings=Settings((Goal(1, 2),), difficulty=1) if change=='settings' else PLAN, server=SERVER.server_id, keep_old_run=True)
     prepare_restart(request, port, journal, lambda: False, lambda _:pytest.fail('no retirement'))
     return client, port, journal
 

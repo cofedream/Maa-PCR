@@ -1,13 +1,15 @@
 """Independent, data-only configuration; credentials are never persisted."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 import math,re
-from .routes import Policy, SCORE_FIELDS, SMART_MODE
+from .routes import LEGACY_SCORE_FIELDS, Policy, SCORE_FIELDS, SMART_MODE
 from .strategies import MARKS, ALIASES
 
 # 黎明界出发公会序号（游戏 2026-11-13 由 5 个增加到 10 个）；opening_rosters /
 # guild_units 以字符串键保存，校验时与这里比对。
 GUILD_COUNT = 10
+DEFAULT_DIFFICULTY = 5
+SCORE_TARGETS = (12000, 30000, 35000, 42500, 50000)
 GUILD_IDS = frozenset(str(i) for i in range(1, GUILD_COUNT + 1))
 
 
@@ -171,10 +173,9 @@ class Strategy:
 @dataclass(frozen=True)
 class Settings:
     goals: tuple[Goal,...]
-    difficulty: int = 1
+    difficulty: int = DEFAULT_DIFFICULTY
     reroll: bool = True
     max_attempts: int = 100
-    max_seconds: int = 1800
     buy_relics: bool = True
     refresh_shop: bool = True
     policy: Policy = Policy()
@@ -187,7 +188,7 @@ class Settings:
             route_options.update((key, getattr(self.policy, key)) for key in sorted(SCORE_FIELDS))
             route_options['target_score'] = self.policy.target_score
         return dict(version=1,goals=[dict(guild_id=g.guild_id,clears=g.clears,**({'mode':g.mode} if g.mode!='clears' else {})) for g in self.goals],
-            difficulty=self.difficulty,reroll=self.reroll,max_attempts=self.max_attempts,max_seconds=self.max_seconds,
+            difficulty=self.difficulty,reroll=self.reroll,max_attempts=self.max_attempts,
             buy_relics=self.buy_relics,refresh_shop=self.refresh_shop,strategy=self.strategy.payload(),route=dict(mode=self.policy.mode,
                 perfect_start=self.policy.perfect_start,allowance=self.policy.allowance,third_choice=self.policy.third_choice,
                 area3_bosses=list(self.policy.area3_bosses),area5_bosses=list(self.policy.area5_bosses),**route_options))
@@ -207,25 +208,41 @@ class Settings:
             if g.get('mode','clears') not in ('clears','attempts'):raise ValueError('invalid_goal_mode')
             result.append(Goal(g['guild_id'],g['clears'],g.get('mode','clears')))
         if len({g.guild_id for g in result})!=len(result): raise ValueError('duplicate_guild_goal')
-        nums={k:v.get(k,d) for k,d in [('difficulty',1),('max_attempts',100),('max_seconds',1800)]}
+        nums={k:v.get(k,d) for k,d in [('difficulty',DEFAULT_DIFFICULTY),('max_attempts',100),('max_seconds',1800)]}
         for k,(lo,hi) in {'difficulty':(1,5),'max_attempts':(1,5000),'max_seconds':(1,1800)}.items():
             if type(nums[k]) is not int or not lo<=nums[k]<=hi: raise ValueError('invalid_'+k)
         flags={k:v.get(k,d) for k,d in [('reroll',True),('buy_relics',True),('refresh_shop',True)]}
         if any(type(x) is not bool for x in flags.values()): raise ValueError('invalid_flag')
+        # Legacy time limits are validated for compatibility, never carried into a run.
+        del nums['max_seconds']
+        flags['refresh_shop'] = True
         r=v.get('route',{})
         allowed_route = {'mode','perfect_start','allowance','third_choice','area3_bosses','area5_bosses','min_ex_battles','target_score'}
         if type(r) is not dict:
             raise ValueError('invalid_route_policy')
         if r.get('mode') == SMART_MODE:
-            allowed_route.update(SCORE_FIELDS)
+            allowed_route.update(SCORE_FIELDS, LEGACY_SCORE_FIELDS)
         if set(r) - allowed_route:
             raise ValueError('invalid_route_policy')
         if any(type(x) is not list for k,x in r.items() if k.endswith('_bosses')): raise ValueError('invalid_boss_filter')
         strategy=Strategy.parse(v.get('strategy',{}))
         policy=Policy(**{k:tuple(x) if k.endswith('_bosses') else x for k,x in r.items()})
         if policy.mode == SMART_MODE:
-            # An old master switch can veto automation, never opt a player in.
-            flags['reroll'] = flags['reroll'] and policy.score_action != 'hint'
+            # The new UI has one opening filter and one count of additional attempts.
+            # A saved zero target previously disabled score-based retirement. Do not
+            # turn it into a new automatic filter just by loading an old profile.
+            reference = SCORE_TARGETS[nums['difficulty'] - 1]
+            compact = 'max_seconds' not in v and not LEGACY_SCORE_FIELDS.intersection(r)
+            explicit_count = (compact and 'score_action' not in r and v.get('reroll') is True
+                              and 'score_max_rerolls' in r)
+            automatic = (flags['reroll'] and (policy.score_action != 'hint' or explicit_count)
+                         and r.get('target_score', reference if compact else 0) > 0
+                         and policy.score_max_rerolls > 0)
+            flags['reroll'] = automatic
+            policy = replace(policy, score_action='opening' if automatic else 'hint',
+                             score_screening='smart', score_estimate_filter=False,
+                             score_min_probability=5, target_score=policy.target_score or reference,
+                             score_max_rerolls=policy.score_max_rerolls if automatic else 0)
         if policy.mode in ('score', SMART_MODE):
             from .routes import max_ex_battles
             if policy.min_ex_battles>max_ex_battles(nums['difficulty']):

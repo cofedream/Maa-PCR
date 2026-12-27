@@ -170,12 +170,12 @@ def test_restart_pending_enter_intent_scope(tmp_path, guild, valid):
             pending_intent(journal, binding)
 
 
-# Default trios synced from the upstream 2026-11-13 commit a9ac22e67d
-# ("新增5个公会与开局角色配置") for the five guilds added by the game update.
+# CN guilds 6..10 from a9ac22e67d, with the guild 8 trio refreshed from
+# Flysky701/LimingjieDesktop 6271e88f.
 SYNCED_NEW_GUILD_DEFAULTS = {
     6: (('1348',), ('1344',), ('1054', '1116')),
     7: (('1082',), ('1117',), ('1138',)),
-    8: (('1038',), ('1026',), ('1128',)),
+    8: (('1033',), ('1026',), ('1038',)),
     9: (('1079',), ('1168',), ('1251',)),
     10: (('1056',), ('1299',), ('1051',)),
 }

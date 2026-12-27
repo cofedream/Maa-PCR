@@ -8,7 +8,8 @@ from pcr_maa.labyrinth.config import Settings,Goal
 from pcr_maa.labyrinth.batch import Batch,Binding
 from pcr_maa.labyrinth.snapshots import OpeningSnapshot
 from pcr_maa.labyrinth.handoff import match_current_marker_consensus
-from pcr_maa.labyrinth.strategies import Relic,choose_relic,opening_roster,next_opening_role,shop_relic
+from pcr_maa.labyrinth.strategies import Relic,choose_relic,opening_roster,next_opening_role
+from pcr_maa.labyrinth.shop_planning import choose_shop
 from pcr_maa.preset_execution import Journal
 
 def map_nodes(difficulty=1,*,template=False,boss3=4,boss5=3):
@@ -66,23 +67,25 @@ class StrategyTests(unittest.TestCase):
             opening_roster(11,{'1056'})
         with self.assertRaises(ValueError):
             next_opening_role(11,{'1056'},{'1056'})
-    def test_relic_capstone_debuff_and_unknowns(self):
-        relics=[Relic('a','加速',3),Relic('b','弱体',3),Relic('c','守备',5,False)]
-        self.assertEqual(choose_relic({'加速':12,'弱体':12},relics,area=1).choice.relic_id,'b')
-        self.assertIsNone(choose_relic({},[Relic('u','未知',2)]))
-        self.assertEqual(choose_relic({},[Relic('c','暴击',5)],area=1).phase,'baseline')
+    def test_relic_tier_outranks_capstone_and_priority(self):
+        from types import SimpleNamespace as Card
+        capstone = Card(mark='弱体', bonus=1, current=14, rarity=1)
+        high = Card(mark='守备', bonus=1, current=15, rarity=3)
+        unknown = Card(mark='会心', bonus=2, current=0, rarity=None)
+        self.assertIs(choose_relic([capstone, high, unknown], priority=['弱体']), high)
+        self.assertIsNone(choose_relic([capstone, unknown]))
+        self.assertEqual(Relic('c', '暴击', 5).mark, '会心')
     def test_purchase_limits(self):
-        item=dict(verified=True,kind='relic',currency='run_coins',price=100,purchasable=True,relic=Relic('r','守备',5))
-        self.assertEqual(shop_relic({},[item],balance=100),item)
+        item=dict(verified=True,kind='relic',currency='run_coins',price=100,purchasable=True,rarity=1)
+        self.assertIs(choose_shop(area=1, offers=[item], balance=100).offer,item)
         for change in ({'currency':'jewels'},{'verified':False},{'price':True},{'kind':'role_imprint'}):
-            self.assertIsNone(shop_relic({},[dict(item,**change)],balance=100))
-        self.assertIsNone(shop_relic({},[item],balance=99))
-        self.assertIsNone(shop_relic({},[item],balance=100,buy=False))
-        self.assertIsNone(shop_relic({},[item],balance=100,area=4))
+            self.assertIsNone(choose_shop(area=1, offers=[dict(item,**change)], balance=100).offer)
+        self.assertIsNone(choose_shop(area=1, offers=[item], balance=99).offer)
+        self.assertIsNone(choose_shop(area=4, offers=[item], balance=100).offer)
     def test_config_credentials_cannot_persist(self):
         value=dict(version=1,goals=[dict(guild_id=1,clears=1)])
         settings=Settings.parse(value)
-        self.assertTrue(settings.reroll);self.assertEqual(settings.max_attempts,100);self.assertEqual(settings.max_seconds,1800)
+        self.assertTrue(settings.reroll);self.assertEqual(settings.max_attempts,100);self.assertNotIn('max_seconds',settings.payload())
         for change in ({'password':'secret'},{'reroll':'true'},{'refresh_shop':'true'},{'route':{'area3_bosses':'312505'}},{'version':True}):
             with self.assertRaises(ValueError): Settings.parse(dict(value,**change))
 
@@ -96,13 +99,14 @@ class ConfigBudgetTests(unittest.TestCase):
                 self.assertIs(settings.reroll,expected)
                 self.assertIs(Settings.parse(settings.payload()).reroll,expected)
 
-    def test_reroll_budget_accepts_confirmed_caps_and_smaller_values(self):
+    def test_reroll_budget_keeps_attempts_but_drops_legacy_seconds(self):
         base=dict(version=1,goals=[dict(guild_id=1,clears=1)])
         for attempts,seconds in ((5000,1800),(100,1800),(1,1),(4999,1799)):
             with self.subTest(attempts=attempts,seconds=seconds):
                 settings=Settings.parse(dict(base,max_attempts=attempts,max_seconds=seconds))
-                self.assertEqual((settings.max_attempts,settings.max_seconds),(attempts,seconds))
-                self.assertEqual((settings.payload()['max_attempts'],settings.payload()['max_seconds']),(attempts,seconds))
+                self.assertEqual(settings.max_attempts,attempts)
+                self.assertEqual(settings.payload()['max_attempts'],attempts)
+                self.assertNotIn('max_seconds',settings.payload())
                 self.assertTrue(settings.reroll)
     def test_reroll_budget_rejects_above_confirmed_caps(self):
         base=dict(version=1,goals=[dict(guild_id=1,clears=1)])
@@ -227,31 +231,35 @@ class BatchTests(unittest.TestCase):
     def run_batch(self,port,settings=None,**kw):
         with _LedgerDirectory() as tmp:
             journal=Journal(tmp)
-            result=Batch(settings or Settings((Goal(1,2),)),port,journal,port.binding,**kw).run()
+            result=Batch(settings or Settings((Goal(1,2),),difficulty=1),port,journal,port.binding,**kw).run()
             return result,journal.events()
     def test_only_confirmed_clears_count_and_goals_loop(self):
-        port=Port();result,events=self.run_batch(port,Settings((Goal(1,2),Goal(2,1))))
+        port=Port();result,events=self.run_batch(port,Settings((Goal(1,2),Goal(2,1)),difficulty=1))
         self.assertTrue(result['batch_complete']);self.assertEqual(result['completed'],{1:2,2:1});self.assertEqual(port.enters,3)
         self.assertEqual(len(events),6)
     def test_defeat_stops_batch(self):
         port=Port(defeated=True);result,_=self.run_batch(port)
         self.assertEqual(result['outcome'],'defeated');self.assertEqual(result['completed'],{1:0});self.assertEqual(port.enters,1)
     def test_reroll_disabled_never_retires(self):
-        port=Port(bad=True);result,_=self.run_batch(port,Settings((Goal(1,1),),reroll=False))
+        port=Port(bad=True);result,_=self.run_batch(port,Settings((Goal(1,1),),difficulty=1,reroll=False))
         self.assertEqual(result['outcome'],'opening_not_matching');self.assertEqual(port.retires,0)
     def test_default_reroll_retries_unmatched_opening(self):
-        port=Port(bad=True);result,_=self.run_batch(port,Settings((Goal(1,1),),max_attempts=3))
+        port=Port(bad=True);result,_=self.run_batch(port,Settings((Goal(1,1),),difficulty=1,max_attempts=3))
         self.assertEqual(result['outcome'],'reroll_attempt_limit');self.assertEqual(port.enters,3);self.assertEqual(port.retires,2)
     def test_attempt_limit_keeps_last_opening(self):
-        port=Port(bad=True);result,_=self.run_batch(port,Settings((Goal(1,1),),reroll=True,max_attempts=3))
+        port=Port(bad=True);result,_=self.run_batch(port,Settings((Goal(1,1),),difficulty=1,reroll=True,max_attempts=3))
         self.assertEqual(result['outcome'],'reroll_attempt_limit');self.assertEqual(port.enters,3);self.assertEqual(port.retires,2)
-    def test_time_limit_no_new_input(self):
-        ticks=iter((0,1800));port=Port()
-        result,_=self.run_batch(port,clock=lambda:next(ticks))
-        self.assertEqual(result['outcome'],'reroll_time_limit');self.assertEqual(port.enters,0)
+    def test_only_count_limits_opening_retries_even_after_old_time_limit(self):
+        from itertools import count
+        ticks=count(0,1801)
+        port=Port(bad=True)
+        settings=Settings.parse(dict(version=1,difficulty=1,goals=[dict(guild_id=1,clears=1)],max_attempts=3,max_seconds=1))
+        result,_=self.run_batch(port,settings,clock=lambda:next(ticks))
+        self.assertEqual(result['outcome'],'reroll_attempt_limit')
+        self.assertEqual((port.enters,port.retires),(3,2))
     def test_unknown_intent_survives_and_blocks_reentry(self):
         with _LedgerDirectory() as tmp:
-            port=Port(unknown_enter=True);journal=Journal(tmp);settings=Settings((Goal(1,1),))
+            port=Port(unknown_enter=True);journal=Journal(tmp);settings=Settings((Goal(1,1),),difficulty=1)
             result=Batch(settings,port,journal,port.binding).run()
             self.assertEqual(result['outcome'],'adapter_failed');self.assertEqual(journal.events()[-1]['state'],'in_flight')
             original=journal.path.read_bytes()
@@ -278,7 +286,7 @@ class CurrentReceiptBatchTests(unittest.TestCase):
    with self.subTest(change=change):
     class Wrong(Port):
      def handoff(self,*args):return dict(super().handoff(*args),**change)
-    result,_=self.run_batch(Wrong(),Settings((Goal(1,1),)))
+    result,_=self.run_batch(Wrong(),Settings((Goal(1,1),),difficulty=1))
     self.assertEqual(result['outcome'],expected);self.assertEqual(result['completed'],{1:0})
 
  def test_complete_current_receipt_with_wrong_id_or_unfinished_search_stops(self):
@@ -287,5 +295,5 @@ class CurrentReceiptBatchTests(unittest.TestCase):
     class Wrong(Port):
      def handoff(self,*args):
       result=super().handoff(*args);result['current_binding'][field]=value;return result
-    result,_=self.run_batch(Wrong(),Settings((Goal(1,1),)))
+    result,_=self.run_batch(Wrong(),Settings((Goal(1,1),),difficulty=1))
     self.assertEqual(result['outcome'],'handoff_current_binding_unknown');self.assertEqual(result['completed'],{1:0})

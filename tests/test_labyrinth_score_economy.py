@@ -28,8 +28,8 @@ ADAPTIVE = dict(shop_planning='adaptive')
 
 
 @pytest.mark.parametrize('route,guild,old,direct,units,relics,result,shops,ex', [
-    (SCORE, 3, 39800, 28600, 37, 20, 44000, [3, 5], 5),
-    (STABLE, 1, 29200, 19600, 42, 13, 33200, [2, 3, 5], 0)])
+    (SCORE, 3, 39800, 28600, 37, 20, 44000, [3, 4, 5], 5),
+    (STABLE, 1, 29200, 19600, 42, 13, 33200, [2, 3, 4, 5], 0)])
 def test_opening_preserves_observed_potential_and_tail_reproduces_settlement(
         route, guild, old, direct, units, relics, result, shops, ex):
     state = dict(guild_id=guild, shop_strategy=ADAPTIVE, refresh_shop=False)
@@ -127,9 +127,13 @@ def test_unknown_event_mix_is_not_assumed_to_be_a_map_victory():
     route = path('15', '15', '18')
     report = project_score(route, 1, 0, dict(guild_id=9, enhance_node_ids=[]))
     assert report['ex_battles'] == 0 and report['risk'] == report['remaining_events'] == 2
-    assert report['economy']['battle_gold'] == report['economy']['event_gold'] == 0
-    assert report['upper_economy']['event_units'] == 4 and report['upper_economy']['event_gold'] == 280
-    assert report['upper_score'] - report['expected_score'] == 400
+    assert report['economy']['battle_gold'] == 0
+    # Guild nine. Area one averages 259 coins, area two 420. The arenas
+    # grant collections and coins but no extra map win points.
+    assert report['economy']['event_gold'] == 679
+    assert report['expected_score'] - report['no_event_score'] == 420
+    assert report['upper_score'] - report['no_event_score'] == 600
+    assert report['upper_economy']['event_relics'] == 2
     assert not report['upper_certified']
 
 
@@ -143,7 +147,8 @@ def test_favorable_scenario_named_recruit_is_unique_and_an_arena_is_not_an_ex_no
     assert ideas['ex_battles'] == 0 and ideas['risk'] == 3
     assert ideas['upper_economy']['event_units'] == 7
     assert ideas['upper_economy']['event_relics'] == 2
-    assert ideas['upper_score'] - ideas['expected_score'] == 2200
+    assert ideas['upper_score'] - ideas['no_event_score'] == 2200
+    assert ideas['no_event_score'] < ideas['expected_score'] < ideas['upper_score']
     owned = project_score(route, 5, 0, dict(state, jun_owned=True))
     assert owned['upper_score'] == ideas['upper_score'] - 200
     assert not owned['upper_economy']['event_cases'][0]['includes_jun']
@@ -161,16 +166,17 @@ def test_event_options_cannot_grant_two_exclusive_rewards():
 def test_theoretical_collection_uses_event_support_once_per_draw_and_limited_shelves():
     state = dict(guild_id=3, shop_strategy=ADAPTIVE, refresh_shop=True)
     regular = project_score(SCORE, 5, 0, state)
-    assert regular['theoretical_score'] == 50600  # 39800 + 2 * (400 + 300+500+600 + 4*900)
+    # 3 and 5 can each see three shelves. Area four allows only imprints.
+    assert regular['theoretical_score'] == 43400 + 2 * (6*900 + 300)
     assert regular['upper_score'] < regular['theoretical_score'] and not regular['upper_certified']
     without = project_score(SCORE, 5, 0, dict(state, buy_relics=False))
     assert without['theoretical_score'] == 43400
     no_refresh = project_score(SCORE, 5, 0, dict(state, refresh_shop=False))
-    assert no_refresh['theoretical_score'] == 47000
+    assert no_refresh['theoretical_score'] == 43400 + 2 * (2*900 + 300)
     once = project_score(SCORE, 5, 0, dict(state, shop_strategy=dict(ADAPTIVE, shop_refresh_limit=1)))
-    assert once['theoretical_score'] == 48800
+    assert once['theoretical_score'] == 43400 + 2 * (4*900 + 300)
     visit_four = project_score(SCORE, 5, 0, dict(state, shop_strategy=dict(ADAPTIVE, refresh_from_area=4)))
-    assert visit_four['theoretical_score'] == 50600 + 3 * 1500 * 2
+    assert visit_four == regular
     assert not visit_four['upper_certified']
 
 
@@ -211,15 +217,17 @@ def test_reference_basket_and_actual_wallet_stay_distinct_after_a_different_shel
                  enhance_node_ids=[11, 21, 31, 41])
     before = next(i for i, n in enumerate(SCORE.nodes) if n.block_type == 7)
     model = project_score(SCORE, 5, before, state)['economy']
-    first, last = model['shops']
-    assert (first['initial'], first['reserved'], first['balance']) == (10380, 5190, 6220)
-    assert first['prices'] == [1170, 1170, 1820] and last['reserved'] == 0
+    first, fourth, last = model['shops']
+    assert (first['initial'], first['reserved'], first['balance']) == (10380, 0, 4660)
+    # At -35% a two-star relic and a choice imprint cost exactly the same.
+    assert first['prices'] == [1170, 1170, 1820, 780, 780] and last['reserved'] == 0
+    assert fourth['prices'] == [780, 780] and fourth['relics'] == 0
     # Replace the first shop's projected future by the next absolute wallet.
     before_last = len(SCORE.nodes) - 2
     final = project_score(SCORE, 5, before_last, dict(state, gold=14790))['economy']
     # A 1/1/2-star forecast differs from a 1/2/2 roll by 650 coins.
-    assert final['shop_cost'] == 7540 and final['final_gold'] == 7250
-    assert final['shop_relics'] == 3 and final['shop_units'] == 3
+    assert final['shop_cost'] == 5720 and final['final_gold'] == 9070
+    assert final['shop_relics'] == 3 and final['shop_units'] == 2
     after = project_score(SCORE, 5, before_last + 1, dict(state, gold=14790 - 8190))['economy']
     assert after['gold'] == after['final_gold'] == 6600 and after['shop_cost'] == 0
 
@@ -231,7 +239,8 @@ def test_smart_score_and_score_both_choose_the_higher_collection_bundle(monkeypa
         run, _, state, _, plans = visit(monkeypatch, balance=1820, remaining=0, final=True,
                                         area=5, shelf=scoring_shelf(), mode=mode)
         assert len(run()['purchases']) == 2
-        assert state['coins'] == 20 and plans[0][1]['estimated_base_points'] == 400
+        assert state['coins'] == 20
+        assert [p['estimated_base_points'] for _, p in plans if p['action'] == 'buy'] == [200, 200]
 
 
 def test_area_and_refresh_policy_limits_and_balance_floor_are_applied_per_shop():
@@ -239,7 +248,7 @@ def test_area_and_refresh_policy_limits_and_balance_floor_are_applied_per_shop()
                  refresh_shop=True)
     model = project_score(SCORE, 5, 0, state)['economy']
     assert [s['area'] for s in model['shops']] == [3, 4, 5]
-    assert [s['refresh_cost'] for s in model['shops']] == [0, 300, 300]
+    assert [s['refresh_cost'] for s in model['shops']] == [300, 0, 300]
     assert model['refresh_cost'] == 600
     stopped = project_score(SCORE, 5, 0, dict(state, shop_strategy=dict(
         state['shop_strategy'], refresh_min_balance=50_000)))['economy']
@@ -249,16 +258,73 @@ def test_area_and_refresh_policy_limits_and_balance_floor_are_applied_per_shop()
     assert no_shops['economy']['refresh_cost'] == no_shops['economy']['shop_cost'] == 0
     limited = project_score(SCORE, 5, 0, dict(state, shop_strategy=dict(
         ADAPTIVE, area3_shop_min_relic_rarity=2), refresh_shop=False))['economy']
-    assert limited['shops'][0]['prices'] == [2800]
+    assert limited['shops'][0]['prices'] == [1800, 1800, 2800, 1200, 1200]
 
 
-def test_coin_reserve_does_not_turn_affordable_stock_into_an_exhausted_shelf():
+def test_old_equal_share_reserve_and_first_area_refresh_are_retired():
     route = path('17', '17', '18')
     state = dict(units=15, gold=6600, refresh_shop=True, shop_strategy=dict(ADAPTIVE, refresh_from_area=1))
     first, last = project_score(route, 1, 0, state)['economy']['shops']
-    assert first['reserved'] == 3300 and first['prices'] == [1800]
+    assert first['reserved'] == 0 and first['prices'] == [1800, 1800, 2800]
     assert first['refreshes'] == 0 and first['refresh_cost'] == 0
-    assert first['balance'] == last['initial'] == 4800
+    assert first['balance'] == last['initial'] == 200
+
+
+@pytest.mark.parametrize('settings', [None, 'legacy', 'adaptive', Strategy(
+    shop_planning='adaptive', refresh_from_area=5, area3_shop_min_relic_rarity=3)])
+def test_every_mode_spends_on_both_rows_and_only_refreshes_at_three_and_five(settings):
+    route = path('17', '17', '178', '17', '178')
+    state = dict(guild_id=3, enhance_node_ids=[21], gold=100000, units=25, relics=10,
+                 inventory_verified=True, refresh_shop=True, shop_strategy=settings)
+    report = project_score(route, 5, 0, state)
+    first, second, third, fourth, last = report['economy']['shops']
+    shelf = [1170, 1170, 1820, 780, 780]
+    for visit in (first, second):
+        assert visit['prices'] == shelf and visit['refreshes'] == 0
+    for visit in (third, last):
+        assert visit['prices'] == shelf * 3 and visit['refresh_cost'] == 900
+        assert visit['refreshes'] == 2 and visit['units'] == 6 and visit['relics'] == 9
+    assert fourth['prices'] == [780, 780] and fourth['refreshes'] == 0
+    assert report['shop_score'] == 2 * (8 * (3 * 200 + 2 * 100) + 2 * 100)
+    assert not report['upper_certified']
+    # Cached projections must never share a mutable ledger with a later call.
+    third['prices'].clear()
+    assert project_score(route, 5, 0, state)['economy']['shops'][2]['prices'] == shelf * 3
+
+
+@pytest.mark.parametrize('surplus,floor,spent', [(779, 0, False), (780, 0, True),
+                                                 (780, 900, False), (900, 900, True)])
+def test_third_area_refresh_after_both_rows_requires_an_affordable_next_purchase(surplus, floor, spent):
+    state = dict(guild_id=3, enhance_node_ids=[21], gold=5720 + 300 + surplus,
+                 shop_strategy=dict(refresh_from_area=5, refresh_min_balance=floor))
+    third, = project_score(path('16', '16', '178'), 1, 0, state)['economy']['shops']
+    assert third['refresh_cost'] == (300 if spent else 0)
+    assert third['prices'] == [1170, 1170, 1820, 780, 780] + ([780] if spent else [])
+    assert third['balance'] == (surplus - 780 if spent else 300 + surplus)
+
+
+@pytest.mark.parametrize('area,final,bonus', [(3, True, False), (5, False, False), (5, True, True)])
+def test_mixed_stock_spends_on_three_star_only_after_the_last_refresh(monkeypatch, area, final, bonus):
+    from pcr_maa.labyrinth import score_economy
+
+    def mixed(*args):
+        return [dict(kind='relic', rarity=3, price=2470),
+                dict(kind='relic', rarity=2, price=1820),
+                dict(kind='relic', rarity=1, price=1170),
+                dict(kind='role_imprint', choice_imprint=True, price=1820),
+                dict(kind='role_imprint', choice_imprint=False, price=780),
+                dict(kind='role_imprint', choice_imprint=False, price=780)]
+
+    monkeypatch.setattr(score_economy, '_shelf', mixed)
+    # Avoid storing the synthetic stock under a production cache key.
+    basket = score_economy._basket.__wrapped__
+    initial = 2 * (1170 + 1820 + 2 * 780) + 300 + 2470
+    left, prices, relics, cycles = basket(area, initial, 35, False, final, (300,), 0)
+    assert cycles == 1 and relics == 4 + bonus
+    assert prices == (1170, 1820, 780, 780) * 2 + (2470,) * bonus
+    assert left == (0 if bonus else 2470)
+    # Preserve the player's two-star priority even when two imprints cost less.
+    assert basket(area, 1170 + 1820, 35, False, final, (), 0) == (0, (1170, 1820), 2, 0)
 
 
 def test_bad_hud_values_can_neither_authorize_a_bound_nor_inflate_the_estimate():

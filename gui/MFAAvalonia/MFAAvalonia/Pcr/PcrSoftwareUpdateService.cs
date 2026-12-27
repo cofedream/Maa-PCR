@@ -47,15 +47,47 @@ public static class PcrSoftwareUpdateService
             + int.Parse(parts.Groups[3].Value);
     }
 
+    // Only the explicitly marked R4000 trials can return to a lower stable release.
+    private static int ShopTrialNumber(JToken? revision, JToken? version, JToken? channel)
+    {
+        if (revision?.Type != JTokenType.Integer || version?.Type != JTokenType.String
+            || channel?.Type != JTokenType.String || (string?)channel != "labyrinth-shop-v1") return 0;
+        return ((long)revision, (string?)version) switch
+        {
+            (4901, "v0.4.901") => 1,
+            (4902, "v0.4.902") => 2,
+            (4903, "v0.4.903") => 3,
+            _ => 0
+        };
+    }
+
+    private static bool IsShopTrialResponse(JObject result) =>
+        ShopTrialNumber(result["current_revision"], result["current_version"], result["preview_channel"]) != 0;
+
+    // Both endpoints validate the current and target identities before comparing.
+    private static bool AllowedTarget(JObject result, JToken? kind)
+    {
+        var revision = (long)result["revision"]!;
+        return revision > (long)result["current_revision"]!
+            || (revision is >= 4001 and <= 4900 && IsShopTrialResponse(result)
+                && kind?.Type == JTokenType.String && (string?)kind == "full");
+    }
+
     public static string InstalledVersion(string directory)
     {
         try
         {
-            var manifest = JObject.Parse(File.ReadAllText(Path.Combine(directory, "package-manifest.json")));
+            var manifest = JObject.Parse(File.ReadAllText(Path.Combine(directory, "package-manifest.json")),
+                new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
             var update = manifest["update"];
             if (!ValidIdentity(update?["revision"], update?["version"]))
                 return "Maa-PCR（版本清单无效）";
             var version = (string)update!["version"]!;
+            var trial = ShopTrialNumber(update["revision"], update["version"], manifest["preview_channel"]);
+            if (trial != 0
+                && (string?)manifest["status"] == "release_staging"
+                && manifest["distribution_ready"]?.Type == JTokenType.Boolean
+                && !(bool)manifest["distribution_ready"]!) return $"{version} 群测{trial}";
             return (string?)manifest["status"] == "local_ui_preview" ? version + "-ui-preview" : version;
         }
         catch { return "Maa-PCR（开发模式）"; }
@@ -96,7 +128,8 @@ public static class PcrSoftwareUpdateService
             ViewModel.PcrLatestVersion = ViewModel.PcrUpdateAvailable
                 ? (string)result["version"]! : "";
             ViewModel.PcrUpdateStatus = ViewModel.PcrUpdateAvailable
-                ? $"发现稳定版 {ViewModel.PcrLatestVersion}" : "已是最新稳定版。";
+                ? $"发现稳定版 {ViewModel.PcrLatestVersion}"
+                : IsShopTrialResponse(result) ? "当前为群测版，暂未发现可更新的正式版。" : "已是最新稳定版。";
             Instances.RootViewModel.WindowUpdateInfo = ViewModel.PcrUpdateAvailable ? ViewModel.PcrUpdateStatus : "";
             Instances.RootViewModel.TempResourceUpdateAction = ViewModel.PcrUpdateAvailable
                 ? () => _ = InstallOnlineAsync() : null;
@@ -123,8 +156,7 @@ public static class PcrSoftwareUpdateService
             || !ValidIdentity(result["current_revision"], result["current_version"], allowLegacyWithoutName: true))
             throw new InvalidOperationException("invalid_update_response");
         if (status == "update_available" && (!ValidIdentity(result["revision"], result["version"])
-            || (long)result["revision"]! <= (long)result["current_revision"]!
-            || result["asset"] is not JObject))
+            || result["asset"] is not JObject asset || !AllowedTarget(result, asset["kind"])))
             throw new InvalidOperationException("invalid_update_response");
     }
 
@@ -282,7 +314,7 @@ public static class PcrSoftwareUpdateService
         if ((string?)result["status"] != "validated"
             || !ValidIdentity(result["current_revision"], result["current_version"])
             || !ValidIdentity(result["revision"], result["version"])
-            || (long)result["revision"]! <= (long)result["current_revision"]!
+            || !AllowedTarget(result, result["archive_kind"])
             || (string?)result["archive_kind"] is not ("full" or "delta")
             || result["manifest_sha256"]?.Type != JTokenType.String
             || !Regex.IsMatch((string)result["manifest_sha256"]!, "^[0-9a-f]{64}$")

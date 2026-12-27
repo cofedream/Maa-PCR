@@ -271,6 +271,9 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             : samples is < 30 ? $"达标概率未知（仅 {samples} 局，样本不足）" : "达标概率未知"));
         var reason = latest.TryGetProperty("reason", out var why) && why.ValueKind == JsonValueKind.String ? why.GetString() : null;
         var margin = Count(opening, "map_opening_margin", 6000);
+        // Earlier runs used a 2,000-point floor margin. Keep their original decision.
+        var floor = Math.Max(0, target - margin.GetValueOrDefault());
+        var usesRouteFloor = margin is PcrLabyrinthSettings.OpeningScoreMargin or 2000 && target > 0 && initial > 0;
         var explanation = reason switch {
             "maximize" => "不限目标", "target_met" when !ended => "已达目标",
             "possible" when !ended => "当时仍有机会达标",
@@ -278,7 +281,9 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             "probability_low" when supported => "达标概率上界低于设置值",
             "estimate_low" => "开局估分留出 4,200 分余量后仍低于目标",
             "smart_low" when margin >= 4200 => $"全图乐观估分不足，最高预计加 {margin:N0} 分仍低于目标",
-            "within_margin" => "考虑开局低估，保留本图",
+            "smart_low" when usesRouteFloor && initial < floor => $"选中路线的开局预计分低于 {floor:N0} 分门槛",
+            "within_margin" when usesRouteFloor && initial >= floor && initial < target => $"选中路线的开局预计分达到 {floor:N0} 分门槛",
+            "within_margin" when margin is null or >= 4200 => "考虑开局低估，保留本图",
             "goals_reserved" => "为剩余目标保留开图额度",
             "history_support" => "可比通关记录支持保留本图",
             "incomplete" or "projection_unavailable" => "估分依据不足",
@@ -289,8 +294,8 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             "target_recovered" => "改线后目标可达", _ => ""
         };
         if (explanation.Length > 0) decision.Add(explanation);
-        if (Count(latest, "rerolls", 5000) is { } rerolls) decision.Add($"累计重刷 {rerolls} 次");
-        if (Count(latest, "tickets", 5000) is { } tickets) decision.Add($"已预留 {tickets} 张券");
+        if (Count(latest, "rerolls", 9999) is { } rerolls) decision.Add($"累计重刷 {rerolls} 次");
+        if (Count(latest, "tickets", 19989) is { } tickets) decision.Add($"累计开图 {tickets} 次");
         var text = string.Join("\n", new[] { string.Join(" · ", scores), string.Join(" · ", decision) }
             .Where(line => line.Length > 0));
         return (text, Count(latest, "theoretical_score"));

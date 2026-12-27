@@ -79,6 +79,12 @@ python -X utf8 -B scripts/init-character-data.py --status   # 只读查看本地
 
 公开回归与保存帧回放见 [LABYRINTH_ROSTER_MATCHING.md](LABYRINTH_ROSTER_MATCHING.md)；回放不代替实机验收。
 
+## 群测 2 的开局候选
+
+对照 Flysky701/LimingjieDesktop `6271e88f` 的[破晓之星](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthOpeningRosterPolicy.kt#L157-L167)和[伊丽莎白牧场](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthOpeningRosterPolicy.kt#L219-L225)，破晓之星第二槽在 1088 后增加 1002，伊丽莎白牧场改为 1033 / 1026 / 1038。其余八个公会、拉比林斯的赠送角色和玩家保存的自定义候选保持原样。国服角色名单、回显与两种开局模式共用的默认配置见[公会成员预置名单](LABYRINTH_GUILD_ROSTERS.md)。
+
+下列 2026-11-13 记录保留当时同步的原阵容。此前的通关记录只覆盖当时使用的配置。
+
 ## 2026-11-13 新增 6–10 号公会默认开局候选（上游同步）
 
 游戏 2026-11-13 更新把黎明界出发公会从 5 个增加到 10 个。本地在 `859562c` 先补齐了 10 个公会的成员名单、GUI 候选与协议序号 1–10；当时固定上游快照（`b8d8af91…`）只有 1–5 号公会的默认三人候选，所以 6–10 号公会要求 GUI 显式选满三个槽位。

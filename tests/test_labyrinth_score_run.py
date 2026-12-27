@@ -19,7 +19,15 @@ from test_labyrinth_protocol_planning import summaries
 def settings(*, goals=None, **changes):
     params = dict(mode='smart_score', target_score=45000, score_action='opening')
     params.update(changes)
-    return Settings.parse(dict(version=1, goals=goals or [dict(guild_id=1, clears=1)], route=params))
+    return Settings.parse(dict(version=1, difficulty=1, goals=goals or [dict(guild_id=1, clears=1)], route=params))
+
+
+def historical_settings(**changes):
+    # Archived forecast fixtures still replay their original scoring rules.
+    # Player settings always use the current single opening filter.
+    params = dict(mode='smart_score', target_score=45000, score_action='opening')
+    params.update(changes)
+    return Settings((Goal(1, 1),), difficulty=1, policy=Policy(**params))
 
 
 class Maps(Port):
@@ -66,7 +74,10 @@ def run(root, config, port=None, **kwargs):
 @pytest.mark.parametrize('action', ['hint', 'opening', 'continuous'])
 def test_score_settings_round_trip_and_legacy_switch_veto(action, target):
     s = settings(score_action=action, target_score=target)
-    assert s.reroll is (action != 'hint')
+    assert s.reroll is (action != 'hint' and target > 0)
+    assert s.policy.target_score == (target or 12000)
+    assert s.policy.score_screening == 'smart'
+    assert s.policy.score_action == ('opening' if s.reroll else 'hint')
     assert Settings.parse(s.payload()) == s
     assert Settings.parse(dict(s.payload(), reroll=False)).reroll is False
     assert dict(s.payload()['route'], mode='value') != Settings((Goal(1, 1),)).payload()['route']
@@ -95,7 +106,7 @@ def report(**overrides):
 
 
 def test_protect_known_39800_to_44000_counterexample_and_better_unselected_paths():
-    policy = settings(target_score=44000, score_estimate_filter=True).policy
+    policy = historical_settings(target_score=44000, score_estimate_filter=True).policy
     assert score_reason(policy, report()) == 'upper_unknown'
     assert score_reason(policy, report(complete=False)) == 'incomplete'
     assert score_reason(policy, report(target_score=100)) == 'incomplete'
@@ -113,7 +124,7 @@ def test_protect_known_39800_to_44000_counterexample_and_better_unselected_paths
 
 
 def test_strict_requires_all_paths_and_uses_unrounded_upper_not_raw_hit_rate():
-    policy = settings(target_score=44000, score_estimate_filter=True, score_screening='strict').policy
+    policy = historical_settings(target_score=44000, score_estimate_filter=True, score_screening='strict').policy
     assert score_reason(policy, report()) == 'probability_unknown'
     row = report(samples=80, probability_percent=0., probability_upper_percent=4.6,
                  map_probability_upper_percent=5.)
@@ -127,8 +138,10 @@ def test_strict_requires_all_paths_and_uses_unrounded_upper_not_raw_hit_rate():
 
 @pytest.mark.parametrize('changes', [
     dict(score_action='hint', score_estimate_filter=True), dict(score_max_rerolls=0),
-    dict(score_ticket_limit=1), dict(score_estimate_filter=False),
-    dict(target_score=0), dict(score_screening='strict'),
+    # This D1 fixture predicts 5,100. Old controls never change the current
+    # opening rule; a qualifying map can start even without enhancement data.
+    dict(score_ticket_limit=1, target_score=6100), dict(score_estimate_filter=False, target_score=6100),
+    dict(target_score=0), dict(score_screening='strict', target_score=6100),
 ])
 def test_no_automatic_retirement_without_consent_evidence_or_spare_budget(tmp_path, changes):
     config = settings(**dict(dict(score_estimate_filter=True), **changes))
@@ -136,22 +149,44 @@ def test_no_automatic_retirement_without_consent_evidence_or_spare_budget(tmp_pa
     result, rows, lines = run(tmp_path, config, port)
     assert result['batch_complete'] and port.enters == 1 and port.retires == 0
     assert not any(r['stage'] in ('score_retry', 'score_retired') for r in rows)
-    assert any('智能冲分' in s and '预留 1 张' in s for s in lines)
+    assert any('智能冲分' in s for s in lines)
+    assert not any('开图上限' in s or '用券上限' in s for s in lines)
     item, = summaries(tmp_path)
     assert item['mode'] == 'smart_score' and item['outcome'] == 'cleared'
     assert item['smart_score']['probability_percent'] is None
 
 
 def test_cross_goal_budget_and_final_playable_map_not_discarded(tmp_path):
+    from pcr_maa.labyrinth.snapshots import OpeningSnapshot
+    from test_labyrinth import handoff_map_nodes
+
+    # First D1 map predicts 5,100. Both following maps add an EX in area 2,
+    # reaching exactly 6,200, the minimum required for a 7,200 target.
     config = settings(goals=[dict(guild_id=1, clears=1), dict(guild_id=2, clears=1)],
-                      score_estimate_filter=True, score_ticket_limit=3, score_max_rerolls=1)
-    config = replace(config, max_attempts=1, max_seconds=1)
-    port = Maps()
+                      target_score=7200, score_ticket_limit=1, score_max_rerolls=1)
+    config = replace(config, max_attempts=1)
+
+    class Enhanced(Maps):
+        def score_enhancements(self, enter_id):
+            return ()
+
+        def read_opening(self, enter_id):
+            if self.enters == 1:
+                return super().read_opening(enter_id)
+            nodes = [replace(n, block_type=3) if n.block_id == 20201 else n for n in handoff_map_nodes()]
+            snapshot = OpeningSnapshot.read(self.binding.account_id, enter_id,
+                dict(enter_id=enter_id, guild_id=self.guild, difficulty=self.difficulty),
+                dict(guild_id=self.guild, block_id=0, map_list=[n.payload() for n in nodes]))
+            return self.observe(**snapshot.payload())
+
+    port = Enhanced()
     result, rows, _ = run(tmp_path, config, port)
     assert result['completed'] == {1: 1, 2: 1} and result['batch_complete']
     assert port.enters == 3 and port.retires == 1
     assert [r['tickets'] for r in rows if r['stage'] == 'score_ticket'] == [1, 2, 3]
-    assert [r['reason'] for r in rows if r['stage'] == 'score_retired'] == ['estimate_low']
+    assert [r['reason'] for r in rows if r['stage'] == 'score_retired'] == ['smart_low']
+    assert sorted((r['outcome'], r['estimated_score']) for r in summaries(tmp_path)) == [
+        ('cleared', 6200), ('cleared', 6200), ('score_retired', 5100)]
     intents = {r['operation_id']: r['operation'] for r in Journal(tmp_path).events() if r['state'] == 'in_flight'}
     for row in rows:
         if row['stage'] in ('score_ticket', 'score_retry', 'score_retired'):
@@ -159,10 +194,10 @@ def test_cross_goal_budget_and_final_playable_map_not_discarded(tmp_path):
 
 
 def test_smart_score_can_screen_past_one_hundred_without_spending_the_last_map(tmp_path):
-    config = settings(score_screening='smart', min_ex_battles=1, score_max_rerolls=101, score_ticket_limit=102)
+    config = settings(score_screening='smart', min_ex_battles=1, score_max_rerolls=101, score_ticket_limit=1)
     port = Maps()
     result, rows, _ = run(tmp_path, config, port)
-    assert (result['outcome'], port.enters, port.retires) == ('score_filter_ticket_limit', 102, 101)
+    assert (result['outcome'], port.enters, port.retires) == ('score_filter_reroll_limit', 102, 101)
     assert port.active and sum(row['stage']=='score_retired' for row in rows)==101
 
 
@@ -177,14 +212,14 @@ def test_maximum_screening_budget_round_trips_and_remains_bounded():
         budget.check_retry()
     budget.check_entry()
     budget.tickets += 1
-    with pytest.raises(BatchStopped, match='score_ticket_limit'):
-        budget.check_entry()
+    # A required new goal can still start after 9,999 retries.
+    budget.check_entry()
 
 
-def test_hard_filter_can_reject_but_cannot_spend_last_ticket_then_retire(tmp_path):
+def test_hard_filter_keeps_last_map_when_retry_count_exhausted(tmp_path):
     port = Maps()
-    result, rows, _ = run(tmp_path, settings(min_ex_battles=1, score_ticket_limit=2), port)
-    assert (result['outcome'], port.enters, port.retires) == ('score_ticket_limit', 2, 1)
+    result, rows, _ = run(tmp_path, settings(min_ex_battles=1, score_max_rerolls=1, score_ticket_limit=1), port)
+    assert (result['outcome'], port.enters, port.retires) == ('score_filter_reroll_limit', 2, 1)
     assert port.active and result['completed'] == {1: 0}
     assert [r['reason'] for r in rows if r['stage'] == 'score_retired'] == ['hard_filter']
 
@@ -192,17 +227,17 @@ def test_hard_filter_can_reject_but_cannot_spend_last_ticket_then_retire(tmp_pat
 def test_failed_attempt_is_not_a_score_rejection(tmp_path):
     port = Maps()
     port.defeated_left = 3
-    config = settings(goals=[dict(guild_id=1, clears=1, mode='attempts')])
+    config = settings(goals=[dict(guild_id=1, clears=1, mode='attempts')], target_score=5100)
     result, rows, _ = run(tmp_path, config, port)
     assert result['batch_complete'] and (port.enters, port.retires) == (1, 0)
     assert [r['stage'] for r in rows] == ['started', 'score_ticket', 'failed', 'finished']
     assert summaries(tmp_path)[0]['outcome'] == 'failed'
 
 
-def test_repeated_defeats_share_reroll_and_ticket_limits(tmp_path):
+def test_repeated_defeats_share_reroll_limit(tmp_path):
     port = Maps()
     port.defeated_left = 3
-    result, rows, _ = run(tmp_path, settings(score_max_rerolls=1, score_ticket_limit=5), port)
+    result, rows, _ = run(tmp_path, settings(target_score=5100, score_max_rerolls=1, score_ticket_limit=5), port)
     assert (result['outcome'], port.enters, port.retires) == ('score_reroll_limit', 2, 1)
     assert [r['reason'] for r in rows if r['stage'] == 'score_retired'] == ['defeated']
     assert result['completed'] == {1: 0}
@@ -228,12 +263,12 @@ def test_enter_timeout_leaves_ticket_reserved_and_never_retries(tmp_path):
     assert second['outcome'] == 'blocked_in_flight' and port.enters == 1
 
 
-def test_expired_active_clock_before_new_enter_and_before_retire(tmp_path):
+def test_legacy_deadline_does_not_block_new_enter_or_retire(tmp_path):
     port = Maps()
     port.score_started_at = 40.
-    config = settings(score_time_limit=60, score_estimate_filter=True)
+    config = settings(score_time_limit=60, min_ex_battles=1, score_max_rerolls=1)
     outcome, _, _ = run(tmp_path / 'startup', config, port, clock=lambda: 100.)
-    assert outcome['outcome'] == 'score_time_limit' and port.enters == 0
+    assert (outcome['outcome'], port.enters, port.retires) == ('score_filter_reroll_limit', 2, 1)
     moment = [0.]
 
     class Expire(Maps):
@@ -244,9 +279,9 @@ def test_expired_active_clock_before_new_enter_and_before_retire(tmp_path):
 
     port = Expire()
     outcome, rows, _ = run(tmp_path / 'screen', config, port, clock=lambda: moment[0])
-    assert outcome['outcome'] == 'score_time_limit'
-    assert (port.enters, port.retires) == (1, 0) and port.active
-    assert not any(r['stage'] == 'score_retry' for r in rows)
+    assert outcome['outcome'] == 'score_filter_reroll_limit'
+    assert (port.enters, port.retires) == (2, 1) and port.active
+    assert sum(r['stage'] == 'score_retry' for r in rows) == 1
 
 
 @pytest.mark.parametrize('fault', ['none', 'ticket', 'time', 'rerolls', 'missing', 'pending'])
@@ -280,8 +315,8 @@ def test_ready_resume_keeps_allowance_across_process_lifetime(tmp_path, fault):
     if fault == 'none':
         restored.attach(record, saved)
         assert restored.tickets == 1 and restored.elapsed_ms() >= 35000
-        with pytest.raises(BatchStopped, match='score_ticket_limit'):
-            restored.reserve(1)
+        restored.reserve(1)
+        assert restored.tickets == 2 and restored.rerolls == 0
     else:
         with pytest.raises(BatchStopped, match='score_budget_unknown'):
             restored.attach(record, saved)
@@ -305,10 +340,15 @@ def test_history_does_not_change_with_budget_and_separates_gameplay():
     assert strategy_key(config) == strategy_key(other)
     assert strategy_key(config) != strategy_key(replace(config, buy_relics=False))
     assert strategy_key(config) != strategy_key(settings(min_ex_battles=2))
+    old_shop = replace(config.strategy, shop_planning='adaptive', area3_shop_min_relic_rarity=3,
+                       refresh_from_area=1)
+    assert strategy_key(config) == strategy_key(replace(config, strategy=old_shop))
+    limited = replace(config.strategy, shop_refresh_limit=1)
+    assert strategy_key(config) != strategy_key(replace(config, strategy=limited))
 
 
 def test_clear_would_meet_target_despite_negative_historical_residuals():
-    policy = settings(target_score=44000, score_screening='strict').policy
+    policy = historical_settings(target_score=44000, score_screening='strict').policy
     row = report(samples=80, probability_percent=0., probability_upper_percent=4.6,
                  map_probability_upper_percent=4.6, map_upper_score=45000,
                  upper_score=44000, expected_score=44000, conservative_score=44000)
@@ -415,7 +455,10 @@ def test_resume_does_not_charge_startup_twice_or_charge_an_active_pause(tmp_path
     assert resumed.elapsed_ms() == 45000
     resumed.check_time()
     active[0] = 35.
-    with pytest.raises(BatchStopped, match='score_time_limit'):
+    resumed.check_time()
+    assert resumed.elapsed_ms() == 60000
+    active[0] = -1.
+    with pytest.raises(BatchStopped, match='score_budget_unknown'):
         resumed.check_time()
 
 
@@ -427,7 +470,7 @@ def test_missing_or_regressing_assets_cannot_trigger_strict_retirement(tmp_path,
     from pcr_maa.labyrinth.routes import select_route
 
     port = Maps()
-    config = settings(score_action='continuous', score_screening='strict')
+    config = historical_settings(score_action='continuous', score_screening='strict')
     route = select_route(23, handoff_map_nodes(), 1, config.policy)
     batch = Batch(config, port, Journal(tmp_path), port.binding)
     handle = GameRunSession(batch.run_id, batch.binding, route, 1, 1, 'created', 'certified', 10101, 1, 0)

@@ -54,9 +54,21 @@ def test_invalid_completion_does_not_consume_captcha(body):
 
 def test_captcha_rejects_other_origin_and_other_session():
     with CaptchaPage(Challenge('gt', 'initial', 'user')) as page:
-        with pytest.raises(HTTPError) as error:
-            post(page, {'challenge': 'final', 'validate': 'proof'}, origin='http://example.invalid')
-        assert error.value.code == 403 and not page.ready.is_set()
+        # This endpoint rejects the Origin before it reads the body. Keep the
+        # entire short request in one send so the reply cannot race a second
+        # client write on Windows.
+        from http.client import HTTPResponse
+        from socket import create_connection
+
+        body = json.dumps({'challenge': 'final', 'validate': 'proof'}).encode()
+        request = (f'POST {page.path}complete HTTP/1.1\r\nHost: {page.host}\r\n'
+                   'Origin: http://example.invalid\r\nContent-Type: application/json\r\n'
+                   f'Content-Length: {len(body)}\r\nConnection: close\r\n\r\n').encode('ascii')
+        with create_connection(page.server.server_address, timeout=2) as sock:
+            sock.sendall(request + body)
+            with HTTPResponse(sock) as response:
+                response.begin()
+                assert response.status == 403 and not page.ready.is_set()
         with pytest.raises(CaptchaFailure, match='^captcha_proof_invalid$'):
             Proof('final', 'another-user', 'proof').checked(page.challenge)
 

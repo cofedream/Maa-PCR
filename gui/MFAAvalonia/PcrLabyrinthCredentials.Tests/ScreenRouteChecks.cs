@@ -31,7 +31,7 @@ internal static class ScreenRouteChecks
             var fresh = Load("fresh-screen-routing-check");
             check(!fresh.UseScreenRoute && !fresh.CanSwitchToScreen && fresh.IsSmartScoreRoute
                 && !fresh.Area3Bosses.Any(b => b.Selected) && !fresh.Area5Bosses.Any(b => b.Selected)
-                && fresh.ThirdChoice == "两者都行" && !fresh.Reroll && fresh.ScorePreset == "跟随难度"
+                && fresh.ThirdChoice == "两者都行" && fresh.Reroll && fresh.Difficulty == "5" && fresh.TargetScore == "50000"
                 && fresh.AutoScreening && (string?)fresh.Snapshot()["route"]?["score_action"] == "opening",
                 "fresh_protocol_default_does_not_require_specific_bosses_or_events");
             var legacy = LoadPartial("legacy-screen-routing-check", new JObject { ["version"] = 1 });

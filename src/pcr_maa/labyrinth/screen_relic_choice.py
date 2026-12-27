@@ -70,9 +70,7 @@ def observe(port, scene):
         view = dict(scene='relic_choice', choices=choices, candidate_actions=actions,
                     remaining=offers[0].remaining)
         rows = [(o.slot, o.mark, o.current, o.bonus, True) for o in offers]
-        return bind_offers(view, rows, port.progress.get('relic_stacks', {}),
-                           policy(port.settings.strategy, port.progress),
-                           observed=observed_stacks(port, view, port.progress))
+        return bind_offers(view, rows, observed=observed_stacks(port, view, port.progress))
     if scene.kind != 'item_reward':
         return None
     source = _selection(port.progress)
@@ -99,24 +97,15 @@ def choose(port, before, progress, decision):
     if before['scene'] != 'relic_choice':
         return None
     actions = before['candidate_actions']
-    reply = port.suggest(decision, 'relic_choice', dict(choices=before['choices']), before, progress)
-    if reply is not None:
-        if reply.get('action') == 'select' and type(reply.get('choice_num')) is int:
-            return next((action for action in actions if action['choice_num'] == reply['choice_num']), None)
-        if reply.get('action') != 'noop':
-            return None
-    offers = port._screen_relic_offers
-    if actions != _actions(offers):
+    # A suggestion based only on item IDs cannot override the verified tier
+    # and printed counters on this frame.
+    offers = getattr(port, '_screen_relic_offers', None)
+    if not offers or any(offer.identity is None for offer in offers) or actions != _actions(offers):
         return None
     options = policy(port.settings.strategy, progress)
     stocks = {**progress.get('relic_stacks', {}), **{offer.mark: offer.current for offer in offers},
               **observed_stacks(port, before, progress)}
     selected = relics.choose_offer(offers, stocks, **options)
-    if selected is None:
-        selected = relics.choose_visible_offer(offers, **options)
-        if selected is not None:
-            from .. import player_log
-            player_log.text(f'按当前可见卡面选择第{selected.slot + 1}张遗物「{selected.identity["name"]}」。')
     return actions[selected.slot] if selected is not None else None
 
 

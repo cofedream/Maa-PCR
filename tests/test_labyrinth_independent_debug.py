@@ -97,7 +97,7 @@ def test_attempt_completion_is_not_displayed_as_confirmed_clears(tmp_path):
     from pcr_maa.preset_execution import Journal
     from test_labyrinth_outer_coverage import TerminalPort
     port = TerminalPort(10)
-    result = Batch(Settings((Goal(1, 2, 'attempts'),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 2, 'attempts'),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     assert result['batch_complete'] and result['completed'] == {1: 2} and port.retires == 2
     text = (Path(__file__).resolve().parents[1] / 'gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthOwner.cs').read_text(encoding='utf-8')
     assert '（已确认通关 {done}/{total} 次）' not in text

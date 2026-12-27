@@ -345,6 +345,20 @@ def test_verified_tail_is_evaluated_without_a_fork():
         assert not uncertain['map_upper_certified']
 
 
+def test_released_suffix_tables_do_not_consume_the_live_storage_budget(monkeypatch):
+    route = _baseline(_map(((2,),) * 12))
+    expected, report = planner.plan_score(route, 1, _policy())
+    assert report['complete']
+    # One long linear path needs only two adjacent tables at once. The sum
+    # of all historical tables is larger than the live budget.
+    monkeypatch.setattr(planner, '_MAX_CELLS', 80)
+    assert planner.plan_score(route, 1, _policy()) == (expected, report)
+    # A branching graph can still exceed the simultaneous storage limit.
+    wide = _baseline(_map(((2, 3, 7),) * 5))
+    picked, info = planner.plan_score(wide, 1, _policy())
+    assert picked is wide and not info['complete'] and info['reason'] == 'budget_exhausted'
+
+
 @pytest.mark.parametrize('limit', ['_MAX_TRANSITIONS', '_MAX_CELLS', '_MAX_PROJECTIONS'])
 def test_budget_abort_returns_exact_incumbent_and_never_certifies_partial_search(monkeypatch, limit):
     current = _baseline()
