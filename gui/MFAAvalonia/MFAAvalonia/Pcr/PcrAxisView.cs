@@ -629,14 +629,13 @@ public sealed partial class PcrAxisView : UserControl
         line.Children.Add(battleSecondsLabel);
         battleSecondsBox = new TextBox
         {
-            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "允许留空",
+            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "130",
             VerticalAlignment = VerticalAlignment.Center, IsVisible = false, IsEnabled = false
         };
         AutomationProperties.SetName(battleSecondsBox, "打轴器返时秒数");
         ToolTip.SetTip(battleSecondsBox, string.Join("\n", new[]
         {
-            "允许留空；留空时程序内按 90 秒（1:30）执行。仅公会战正式战与模拟战显示，训练固定 90 秒。",
-            "返时刀填游戏内“使用延长时间”的总时长，可填 6～90 或 101～130，不要带冒号。",
+            "填游戏内“使用延长时间”的总时长，可填 6～90 或 101～130，不要带冒号。",
             "任务结束自动清空。"
         }));
         battleSecondsBox.LostFocus += (_, _) => CommitBattleSeconds();
@@ -855,7 +854,7 @@ public sealed partial class PcrAxisView : UserControl
         status.Text = library.BattleSeconds is { } saved
             ? "返时设置已保存为 " + PcrAxisRunner.FormatBattleClock(saved) + "（"
                 + saved.ToString(CultureInfo.InvariantCulture) + " 秒）；本场任务结束后会自动清空。"
-            : "返时已留空，程序内按 90 秒（1:30）执行。";
+            : "返时已留空。";
     }
 
     // Normalizes on LostFocus / Enter / before Start: valid text is shown in clock

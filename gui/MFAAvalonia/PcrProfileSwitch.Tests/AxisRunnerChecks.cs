@@ -425,24 +425,24 @@ internal static class AxisRunnerChecks
             var formalHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanFormal);
             var simulationHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanSimulation);
             Check(formalHint.Contains("手动点“战斗开始”")
-                && formalHint.Contains("返时允许留空，留空时按 1:30（90 秒）计算")
-                && formalHint.Contains("返时刀")
-                && formalHint.Contains("使用延长时间") && formalHint.Contains("总时长")
-                && formalHint.Contains("编队页") && formalHint.Contains("手动点“战斗”")
+                && formalHint.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始")
+                && formalHint.Contains("返还确认由你手动点“战斗”")
                 && !formalHint.Contains("必须填写") && !formalHint.Contains("每次正式战开始前都要填写")
                 && !formalHint.Contains("默认")
+                && !formalHint.Contains("留空") && !formalHint.Contains("程序内按")
+                && !formalHint.Contains("90 秒") && !formalHint.Contains("1:30")
                 && !formalHint.Contains("暂不支持补偿刀") && !formalHint.Contains("仅支持 90 秒普通刀")
                 && !formalHint.Contains("自动开战")
                 && formalHint.Length < 180
                 && formalHint.Split(Environment.NewLine).Length == 2,
                 "formal_requires_player_and_explains_return_time_" + page);
             Check(simulationHint.Contains("自动点“模拟战开始”")
-                && simulationHint.Contains("返时允许留空，留空时按 1:30（90 秒）计算")
-                && simulationHint.Contains("返时刀")
-                && simulationHint.Contains("使用延长时间") && simulationHint.Contains("总时长")
-                && simulationHint.Contains("编队页") && simulationHint.Contains("手动点“战斗”")
+                && simulationHint.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始")
+                && simulationHint.Contains("返还确认由你手动点“战斗”")
                 && !simulationHint.Contains("普通刀") && !simulationHint.Contains("必须填写")
                 && !simulationHint.Contains("默认")
+                && !simulationHint.Contains("留空") && !simulationHint.Contains("程序内按")
+                && !simulationHint.Contains("90 秒") && !simulationHint.Contains("1:30")
                 && simulationHint.Length < 180
                 && simulationHint.Split(Environment.NewLine).Length == 2,
                 "simulation_explains_return_time_flow_" + page);

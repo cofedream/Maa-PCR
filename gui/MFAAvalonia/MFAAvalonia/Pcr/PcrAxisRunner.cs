@@ -997,7 +997,7 @@ public static class PcrAxisRunner
         var formation = pageValue == StartPageFormation;
         var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
         const string support = "如选用支援，程序识别到借用弹窗会自动确认一次，可能消耗玛那。";
-        const string returnHint = "返时允许留空，留空时按 1:30（90 秒）计算；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”。";
+        const string returnHint = "返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”。";
         return sceneValue switch
         {
             StartSceneClanFormal => opening + "公会战正式战由你手动点“战斗开始”。" + returnHint
