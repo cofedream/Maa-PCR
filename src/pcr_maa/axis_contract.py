@@ -17,7 +17,6 @@ ADAPTER = 'axis_runner_v1'
 UB = 'ub'
 DELAY_UNIT_ID = 0
 MIN_DELAY_MS = 200
-MAX_DELAY_MS = 1000
 DELAY_NAME = '跳秒'
 MAX_STEPS = 90
 SPEEDS = (1, 2, 4)
@@ -60,7 +59,8 @@ DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_un
 
 def _integer(value, low, high, label):
     # bool is an int subclass; the GUI and Maa use integer tokens only.
-    if type(value) is not int or not low <= value <= high:
+    # ``high`` may be None for fields without an upper limit.
+    if type(value) is not int or value < low or (high is not None and value > high):
         raise ValueError('axis_request_' + label + '_invalid')
     return value
 
@@ -164,7 +164,7 @@ def validate_request(value):
             raise ValueError('axis_request_step_unit_invalid')
         name = _text(row['name'], 'step_name')
         if unit == DELAY_UNIT_ID:
-            delay = _integer(row['delay_ms'], MIN_DELAY_MS, MAX_DELAY_MS, 'step_delay')
+            delay = _integer(row['delay_ms'], MIN_DELAY_MS, None, 'step_delay')
         elif row['delay_ms'] is None:
             delay = None
         else:

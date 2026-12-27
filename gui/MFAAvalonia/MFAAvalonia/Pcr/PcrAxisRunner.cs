@@ -280,7 +280,7 @@ public sealed class PcrAxisStep
     [JsonProperty("remaining_seconds")] public int RemainingSeconds { get; set; }
     [JsonProperty("unit_id")] public int UnitId { get; set; }
     // 跳秒 row delay in milliseconds; character rows save and send null.
-    [JsonProperty("delay_ms")] public int? DelayMs { get; set; }
+    [JsonProperty("delay_ms")] public long? DelayMs { get; set; }
     [JsonProperty("action")] public string Action { get; set; } = PcrAxisRunner.UbAction;
     [JsonProperty("auto")] public bool? Auto { get; set; }
     [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
@@ -887,7 +887,7 @@ public static class PcrAxisRunner
     public const string MinicapStreamBackend = PcrCaptureBackends.MinicapStream;
     public const string EmulatorExtrasBackend = PcrCaptureBackends.EmulatorExtras;
     public const int MinDelayMs = 200;
-    public const int MaxDelayMs = 1000;
+    // 跳秒 delays have no upper limit; the long value is limited only by its type.
     // Save format v1 stored 跳秒 rows as BOSS time points with a fixed 100 ms delay.
     // Reading migrates them to explicit delay_ms = 200 and version 2.
     public const int LegacyVersion = 1;
@@ -1187,7 +1187,7 @@ public static class PcrAxisRunner
     {
         if (unitId == DelayUnitId)
         {
-            _ = Int(step["delay_ms"], "跳秒延迟", MinDelayMs, MaxDelayMs);
+            _ = Delay(step["delay_ms"], "跳秒延迟");
             return;
         }
         if (!step.ContainsKey("delay_ms") || step["delay_ms"]!.Type != JTokenType.Null)
@@ -1242,6 +1242,15 @@ public static class PcrAxisRunner
         return (int)value;
     }
 
+    private static long Delay(JToken? token, string label)
+    {
+        if (token?.Type != JTokenType.Integer
+            || !long.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            || value < MinDelayMs)
+            throw new InvalidDataException("打轴器" + label + "无效。");
+        return value;
+    }
+
     private static void Object(JToken? token, string label)
     {
         if (token is not JObject map) throw new InvalidDataException("打轴器" + label + "格式无效。");
@@ -1285,8 +1294,8 @@ public static class PcrAxisRunner
             previous = step.RemainingSeconds;
             if (step.UnitId == DelayUnitId)
             {
-                if (step.DelayMs is not (>= MinDelayMs and <= MaxDelayMs))
-                    throw new InvalidDataException("轴步骤的跳秒延迟必须为 " + MinDelayMs + "～" + MaxDelayMs + " 毫秒。");
+                if (step.DelayMs is not { } delay || delay < MinDelayMs)
+                    throw new InvalidDataException("轴步骤的跳秒延迟必须为不小于 " + MinDelayMs + " 毫秒的整数。");
             }
             else
             {
@@ -1477,11 +1486,11 @@ public static class PcrAxisRunner
         return rebuilt;
     }
 
-    private static int? ParseRequestDelay(JObject step, int unitId)
+    private static long? ParseRequestDelay(JObject step, int unitId)
     {
         var token = step["delay_ms"];
         if (unitId == DelayUnitId)
-            return Int(token, "执行请求跳秒延迟", MinDelayMs, MaxDelayMs);
+            return Delay(token, "执行请求跳秒延迟");
         if (token?.Type != JTokenType.Null)
             throw new InvalidDataException("打轴器执行请求的跳秒延迟只能用于跳秒行。");
         return null;

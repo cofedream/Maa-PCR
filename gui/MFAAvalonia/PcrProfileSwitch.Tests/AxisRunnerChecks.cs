@@ -93,7 +93,7 @@ internal static class AxisRunnerChecks
             UnitId = unitId,
             Action = action
         };
-        static PcrAxisStep DelayStep(int seconds, int delayMs) => new()
+        static PcrAxisStep DelayStep(int seconds, long delayMs) => new()
         {
             RemainingSeconds = seconds,
             UnitId = PcrAxisRunner.DelayUnitId,
@@ -133,19 +133,21 @@ internal static class AxisRunnerChecks
         PcrAxisRunner.Validate(sameSecond, catalog);
         Check(sameSecond.Axis.Select(step => step.RemainingSeconds).SequenceEqual(new[] { 80, 80, 70 }),
             "same_second_axis_rows_keep_order");
-        // 跳秒 steps use the reserved unit_id 0 with a 200..1000 ms delay; character
-        // steps still need a team id and must not carry a delay.
+        // 跳秒 steps use the reserved unit_id 0 with a delay of at least 200 ms and
+        // no upper limit; character steps still need a team id and no delay.
         var delayStep = Valid();
         delayStep.Axis = new List<PcrAxisStep> { DelayStep(80, 200), Step(70, team[0]) };
         PcrAxisRunner.Validate(delayStep, catalog);
         Check(delayStep.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && PcrAxisRunner.DelayUnitId == 0
             && delayStep.Axis[0].DelayMs == 200, "delay_axis_step_allowed");
-        var maxDelayStep = Valid();
-        maxDelayStep.Axis = new List<PcrAxisStep> { DelayStep(80, PcrAxisRunner.MaxDelayMs) };
-        PcrAxisRunner.Validate(maxDelayStep, catalog);
-        count++;
+        foreach (var delayMs in new long[] { 1000, 1001, 5000, long.MaxValue })
+        {
+            var largeDelayStep = Valid();
+            largeDelayStep.Axis = new List<PcrAxisStep> { DelayStep(80, delayMs) };
+            PcrAxisRunner.Validate(largeDelayStep, catalog);
+            Check(largeDelayStep.Axis[0].DelayMs == delayMs, "delay_above_old_cap_allowed_" + delayMs);
+        }
         Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 199) }, "delay_below_min");
-        Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 1001) }, "delay_above_max");
         Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 0) }, "delay_zero");
         Invalid(document => document.Axis = new List<PcrAxisStep>
         {
@@ -206,13 +208,13 @@ internal static class AxisRunnerChecks
         var delayJson = Json();
         var delayRow = (JObject)delayJson["axis"]![0]!;
         delayRow["unit_id"] = PcrAxisRunner.DelayUnitId;
-        delayRow["delay_ms"] = 200;
+        delayRow["delay_ms"] = 5000;
         var delayPath = Path.Combine(root, "delay.json");
         File.WriteAllText(delayPath, delayJson.ToString(Formatting.Indented), new UTF8Encoding(false));
         var delayRead = PcrAxisRunner.Read(delayPath, out _);
         PcrAxisRunner.Validate(delayRead, catalog);
-        Check(delayRead.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && delayRead.Axis[0].DelayMs == 200,
-            "read_round_trips_delay_step");
+        Check(delayRead.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && delayRead.Axis[0].DelayMs == 5000,
+            "read_round_trips_large_delay_step");
         RejectRead("delay-on-character.json", value => value["axis"]![0]!["delay_ms"] = 200,
             "delay_on_character_step_read");
         RejectRead("delay-missing.json", value =>
@@ -320,15 +322,15 @@ internal static class AxisRunnerChecks
         Check((string?)axisRow["name"] == catalog.NameOf(team[0]), "request_axis_row_names_character");
         Check(axisRow["delay_ms"]?.Type == JTokenType.Null, "request_character_row_delay_is_null");
         var delayRequestDocument = Valid();
-        delayRequestDocument.Axis.Add(DelayStep(70, 200));
+        delayRequestDocument.Axis.Add(DelayStep(70, 5000));
         var delayConfirmedPath = Path.Combine(root, "confirmed-delay.json");
         PcrAxisRunner.Save(delayRequestDocument, delayConfirmedPath, null, true, catalog);
         var delayRequest = PcrAxisRunner.CreateRequest(PcrAxisRunner.Read(delayConfirmedPath, out _), catalog);
         var delayRequestRow = delayRequest["axis"]![1]!;
         Check((int)delayRequestRow["unit_id"]! == PcrAxisRunner.DelayUnitId
-            && (int)delayRequestRow["delay_ms"]! == 200
+            && (long)delayRequestRow["delay_ms"]! == 5000
             && (string?)delayRequestRow["name"] == PcrAxisRunner.DelayName,
-            "request_axis_row_names_delay");
+            "request_axis_row_keeps_large_delay");
         Check((string?)request["confirmed_for"] == requestDocument.ConfirmedFor, "request_carries_confirmation");
         Check(PcrAxisRunner.Adapter == "axis_runner_v1"
             && (string?)request["adapter"] == PcrAxisRunner.Adapter, "request_adapter");
@@ -527,6 +529,10 @@ internal static class AxisRunnerChecks
             Check(JToken.DeepEquals(roundTrip, request), "request_round_trips_directly");
             var fromPipelineText = PcrAxisRunner.RequireRequest(JObject.Parse(request.ToString(Formatting.None)));
             Check(JToken.DeepEquals(fromPipelineText, request), "request_round_trips_through_pipeline_text");
+            var largeDelayFromPipeline = PcrAxisRunner.RequireRequest(
+                JObject.Parse(delayRequest.ToString(Formatting.None)));
+            Check(JToken.DeepEquals(largeDelayFromPipeline, delayRequest),
+                "large_delay_request_round_trips_through_pipeline_text");
             void RejectRequest(Action<JObject> change, string name)
             {
                 var value = (JObject)request.DeepClone();

@@ -386,20 +386,34 @@ internal static class AxisViewChecks
         // confirmed, the runner waits the delay after the recorded second.
         var secondRow = stepRows[1]!;
         var secondRowType = secondRow.GetType();
-        Check(secondRowType.GetProperty("DelayMs")!.GetValue(secondRow) is int delay && delay == 200,
+        Check(secondRowType.GetProperty("DelayMs")!.GetValue(secondRow) is long delay && delay == 200,
             "delay_step_loads_its_delay");
         Check(secondRowType.GetProperty("UnitId")!.GetValue(secondRow) == null, "delay_step_has_no_character");
         var triggerTexts = ((Control)secondRowType.GetProperty("Trigger")!.GetValue(secondRow)!)
             .GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text ?? "").ToArray();
         Check(triggerTexts.Contains("跳秒 200ms"), "delay_trigger_shows_delay");
-        selectStepTrigger.Invoke(view, new object?[] { secondRow, null, 350 });
-        Check(secondRowType.GetProperty("DelayMs")!.GetValue(secondRow) is int changed && changed == 350,
-            "delay_trigger_can_be_edited");
+        selectStepTrigger.Invoke(view, new object?[] { secondRow, null, 5000L });
+        Check(secondRowType.GetProperty("DelayMs")!.GetValue(secondRow) is long changed && changed == 5000,
+            "delay_trigger_accepts_value_above_old_cap");
         var bossCaptured = (PcrAxisDocument)capture.Invoke(view, null)!;
         Check(bossCaptured.Axis[1].UnitId == PcrAxisRunner.DelayUnitId
-            && bossCaptured.Axis[1].DelayMs == 350, "capture_delay_step");
+            && bossCaptured.Axis[1].DelayMs == 5000, "capture_large_delay_step");
         PcrAxisRunner.Validate(bossCaptured, catalog);
-        selectStepTrigger.Invoke(view, new object?[] { secondRow, null, 200 });
+        // The picker's real NumericUpDown has no 1000ms ceiling and accepts larger
+        // values without clipping. Its maximum is Avalonia's default decimal limit.
+        var buildTriggerWindow = viewType.GetMethod("BuildTriggerWindow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var triggerChoiceType = viewType.GetNestedType("TriggerChoice", BindingFlags.NonPublic)!;
+        var triggerChoice = Activator.CreateInstance(triggerChoiceType, true)!;
+        var triggerWindow = (Window)buildTriggerWindow.Invoke(view, new object?[] { secondRow, triggerChoice })!;
+        var delayBox = ((Control)triggerWindow.Content!).GetLogicalDescendants()
+            .OfType<NumericUpDown>().Single();
+        Check(delayBox.Minimum == PcrAxisRunner.MinDelayMs && delayBox.Maximum == decimal.MaxValue
+            && delayBox.Increment == 50 && delayBox.Value == 5000m,
+            "delay_picker_removes_1000ms_ceiling");
+        delayBox.Value = 60000m;
+        Check(delayBox.Value == 60000m, "delay_picker_keeps_large_value_without_clipping");
+        triggerWindow.Close();
+        selectStepTrigger.Invoke(view, new object?[] { secondRow, null, 200L });
 
         // A new row copies the previous row's SET/AUTO; an untouched copied row
         // records no change and can be removed again.

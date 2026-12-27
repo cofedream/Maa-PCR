@@ -139,7 +139,7 @@ public sealed partial class PcrAxisView : UserControl
         public Border AutoCell { get; set; } = null!;
         public Border OperationCell { get; set; } = null!;
         public int? UnitId { get; set; }
-        public int? DelayMs { get; set; }
+        public long? DelayMs { get; set; }
         // Each row shows the absolute SET/AUTO state after that step; the saved
         // document keeps the change relative to the previous row, so Capture and
         // AddAxisRow translate between the two views.
@@ -376,7 +376,7 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(roster);
         root.Children.Add(BuildCharacterPicker());
         root.Children.Add(Heading("轴顺序编辑器"));
-        root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。"));
+        root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、不设上限）再套用状态，不核对 UB。"));
         axisFrame.Child = axisTable;
         axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
         root.Children.Add(axisFrame);
@@ -1774,14 +1774,14 @@ public sealed partial class PcrAxisView : UserControl
         Invalidate();
     }
 
-    private void SelectStepTrigger(StepRow row, int? unitId, int? delayMs)
+    private void SelectStepTrigger(StepRow row, int? unitId, long? delayMs)
     {
         if (unitId != null && delayMs != null)
             throw new InvalidOperationException("一个轴步骤只能选择角色 UB 或跳秒。");
         if (unitId is { } chosen && ChosenUnits().All(choice => choice.Unit.UnitId != chosen))
             throw new InvalidOperationException("该角色不在五人队伍中。");
-        if (delayMs is { } delay && delay is < PcrAxisRunner.MinDelayMs or > PcrAxisRunner.MaxDelayMs)
-            throw new InvalidOperationException("跳秒延迟需为 " + PcrAxisRunner.MinDelayMs + "～" + PcrAxisRunner.MaxDelayMs + " 毫秒。");
+        if (delayMs is { } delay && delay < PcrAxisRunner.MinDelayMs)
+            throw new InvalidOperationException("跳秒延迟需为不小于 " + PcrAxisRunner.MinDelayMs + " 毫秒的整数。");
         row.UnitId = unitId;
         row.DelayMs = delayMs;
         RefreshStepCells(row);
@@ -1791,7 +1791,7 @@ public sealed partial class PcrAxisView : UserControl
     private sealed class TriggerChoice
     {
         public int? UnitId { get; set; }
-        public int? DelayMs { get; set; }
+        public long? DelayMs { get; set; }
     }
 
     private async void OpenTriggerDialog(StepRow row)
@@ -1838,26 +1838,37 @@ public sealed partial class PcrAxisView : UserControl
         delayLine.Children.Add(new TextBlock { Text = "跳秒延迟（毫秒）", VerticalAlignment = VerticalAlignment.Center });
         var delayBox = new NumericUpDown
         {
-            Minimum = PcrAxisRunner.MinDelayMs, Maximum = PcrAxisRunner.MaxDelayMs, Increment = 50,
-            Value = row.DelayMs ?? PcrAxisRunner.MinDelayMs, FormatString = "0", Width = 130
+            Minimum = PcrAxisRunner.MinDelayMs, Increment = 50,
+            Value = (decimal)(row.DelayMs ?? PcrAxisRunner.MinDelayMs), FormatString = "0", Width = 130
         };
         AutomationProperties.SetName(delayBox, "跳秒延迟毫秒");
         delayLine.Children.Add(delayBox);
+        var hint = new TextBlock
+        {
+            Text = "延迟按真实时间计；2 倍速下 1000ms 约等于 2 个游戏秒。延迟越长，越可能越过同秒后面的行，建议把跳秒行放在该秒最后。",
+            TextWrapping = TextWrapping.Wrap
+        };
+        hint.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         var useDelay = new Button { Content = "按跳秒记录", VerticalAlignment = VerticalAlignment.Center };
         useDelay.Click += (_, _) =>
         {
-            var value = delayBox.Value is { } current ? (int)current : PcrAxisRunner.MinDelayMs;
-            choice.DelayMs = Math.Clamp(value, PcrAxisRunner.MinDelayMs, PcrAxisRunner.MaxDelayMs);
+            if (delayBox.Value is { } current)
+            {
+                if (current < PcrAxisRunner.MinDelayMs || current > long.MaxValue)
+                {
+                    hint.Text = "跳秒延迟数值过大，无法保存。";
+                    return;
+                }
+                choice.DelayMs = (long)current;
+            }
+            else
+            {
+                choice.DelayMs = PcrAxisRunner.MinDelayMs;
+            }
             window.Close(true);
         };
         delayLine.Children.Add(useDelay);
         root.Children.Add(delayLine);
-        var hint = new TextBlock
-        {
-            Text = "延迟按真实时间计：2 倍速下 1000ms 约等于 2 个游戏秒；同秒后面的行可能被越过，建议把跳秒行放在该秒最后。",
-            TextWrapping = TextWrapping.Wrap
-        };
-        hint.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         root.Children.Add(hint);
         var cancel = new Button { Content = "取消", HorizontalAlignment = HorizontalAlignment.Right };
         cancel.Click += (_, _) => window.Close(false);

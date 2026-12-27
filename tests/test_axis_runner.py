@@ -4100,7 +4100,7 @@ def test_monitor_stops_when_the_countdown_makes_no_progress(
             delay_ms=None if unit_id else 200), axis_contract.slots_of(request))
 
 
-@pytest.mark.parametrize('delay_ms', [200, 1000])
+@pytest.mark.parametrize('delay_ms', [200, 1000, 1001, 5000, 60_000])
 def test_monitor_waits_for_the_delay_point_then_sleeps_its_delay(
         calibration, tmp_path, monkeypatch, delay_ms):
     sleeps = []

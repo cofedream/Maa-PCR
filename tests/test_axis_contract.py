@@ -427,8 +427,8 @@ def test_delay_step_and_subset_sets_are_accepted():
     assert canonical['axis'][1]['delay_ms'] == 1000
 
 
-@pytest.mark.parametrize('delay_ms', [contract.MIN_DELAY_MS, contract.MAX_DELAY_MS])
-def test_delay_step_accepts_the_bounded_delay(delay_ms):
+@pytest.mark.parametrize('delay_ms', [contract.MIN_DELAY_MS, 1000, 1001, 5000, 60_000, 10**30])
+def test_delay_step_accepts_any_integer_from_the_minimum_without_an_upper_limit(delay_ms):
     value = request_for_axis([saved_step(remaining_seconds=50,
                                          unit_id=contract.DELAY_UNIT_ID, delay_ms=delay_ms)])
     canonical = contract.validate_request(value)
@@ -439,8 +439,8 @@ def test_delay_step_accepts_the_bounded_delay(delay_ms):
     assert rebuilt['version'] == 2
 
 
-@pytest.mark.parametrize('delay_ms', [199, 1001, 0, -200, True, 200.0, '200', [], {}])
-def test_delay_step_rejects_delays_outside_the_recorded_range(delay_ms):
+@pytest.mark.parametrize('delay_ms', [199, 0, -200, True, 200.0, '200', [], {}])
+def test_delay_step_rejects_delays_below_the_minimum_or_non_integers(delay_ms):
     with pytest.raises(ValueError, match='axis_request_step_delay_invalid'):
         contract.validate_request(request_for_axis([
             saved_step(remaining_seconds=50, unit_id=contract.DELAY_UNIT_ID,
