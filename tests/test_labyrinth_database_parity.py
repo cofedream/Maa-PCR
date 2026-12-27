@@ -2,6 +2,7 @@
 import asyncio
 import os
 import shutil
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -290,7 +291,15 @@ def test_cancelled_download_removes_only_the_original_empty_stage(
         if folder.name == 'db' and folder.parent.name.startswith('.maa-update-'):
             attempts.append(folder)
             if len(attempts) == 1 or failure == 'still_busy':
-                assert not list(folder.iterdir())
+                # Windows can briefly expose this temporary name after unlink.
+                # Inject our simulated lock only once the directory is empty.
+                entries = list(folder.iterdir())
+                for delay in (.01, .02, .05):
+                    if os.name != 'nt' or [p.name for p in entries] != [f'{official.required}.DB.tmp']:
+                        break
+                    time.sleep(delay)
+                    entries = list(folder.iterdir())
+                assert not entries
                 if failure == 'replaced':
                     folder.rename(tmp_path / 'previous-db')
                     folder.mkdir()
