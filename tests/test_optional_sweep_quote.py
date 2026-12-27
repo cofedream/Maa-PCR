@@ -104,6 +104,53 @@ def test_settlement_requires_exact_remaining_and_limit(monkeypatch):
             adapter.result(port, offer)
 
 
+@pytest.mark.parametrize('change', [None, 'remaining', 'limit', 'stage', 'before_click', 'day_change', 'minimum'])
+def test_quote_matches_initial_counters_on_control_frame(monkeypatch, change):
+    from pcr_maa import optional_sweep_navigation as navigation
+    from pcr_maa.optional_sweep_native import NativeOptionalSweep
+
+    day = '2026-11-26'
+    port = NativeOptionalSweep(None, 'sanctum_survey', 2, game_day=day)
+    monkeypatch.setattr(adapter, 'current_game_day', lambda: day)
+    monkeypatch.setattr(navigation, 'navigate', lambda p: dict(state='ready', remaining=3, limit=5))
+    monkeypatch.setattr(adapter, 'enabled_button', lambda *_: True)
+    frames, inputs = [], []
+    argv = SimpleNamespace(image=np.zeros((720, 1280, 3), np.uint8))
+
+    def frame(guard, *, click=False):
+        frames.append(click)
+        if click and change == 'day_change':
+            monkeypatch.setattr(adapter, 'current_game_day', lambda: '2026-11-27')
+        words = stage(remaining=2 if change == 'remaining' or (click and change == 'before_click') else 3,
+                      limit=6 if change == 'limit' else 5, level=1 if change == 'stage' else 2)
+        words.extend([word('已通关', 730, 300), word('使用3张', 840, 470)])
+        if change == 'minimum':
+            words.append(word('MIN', 710, 470, 40))
+        port.words = lambda *_: words
+        hit = guard(Context(), argv)
+        if hit is None:
+            raise RuntimeError('frame rejected')
+        if click:
+            inputs.append(hit[0])
+        return hit[1]
+
+    port.frame = frame
+    port.read()
+    if change == 'minimum':
+        # The unchanged next frame must not open a ticket after MIN.
+        with pytest.raises(RuntimeError, match='frame rejected'):
+            port.quote(1)
+        assert inputs == [[710, 470, 40, 24]]
+    elif change:
+        with pytest.raises(RuntimeError, match='frame rejected'):
+            port.quote(3)
+        assert not inputs
+    else:
+        assert port.quote(3)['tickets_cost'] == 3
+        assert frames == [False, True, False]  # controls, open quote, read ticket
+        assert inputs == [[840, 470, 110, 24]]
+
+
 @pytest.mark.private_replay
 @pytest.mark.parametrize('start_at_max', [False, True])
 def test_cn_quest_details_and_ticket_modal(start_at_max):

@@ -217,9 +217,7 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
         try:
             result = run(args, timeout=min(timeout, remaining))
         except subprocess.TimeoutExpired:
-            if remaining <= timeout:
-                raise _ProbeTimeout from None
-            raise
+            raise _ProbeTimeout from None
         if monotonic() >= deadline:
             raise _ProbeTimeout
         return result
@@ -229,23 +227,19 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
         xml = _read(probe, pref)
         if stopped():
             return 'stopped'
-        if xml is not None:
-            status = state(xml)
-            if status == 'off':
-                log('黎明界角色加入动画已是“不播放”。')
-                return 'already_off'
-            if status != 'on':
-                log(UNKNOWN_HINT)
-                return 'unknown'
+        status = state(xml)
+        if status == 'off':
+            log('黎明界角色加入动画已是“不播放”。')
+            return 'already_off'
+        if status != 'on':
+            log(UNKNOWN_HINT)
+            return 'unknown'
         rooted = _rooted(probe)
         if stopped():
             return 'stopped'
         if not rooted:
             log(ROOT_HINT)
             return 'no_root'
-        if xml is None:
-            log(UNKNOWN_HINT)
-            return 'unknown'
         before_apply()
         stop = _stop(run, package, stopped)
         if stop != STOP_STOPPED:
@@ -280,7 +274,7 @@ def ensure_animation_off(adb_path, serial, package, *, log=lambda text: None,
     except _ProbeTimeout:
         if stopped():
             return 'stopped'
-        log('检查角色加入动画已用完 30 秒，跳过本地修改。' + MAP_HINT)
+        log('检查角色加入动画超时，跳过本地修改。' + MAP_HINT)
         return 'probe_timeout'
     except Exception:
         log(ERROR_HINT)

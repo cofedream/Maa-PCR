@@ -22,7 +22,7 @@ def _stage_controls(port, reading, count, *, adjust=False, expected=None, minimu
     def guard(context, argv):
         words = port.words(context, argv)
         current = stage_frame(words, port.module, port.stage, argv.image)
-        if (not current or current['state'] != 'ready'
+        if (current_game_day() != reading['game_day'] or not current or current['state'] != 'ready'
                 or current['remaining'] != reading['remaining']
                 or current.get('limit') != reading.get('limit')):
             return None
@@ -48,7 +48,10 @@ def _stage_controls(port, reading, count, *, adjust=False, expected=None, minimu
             box = adjust_button(context, argv, words, box, count > value)
             if box is None or value == count:
                 return None
-        return box, dict(selected=value, minimum=extreme_button(words, selected[1], minimum=True) is not None)
+        observation = dict(selected=value)
+        if expected is None and count == 1 and value > 1:
+            observation['minimum'] = extreme_button(words, box, minimum=True) is not None
+        return box, observation
     return guard
 
 
@@ -161,13 +164,12 @@ def _ticket(port, count, reading, *, expected=None, cancel=False):
     return guard
 
 
-def quote(port, count):
+def quote(port, count, remaining, limit):
     game_day = port.game_day
     if current_game_day() != game_day:
         raise ValueError('optional_sweep_observation_expired')
-    reading = port.read_stage()
-    reading = dict(reading, game_day=game_day)
-    if reading.get('state') != 'ready' or type(count) is not int or not 1 <= count <= reading['remaining']:
+    reading = dict(remaining=remaining, limit=limit, game_day=game_day)
+    if type(count) is not int or not 1 <= count <= remaining:
         raise ValueError('optional_sweep_quantity_changed')
     controls = _stage_controls(port, reading, count)
     observation = port.frame(controls)
