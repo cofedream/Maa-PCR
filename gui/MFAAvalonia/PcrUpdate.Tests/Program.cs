@@ -212,30 +212,34 @@ Require(PcrSoftwareUpdateService.InstalledVersion(testRoot) == "v0.1.9", "update
 void CheckShopTrial()
 {
     const string channel = "labyrinth-shop-v1";
-    const string label = "v0.4.901 群测1";
     var trialRoot = Directory.CreateDirectory(Path.Combine(testRoot, "shop-trial")).FullName;
     string Display(JObject manifest)
     {
         File.WriteAllText(Path.Combine(trialRoot, "package-manifest.json"), manifest.ToString());
         return PcrSoftwareUpdateService.InstalledVersion(trialRoot);
     }
-    var trial = new JObject {
-        ["update"] = new JObject { ["revision"] = 4901, ["version"] = "v0.4.901" },
-        ["status"] = "release_staging", ["distribution_ready"] = false, ["preview_channel"] = channel };
-    Require(Display(trial) == label, "shop_trial_label");
-    foreach (var key in new[] { "status", "distribution_ready", "preview_channel" })
+    foreach (var (revision, tag, label) in new[] {
+        (4901, "v0.4.901", "v0.4.901 群测1"), (4902, "v0.4.902", "v0.4.902 群测2") })
     {
-        var missing = (JObject)trial.DeepClone();
-        missing.Remove(key);
-        Require(Display(missing) == "v0.4.901", "unmarked_install_" + key);
-    }
-    foreach (var (key, value) in new (string, JToken)[] {
-        ("status", "release"), ("distribution_ready", true), ("distribution_ready", "false"),
-        ("preview_channel", "other"), ("update", new JObject { ["revision"] = 4900, ["version"] = "v0.4.900" }) })
-    {
-        var mismatch = (JObject)trial.DeepClone();
-        mismatch[key] = value;
-        Require(Display(mismatch) != label, "trial_label_rejects_" + key);
+        var trial = new JObject {
+            ["update"] = new JObject { ["revision"] = revision, ["version"] = tag },
+            ["status"] = "release_staging", ["distribution_ready"] = false, ["preview_channel"] = channel };
+        Require(Display(trial) == label, "shop_trial_label_" + revision);
+        foreach (var key in new[] { "status", "distribution_ready", "preview_channel" })
+        {
+            var missing = (JObject)trial.DeepClone();
+            missing.Remove(key);
+            Require(Display(missing) == tag, "unmarked_install_" + key);
+        }
+        foreach (var (key, value) in new (string, JToken)[] {
+            ("status", "release"), ("distribution_ready", true), ("distribution_ready", "false"),
+            ("preview_channel", "other"), ("update", new JObject { ["revision"] = 4900, ["version"] = "v0.4.900" }),
+            ("update", new JObject { ["revision"] = 4903, ["version"] = "v0.4.903" }) })
+        {
+            var mismatch = (JObject)trial.DeepClone();
+            mismatch[key] = value;
+            Require(!Display(mismatch).Contains("群测"), "trial_label_rejects_" + key);
+        }
     }
     void Check(int current, string currentTag, int target, string targetTag, string? marker, string kind, bool allowed)
     {
@@ -267,7 +271,17 @@ void CheckShopTrial()
     Check(4901, "v0.4.901", 4001, "v0.4.1", "other", "full", false);
     Check(4901, "v0.4.901", 4001, "v0.4.2", channel, "full", false);
     Check(4901, "v0.4.902", 4001, "v0.4.1", channel, "full", false);
-    Check(4902, "v0.4.902", 4001, "v0.4.1", channel, "full", false);
+    Check(4901, "v0.4.901", 4902, "v0.4.902", null, "full", true);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", channel, "full", true);
+    Check(4902, "v0.4.902", 4900, "v0.4.900", channel, "full", true);
+    Check(4902, "v0.4.902", 4000, "v0.4.0", channel, "full", false);
+    Check(4902, "v0.4.902", 4901, "v0.4.901", channel, "full", false);
+    Check(4902, "v0.4.902", 4902, "v0.4.902", channel, "full", false);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", channel, "delta", false);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", null, "full", false);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", "other", "full", false);
+    Check(4902, "v0.4.901", 4001, "v0.4.1", channel, "full", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", channel, "full", false);
     Check(4000, "v0.4.0", 4001, "v0.4.1", null, "delta", true);
     Check(4002, "v0.4.2", 4001, "v0.4.1", channel, "full", false);
 }

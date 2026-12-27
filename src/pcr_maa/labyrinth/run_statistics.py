@@ -134,9 +134,10 @@ def _replay(route, policy):
                   target_score=policy.target_score if policy.mode in _SCORING else 0)
     if policy.mode == 'smart_score':
         params.update(score_action=policy.score_action, score_screening=policy.score_screening,
-                      score_estimate_filter=policy.score_estimate_filter,
-                      score_min_probability=policy.score_min_probability, score_max_rerolls=policy.score_max_rerolls,
-                      score_time_limit=policy.score_time_limit, score_ticket_limit=policy.score_ticket_limit)
+                      score_max_rerolls=policy.score_max_rerolls)
+        if policy.score_screening != 'smart':
+            params.update(score_estimate_filter=policy.score_estimate_filter,
+                          score_min_probability=policy.score_min_probability)
     replay = dict(map_list=graph, route_policy=params)
     return replay if len(_encode(replay)) <= _MAX_REPLAY else None
 
@@ -201,7 +202,8 @@ def _forecast_fields(report):
     if result['upper_score'] is None:
         result['upper_certified'] = False
     for key, maximum in (('offset', 1000), ('ex_battles', 1000), ('target_score', 999999),
-                         ('samples', 999999), ('rerolls', 5000), ('tickets', 5000)):
+                         # Ten guilds × 999 goals and at most 9,999 extra openings.
+                         ('samples', 999999), ('rerolls', 9999), ('tickets', 19989)):
         result[key] = _number(report.get(key), 0, maximum)
         if result[key] is None:
             return None
@@ -222,11 +224,11 @@ def _forecast_fields(report):
     if 'calibrated_score' in result:
         for key in ('calibration_samples', 'calibration_nearby'):
             result[key] = _number(report.get(key), 0, 512) or 0
-        if result['offset'] == 0:
-            for key in ('map_opening_margin', 'map_expected_score', 'map_upper_score'):
-                value = _number(report.get(key), 0)
-                if value is not None:
-                    result[key] = value
+    if result['offset'] == 0:
+        for key in ('map_opening_margin', 'map_expected_score', 'map_upper_score'):
+            value = _number(report.get(key), 0)
+            if value is not None:
+                result[key] = value
     units, relics = (_number(report.get(k), 0, 999) for k in ('units', 'relics'))
     gold = _number(report.get('gold'), 0, 9_999_999)
     result['inventory_verified'] = report.get('inventory_verified') is True and None not in (units, relics)

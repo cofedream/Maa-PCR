@@ -3,7 +3,7 @@
 The journal is shared by both bot acquisition modes. An unresolved operation
 stops subsequent invocations; changing guild/configuration does not reset it.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from contextlib import nullcontext
 from time import monotonic
 from uuid import uuid4
@@ -204,7 +204,7 @@ class Batch:
             self.emit_log('确认 '+' '.join(detail) if detail else '确认 ok')
         return value
 
-    def transaction(self, operation, expected, send,*,operation_id=None):
+    def transaction(self, operation, expected, send,*,operation_id=None,before_intent=None):
         # Ledger failures and cancellation revoke the accepted game session too.
         from ..native import NativeInputNotSent
         try:
@@ -218,6 +218,13 @@ class Batch:
                 guard = getattr(self, '_battle_guard', None)
                 if guard is not None:
                     guard(operation, expected)
+                if before_intent is not None:
+                    before_intent()
+                    # defer() shields an already sent transaction. A pause may
+                    # have required three reads, but no RETIRE has been sent yet.
+                    event=getattr(self.stopped,'event',None)
+                    if self.stopped() or (event is not None and event.is_set()):
+                        raise BatchStopped('stopped')
                 operation_id=operation_id or uuid4().hex
                 intent=dict(state='in_flight',operation=operation,operation_id=operation_id,
                             binding=self.binding.payload(),**expected)
@@ -249,7 +256,7 @@ class Batch:
                 self.invalidate_game_session()
             raise
 
-    def route_for(self, opening, guild_id, enter_id,*,consume=True):
+    def route_for(self, opening, guild_id, enter_id,*,consume=True,forecast=None):
         if consume:self.observation(opening,enter_id=enter_id,guild_id=guild_id,difficulty=self.settings.difficulty,current_block_id=0)
         if opening.get('complete') is not True: raise BatchStopped('incomplete_map')
         try:
@@ -264,27 +271,95 @@ class Batch:
                      or opening['protocol_current_block_id']!=snapshot.protocol_current_block_id)):
                 raise ValueError('opening_position_mismatch')
             if opening.get('map_sha256')!=snapshot.fingerprint:raise ValueError('opening_fingerprint_mismatch')
-            nodes=snapshot.nodes
-            diagnostics={}
-            options=self.score.options(guild_id,enter_id) if self.score else {}
-            with self.timings.measure('strategy'):
-                route=select_route(opening['enter_id'],nodes,self.settings.difficulty,self.settings.policy,
-                                   source=opening['source'],diagnostics=diagnostics,**options)
-            if self.score is not None:self._score_diagnostics=diagnostics
-            if diagnostics.get('reason')=='ex_minimum':
-                self.emit_log(f"本图符合条件的路线最多有 {diagnostics['max_reachable_ex']} 场 EX，"
-                              f"低于所选的 {self.settings.policy.min_ex_battles} 场。")
-            elif diagnostics.get('reason')=='boss_or_choice':
-                self.emit_log('本图没有同时满足首领和第三格偏好的通关路线。')
+            if (forecast is not None and self.score and forecast.enter_id==enter_id
+                    and forecast.full_map==snapshot.nodes
+                    and self.port.score_enhancements(enter_id)==self.score.enhancements):
+                # Reuse only the score calculation, after the authoritative
+                # RESUME and two same-run TOP observations have agreed.
+                return forecast
+            return self._plan_opening(enter_id,guild_id,snapshot.nodes)
         except (KeyError,TypeError,ValueError): raise BatchStopped('map_invalid') from None
+
+    def _plan_opening(self,enter_id,guild_id,nodes,*,hard_only=False):
+        diagnostics={}
+        policy=self.settings.policy
+        if hard_only and self.score:policy=replace(policy,mode='score')
+        options=self.score.options(guild_id,enter_id) if self.score and not hard_only else {}
+        with self.timings.measure('strategy'):
+            route=select_route(enter_id,nodes,self.settings.difficulty,policy,
+                               source='protocol',diagnostics=diagnostics,**options)
+        if self.score is not None:self._score_diagnostics=diagnostics
+        if diagnostics.get('reason')=='ex_minimum':
+            self.emit_log(f"本图符合条件的路线最多有 {diagnostics['max_reachable_ex']} 场 EX，"
+                          f"低于所选的 {policy.min_ex_battles} 场。")
+        elif diagnostics.get('reason')=='boss_or_choice':
+            self.emit_log('本图没有同时满足首领和第三格偏好的通关路线。')
         return route
+
+    def _preview_new(self,guild_id,opening):
+        """Only discard a map here. A map sent to Maa still needs the full readback."""
+        preview=getattr(self.port,'preview_new',None)
+        if not callable(preview):return None
+        window=preview(self,opening)
+        if window is None:return None
+        try:
+            enter_id=opening['enter_id']
+            route=self._plan_opening(enter_id,guild_id,window.ack.nodes,hard_only=True)
+            if route is None:return window,None
+            if self.score and window.enhancements is not None:
+                # The same account and session showed identical enhancements on
+                # the preceding idle TOP and the TOP bound to this ENTER.
+                from .score_run import score_reason,OPENING_REJECTIONS
+                route=self._plan_opening(enter_id,guild_id,window.ack.nodes)
+                if route is not None and score_reason(self.settings.policy,
+                        self._score_diagnostics['smart_score']) in OPENING_REJECTIONS:
+                    return window,route
+                if route is not None:return None,route
+        except (KeyError,TypeError,ValueError):raise BatchStopped('map_invalid') from None
+        return None
+
+    def retire_opening(self,enter_id,window,*,operation_id=None):
+        if window is None:
+            self.transaction('retire',dict(enter_id=enter_id),
+                lambda oid:self.port.retire(enter_id,oid),operation_id=operation_id)
+            self.observation(self.port.top(),enter_id=0,**({'fresh_start':True} if self.score else {}))
+        else:
+            self.transaction('retire',dict(enter_id=enter_id),
+                lambda oid:self.port.retire_screened(window,enter_id,oid),operation_id=operation_id,
+                before_intent=lambda:self.port.check_fast_retire(self,window))
+
+    def _archive_gateway(self,lost,oid,guild_id):
+        from .restart import _archive
+        expected=dict(state='in_flight',operation='enter',operation_id=oid,binding=self.binding.payload(),
+                      guild_id=guild_id,difficulty=self.settings.difficulty)
+        pending=self.journal.last_event()
+        if pending!=expected:raise BatchStopped('restart_records_invalid')
+        top=self.observation(self.port.consume_gateway_idle(lost,oid),enter_id=0,fresh_start=True)
+        _archive(self.journal,pending,top,session_reestablished=True)
+        self.emit_log('重新登录后连续两次确认空局，已保留原开图请求结果未知的记录。')
+
+    def _screening_summary(self,started,baseline,retired):
+        """Aggregated diagnostics only, outside transaction and settlement logic."""
+        try:
+            elapsed=max(0.001,self.clock()-started)
+            current=self.timings.payload()
+            def delta(kind,field):
+                return (current.get(kind) or {}).get(field,0)-(baseline.get(kind) or {}).get(field,0)
+            requests=delta('protocol_request','count')
+            network=delta('protocol_request','total_ms')/retired
+            strategy=delta('strategy','total_ms')/retired
+            self.emit_log(f'筛图统计 · 已退 {retired} 张，每分钟约 {retired*60/elapsed:.1f} 张，'
+                          f'平均每张 {elapsed*1000/retired:.0f} 毫秒，'
+                          f'其中协议 {network:.0f} 毫秒（{requests/retired:.1f} 次），选路 {strategy:.0f} 毫秒。')
+        except Exception:
+            pass
 
     def acquire(self,guild_id):
         self.invalidate_game_session()
         starting=self._startup_acquire;self._startup_acquire=False
         first=not self._first_acquire_done;self._first_acquire_done=True
-        if self.score:self.score.budget.check_time()
-        top=self.observation(self.port.top());started=self.clock();reused=None
+        if self.score:self.score.start_acquisition()
+        top=self.observation(self.port.top());reused=None
         if starting and self.require_fresh_start and top.get('fresh_start') is not True:
             raise BatchStopped('restart_state_changed')
         if top.get('fresh_start') is not True:
@@ -302,32 +377,62 @@ class Batch:
                 self.transaction('retire',dict(enter_id=enter),lambda oid:self.port.retire(enter,oid))
                 self.observation(self.port.top(),enter_id=0)
         attempts=self.settings.policy.score_max_rerolls+1 if self.score else self.settings.max_attempts
+        from .acquisition import GatewayIdle
+        gateway_last=False
+        retired=0
+        started=self.clock()
+        baseline=self.timings.payload()
         for attempt in range(1,attempts+1):
             self.checkpoint()
             if self.score:self.score.budget.check_time()
-            elif self.clock()-started >= self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
             self.progress(dict(stage='opening',guild_id=guild_id,attempt=attempt,completed=dict(self.completed)))
             self.emit_log(f'开始第 {attempt} 次开局筛选（工会 {guild_id}）')
+            window=None
             if attempt==1 and reused is not None:
                 opening=observed=reused
                 route=self.route_for(observed,guild_id,opening['enter_id'],consume=False)
             else:
-                reservation=self.score.budget.reserve(guild_id) if self.score else None
-                opening=self.transaction('enter',dict(guild_id=guild_id,difficulty=self.settings.difficulty),
-                    lambda oid:self.port.enter(guild_id,self.settings.difficulty,oid),operation_id=reservation)
-                observed=self.port.read_opening(opening['enter_id'])
-                route=self.route_for(observed,guild_id,opening['enter_id'])
+                can_retry=(self.settings.reroll and attempt<attempts
+                           and (not self.score or self.score.budget.automatic
+                                and self.score.budget.rerolls<self.settings.policy.score_max_rerolls))
+                self.checkpoint()
+                reservation=self.score.budget.reserve(guild_id) if self.score else uuid4().hex
+                try:
+                    opening=self.transaction('enter',dict(guild_id=guild_id,difficulty=self.settings.difficulty),
+                        lambda oid:self.port.enter(guild_id,self.settings.difficulty,oid),operation_id=reservation)
+                except GatewayIdle as lost:
+                    self._archive_gateway(lost,reservation,guild_id)
+                    self.checkpoint()
+                    if gateway_last:raise BatchStopped('gateway_retry_exhausted') from None
+                    if not can_retry:
+                        self.emit_log('没有可用的重刷次数，未再次开图。')
+                        raise BatchStopped('network_failed') from None
+                    if self.score:self.score.budget.retry_after_gateway(guild_id,reservation)
+                    self.emit_log('使用一次重刷次数另开新图。')
+                    gateway_last=True
+                    continue
+                gateway_last=False
+                preview=self._preview_new(guild_id,opening) if can_retry else None
+                if preview is not None and preview[0] is not None:
+                    window,route=preview
+                    observed=None
+                else:
+                    observed=self.port.read_opening(opening['enter_id'])
+                    route=self.route_for(observed,guild_id,opening['enter_id'],
+                                         forecast=preview[1] if preview else None)
             if self.score:
                 retry=self.score.select(route,self._score_diagnostics,adopted=attempt==1 and reused is not None)
                 if retry:
                     if route is not None:self._begin_statistics(route,guild_id)
-                    self.score.retire(opening['enter_id'],guild_id,retry)
+                    self.score.retire(opening['enter_id'],guild_id,retry,window=window)
+                    retired+=1
+                    if retired%50==0:self._screening_summary(started,baseline,retired)
                     continue
             if route is not None:
+                if observed is None:raise BatchStopped('opening_creation_unknown')
                 # Keep the complete map in the protocol. Maa independently
                 # proves only the fresh opening's current marker plus invitation.
                 if self.score:self.score.budget.check_time()
-                elif self.clock()-started >= self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
                 self.progress(dict(stage='handoff',guild_id=guild_id,completed=dict(self.completed)))
                 live=self.observation(self.port.handoff(route,self),enter_id=route.enter_id,guild_id=guild_id,
                     difficulty=self.settings.difficulty,game_account_id=self.binding.account_id,
@@ -376,14 +481,17 @@ class Batch:
                 return route
             if attempt==1 and reused is not None and starting and self.keep_old_run:
                 raise BatchStopped('kept_existing_run')
-            self.emit_log(f'第 {attempt} 次开局候选不符合路线计划'
-                + ('，已关闭“重新开局”，本次结束' if not self.settings.reroll else '，撤退后重开'))
-            if not self.settings.reroll: raise BatchStopped('opening_not_matching')
-            if attempt>=self.settings.max_attempts: raise BatchStopped('reroll_attempt_limit')
-            if self.clock()-started>=self.settings.max_seconds: raise BatchStopped('reroll_time_limit')
-            enter_id=opening['enter_id']
-            self.transaction('retire',dict(enter_id=enter_id),lambda oid:self.port.retire(enter_id,oid))
-            self.observation(self.port.top(),enter_id=0)
+            mismatch=f'第 {attempt} 次开局候选不符合路线计划'
+            if not self.settings.reroll:
+                self.emit_log(mismatch+'，未开启重刷，保留本图并停止。')
+                raise BatchStopped('opening_not_matching')
+            if attempt>=self.settings.max_attempts:
+                self.emit_log(mismatch+'，已达重刷上限，保留本图并停止。')
+                raise BatchStopped('reroll_attempt_limit')
+            self.emit_log(mismatch+'，撤退后重开')
+            self.retire_opening(opening['enter_id'],window)
+            retired+=1
+            if retired%50==0:self._screening_summary(started,baseline,retired)
         raise BatchStopped('reroll_attempt_limit')
 
     def purchase(self,enter_id,item_id,quote,*,readback=None):
@@ -421,7 +529,7 @@ class Batch:
                 try:
                     if self.score:self.score.budget.attach(record,recovered)
                     for goal in self.settings.goals:
-                        failure_started=None;failures_this_invocation=self.failed[goal.guild_id]
+                        failures_this_invocation=self.failed[goal.guild_id]
                         while self.completed[goal.guild_id]<goal.clears:
                             self._ready(record)
                             self.checkpoint()
@@ -457,10 +565,8 @@ class Batch:
                                     self.score.retire(route.enter_id,goal.guild_id,'defeated')
                                     self._ready(record)
                                     continue
-                                if failure_started is None:failure_started=self.clock()
                                 failures_this_invocation+=1
                                 if completed[goal.guild_id]<goal.clears and failures_this_invocation>=self.settings.max_attempts:raise BatchStopped('reroll_attempt_limit')
-                                if completed[goal.guild_id]<goal.clears and self.clock()-failure_started>=self.settings.max_seconds:raise BatchStopped('reroll_time_limit')
                                 self.port.resume_failed_run(route.enter_id)
                                 self.transaction('retire',dict(enter_id=route.enter_id),lambda oid:self.port.retire(route.enter_id,oid))
                                 self.observation(self.port.top(),enter_id=0)
@@ -493,7 +599,8 @@ class Batch:
                                 function=tb.tb_frame.f_code.co_name,line=tb.tb_lineno));tb=tb.tb_next
                         item=dict(error_type=type(cause).__name__)
                         reason=str(cause) if isinstance(cause,BatchStopped) else cause.receipt.get('reason') if isinstance(cause,NativeInputNotSent) else None
-                        if isinstance(cause,ProtocolFailure) and cause.args in (('network_failed',),('network_or_protocol_failed',)):
+                        if isinstance(cause,ProtocolFailure) and cause.args in (('network_failed',),('network_or_protocol_failed',),
+                                ('gateway_active_run',),('stopped',)):
                             reason=cause.args[0]
                         if type(reason) is str and re.fullmatch('[a-z][a-z0-9_]{0,95}',reason):item['reason']=reason
                         causes.append(item);cause=cause.__cause__ or cause.__context__

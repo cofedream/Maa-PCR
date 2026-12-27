@@ -1,8 +1,8 @@
-"""Run-wide safety caps for smart score. The protocol has no ticket balance ACK.
+"""Count only additional attempts while recording all ENTERs for reconciliation.
 
-Every fresh ENTER costs one reservation. Neither an empty TOP nor an assumed
-refund restores that allowance. Only a verified retirement can start a retry.
-A separate counter for rejections avoids manufacturing attempts or defeats.
+Retries are journaled against either a verified retirement or an uncertain
+ENTER reconciled to a fresh empty account by the caller. Elapsed time and
+entry counts are diagnostics only.
 """
 from datetime import datetime, timezone
 import json
@@ -10,6 +10,7 @@ import math
 from uuid import uuid4
 
 from ..character.catalog import BatchStopped
+from .config import valid_guild_id
 
 
 REJECTIONS = ('upper_below', 'probability_low')
@@ -38,6 +39,8 @@ class ScoreBudget:
         self.tickets = self.rerolls = self.previous_ms = 0
         self.record = None
         self.pending = None
+        self._last_entry = None
+        self._gateway_guild = None
 
     def elapsed_ms(self):
         return self.previous_ms + _elapsed(self.clock, self.start)
@@ -54,35 +57,54 @@ class ScoreBudget:
             saved = recovered['score_budget']
             seen = set()
             last_ms = 0
-            pending = None
+            pending = last_entry = gateway_guild = None
             for row in rows:
                 stage = row['stage']
+                if gateway_guild is not None and stage != 'score_ticket':
+                    _unknown()
                 if stage == 'score_retired':
-                    if not pending or pending != (row['operation_id'], row['enter_id'], row['reason']):
+                    if (not pending or not valid_guild_id(row['guild_id']) or type(row['enter_id']) is not int
+                            or pending != (row['guild_id'], row['operation_id'], row['enter_id'], row['reason'])):
                         _unknown()
                     pending = None
                     continue
-                if stage not in ('score_ticket', 'score_retry'):
-                    if pending:
-                        _unknown()
+                if pending:
+                    _unknown()
+                if stage not in ('score_ticket', 'score_retry', 'score_gateway_retry'):
+                    last_entry = None
                     continue
-                key = row['operation_id']
-                if (pending or type(key) is not str or len(key) != 32 or key in seen
+                key, guild = row['operation_id'], row['guild_id']
+                if (not valid_guild_id(guild) or type(key) is not str or len(key) != 32
                         or any(c not in '0123456789abcdef' for c in key)):
                     _unknown()
-                seen.add(key)
-                if stage == 'score_ticket':
-                    self.tickets += 1
-                else:
-                    if row['reason'] not in RETRY_REASONS or not self.automatic:
+                if stage == 'score_gateway_retry':
+                    # This is the only row that references the previous ENTER id.
+                    # No retirement or enter_id is implied by an empty readback.
+                    if (not self.automatic or last_entry != (guild, key)
+                            or 'enter_id' in row or 'reason' in row):
                         _unknown()
                     self.rerolls += 1
-                    pending = key, row['enter_id'], row['reason']
+                    last_entry, gateway_guild = None, guild
+                else:
+                    if key in seen:
+                        _unknown()
+                    seen.add(key)
+                    if stage == 'score_ticket':
+                        if gateway_guild is not None and gateway_guild != guild:
+                            _unknown()
+                        self.tickets += 1
+                        last_entry, gateway_guild = (guild, key), None
+                    else:
+                        if row['reason'] not in RETRY_REASONS or not self.automatic:
+                            _unknown()
+                        self.rerolls += 1
+                        last_entry = None
+                        pending = guild, key, row['enter_id'], row['reason']
                 if (type(row['elapsed_ms']) is not int or row['elapsed_ms'] < last_ms
                         or not self._matches(row)):
                     _unknown()
                 last_ms = row['elapsed_ms']
-            if (pending or not self._matches(saved) or type(saved['elapsed_ms']) is not int
+            if (pending or gateway_guild is not None or not self._matches(saved) or type(saved['elapsed_ms']) is not int
                     or saved['elapsed_ms'] < last_ms):
                 _unknown()
             # The active clock already includes this invocation's startup.
@@ -95,7 +117,7 @@ class ScoreBudget:
 
     def _matches(self, row):
         return (type(row['tickets']) is int and type(row['rerolls']) is int
-                and row['tickets'] == self.tickets <= self.policy.score_ticket_limit
+                and row['tickets'] == self.tickets
                 and row['rerolls'] == self.rerolls <= self.policy.score_max_rerolls)
 
     def snapshot(self):
@@ -105,13 +127,11 @@ class ScoreBudget:
                     at=datetime.now(timezone.utc).isoformat())
 
     def check_time(self):
-        if self.elapsed_ms() >= self.policy.score_time_limit * 1000:
-            raise BatchStopped('score_time_limit')
+        # Keep rejecting invalid clocks before an action, without a time cap.
+        self.elapsed_ms()
 
     def check_entry(self):
         self.check_time()
-        if self.tickets >= self.policy.score_ticket_limit:
-            raise BatchStopped('score_ticket_limit')
 
     def check_retry(self):
         self.check_entry()
@@ -120,8 +140,10 @@ class ScoreBudget:
 
     def reserve(self, guild_id, *, enter_id=None, reason=None):
         """Persist before constructing the corresponding journal intent."""
-        if self.record is None or self.pending is not None:
+        if (self.record is None or self.pending is not None or not valid_guild_id(guild_id)
+                or self._gateway_guild is not None and (guild_id != self._gateway_guild or enter_id is not None)):
             _unknown()
+        self._last_entry = None
         key = uuid4().hex
         fields = {}
         if enter_id is None:
@@ -135,13 +157,30 @@ class ScoreBudget:
             self.rerolls += 1
             stage = 'score_retry'
             fields = dict(enter_id=enter_id, reason=reason)
-            self.pending = key, enter_id, reason
+            self.pending = guild_id, key, enter_id, reason
         self.record.append(stage, guild_id=guild_id, operation_id=key, tickets=self.tickets,
                            rerolls=self.rerolls, elapsed_ms=self.elapsed_ms(), **fields)
+        if enter_id is None:
+            self._last_entry = guild_id, key
+            self._gateway_guild = None
         return key
 
+    def retry_after_gateway(self, guild_id, operation_id):
+        """Charge one retry only after the caller verified a fresh, empty account."""
+        pair = guild_id, operation_id
+        if (not valid_guild_id(guild_id) or type(operation_id) is not str
+                or self.record is None or self.pending is not None or self._last_entry != pair
+                or self.record.last_score_ticket != pair):
+            _unknown()
+        self.check_retry()
+        self._last_entry = None
+        self.rerolls += 1
+        self.record.append('score_gateway_retry', guild_id=guild_id, operation_id=operation_id,
+                           tickets=self.tickets, rerolls=self.rerolls, elapsed_ms=self.elapsed_ms())
+        self._gateway_guild = guild_id
+
     def retired(self, guild_id, enter_id, key, reason):
-        if self.pending != (key, enter_id, reason):
+        if self.pending != (guild_id, key, enter_id, reason):
             _unknown()
         self.record.append('score_retired', guild_id=guild_id, operation_id=key,
                            enter_id=enter_id, reason=reason)

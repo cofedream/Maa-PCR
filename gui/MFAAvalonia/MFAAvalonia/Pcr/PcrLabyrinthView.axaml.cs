@@ -44,17 +44,12 @@ public partial class PcrLabyrinthView : UserControl {
             : Has("玩家 ID", "账号", "凭据", "登录") ? ("AccountSettings", "ExpectedPlayerIdInput")
             : Has("截图方案", "截图方式") ? ("CaptureSettings", "LabyrinthCaptureSchemeSelector")
             : Has("难度") ? ("", "DifficultyInput")
-            : Has("刷取次数") ? ("RerollSettings", "MaxAttemptsInput")
-            : Has("刷取分钟") ? ("RerollSettings", "MaxMinutesInput")
+            : Has("刷取次数") ? ("RouteSettings", "MaxAttemptsInput")
             : Has("响应间隔", "数据库") ? ("RerollSettings", "RerollSettings")
             : Has("开局候选") ? ("OpeningSettings", "OpeningSettings")
             : Has("目标分数") ? ("RouteSettings", DataContext is TaskQueueViewModel { LabyrinthSettings.IsSmartScoreRoute: true }
                 ? "SmartTargetScoreInput" : "SwitchToSmartButton")
-            : Has("重刷方式") ? ("RouteSettings", "ScoreActionSelector")
-            : Has("筛图标准", "最低达标概率") ? ("RouteSettings", "UpgradeScreeningButton")
-            : Has("开图上限") ? ("RouteSettings", "ScoreTicketLimitInput")
             : Has("重刷上限") ? ("RouteSettings", "ScoreMaxRerollsInput")
-            : Has("总时长") ? ("RouteSettings", "ScoreTimeLimitInput")
             : Has("最低 EX 场次") ? ("RouteSettings", "ClearLegacyMinimumButton")
             : Has("价值容差") ? ("RouteSettings", "SwitchToSmartButton")
             : Has("路线", "Boss ID", "Boss 目录") ? ("RouteSettings", "RouteModeSelector")
@@ -72,8 +67,6 @@ public partial class PcrLabyrinthView : UserControl {
 
     private void Reveal(string section, string field) {
         if (section.Length > 0 && this.FindControl<Expander>(section) is { } expander) expander.IsExpanded = true;
-        if (field is "ScoreTicketLimitInput" or "ScoreMaxRerollsInput" or "ScoreTimeLimitInput"
-            && this.FindControl<Expander>("ScoreLimits") is { } limits) limits.IsExpanded = true;
         Dispatcher.UIThread.Post(() => {
             if (this.FindControl<Control>(field) is not { } control) return;
             control.BringIntoView();

@@ -637,10 +637,10 @@ def test_unc_archive_is_rejected_before_any_share_resolution(update_case, monkey
     assert_private(update_case)
 
 
-def _shop_preview_case(case, target=4001):
+def _shop_preview_case(case, target=4001, *, trial=4901):
     player, packet, old, new, _, _ = case
-    previous = manifest(old, 4901)
-    previous['update']['version'] = 'v0.4.901'
+    previous = manifest(old, trial)
+    previous['update']['version'] = f'v0.4.{trial - 4000}'
     previous.update(status='release_staging', preview_channel='labyrinth-shop-v1',
                     preview_base_sha256=maintenance.SHOP_PREVIEW_BASE)
     current = manifest(new, target)
@@ -650,8 +650,9 @@ def _shop_preview_case(case, target=4001):
     return previous, current
 
 
-def test_grouptest_waiting_for_first_formal_release_still_identifies_the_trial(update_case):
-    preview, _ = _shop_preview_case(update_case)
+@pytest.mark.parametrize('trial', [4901, 4902])
+def test_grouptest_waiting_for_first_formal_release_still_identifies_the_trial(update_case, trial):
+    preview, _ = _shop_preview_case(update_case, trial=trial)
     index = dict(schema_version=1, product=maintenance.PRODUCT, platform='win-x64',
         tag='v0.4.0', version='v0.4.0', revision=4000,
         target_manifest_sha256=maintenance.SHOP_PREVIEW_BASE, patches=[],
@@ -662,10 +663,39 @@ def test_grouptest_waiting_for_first_formal_release_still_identifies_the_trial(u
     assert 'preview_channel' not in updater.validate_index(index, encode(preview))
 
 
-@pytest.mark.parametrize('revision', [4001, 4002, 4900])
-def test_preview_returns_only_via_full_accepted_release(update_case, revision):
+@pytest.mark.parametrize('source', [4000, 4901])
+def test_second_grouptest_full_package_can_replace_base_or_first_trial(update_case, source):
     player, packet, _, new, _, _ = update_case
-    old, target = _shop_preview_case(update_case, revision)
+    old, target = _shop_preview_case(update_case, 4902, trial=source)
+    if source == 4000:
+        for key in ('preview_channel', 'preview_base_sha256'):
+            del old[key]
+        old.update(status='player_test_release', distribution_ready=True)
+    target.update(status='release_staging', distribution_ready=False, preview_channel=maintenance.SHOP_PREVIEW,
+                  preview_base_sha256=maintenance.SHOP_PREVIEW_BASE, blockers=['offline_and_live_acceptance_pending'])
+    del target['release_checks']
+    (player / maintenance.MANIFEST).write_bytes(encode(old))
+    archive(packet, new, target)
+    result = updater.validate_archive(player, packet)
+    assert (result['archive_kind'], result['current_revision'], result['revision']) == ('full', source, 4902)
+    assert maintenance.apply_update(player, packet, process_probe=lambda _: [])['revision'] == 4902
+    assert maintenance.is_shop_preview(json.loads((player / maintenance.MANIFEST).read_bytes()))
+    assert_private(update_case)
+
+
+@pytest.mark.parametrize('trial,tag', [(4901, 'v0.4.902'), (4902, 'v0.4.901')])
+def test_preview_rejects_mismatched_version_pair(update_case, trial, tag):
+    old, _ = _shop_preview_case(update_case, trial=trial)
+    old['update']['version'] = tag
+    with pytest.raises(ValueError, match='unsupported_update_version'):
+        maintenance.shop_preview_return(old, 4001)
+
+
+@pytest.mark.parametrize('trial', [4901, 4902])
+@pytest.mark.parametrize('revision', [4001, 4002, 4900])
+def test_preview_returns_only_via_full_accepted_release(update_case, revision, trial):
+    player, packet, _, new, _, _ = update_case
+    old, target = _shop_preview_case(update_case, revision, trial=trial)
     previous = encode(old)
     (player / maintenance.MANIFEST).write_bytes(previous)
     archive(packet, new, target)
@@ -677,7 +707,7 @@ def test_preview_returns_only_via_full_accepted_release(update_case, revision):
                  base_revision=4000, base_manifest_sha256=maintenance.SHOP_PREVIEW_BASE)])
     result = updater.validate_index(index, previous)
     assert result['status'] == 'update_available' and result['asset']['kind'] == 'full'
-    assert result['current_revision'] == 4901 and result['preview_channel'] == 'labyrinth-shop-v1'
+    assert result['current_revision'] == trial and result['preview_channel'] == 'labyrinth-shop-v1'
     assert updater.validate_archive(player, packet, expected=result)['preview_channel'] == 'labyrinth-shop-v1'
     assert maintenance.apply_update(player, packet, process_probe=lambda _: [])['revision'] == revision
     assert_private(update_case)
@@ -686,11 +716,12 @@ def test_preview_returns_only_via_full_accepted_release(update_case, revision):
     assert updater.validate_index(index, encode(old))['status'] == 'up_to_date'
 
 
+@pytest.mark.parametrize('trial', [4901, 4902])
 @pytest.mark.parametrize('fault', ['original', 'equal', 'not-preview', 'wrong-base', 'ordinary',
     'pending', 'checks', 'bad-hash', 'delta', 'blocked', 'staging', 'another-preview'])
-def test_preview_does_not_enable_generic_downgrades(update_case, fault):
+def test_preview_does_not_enable_generic_downgrades(update_case, fault, trial):
     player, packet, _, new, _, _ = update_case
-    old, target = _shop_preview_case(update_case, {'original':4000, 'equal':4901}.get(fault,4001))
+    old, target = _shop_preview_case(update_case, {'original':4000, 'equal':trial}.get(fault,4001), trial=trial)
     if fault == 'not-preview': del old['preview_channel']
     if fault == 'wrong-base': old['preview_base_sha256'] = 'a'*64
     if fault == 'ordinary': old['status'] = 'player_test_release'
@@ -708,4 +739,18 @@ def test_preview_does_not_enable_generic_downgrades(update_case, fault):
     with pytest.raises(ValueError, match='update_not_newer'):
         maintenance.apply_update(player, packet, process_probe=lambda _: [])
     assert (player / maintenance.MANIFEST).read_bytes() == encode(old)
+    assert_private(update_case)
+
+
+@pytest.mark.parametrize(('trial', 'target'), [(4902, 4901), (4903, 4001), (4900, 4001)])
+def test_preview_transition_is_limited_to_registered_trials_and_release_range(update_case, trial, target):
+    player, packet, _, new, _, _ = update_case
+    old, replacement = _shop_preview_case(update_case, target, trial=trial)
+    assert not maintenance.shop_preview_return(old, target)
+    (player / maintenance.MANIFEST).write_bytes(encode(old))
+    archive(packet, new, replacement)
+    with pytest.raises(ValueError, match='update_not_newer'):
+        updater.validate_archive(player, packet)
+    with pytest.raises(ValueError, match='update_not_newer'):
+        maintenance.apply_update(player, packet, process_probe=lambda _: [])
     assert_private(update_case)

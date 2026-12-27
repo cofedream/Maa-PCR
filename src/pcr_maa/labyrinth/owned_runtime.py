@@ -586,7 +586,10 @@ class OwnedRuntime:
         completed = result.get('completed')
         if type(completed) is dict and any(type(v) is int and v > 0 for v in completed.values()):
             return False
-        if self._action_started:
+        # Once a real ENTER was attempted, its result and remaining retries
+        # belong to this batch. A new outer attempt would reset the count or
+        # retire an active run whose response was lost at the gateway.
+        if self._action_started or getattr(self.port, 'entry_started', False) is True:
             return False
         if reached:
             # Batch has not reported its first opening stage yet: only read-only
@@ -684,7 +687,6 @@ class OwnedRuntime:
         """
         from .restart import RestartTarget
         settings = self.request.settings
-        started = time.monotonic()
         attempts = 0
         self._retry_target = RestartTarget()
         try:
@@ -696,8 +698,7 @@ class OwnedRuntime:
                 if self.stop() or not self._retryable(result, reached):
                     return result
                 outcome = result.get('outcome')
-                if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
-                        or time.monotonic() - started >= settings.max_seconds):
+                if attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts:
                     return result
                 if not self._retry_ledger_reconcilable(journal):
                     return result
@@ -705,8 +706,6 @@ class OwnedRuntime:
                     + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
                 self._progress(dict(stage='retrying'))
                 if not self._wait_retry():
-                    return result
-                if time.monotonic() - started >= settings.max_seconds:
                     return result
         finally:
             self._retry_target = None

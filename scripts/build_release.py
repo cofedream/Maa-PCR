@@ -686,7 +686,7 @@ def build(args):
         'native_entry': {'dotnet_search': 'app-relative-then-global', 'relative_runtime': 'runtime/dotnet'},
         'build_dependencies': metadata, 'vc_redist_files': [asset_record(path) for path in crt_paths],
         'blockers': ['offline_and_live_acceptance_pending'], 'files': rows(player)}
-    if args.version == 'v0.4.901':
+    if args.version in maintenance.SHOP_PREVIEW_VERSIONS:
         manifest.update(preview_channel=maintenance.SHOP_PREVIEW,
                         preview_base_sha256=maintenance.SHOP_PREVIEW_BASE)
     save(player / maintenance.MANIFEST, manifest)

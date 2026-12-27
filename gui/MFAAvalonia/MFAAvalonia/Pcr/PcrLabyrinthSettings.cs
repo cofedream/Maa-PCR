@@ -42,7 +42,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public PcrLabyrinthModelSetup BattleModelSetup { get; }
     // Summaries show the current draft without validating, changing or saving it.
     public sealed record SectionOverview(string Targets, string Route, string Team, string Shop,
-        string Events, string Opening, string Reroll, string Capture);
+        string Events, string Opening, string Recognition, string Capture);
 
     public SectionOverview Overview {
         get {
@@ -60,12 +60,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 choices.Count(choice => choice.Selected) switch {
                     0 => "不限", 1 => choices.First(choice => choice.Selected).Name, var n => $"已选 {n} 名"
                 };
-            var condition = HasScoreOptions && TargetScore != "0" ? $" · 目标 {TargetScore} 分" : "";
-            if (IsSmartScoreRoute) condition += (TargetScore == "0" ? " · 不限目标" : "") + $" · {ScoreAction}";
+            var condition = HasScoreOptions && EffectiveTarget != "0" ? $" · 目标 {EffectiveTarget} 分" : "";
+            if (!UseScreenRoute) condition += Reroll
+                ? $" · 最多重刷 {(IsSmartScoreRoute ? ScoreMaxRerolls : LegacyMaxRerolls)} 次" : " · 不重刷";
             if (HasScoreOptions && MinExBattles != "0") condition += $" · 至少 {MinExBattles} 场 EX";
             var route = bossCatalog == null ? "Boss 目录不可用" : UseScreenRoute ? "跟随游戏画面 · 不指定 Boss"
                 : $"{RouteMode}{condition} · 三区 {Filter(Area3Bosses)} · 五区 {Filter(Area5Bosses)}";
-            var shop = !BuyRelics ? "不购买、不刷新" : !RefreshShop ? "购买遗物和随机印记 · 不刷新"
+            var shop = !BuyRelics ? "不购买、不刷新"
                 : "第 3、5 区刷新" + (RefreshMinBalance == "0" ? "" : $" · 刷新后至少留 {RefreshMinBalance} 金币");
             var equipment = UseScreenRoute ? "免协议不穿戴" : AutoEquip ? "自动装备" : "特别装备关闭";
             var selection = UseScreenRoute ? "" : UseBattleModel ? "模型优先 · " : "规则选队 · ";
@@ -75,11 +76,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             var custom = Goals.Count(goal => goal.HasCustomRoster);
             var opening = HasRosterStatus || Goals.Any(goal => goal.HasRosterWarning || (goal.HasCustomRoster && goal.Slots.Any(slot => slot.IsEmpty))) ? "请核对开局名单"
                 : custom == 0 ? "全部使用内置阵容" : $"{custom} 个公会使用自定义阵容";
-            var limit = loadedMaxSeconds is >= 1 and <= 1800 && loadedMaxSeconds.Value % 60 != 0 && MaxMinutes == loadedMaxMinutes
-                ? $"{loadedMaxSeconds.Value} 秒" : $"{MaxMinutes} 分钟";
             return new SectionOverview(targets, route,
                 $"{selection}Boss {BossMode} · {equipment} · 玩家评分 {PlayerWeight}%",
-                shop, events, opening, IsSmartScoreRoute ? SmartLimitsSummary : Reroll ? $"每局最多 {MaxAttempts} 次或 {limit}" : "不刷开局",
+                shop, events, opening, $"{ResponseIntervalMs} 毫秒 · {(AutoDatabaseUpdate ? "自动检查更新" : "不检查更新")}",
                 PcrCaptureBackends.IsKnown(CaptureBackend) ? PcrCaptureBackends.UiLabel(CaptureBackend) : "请核对截图方案");
         }
     }
@@ -109,8 +108,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public bool DeviceTokenReaderAvailable => CurrentChannel is { IsEnabled: true, SupportsDeviceToken: true };
     public string LoginModeTip => SelectedLoginMode?.Tip ?? CurrentChannel?.Tip ?? "";
     private string? saved;
-    private int? loadedMaxSeconds;
-    private string? loadedMaxMinutes;
     private PcrLabyrinthAccounts? accountLibrary;
     private PcrLabyrinthAccount? selectedAccount;
     private bool switchingAccount;
@@ -298,32 +295,28 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public string RouteHint => RouteKey switch {
         "stable" => "尽量避开 EX 战，优先选择连结和遗物。未指定斗技场选项时，优先选预计胜率较高的一方。",
         "fast" => "优先减少地图战斗，再减少事件和商店。未指定斗技场选项时，优先选普通战。",
-        "smart_score" => (ScorePreset == FollowDifficulty ? DifficultyScoreHint : "")
-            + "根据地图、强化和商店预算估分。局内按实际收集情况更新，在安全的分岔处调整路线。",
+        "smart_score" => "根据地图、强化和商店预算估分，进图后按实际收益调整路线。",
         "score" => "按通关和预计获得的角色、遗物选取高分路线。估分不含商店购买和随机事件收益。",
         "template" => "按固定的节点顺序选路。要求完美开局时，各列都要符合模板。",
         _ => "按地图连线寻找高价值节点。容差越大，可接受的路线越多。"
     };
     private int ExLimit => int.TryParse(Difficulty, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n == 1 ? 16 : 29;
     public string[] ThirdChoices { get; } = { "必须遗物", "必须事件", "两者都行" };
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(RouteHint), nameof(BattleModelHint))] private string difficulty = "1";
-    [ObservableProperty] private bool reroll = true;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RouteHint), nameof(BattleModelHint), nameof(TargetScoreHint), nameof(OpeningScoreHint))] private string difficulty = "5";
     // Labyrinth's own screenshot scheme. The option list, labels and note come
     // from the shared PcrCaptureScheme module; other profiles that offer the same
     // MAA-level option keep their own separately saved value.
     [ObservableProperty] private string captureBackend = PcrCaptureScheme.Default;
-    [ObservableProperty] private string maxAttempts = "100";
-    [ObservableProperty] private string maxMinutes = "30";
     [ObservableProperty] private bool buyRelics = true;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsScoreRoute), nameof(IsSmartScoreRoute), nameof(HasScoreOptions),
         nameof(IsValueRoute), nameof(IsTemplateRoute), nameof(RouteHint),
-        nameof(AutoScreening), nameof(CanScreenScore), nameof(SelectedRoute), nameof(IsLegacyRoute),
-        nameof(LegacyScreening), nameof(ShowLegacyRouteNotice), nameof(LegacyRouteSummary),
-        nameof(HasLegacyMinimum), nameof(SmartLimitsSummary), nameof(ScoreBudgetHint))]
+        nameof(AutoScreening), nameof(Reroll), nameof(OpeningScoreHint), nameof(SelectedRoute), nameof(IsLegacyRoute),
+        nameof(ShowScoreMigrationNotice), nameof(ShowLegacyRouteNotice), nameof(LegacyRouteSummary),
+        nameof(HasLegacyMinimum))]
     private string routeMode = "价值路线 v2";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasScoreTarget), nameof(CanScreenScore), nameof(LegacyRouteSummary),
-        nameof(ScoreActionHint), nameof(SmartLimitsSummary), nameof(ScoreBudgetHint))] private string targetScore = "0";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasScoreTarget), nameof(LegacyRouteSummary), nameof(OpeningScoreHint))]
+    private string targetScore = "0";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasLegacyMinimum), nameof(LegacyMinimumHint))] private string minExBattles = "0";
     [ObservableProperty] private bool adaptiveShop;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LegacyRouteSummary))] private string allowance = "1";
@@ -361,7 +354,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [NotifyPropertyChangedFor(nameof(HasRelicPriorityNotice))]
     private string relicPriorityNotice = "";
     public bool HasRelicPriorityNotice => RelicPriorityNotice.Length>0;
-    [ObservableProperty] private bool refreshShop = true;
     [ObservableProperty] private string refreshFromArea = "5";
     [ObservableProperty] private string refreshMinBalance = "0";
     [ObservableProperty] private string shopRefreshLimit = "0";
@@ -452,13 +444,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             Status="保存的黎明界账号库无法读取，原内容已保留："+ex.Message;
             CredentialsStatus="未加载账号凭据，请保留原配置并导出诊断记录。";
         }
-        foreach (var g in Goals) g.PropertyChanged+=(_,e)=> {
-            if (e.PropertyName is nameof(PcrLabyrinthGoal.Enabled) or nameof(PcrLabyrinthGoal.Clears)) {
-                OnPropertyChanged(nameof(SmartLimitsSummary));
-                OnPropertyChanged(nameof(ScoreBudgetHint));
-            }
-            SaveCore(automatic:true);
-        };
+        foreach (var g in Goals) g.PropertyChanged+=(_,_)=>SaveCore(automatic:true);
         ready=true;
         FlushRelicPriorityMigration();
     }
@@ -602,10 +588,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     // Persist explicit defaults from the first write, even if the user only
     // adds an account or saves credentials before closing the app.
     private JObject InitialAccountSettings(bool newAccount) => screenCandidate ? new JObject() : new JObject {
-        ["version"]=1, ["reroll"]=newAccount,
-        ["draft_score_follow_difficulty"]=newAccount,
+        ["version"]=1, ["difficulty"]=5, ["reroll"]=newAccount,
         ["route"]=new JObject {
-            ["mode"]="smart_score", ["target_score"]=newAccount ? 0 : 40000, ["score_screening"]="smart",
+            ["mode"]="smart_score", ["target_score"]=DefaultScoreTarget, ["score_screening"]="smart",
+            ["score_max_rerolls"]=newAccount ? 2 : 0,
             ["score_action"]=newAccount ? "opening" : "hint", ["third_choice"]="either",
             ["area3_bosses"]=new JArray(), ["area5_bosses"]=new JArray()
         },
@@ -617,14 +603,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             "device" or PcrAccountChannelCatalog.DeviceToken => PcrAccountChannelCatalog.DeviceToken,
             _ => PcrAccountChannelCatalog.AccountPassword
         };
-        Difficulty=d["difficulty"]?.ToString() ?? "1"; Reroll=(bool?)d["reroll"] ?? true;
+        Difficulty=d["difficulty"]?.ToString() ?? "5";
         var captureBackend=d["capture_backend"];
         CaptureBackend=PcrCaptureScheme.Normalize(captureBackend?.Type==JTokenType.String
             ? captureBackend.Value<string>() : null);
-        MaxAttempts=d["max_attempts"]?.ToString() ?? "100";
-        MaxMinutes=(((int?)d["max_seconds"] ?? 1800)/60).ToString(CultureInfo.InvariantCulture);
-        loadedMaxSeconds=(int?)d["max_seconds"];loadedMaxMinutes=MaxMinutes;
-        BuyRelics=(bool?)d["buy_relics"] ?? true;RefreshShop=(bool?)d["refresh_shop"] ?? true;
+        BuyRelics=(bool?)d["buy_relics"] ?? true;
         var strategy=d["strategy"] as JObject ?? new JObject();
         {
             PlayerWeight=strategy["player_weight"]?.ToString() ?? "70";
@@ -766,11 +749,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 or nameof(Overview) or nameof(UseScreenRoute) or nameof(RouteSummary) or nameof(CanEditCredentials)
                 or nameof(AutoEquip) or nameof(IsValueRoute) or nameof(IsTemplateRoute) or nameof(IsScoreRoute)
                 or nameof(RouteHint) or nameof(BattleModelHint)
-                or nameof(IsSmartScoreRoute) or nameof(HasScoreOptions) or nameof(IsCustomScoreTarget)
-                or nameof(AutoScreening) or nameof(StrictScreening) or nameof(ScoreActionHint)
-                or nameof(ScoreScreeningHint) or nameof(ScoreBudgetHint)
-                or nameof(HasScoreTarget) or nameof(CanScreenScore) or nameof(SmartLimitsSummary)
-                or nameof(SelectedRoute) or nameof(IsLegacyRoute) or nameof(LegacyScreening)
+                or nameof(IsSmartScoreRoute) or nameof(HasScoreOptions) or nameof(ShowScoreMigrationNotice)
+                or nameof(TargetScoreHint) or nameof(OpeningScoreHint) or nameof(ScoreMigrationNotice)
+                or nameof(AutoScreening) or nameof(Reroll) or nameof(HasScoreTarget)
+                or nameof(SelectedRoute) or nameof(IsLegacyRoute)
                 or nameof(ShowLegacyRouteNotice) or nameof(LegacyRouteSummary) or nameof(CanSwitchToScreen)
                 or nameof(HasLegacyMinimum) or nameof(LegacyMinimumHint)
                 or nameof(SelectedAccount) or nameof(SelectedServer) or nameof(LoginLabel) or nameof(PasswordLabel) or nameof(LoginHint)
@@ -1057,11 +1039,12 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             ["area3_bosses"]=new JArray(bossCatalog.SelectedIds(3,Area3Bosses)),
             ["area5_bosses"]=new JArray(bossCatalog.SelectedIds(5,Area5Bosses)) };
         WriteScoreSettings(route);
-        return new JObject { ["version"]=1,["goals"]=goals,["difficulty"]=Number(Difficulty,1,5,"难度"),["reroll"]=IsSmartScoreRoute ? AutoScreening : Reroll,
-            ["max_attempts"]=ActiveNumber(MaxAttempts,1,5000,"刷取次数",!IsSmartScoreRoute,100),
-            ["max_seconds"]=loadedMaxSeconds is >=1 and <=1800 && MaxMinutes==loadedMaxMinutes
-                ? loadedMaxSeconds.Value : ActiveNumber(MaxMinutes,1,30,"刷取分钟",!IsSmartScoreRoute,30)*60,
-            ["buy_relics"]=BuyRelics,["refresh_shop"]=RefreshShop,["strategy"]=StrategySnapshot(),["route"]=route };
+        var settings = new JObject { ["version"]=1,["goals"]=goals,["difficulty"]=Number(Difficulty,1,5,"难度"),["reroll"]=Reroll,
+            ["buy_relics"]=BuyRelics,["refresh_shop"]=true,["strategy"]=StrategySnapshot(),["route"]=route };
+        // Only legacy routes count the first map in their wire format.
+        if (!IsSmartScoreRoute)
+            settings["max_attempts"] = Number(LegacyMaxRerolls, 0, MaxLegacyRerolls, "刷取次数") + 1;
+        return settings;
     }
     public JObject BuildStartRequest(string adbPath,string serial,bool webgpu,bool cpuOnly,bool deferCapture=false) {
         var snapshot=Snapshot();
@@ -1104,7 +1087,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         SaveCredentials();
         try {
             var data=Snapshot();
-            SaveLegacyRouteDraft(data);
+            SaveRouteDrafts(data);
             data["token_source"]=UseDeviceToken || !CanUsePasswordLogin ? "device" : "password";
             data["capture_backend"]=PcrCaptureScheme.Require(CaptureBackend);
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();

@@ -22,11 +22,38 @@ def is_retired_invitation(event, intent):
                     ('operation', 'operation_id', 'binding', 'enter_id', 'expected_roles')))
 
 
+def _same_settings(saved, current):
+    """Ignore only validated obsolete caps when matching an older READY record."""
+    if saved == current:
+        return True
+    if type(saved) is not dict or type(current) is not dict:
+        return False
+    saved = saved.copy()
+    seconds = saved.pop('max_seconds', 1800)
+    if type(seconds) is not int or not 1 <= seconds <= 1800:
+        return False
+    route = saved.get('route')
+    if type(route) is dict and route.get('mode') == 'smart_score':
+        from .routes import RETIRED_SCORE_LIMITS
+        route = saved['route'] = route.copy()
+        for key, (minimum, maximum) in RETIRED_SCORE_LIMITS.items():
+            value = route.pop(key, minimum)
+            if type(value) is not int or not minimum <= value <= maximum:
+                return False
+        if route.pop('score_estimate_filter', False) is not False:
+            return False
+        probability = route.pop('score_min_probability', 5)
+        if type(probability) is not int or probability != 5:
+            return False
+    return saved == current
+
+
 class RunRecord:
     def __init__(self,directory,run_id,binding,*,resume=False):
         if len(run_id)!=32 or any(x not in '0123456789abcdef' for x in run_id):raise ValueError('invalid_run_id')
         self.path=Path(directory)/'runs'/run_id/'events.jsonl';self.path.parent.mkdir(parents=True,exist_ok=True)
         self.run_id=run_id;self.binding=binding.payload();self.clears=set()
+        self.last_score_ticket=None
         if resume:
             rows=[json.loads(line) for line in self.path.read_text(encoding='utf-8').splitlines()]
             if (not rows or rows[0].get('stage')!='started'
@@ -41,7 +68,7 @@ class RunRecord:
                  'failed':{'enter_id','guild_id','difficulty','frame','completed','failed','outcome'},
                  'finished':{'outcome','completed','batch_complete'},'adapter_error':{'error_type','frames'}}
         reserve={'operation_id','guild_id','tickets','rerolls','elapsed_ms'}
-        allowed.update(score_ticket=reserve,score_retry=reserve|{'enter_id','reason'},
+        allowed.update(score_ticket=reserve,score_gateway_retry=reserve,score_retry=reserve|{'enter_id','reason'},
                        score_retired={'operation_id','guild_id','enter_id','reason'})
         optional={'timings'} if stage=='finished' else {'causes'} if stage=='adapter_error' else set()
         if stage not in allowed or set(fields)-optional!=allowed[stage]:raise ValueError('record_fields_invalid')
@@ -57,6 +84,7 @@ class RunRecord:
         with self.path.open('a',encoding='utf-8',newline='\n') as handle:
             handle.write(json.dumps(event,ensure_ascii=False,separators=(',',':'))+'\n')
             handle.flush();os.fsync(handle.fileno())
+        self.last_score_ticket=(fields['guild_id'],fields['operation_id']) if stage=='score_ticket' else None
         if stage=='cleared':self.clears.add(uid)
 
     def checkpoint(self,settings,stage,completed,failed,*,score_budget=None):
@@ -84,13 +112,13 @@ class RunRecord:
         if not path.exists():return None
         value=json.loads(path.read_text(encoding='utf-8'))
         if (value.get('version')!=1 or value.get('stage')!='ready'
-                or value.get('binding')!=binding.payload() or value.get('settings')!=settings):return None
+                or value.get('binding')!=binding.payload() or not _same_settings(value.get('settings'),settings)):return None
         uid=value.get('run_id')
         if type(uid) is not str or len(uid)!=32 or any(x not in '0123456789abcdef' for x in uid):raise ValueError('invalid_run_id')
         rows=[json.loads(line) for line in (Path(directory)/'runs'/value['run_id']/'events.jsonl').read_text(encoding='utf-8').splitlines()]
         eligible = ('started','cleared','failed')
         if settings.get('route',{}).get('mode')=='smart_score':eligible += ('score_retired',)
-        if not rows or rows[0].get('settings')!=settings or rows[-1].get('stage') not in eligible:return None
+        if not rows or not _same_settings(rows[0].get('settings'),settings) or rows[-1].get('stage') not in eligible:return None
         goals=settings['goals'];counts={str(g['guild_id']):0 for g in goals};failed=dict(counts)
         seen=set()
         for row in rows:

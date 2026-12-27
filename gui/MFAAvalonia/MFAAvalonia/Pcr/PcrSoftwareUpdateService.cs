@@ -47,15 +47,21 @@ public static class PcrSoftwareUpdateService
             + int.Parse(parts.Groups[3].Value);
     }
 
-    // R4901 is the shop trial built on R4000. Only its updater can identify
-    // the channel; a high version number alone is never a downgrade permit.
-    private static bool IsShopTrial(JToken? revision, JToken? version, JToken? channel) =>
-        revision?.Type == JTokenType.Integer && (long)revision == 4901
-        && version?.Type == JTokenType.String && (string?)version == "v0.4.901"
-        && channel?.Type == JTokenType.String && (string?)channel == "labyrinth-shop-v1";
+    // Only the explicitly marked R4000 trials can return to a lower stable release.
+    private static int ShopTrialNumber(JToken? revision, JToken? version, JToken? channel)
+    {
+        if (revision?.Type != JTokenType.Integer || version?.Type != JTokenType.String
+            || channel?.Type != JTokenType.String || (string?)channel != "labyrinth-shop-v1") return 0;
+        return ((long)revision, (string?)version) switch
+        {
+            (4901, "v0.4.901") => 1,
+            (4902, "v0.4.902") => 2,
+            _ => 0
+        };
+    }
 
     private static bool IsShopTrialResponse(JObject result) =>
-        IsShopTrial(result["current_revision"], result["current_version"], result["preview_channel"]);
+        ShopTrialNumber(result["current_revision"], result["current_version"], result["preview_channel"]) != 0;
 
     // Both endpoints validate the current and target identities before comparing.
     private static bool AllowedTarget(JObject result, JToken? kind)
@@ -76,10 +82,11 @@ public static class PcrSoftwareUpdateService
             if (!ValidIdentity(update?["revision"], update?["version"]))
                 return "Maa-PCR（版本清单无效）";
             var version = (string)update!["version"]!;
-            if (IsShopTrial(update["revision"], update["version"], manifest["preview_channel"])
+            var trial = ShopTrialNumber(update["revision"], update["version"], manifest["preview_channel"]);
+            if (trial != 0
                 && (string?)manifest["status"] == "release_staging"
                 && manifest["distribution_ready"]?.Type == JTokenType.Boolean
-                && !(bool)manifest["distribution_ready"]!) return version + " 群测1";
+                && !(bool)manifest["distribution_ready"]!) return $"{version} 群测{trial}";
             return (string?)manifest["status"] == "local_ui_preview" ? version + "-ui-preview" : version;
         }
         catch { return "Maa-PCR（开发模式）"; }

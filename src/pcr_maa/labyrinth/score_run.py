@@ -13,7 +13,10 @@ from .routes import Route
 from .score_budget import OPENING_REJECTIONS, REJECTIONS, ScoreBudget
 from .score_history import load_history
 from .score_planning import plan_score
-from .score_screening import OPENING_MARGIN, opening_reason
+from .score_screening import opening_floor, opening_reason
+
+
+_LEGACY_ESTIMATE_MARGIN = 4200
 
 
 def score_reason(policy, report):
@@ -30,14 +33,14 @@ def score_reason(policy, report):
         return 'target_met'
     if report.get('revived_battles'):
         return 'probability_unknown'
+    if policy.score_screening == 'smart' and report.get('offset') == 0:
+        return opening_reason(report, target)
     bound = report.get('map_upper_score')
     if (report.get('map_upper_certified') is True and type(bound) is int
             and type(report.get('upper_score')) is int
             and earned <= report['upper_score'] <= bound < target):
         return 'upper_below'
     if policy.score_screening == 'smart':
-        if report.get('offset') == 0:
-            return opening_reason(report, target)
         # Only a certified all-path shortfall above can stop a live game.
         return 'upper_unknown' if type(bound) is int and bound < target else 'possible'
     if policy.score_screening == 'strict':
@@ -61,7 +64,7 @@ def score_reason(policy, report):
             and report.get('offset') == 0 and type(expected) is int and type(bound) is int
             and type(report.get('expected_score')) is int
             and 0 < report['expected_score'] <= expected <= bound < target
-            and expected + OPENING_MARGIN < target):
+            and expected + _LEGACY_ESTIMATE_MARGIN < target):
         return 'estimate_low'
     if type(bound) is int and bound < target:
         return 'upper_unknown'
@@ -142,7 +145,7 @@ def describe(report, stage):
     return (f"智能冲分 · {stage} · EX {report['ex_battles']} 场，"
             f"保守 {_points(report.get('conservative_score'))}，预计通关 {_points(estimate)}，"
             f"{upper} {_points(report.get('upper_score'))}{theoretical}。{goal}。"
-            f"{pace}已重刷 {report['rerolls']} 次，预留 {report['tickets']} 张券。")
+            f"{pace}已重刷 {report['rerolls']} 次。")
 
 
 def _why(policy, report):
@@ -150,15 +153,14 @@ def _why(policy, report):
     if reason == 'probability_unknown' and report.get('revived_battles'):
         return '复活过格的战斗分尚未确认，保留本局'
     if reason in ('smart_low', 'within_margin'):
-        check = (f"智能筛图 · 全图最高预计 {_points(report['map_expected_score'])}，"
-                 f"最高乐观估分 {_points(report['map_upper_score'])}，"
-                 f"为低估预留 {report['map_opening_margin']:,} 分")
+        check = (f"智能筛图 · 选中路线预计 {_points(report['expected_score'])} 分，"
+                 f"开打门槛 {opening_floor(policy.target_score):,} 分")
         if reason == 'within_margin':
-            return check + '，仍有机会达标，保留本图'
-        return check + '后仍低于目标，实际得分可能更高'
+            return check + '，达到门槛，保留本图'
+        return check + '，未达到门槛'
     if reason == 'estimate_low':
         return (f"已启用开局估算筛图，最乐观 {_points(report['map_upper_score'])}，"
-                f"最高预计 {_points(report['map_expected_score'])} 加 {OPENING_MARGIN:,} 分仍低于目标，实际可能更高")
+                f"最高预计 {_points(report['map_expected_score'])} 加 {_LEGACY_ESTIMATE_MARGIN:,} 分仍低于目标，实际可能更高")
     if reason == 'upper_below':
         return f"所有可行路线的已核上限最高 {_points(report['map_upper_score'])}，低于目标 {policy.target_score:,}"
     if reason == 'probability_low':
@@ -186,6 +188,7 @@ class ScoreRun:
         self.enhancements = None
         self.strategy_key = strategy_key(batch.settings)
         self.history = self.opening = self.report = None
+        self._history_scope = None
         self.request = self.grant = None
         self.adopted = False
         self.last_offset = 0
@@ -194,6 +197,10 @@ class ScoreRun:
         self.revived_blocks = set()
         self.returns = None
 
+    def start_acquisition(self):
+        self.budget.check_time()
+        self._history_scope = self.history = None
+
     def options(self, guild_id, enter_id):
         self.budget.check_time()
         read = getattr(self.batch.port, 'score_enhancements', None)
@@ -201,23 +208,18 @@ class ScoreRun:
         from .battle_runtime import support
         self.strategy_key = strategy_key(self.settings, self.enhancements,
                                          battle_profile=support(self.batch).history_key)
-        self.history = load_history(self.batch.journal.directory, self.batch.binding.account_id, guild_id,
-                                    self.settings.difficulty, strategy_key=self.strategy_key)
+        # Retirements are not a history sample. Reuse this verified snapshot
+        # within one acquisition; never across played runs or account scopes.
+        scope = (self.batch.binding.account_id, guild_id, self.settings.difficulty, self.strategy_key)
+        if self._history_scope != scope:
+            self.history = load_history(self.batch.journal.directory, *scope[:3], strategy_key=self.strategy_key)
+            self._history_scope = scope
         return dict(score_state=self._state(guild_id), history=self.history)
 
     def _state(self, guild_id):
         return dict(guild_id=guild_id, enhance_node_ids=self.enhancements, buy_relics=self.settings.buy_relics,
+                    allow_opening_reroll=self.budget.automatic,
                     refresh_shop=self.settings.refresh_shop, shop_strategy=self.settings.strategy)
-
-    def _check_score_retry(self):
-        """A score preference may not spend an entry needed for another goal."""
-        self.budget.check_retry()
-        if self.policy.score_screening == 'smart':
-            remaining = sum(g.clears - self.batch.completed[g.guild_id] for g in self.settings.goals)
-            # The playable map has already reserved its entry. Abandoning it
-            # would require another one for *every* remaining completion.
-            if self.budget.tickets + remaining > self.policy.score_ticket_limit:
-                raise BatchStopped('score_goals_reserved')
 
     def _advice(self, report, stage, *, opening):
         previous = (self.report or {}).get('reason')
@@ -227,6 +229,22 @@ class ScoreRun:
         self.report = report
         self.batch.emit_log(describe(report, stage))
         detail = _why(self.policy, report)
+        if (opening and self.budget.automatic and self.policy.score_max_rerolls > 0
+                and self.policy.score_screening == 'smart' and self.policy.target_score):
+            # Fail closed before handoff even for the last allowed attempt. A
+            # missing forecast must not grant either play or withdrawal.
+            floor = opening_floor(self.policy.target_score)
+            estimate = report.get('expected_score')
+            if (type(estimate) is not int or estimate <= 0 or report.get('complete') is not True
+                    or report.get('target_score') != self.policy.target_score
+                    or type(report.get('offset')) is not int or report['offset'] != 0
+                    or reason not in ('smart_low', 'within_margin', 'possible', 'target_met')
+                    or estimate < floor and reason != 'smart_low'):
+                self.batch.emit_log(f'无法确认选中路线预计达到 {floor:,} 分，已保留本图并停止。')
+                raise BatchStopped('score_opening_unverified')
+            if estimate < floor and (self.adopted or self.budget.rerolls >= self.policy.score_max_rerolls):
+                self.batch.emit_log(f'{detail}。已保留本图并停止，未自动开打。')
+                raise BatchStopped('score_opening_below_floor')
         if reason not in (OPENING_REJECTIONS if opening else REJECTIONS):
             if detail and previous != reason:
                 self.batch.emit_log(detail + '。')
@@ -238,13 +256,12 @@ class ScoreRun:
             protect = '本阶段仅提示，继续当前路线'
         else:
             try:
-                self._check_score_retry()
+                self.budget.check_retry()
             except BatchStopped as error:
-                if str(error) not in ('score_reroll_limit', 'score_ticket_limit', 'score_goals_reserved'):
+                if str(error) != 'score_reroll_limit':
                     raise
                 report['reason'] = str(error).removeprefix('score_')
-                protect = ('为剩余通关或尝试次数保留开图额度，继续打完本局'
-                           if report['reason'] == 'goals_reserved' else '已达重刷或用券上限，继续打完本局')
+                protect = '已达重刷次数上限，继续打完本局'
             else:
                 self.batch.emit_log(f'{detail}，准备核对本局并重刷。')
                 return reason
@@ -268,17 +285,16 @@ class ScoreRun:
             reason = 'opening_not_matching'
             if self.budget.automatic:
                 try:
-                    self._check_score_retry()
+                    self.budget.check_retry()
                 except BatchStopped as error:
-                    if str(error) not in ('score_ticket_limit', 'score_reroll_limit', 'score_goals_reserved'):
+                    if str(error) != 'score_reroll_limit':
                         raise
                     reason = str(error)
                     if self.policy.score_screening == 'smart':
                         reason = reason.replace('score_', 'score_filter_', 1)
                 else:
                     return 'hard_filter'
-            self.batch.emit_log(f'末图不符合路线条件，本次停止。开图 {self.budget.tickets}/{self.policy.score_ticket_limit}，'
-                                f'重刷 {self.budget.rerolls}/{self.policy.score_max_rerolls}。'
+            self.batch.emit_log(f'末图不符合路线条件，本次停止。已重刷 {self.budget.rerolls}/{self.policy.score_max_rerolls} 次。'
                                 '可放宽 Boss、遗物／事件或最低 EX 条件。再次开始将放弃旧局，返券以游戏结算为准。')
             raise BatchStopped(reason)
         if self.enhancements is not None:
@@ -365,7 +381,7 @@ class ScoreRun:
                 or self.report['offset'] != self.last_offset or result['current_block_id'] != block
                 or result['outcome'] != 'score_retire_requested'):
             raise BatchStopped('score_retire_unverified')
-        self._check_score_retry()
+        self.budget.check_retry()
         self.request = handle, result['frame'], block, reason
         return dict(result, score_retire_block_id=block, score_retire_reason=reason)
 
@@ -377,7 +393,7 @@ class ScoreRun:
             return False
         handle, frame, block, reason = request
         self.batch.require_game_session(handle, handle.route)
-        self._check_score_retry()
+        self.budget.check_retry()
         expected = dict(verified=True, source='maa', outcome='score_retire_requested',
                         enter_id=original_route.enter_id, guild_id=handle.guild_id,
                         difficulty=handle.difficulty, game_frame=frame, current_block_id=block,
@@ -389,14 +405,11 @@ class ScoreRun:
         self.grant = result
         return True
 
-    def retire(self, enter_id, guild_id, reason, *, result=None):
+    def retire(self, enter_id, guild_id, reason, *, result=None, window=None):
         """Only a verified fresh empty TOP permits the next reservation."""
         batch = self.batch
         batch.checkpoint()
-        if reason in OPENING_REJECTIONS or reason == 'hard_filter':
-            self._check_score_retry()
-        else:
-            self.budget.check_retry()
+        self.budget.check_retry()
         if self.adopted:
             raise BatchStopped('kept_existing_run')
         if result is not None:
@@ -415,16 +428,14 @@ class ScoreRun:
             elif (reason not in OPENING_REJECTIONS or self.report.get('offset') != 0
                     or self.opening.enter_id != enter_id or score_reason(self.policy, self.report) != reason):
                 raise BatchStopped('score_retire_unverified')
-            batch.observation(batch.port.top(), enter_id=enter_id, guild_id=guild_id,
-                              difficulty=self.settings.difficulty, fresh_start=False)
+            if window is None:
+                batch.observation(batch.port.top(), enter_id=enter_id, guild_id=guild_id,
+                                  difficulty=self.settings.difficulty, fresh_start=False)
         batch.checkpoint()
         key = self.budget.reserve(guild_id, enter_id=enter_id, reason=reason)
-        batch.transaction('retire', dict(enter_id=enter_id),
-                          lambda oid: batch.port.retire(enter_id, oid), operation_id=key)
-        batch.observation(batch.port.top(), enter_id=0, fresh_start=True)
+        batch.retire_opening(enter_id,window,operation_id=key)
         self.budget.retired(guild_id, enter_id, key, reason)
-        batch.emit_log(f'已确认撤退 · 重刷 {self.budget.rerolls}/{self.policy.score_max_rerolls} 次，'
-                       f'开局预留 {self.budget.tickets}/{self.policy.score_ticket_limit} 张券。')
+        batch.emit_log(f'已确认撤退 · 重刷 {self.budget.rerolls}/{self.policy.score_max_rerolls} 次。')
         if reason in OPENING_REJECTIONS:
             route = batch._game_session.route if result is not None else self.opening
             self.report.update(rerolls=self.budget.rerolls)

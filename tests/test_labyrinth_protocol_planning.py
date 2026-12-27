@@ -69,7 +69,7 @@ def test_shop_planning_does_not_coerce_untrusted_options(option):
 
 def test_score_reference_is_never_retirement_consent(tmp_path):
     port, lines = Port(), []
-    settings = Settings((Goal(1, 2),), policy=Policy(mode='score', target_score=999999))
+    settings = Settings((Goal(1, 2),), difficulty=1, policy=Policy(mode='score', target_score=999999))
     result = Batch(settings, port, Journal(tmp_path), port.binding, log=lines.append).run()
     assert result['batch_complete'] and result['completed'] == {1: 2}
     assert (port.enters, port.retires) == (2, 0)
@@ -85,7 +85,7 @@ def test_compare_the_same_anonymous_map_in_play_and_offline(tmp_path, capsys):
     from scripts.compare_labyrinth_routes import main
 
     port = Port()
-    settings = Settings((Goal(1, 1),), policy=Policy(mode='stable'))
+    settings = Settings((Goal(1, 1),), difficulty=1, policy=Policy(mode='stable'))
     assert Batch(settings, port, Journal(tmp_path), port.binding).run()['batch_complete']
     row, = summaries(tmp_path)
     file, = (tmp_path / 'statistics').glob('*/*.json')
@@ -106,7 +106,7 @@ def test_compare_rejects_untrusted_or_partial_summaries(tmp_path, capsys, fault)
     from scripts.compare_labyrinth_routes import main
 
     port = Port()
-    Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     if fault == 'no_map':
         del row['map_list']
@@ -146,7 +146,7 @@ def test_unavailable_comparison_is_not_a_game_error(tmp_path, monkeypatch):
 
     monkeypatch.setattr(route_planning, 'compare_routes', unavailable)
     port = Port()
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     assert result['batch_complete'] and row['outcome'] == 'cleared'
     assert 'route_estimates' not in row and row['estimated_score'] > 0
@@ -154,7 +154,7 @@ def test_unavailable_comparison_is_not_a_game_error(tmp_path, monkeypatch):
 
 def test_ex_filter_explains_rejection_and_honours_disabled_reroll(tmp_path):
     port, lines = Port(), []
-    settings = Settings((Goal(1, 1),), policy=Policy(mode='score', min_ex_battles=1), reroll=False)
+    settings = Settings((Goal(1, 1),), difficulty=1, policy=Policy(mode='score', min_ex_battles=1), reroll=False)
     result = Batch(settings, port, Journal(tmp_path), port.binding, log=lines.append).run()
     assert result['outcome'] == 'opening_not_matching' and port.retires == 0
     assert any('最多有 0 场 EX' in line for line in lines)
@@ -168,7 +168,7 @@ def test_terminal_score_is_never_authority_for_settlement(tmp_path):
             return dict(super().play(route, batch), clear_verified=False)
 
     port = IncompletePort()
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     assert result['completed'] == {1: 0} and result['outcome'] == 'clear_unknown'
     assert row['outcome'] == 'unknown' and row['settled_score'] is None
@@ -184,7 +184,7 @@ def test_confirmed_defeat_has_its_own_record_and_preserves_legacy_attempts(tmp_p
             assert enter_id == self.enter_id
 
     port = DefeatedPort()
-    result = Batch(Settings((Goal(1, 1, 'attempts'),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1, 'attempts'),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     assert result['batch_complete'] and row['outcome'] == 'failed' and row['settled_score'] is None
     assert (port.enters, port.retires) == (1, 1)
@@ -193,7 +193,7 @@ def test_confirmed_defeat_has_its_own_record_and_preserves_legacy_attempts(tmp_p
 def test_summary_storage_failure_does_not_block_confirmed_clear(tmp_path):
     (tmp_path / 'statistics').write_text('occupied', encoding='utf8')
     port = Port()
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     assert result['batch_complete'] and result['completed'] == {1: 1}
     assert (tmp_path / 'statistics').read_text(encoding='utf8') == 'occupied'
 

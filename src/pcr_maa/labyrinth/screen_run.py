@@ -354,7 +354,7 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             last_grant_observation = seen
         if stage != last_stage:
             progress(dict(stage=stage, completed=store.completed))
-            # max_seconds belongs to opening rerolls. A normal game may span hours.
+            # The opening retry count does not limit play time.
             # After a long natural fight, allow time to read the genuine result.
             if (last_stage == 'battle' or watching_battle and last_stage == 'unknown') and stage in (
                     'battle_victory', 'boss_summary', 'battle_defeat'):

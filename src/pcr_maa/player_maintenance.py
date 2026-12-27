@@ -224,9 +224,10 @@ def repair_legacy_maafw_metadata(player):
 
 
 # A v0.4.0 importer only accepts a higher, three-part numeric version.
-# The opt-in marker is specific to this local preview. Ordinary installs
-# (including any stable v0.4.901) retain strictly increasing revisions.
+# Only these explicitly marked trials may return to the stable channel.
+# _version verifies that each semantic tag has the corresponding revision.
 SHOP_PREVIEW = 'labyrinth-shop-v1'
+SHOP_PREVIEW_VERSIONS = ('v0.4.901', 'v0.4.902')
 SHOP_PREVIEW_BASE = '00a5909fa9c58ab2da6a1d02125ab00f4e0ea566169e37c673b9882509a70f17'
 
 
@@ -234,10 +235,11 @@ def is_shop_preview(old):
     return (old.get('preview_channel') == SHOP_PREVIEW
             and old.get('preview_base_sha256') == SHOP_PREVIEW_BASE
             and old.get('status') == 'release_staging' and old.get('distribution_ready') is False
-            and _version(old)['version'] == 'v0.4.901')
+            and _version(old)['version'] in SHOP_PREVIEW_VERSIONS)
 
 
 def shop_preview_return(old, revision):
+    # Do not allow a later trial to roll back to an earlier trial.
     return type(revision) is int and 4000 < revision < 4901 and is_shop_preview(old)
 
 
