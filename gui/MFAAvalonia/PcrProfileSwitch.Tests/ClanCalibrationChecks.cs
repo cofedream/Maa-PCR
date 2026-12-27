@@ -1011,10 +1011,42 @@ internal static class ClanCalibrationChecks
         foreach (var capability in new[] { "simulation", "formal", "carryover" })
             Reject(() => october.Require(Plan(), capability), "archived_october_start_" + capability,
                 "clan_battle_calibration_capability_missing:" + capability);
-        var december = PcrClanCalibration.Read(sourceRoot, "202612111840");
+        const string decemberVersion = "202612111840";
+        var december = PcrClanCalibration.Read(sourceRoot, decemberVersion);
         Check(december.Error == null && december.Supports("simulation") && december.OwnUnitsOnly
-            && !december.Supports("formal") && !december.Supports("carryover") && !december.Supports("timed"),
-            "shipped_december_only_owned_simulation");
+            && december.Supports("formal") && december.Supports("carryover") && !december.Supports("timed")
+            && december.FormalOpening && december.AccountStars, "shipped_december_owned_daily_and_simulation");
+        var decemberAccount = (JObject)accountData.DeepClone();
+        decemberAccount["content_version"] = decemberVersion;
+        var decemberPlan = AccountPlan(decemberAccount);
+        decemberPlan["content_version"] = decemberVersion;
+        JObject DecemberPlan(int boss, string phase = "C", string period = "2026-12")
+        {
+            var job = (JObject)decemberPlan.DeepClone();
+            job.Merge(SimulationTarget(phase, boss, period));
+            return job;
+        }
+        foreach (var mode in new[] { "formal", "carryover" })
+        {
+            foreach (var boss in new[] { 1, 2, 3, 5 })
+            {
+                december.Require(DecemberPlan(boss), mode, 2);
+                count++;
+            }
+            var targetError = $"clan_battle_{mode}_target_uncalibrated";
+            Reject(() => december.Require(DecemberPlan(4), mode, 2), $"december_{mode}_C4", targetError);
+            Reject(() => december.Require(DecemberPlan(1, "D"), mode, 2), $"december_{mode}_phase", targetError);
+            Reject(() => december.Require(DecemberPlan(1, period: "2026-11"), mode, 2), $"december_{mode}_period", targetError);
+            foreach (var speed in new[] { 1, 4 })
+                Reject(() => december.Require(DecemberPlan(1), mode, speed), $"december_{mode}_{speed}x", "daily_speed_invalid");
+            var borrowed = DecemberPlan(1);
+            borrowed["support_mode"] = "specified";
+            borrowed["support_unit_id"] = 1;
+            Reject(() => december.Require(borrowed, mode, 2), $"december_{mode}_support", "support_mode_uncalibrated");
+            var timedPlan = DecemberPlan(1);
+            timedPlan["switches"] = Plan(timed: true)["switches"];
+            Reject(() => december.Require(timedPlan, mode, 2), $"december_{mode}_timed", "daily_auto_only");
+        }
         foreach (int boss in Enumerable.Range(1, 5))
         {
             Check(december.CheckTarget("simulation", "2026-12", "C", boss, 2) == ($"2026-12 C{boss}", null),
