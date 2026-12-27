@@ -297,12 +297,38 @@ internal static class AxisLibraryChecks
             // The starting page/scene travel into the Start request the same way: only
             // the index changes, so the confirmed axis and its confirmation stay exact.
             startSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
-            // A formal run needs a filled 返时 before any request can be built.
-            RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
-                "formal_missing_battle_seconds_request", PcrAxisRunner.BattleSecondsRequired);
-            RejectStart(() => PcrAxisRunner.RequireStartAllowed(startDirectory),
-                "formal_missing_battle_seconds_start", PcrAxisRunner.BattleSecondsRequired);
+            // 返时 is optional: a new library without the battle_seconds field (null in
+            // memory) starts the standard 90-second flow from either page.
+            Check(startSession.BattleSeconds == null
+                && !JObject.Parse(File.ReadAllText(PcrAxisLibrarySession.IndexPath(startDirectory)))
+                    .ContainsKey("battle_seconds"),
+                "formal_new_library_has_no_battle_seconds_field");
+            var defaultFormationRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((int?)defaultFormationRequest["battle_seconds"] == 90
+                && (string?)defaultFormationRequest["start_page"] == PcrAxisRunner.StartPageFormation
+                && (string?)defaultFormationRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
+                && (string?)defaultFormationRequest["confirmed_for"] == (string?)resultRequest["confirmed_for"]
+                && JToken.DeepEquals(defaultFormationRequest["axis"], resultRequest["axis"]),
+                "formal_unfilled_battle_seconds_request_defaults_to_90");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(defaultFormationRequest), defaultFormationRequest),
+                "formal_unfilled_battle_seconds_request_round_trips");
+            PcrAxisRunner.RequireStartAllowed(startDirectory);
+            count++;
+            startSession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal);
+            var defaultBossDetailRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((int?)defaultBossDetailRequest["battle_seconds"] == 90
+                && (string?)defaultBossDetailRequest["start_page"] == PcrAxisRunner.StartPageBossDetail
+                && (string?)defaultBossDetailRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal,
+                "formal_unfilled_battle_seconds_allows_boss_detail_standard_flow");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(defaultBossDetailRequest), defaultBossDetailRequest),
+                "formal_unfilled_boss_detail_request_round_trips");
+            PcrAxisRunner.RequireStartAllowed(startDirectory);
+            count++;
+            startSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
             startSession.SetBattleSeconds(90);
+            Check((int?)PcrAxisRunner.CreateStartRequest(startDirectory)["battle_seconds"] == 90
+                && startSession.BattleSeconds == 90,
+                "formal_explicit_90_keeps_standard_flow");
             var startSettingsRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
             Check((string?)startSettingsRequest["start_page"] == PcrAxisRunner.StartPageFormation
                 && (string?)startSettingsRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
@@ -358,12 +384,20 @@ internal static class AxisLibraryChecks
                 "simulation_ordinary_90_boss_detail_round_trips");
             PcrAxisRunner.RequireStartAllowed(startDirectory);
             count++;
-            // Simulation needs a filled 返时 too.
+            // Unfilled is allowed for simulation too: the field cleared to null runs
+            // the standard 90-second flow from the boss detail page.
             startSession.ClearBattleSeconds();
-            RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
-                "simulation_missing_battle_seconds_request", PcrAxisRunner.BattleSecondsRequired);
-            RejectStart(() => PcrAxisRunner.RequireStartAllowed(startDirectory),
-                "simulation_missing_battle_seconds_start", PcrAxisRunner.BattleSecondsRequired);
+            Check(startSession.BattleSeconds == null, "simulation_unfilled_battle_seconds_stored_as_null");
+            var simulationDefaultRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((int?)simulationDefaultRequest["battle_seconds"] == 90
+                && (string?)simulationDefaultRequest["start_page"] == PcrAxisRunner.StartPageBossDetail
+                && (string?)simulationDefaultRequest["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
+                && (string?)simulationDefaultRequest["confirmed_for"] == (string?)resultRequest["confirmed_for"],
+                "simulation_unfilled_battle_seconds_defaults_to_90");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(simulationDefaultRequest), simulationDefaultRequest),
+                "simulation_unfilled_90_request_round_trips");
+            PcrAxisRunner.RequireStartAllowed(startDirectory);
+            count++;
             // Formal return mode from boss_detail is still refused.
             startSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
             startSession.SetBattleSeconds(70);
@@ -388,8 +422,15 @@ internal static class AxisLibraryChecks
             count++;
             startSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
             startSession.ClearBattleSeconds();
-            RejectStart(() => PcrAxisRunner.RequireStartAllowed(startDirectory),
-                "cleared_formal_battle_seconds_blocks_start", PcrAxisRunner.BattleSecondsRequired);
+            PcrAxisRunner.RequireStartAllowed(startDirectory);
+            var clearedFormalRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((int?)clearedFormalRequest["battle_seconds"] == 90
+                && (string?)clearedFormalRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
+                && (string?)clearedFormalRequest["start_page"] == PcrAxisRunner.StartPageFormation
+                && !JObject.Parse(File.ReadAllText(PcrAxisLibrarySession.IndexPath(startDirectory)))
+                    .ContainsKey("battle_seconds"),
+                "cleared_formal_battle_seconds_defaults_to_90_without_must_fill");
+            count++;
             startSession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneTraining);
             var trainingWithoutReturn = PcrAxisRunner.CreateStartRequest(startDirectory);
             Check((int?)trainingWithoutReturn["battle_seconds"] == 90,
@@ -444,8 +485,13 @@ internal static class AxisLibraryChecks
             var returnSimulationConfig = returnSimulation.Create("模拟战返时", new PcrAxisDocument(), catalog);
             returnSimulation.SaveActive(Valid(), returnSimulationConfig.Stamp, true, catalog);
             returnSimulation.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation);
-            RejectStart(() => PcrAxisRunner.CreateStartRequest(returnSimulationDirectory),
-                "simulation_missing_battle_seconds_at_first_start", PcrAxisRunner.BattleSecondsRequired);
+            var firstSimulationRequest = PcrAxisRunner.CreateStartRequest(returnSimulationDirectory);
+            Check((int?)firstSimulationRequest["battle_seconds"] == 90
+                && (string?)firstSimulationRequest["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
+                && (string?)firstSimulationRequest["start_page"] == PcrAxisRunner.StartPageFormation,
+                "simulation_unfilled_at_first_start_defaults_to_90");
+            PcrAxisRunner.RequireStartAllowed(returnSimulationDirectory);
+            count++;
             returnSimulation.SetBattleSeconds(70);
             var returnSimulationRequest = PcrAxisRunner.CreateStartRequest(returnSimulationDirectory);
             Check((int?)returnSimulationRequest["battle_seconds"] == 70
@@ -477,6 +523,44 @@ internal static class AxisLibraryChecks
             Check((int?)zeroSimulationOrdinary["battle_seconds"] == 90,
                 "simulation_zero_executable_90_request_allowed");
             PcrAxisRunner.RequireStartAllowed(zeroSimulationDirectory);
+            count++;
+            // An index that explicitly stores battle_seconds: null reads as unfilled
+            // too; formal and simulation both build the standard 90-second request.
+            // Subsequent index writes still omit the field instead of writing null.
+            var nullBattleDirectory = DirectoryOf("start-null-battle-seconds");
+            var nullBattle = PcrAxisLibrarySession.Load(nullBattleDirectory);
+            var nullBattleConfig = nullBattle.Create("返时空值", new PcrAxisDocument(), catalog);
+            nullBattle.SaveActive(Valid(), nullBattleConfig.Stamp, true, catalog);
+            nullBattle.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
+            var nullBattleIndexPath = PcrAxisLibrarySession.IndexPath(nullBattleDirectory);
+            var nullBattleIndex = JObject.Parse(File.ReadAllText(nullBattleIndexPath));
+            nullBattleIndex["battle_seconds"] = JValue.CreateNull();
+            File.WriteAllText(nullBattleIndexPath, nullBattleIndex.ToString(Formatting.Indented),
+                new UTF8Encoding(false));
+            var nullBattleReloaded = PcrAxisLibrarySession.Load(nullBattleDirectory);
+            Check(nullBattleReloaded.BattleSeconds == null
+                && nullBattleReloaded.StartScene == PcrAxisRunner.StartSceneClanFormal
+                && nullBattleReloaded.StartPage == PcrAxisRunner.StartPageFormation,
+                "index_explicit_null_battle_seconds_reads_unfilled");
+            var nullFormalRequest = PcrAxisRunner.CreateStartRequest(nullBattleDirectory);
+            Check((int?)nullFormalRequest["battle_seconds"] == 90
+                && (string?)nullFormalRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
+                && (string?)nullFormalRequest["start_page"] == PcrAxisRunner.StartPageFormation,
+                "index_null_battle_seconds_formal_defaults_to_90");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(nullFormalRequest), nullFormalRequest),
+                "index_null_battle_seconds_formal_request_round_trips");
+            PcrAxisRunner.RequireStartAllowed(nullBattleDirectory);
+            count++;
+            nullBattleReloaded.SetStartSettings(PcrAxisRunner.StartPageBossDetail,
+                PcrAxisRunner.StartSceneClanSimulation);
+            Check(!JObject.Parse(File.ReadAllText(nullBattleIndexPath)).ContainsKey("battle_seconds"),
+                "null_battle_seconds_is_omitted_on_next_index_write");
+            var nullSimulationRequest = PcrAxisRunner.CreateStartRequest(nullBattleDirectory);
+            Check((int?)nullSimulationRequest["battle_seconds"] == 90
+                && (string?)nullSimulationRequest["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
+                && (string?)nullSimulationRequest["start_page"] == PcrAxisRunner.StartPageBossDetail,
+                "index_null_battle_seconds_simulation_defaults_to_90");
+            PcrAxisRunner.RequireStartAllowed(nullBattleDirectory);
             count++;
         }
         finally { repositoryField.SetValue(null, previousRepository); }
@@ -741,12 +825,16 @@ internal static class AxisLibraryChecks
             RejectData(() => PcrAxisLibrarySession.Load(returnShapeDirectory), "index_battle_seconds_" + name);
         }
         RejectReturnIndex("string", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":\"70\"}");
-        RejectReturnIndex("null", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":null}");
         RejectReturnIndex("fraction", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":70.5}");
         RejectReturnIndex("bool", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":true}");
         RejectReturnIndex("below_min", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":5}");
         RejectReturnIndex("above_max", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":91}");
         RejectReturnIndex("overflow", "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":99999999999999999999}");
+        // An explicit JSON null is the unfilled state, just like a missing field.
+        File.WriteAllText(returnShapeIndex, "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":null}",
+            new UTF8Encoding(false));
+        Check(PcrAxisLibrarySession.Load(returnShapeDirectory).BattleSeconds == null,
+            "index_battle_seconds_null_reads_unfilled");
         File.WriteAllText(returnShapeIndex, "{\"version\":1,\"active\":null,\"configs\":[],\"battle_seconds\":70}",
             new UTF8Encoding(false));
         Check(PcrAxisLibrarySession.Load(returnShapeDirectory).BattleSeconds == 70,

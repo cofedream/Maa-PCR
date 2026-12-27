@@ -424,23 +424,25 @@ internal static class AxisRunnerChecks
         {
             var formalHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanFormal);
             var simulationHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanSimulation);
-            Check(formalHint.Contains("1:30") && formalHint.Contains("普通刀") && formalHint.Contains("返时刀")
-                && formalHint.Contains("手动点“战斗开始”")
-                && formalHint.Contains("消耗挑战次数，请自行确认")
-                && formalHint.Contains("返时栏") && formalHint.Contains("正式战与模拟战")
-                && formalHint.Contains("自动清空")
-                && formalHint.Contains("不要带冒号") && formalHint.Contains("使用延长时间")
-                && formalHint.Contains("由你手动确认") && formalHint.Contains("请勿确认")
+            Check(formalHint.Contains("手动点“战斗开始”")
+                && formalHint.Contains("返时留空按 1:30（90 秒）")
+                && formalHint.Contains("返时刀")
+                && formalHint.Contains("使用延长时间") && formalHint.Contains("总时长")
+                && formalHint.Contains("编队页") && formalHint.Contains("手动点“战斗”")
+                && !formalHint.Contains("必须填写") && !formalHint.Contains("每次正式战开始前都要填写")
                 && !formalHint.Contains("暂不支持补偿刀") && !formalHint.Contains("仅支持 90 秒普通刀")
-                && !formalHint.Contains("自动开战"),
+                && !formalHint.Contains("自动开战")
+                && formalHint.Length < 180
+                && formalHint.Split(Environment.NewLine).Length == 2,
                 "formal_requires_player_and_explains_return_time_" + page);
-            Check(simulationHint.Contains("确认是公会战模拟战后自动开战")
-                && simulationHint.Contains("返时栏") && simulationHint.Contains("正式战与模拟战")
-                && simulationHint.Contains("普通模拟") && simulationHint.Contains("返时模拟")
-                && simulationHint.Contains("自动清空") && simulationHint.Contains("不要带冒号")
-                && simulationHint.Contains("使用延长时间") && simulationHint.Contains("队伍编组页面")
-                && simulationHint.Contains("手动点“战斗”") && simulationHint.Contains("模拟战开始")
-                && !simulationHint.Contains("普通刀"),
+            Check(simulationHint.Contains("自动点“模拟战开始”")
+                && simulationHint.Contains("返时留空按 1:30（90 秒）")
+                && simulationHint.Contains("返时刀")
+                && simulationHint.Contains("使用延长时间") && simulationHint.Contains("总时长")
+                && simulationHint.Contains("编队页") && simulationHint.Contains("手动点“战斗”")
+                && !simulationHint.Contains("普通刀") && !simulationHint.Contains("必须填写")
+                && simulationHint.Length < 180
+                && simulationHint.Split(Environment.NewLine).Length == 2,
                 "simulation_explains_return_time_flow_" + page);
             Check(new[] { formalHint, simulationHint }.All(hint => hint.Contains("支援")
                 && hint.Contains("自动确认一次") && hint.Contains("可能消耗玛那")), "one_support_warning_" + page);
@@ -634,6 +636,25 @@ internal static class AxisRunnerChecks
             && !PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.DefaultStartScene)
             && !PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.LegacyStartSceneAuto),
             "supports_battle_seconds_only_for_clan_formal_and_simulation");
+        // Unfilled (null) clan 返时 runs the standard 90 seconds; explicit values
+        // stay unchanged and training scenes ignore any stored value.
+        Check(PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanFormal, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanSimulation, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanFormal, 90) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanSimulation, 90) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanFormal, 70) == 70
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanSimulation, 70) == 70
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTraining, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTrainingGround, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTraining, 70) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTrainingGround, 70) == 90,
+            "unfilled_clan_battle_seconds_defaults_to_90_and_training_stays_fixed");
+        Check(typeof(PcrAxisRunner).GetField("BattleSecondsRequired") == null
+            && typeof(PcrAxisRunner).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                .Where(field => field.IsLiteral)
+                .All(field => field.GetRawConstantValue() is not string text
+                    || !text.Contains("axis_runner_battle_seconds_required", StringComparison.Ordinal)),
+            "battle_seconds_required_code_and_message_removed");
         var returnRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
             PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 70);
         Check((int?)returnRequest["battle_seconds"] == 70
@@ -691,9 +712,9 @@ internal static class AxisRunnerChecks
         }
         catch (InvalidDataException ex) { trainingReturnMessage = ex.Message; }
         Check(trainingReturnMessage != null
-            && trainingReturnMessage.Contains("只有公会战正式战与模拟战可以填写返时", StringComparison.Ordinal)
-            && trainingReturnMessage.Contains("训练模式和大家的训练场固定按 90 秒（1:30）执行", StringComparison.Ordinal)
-            && trainingReturnMessage.Contains(PcrAxisRunner.BattleSecondsInvalid, StringComparison.Ordinal),
+            && trainingReturnMessage.Contains("只有公会战正式战与模拟战可填返时", StringComparison.Ordinal)
+            && trainingReturnMessage.Contains("训练模式和大家的训练场固定按 90 秒执行", StringComparison.Ordinal)
+            && trainingReturnMessage.EndsWith(PcrAxisRunner.BattleSecondsInvalid, StringComparison.Ordinal),
             "training_return_rejection_message_is_actionable");
         string? simulationBossDetailMessage = null;
         try
@@ -703,9 +724,10 @@ internal static class AxisRunnerChecks
         }
         catch (InvalidDataException ex) { simulationBossDetailMessage = ex.Message; }
         Check(simulationBossDetailMessage != null
-            && simulationBossDetailMessage.Contains("返时小于 1:30 的返时刀（正式战或模拟战）只能从队伍编组页面开始", StringComparison.Ordinal)
+            && simulationBossDetailMessage.Contains("返时刀（小于 1:30）需从队伍编组页开始", StringComparison.Ordinal)
             && simulationBossDetailMessage.Contains("使用延长时间", StringComparison.Ordinal)
-            && simulationBossDetailMessage.Contains(PcrAxisRunner.BattleSecondsStartPageInvalid, StringComparison.Ordinal),
+            && simulationBossDetailMessage.Contains("队伍编组页面", StringComparison.Ordinal)
+            && simulationBossDetailMessage.EndsWith(PcrAxisRunner.BattleSecondsStartPageInvalid, StringComparison.Ordinal),
             "simulation_boss_detail_return_message_is_actionable");
         foreach (var clanScene in new[]
                  { PcrAxisRunner.StartSceneClanFormal, PcrAxisRunner.StartSceneClanSimulation })
@@ -717,6 +739,18 @@ internal static class AxisRunnerChecks
                     "request_rejects_battle_seconds_" + clanScene + "_" + badSeconds);
             }
         }
+        string? rangeMessage = null;
+        try
+        {
+            PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 91);
+        }
+        catch (InvalidDataException ex) { rangeMessage = ex.Message; }
+        Check(rangeMessage != null
+            && rangeMessage.Contains("6～90 或 101～130", StringComparison.Ordinal)
+            && rangeMessage.Contains("不要带冒号", StringComparison.Ordinal)
+            && rangeMessage.EndsWith(PcrAxisRunner.BattleSecondsInvalid, StringComparison.Ordinal),
+            "battle_seconds_range_message_is_short_and_keeps_code");
         var minimumRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
             PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 6);
         Check((int?)minimumRequest["battle_seconds"] == 6, "formal_accepts_minimum_battle_seconds");

@@ -474,13 +474,13 @@ public sealed class PcrAxisLibrarySession
                 ? PcrAxisRunner.StartSceneUnset
                 : PcrAxisRunner.RequireStartScene(rawScene, "打轴器配置列表的开始场景");
         }
-        // 返时 is optional in the index: a missing field means unfilled. A present
-        // field must be an integer in 6..90; anything else fails closed like the
-        // other page-level settings. Clearing the field (not writing null) is the
-        // only representation of an unfilled value.
+        // 返时 is optional in the index: a missing field or an explicit JSON null
+        // both mean unfilled (null in memory). Any other present value must be an
+        // integer in 6..90; anything else fails closed like the other page-level
+        // settings. Writing an unfilled value still omits the field entirely.
         int? battleSeconds = null;
         var battleToken = root["battle_seconds"];
-        if (battleToken != null)
+        if (battleToken != null && battleToken.Type != JTokenType.Null)
         {
             if (battleToken.Type != JTokenType.Integer
                 || !long.TryParse(battleToken.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var battle)
@@ -908,21 +908,17 @@ public static class PcrAxisRunner
     public const int BattleSecondsStandard = 90;
     public const int MinBattleSeconds = 6;
     public const int MaxBattleSeconds = 90;
-    public const string BattleSecondsRequired = "[axis_runner_battle_seconds_required]";
     public const string BattleSecondsInvalid = "[axis_runner_battle_seconds_invalid]";
     public const string BattleSecondsStartPageInvalid = "[axis_runner_battle_seconds_start_page_invalid]";
     public const string NoExecutableSteps = "[axis_runner_no_executable_steps]";
-    private const string ClanBattleRequiredMessage =
-        "本场是公会战正式战或模拟战，请先在打轴器页“开始设置”旁的返时栏填写本次返时（普通刀填 130 或 90；返时刀填游戏内显示的返时总时长，例如 1:10 填 110 或 70，不要带冒号），再重新开始任务。"
-        + BattleSecondsRequired;
     private const string ReturnStartPageMessage =
-        "返时小于 1:30 的返时刀（正式战或模拟战）只能从队伍编组页面开始，当前开始页面是魔物详情页面，任务尚未开始。请先在游戏内手动选好“使用延长时间”并停在编队页，再把开始页面改为“队伍编组页面”后重新开始。"
+        "返时刀（小于 1:30）需从队伍编组页开始：请先在游戏内选好“使用延长时间”并停在编队页，把开始页面改为“队伍编组页面”后重试。"
         + BattleSecondsStartPageInvalid;
     private const string NonFormalBattleMessage =
-        "只有公会战正式战与模拟战可以填写返时，训练模式和大家的训练场固定按 90 秒（1:30）执行。"
+        "只有公会战正式战与模拟战可填返时；训练模式和大家的训练场固定按 90 秒执行。"
         + BattleSecondsInvalid;
     private const string BattleSecondsRangeMessage =
-        "无效，只能为 6～90 秒（界面写法 6～60 或 101～130，不要带冒号）。" + BattleSecondsInvalid;
+        "无效：可填 6～90 或 101～130，不要带冒号。" + BattleSecondsInvalid;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
@@ -1000,16 +996,13 @@ public static class PcrAxisRunner
         var sceneValue = RequireStartScene(scene);
         var formation = pageValue == StartPageFormation;
         var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
-        const string support = "如已选用支援，程序识别到借用弹窗后会自动确认一次，可能消耗玛那。";
+        const string support = "如选用支援，程序识别到借用弹窗会自动确认一次，可能消耗玛那。";
+        const string returnHint = "返时留空按 1:30（90 秒）；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，返还确认由你手动点“战斗”。";
         return sceneValue switch
         {
-            StartSceneClanFormal => opening + "公会战正式战由玩家手动开战：配队后，请在游戏内核对目标和次数，手动点“战斗开始”。如提示消耗挑战次数，请自行确认。"
-                + Environment.NewLine + "开始设置旁有返时栏，在公会战正式战与模拟战时显示。每次正式战开始前都要填写本次返时：普通刀（1:30）填 130 或 90；返时刀填游戏内“使用延长时间”的总时长，例如 1:10 填 110 或 70，不要带冒号。每场任务结束后返时栏自动清空，下一场需重新填写。"
-                + Environment.NewLine + "普通刀（1:30）不使用返还时间：程序识别到返还时间确认框会停止，请勿确认。返时刀（小于 1:30）请先在游戏内手动选好“使用延长时间”并停在队伍编组页，并把开始页面设为“队伍编组页面”；开战时出现返还确认框由你手动确认，程序不点任何延长或返还确认。"
-                + support,
-            StartSceneClanSimulation => opening + "普通模拟（返时 1:30）仍由程序确认是公会战模拟战后自动开战，请在开始设置旁的返时栏填写 130 或 90。"
-                + Environment.NewLine + "开始设置旁的返时栏在公会战正式战与模拟战时显示，每次模拟战开始前都要填写本次返时：返时模拟（小于 1:30）填游戏内“使用延长时间”的总时长，例如 1:10 填 110 或 70，不要带冒号。每场任务结束后返时栏自动清空，下一场需重新填写。"
-                + Environment.NewLine + "返时模拟（小于 1:30）请先在游戏内手动选好“使用延长时间”并停在队伍编组页，并把开始页面设为“队伍编组页面”；配队后程序确认模拟战并仍会自动点“模拟战开始”，若出战前弹出返还确认框，请你手动点“战斗”，程序不点任何延长或返还确认。"
+            StartSceneClanFormal => opening + "公会战正式战由你手动点“战斗开始”。" + returnHint
+                + Environment.NewLine + support,
+            StartSceneClanSimulation => opening + "公会战模拟战由程序自动点“模拟战开始”。" + returnHint
                 + Environment.NewLine + support,
             _ => StartSceneLabel(sceneValue) + " · " + opening + (formation
                 ? "配队后，请在游戏内确认当前是训练，再手动点“战斗开始”。"
@@ -1097,14 +1090,14 @@ public static class PcrAxisRunner
 
     // clan_formal and clan_simulation use the 返时栏 (T=90 is the ordinary/standard
     // run); training and training_ground are fixed to 90 and ignore any stored
-    // value. A missing clan value is refused before a request is built.
+    // value. An unfilled clan value (null) runs the standard 90 seconds.
     public static bool SupportsBattleSeconds(string? startScene)
         => startScene is StartSceneClanFormal or StartSceneClanSimulation;
 
     public static int ResolveBattleSeconds(string? startScene, int? storedBattleSeconds)
     {
         if (SupportsBattleSeconds(startScene))
-            return storedBattleSeconds ?? throw new InvalidOperationException(ClanBattleRequiredMessage);
+            return storedBattleSeconds ?? BattleSecondsStandard;
         return BattleSecondsStandard;
     }
 
@@ -1387,10 +1380,10 @@ public static class PcrAxisRunner
     // Builds the request for an explicit Start from the confirmed document of the
     // active library config (or the legacy single file while the library does not
     // exist yet) together with the page-level ending and starting settings stored in
-    // the index, including the optional 返时 total. Every failure stays fail-closed
-    // with the existing codes; a clan start (formal or simulation) without a filled
-    // 返时, or a return run with no executable row, is refused before any request
-    // can be sent.
+    // the index, including the optional 返时 total. An unfilled 返时 runs the
+    // standard 90 seconds; every failure stays fail-closed with the existing
+    // codes, and a return run (T<90) with no executable row is refused before any
+    // request can be sent.
     public static JObject CreateStartRequest(string configDirectory)
     {
         var (document, catalog, endMode, startPage, startScene, storedBattleSeconds) =
@@ -1591,7 +1584,9 @@ public static class PcrAxisRunner
     // Shared zero-input start checks for the view guard, the request builders and
     // the start prechecks. The old 4x / >85 refusals keep their exact order and
     // codes; a direct document path (startScene null) has no page-level 返时 and
-    // keeps the standard 90-second behavior.
+    // keeps the standard 90-second behavior. An unfilled clan 返时 (null) is also
+    // the standard 90-second flow; only an explicit T<90 requires formation and at
+    // least one executable row.
     internal static void RequireExecutable(PcrAxisDocument document, string? startScene, string? startPage,
         int? storedBattleSeconds)
     {
@@ -1607,9 +1602,7 @@ public static class PcrAxisRunner
                 "轴步骤的剩余秒数最多只能到 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。"
                 + StepSecondsUnsupported);
         if (!SupportsBattleSeconds(startScene)) return;
-        if (storedBattleSeconds is not { } stored)
-            throw new InvalidOperationException(ClanBattleRequiredMessage);
-        var battle = RequireBattleSecondsValue(stored, "打轴器返时设置");
+        var battle = RequireBattleSecondsValue(storedBattleSeconds ?? BattleSecondsStandard, "打轴器返时设置");
         if (battle == BattleSecondsStandard) return;
         if (startPage != StartPageFormation)
             throw new InvalidOperationException(ReturnStartPageMessage);
@@ -1619,7 +1612,7 @@ public static class PcrAxisRunner
                 "按返时 " + FormatBattleClock(battle) + " 换算（整体前移 "
                 + (BattleSecondsStandard - battle).ToString(CultureInfo.InvariantCulture) + " 秒）后，原轴 "
                 + steps.Count.ToString(CultureInfo.InvariantCulture)
-                + " 步里没有可执行的轴步骤，任务尚未开始。请调整返时，或把轴步骤改到本次实际目标大于 0 秒的时间并重新核对保存后再开始。"
+                + " 步里没有可执行的轴步骤；请调整返时或轴步骤后重新核对保存。"
                 + NoExecutableSteps);
     }
 

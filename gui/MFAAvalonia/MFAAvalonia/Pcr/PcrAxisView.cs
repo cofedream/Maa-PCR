@@ -297,11 +297,11 @@ public sealed partial class PcrAxisView : UserControl
             throw new InvalidOperationException(
                 "打轴器配置“" + name + "”已在其他窗口修改，页面还是旧内容，因此拒绝开始。"
                 + "请在打轴器页点“还原”重新载入并核对后再开始任务。");
-        // 返时 rules are checked here before the request exists (zero input): a
-        // clan battle (formal or simulation) needs a filled 返时, return mode only
-        // starts from the formation page, and return mode needs at least one
-        // executable row. The
-        // shared check also keeps the old 4x / >85 refusals at this entry.
+        // 返时 rules are checked here before the request exists (zero input): an
+        // unfilled clan 返时 (null) runs the standard 90 seconds; an explicit
+        // return mode (T<90) only starts from the formation page and needs at
+        // least one executable row. The shared check also keeps the old 4x / >85
+        // refusals at this entry.
         PcrAxisRunner.RequireExecutable(document, current.StartScene, current.StartPage, current.BattleSeconds);
         var battleSeconds = PcrAxisRunner.ResolveBattleSeconds(current.StartScene, current.BattleSeconds);
         return new PcrAxisStartGuard(activeId, name, PcrAxisRunner.CreateRequest(
@@ -613,14 +613,14 @@ public sealed partial class PcrAxisView : UserControl
             PlaceholderText = "请选择场景"
         };
         AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择。设置会立即保存；正式战仍需在游戏内手动开战，返时模拟战的返还确认由玩家手动完成。");
+        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择，立即保存；正式战由你手动开战，返时刀的返还确认由你手动点。");
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
         // 返时栏 sits right beside 开始设置 and is only shown/enabled for
         // 公会战正式战与模拟战. Training scenes are fixed to 90 seconds and never
-        // keep a visible value. Empty means unfilled; valid values are validated
-        // and saved on commit (LostFocus / Enter / Start) without touching the axis
-        // document.
+        // keep a visible value. Empty means unfilled and runs the standard 90
+        // seconds; valid values are validated and saved on commit (LostFocus /
+        // Enter / Start) without touching the axis document.
         battleSecondsLabel = new TextBlock
         {
             Text = "返时", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
@@ -629,18 +629,15 @@ public sealed partial class PcrAxisView : UserControl
         line.Children.Add(battleSecondsLabel);
         battleSecondsBox = new TextBox
         {
-            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "未填写",
+            Width = 84, MaxLength = 3, TextAlignment = TextAlignment.Center, Watermark = "默认90",
             VerticalAlignment = VerticalAlignment.Center, IsVisible = false, IsEnabled = false
         };
         AutomationProperties.SetName(battleSecondsBox, "打轴器返时秒数");
         ToolTip.SetTip(battleSecondsBox, string.Join("\n", new[]
         {
-            "对公会战正式战与模拟战显示和生效；训练模式和大家的训练场固定按 90 秒执行，不显示本栏",
-            "每次正式战或模拟战开始前必须填写：普通刀/普通模拟（1:30）填 130 或 90；返时刀/返时模拟填游戏内“使用延长时间”的总时长",
-            "可输入倒计时 6～90，或三位时钟写法 101～130（例如 1:10 填 110 或 70）；不要带冒号",
-            "界面显示：6～60 原样，61～90 加 40 显示为 101～130（70 显示 110，90 显示 130）",
-            "91～100、131 及以上、0～5、非数字或带冒号都会被拒绝并回退到编辑前的有效值；留空表示未填写",
-            "离开输入框、按 Enter 或点“开始任务”时校验并保存到 library.json 的页面设置；本场任务结束后自动清空，下一场需重新填写"
+            "留空按 1:30（90 秒）执行；仅公会战正式战与模拟战显示，训练固定 90 秒。",
+            "返时刀填游戏内“使用延长时间”的总时长，可填 6～90 或 101～130，不要带冒号。",
+            "任务结束自动清空。"
         }));
         battleSecondsBox.LostFocus += (_, _) => CommitBattleSeconds();
         battleSecondsBox.KeyDown += (_, e) =>
@@ -858,7 +855,7 @@ public sealed partial class PcrAxisView : UserControl
         status.Text = library.BattleSeconds is { } saved
             ? "返时设置已保存为 " + PcrAxisRunner.FormatBattleClock(saved) + "（"
                 + saved.ToString(CultureInfo.InvariantCulture) + " 秒）；本场任务结束后会自动清空。"
-            : "返时设置已清空；公会战正式战或模拟战开始前必须填写返时。";
+            : "返时留空，按 1:30（90 秒）执行。";
     }
 
     // Normalizes on LostFocus / Enter / before Start: valid text is shown in clock
@@ -875,7 +872,7 @@ public sealed partial class PcrAxisView : UserControl
         }
         ResetBattleSecondsText();
         RefreshBattlePreview();
-        status.Text = "返时输入无效：只能填 6～90 的倒计时或 101～130 的三位时钟写法（例如 1:10 填 110 或 70，不要带冒号）；已回退到上一个有效值。";
+        status.Text = "返时输入无效：可填 6～90 或 101～130（不要带冒号）；已回退到上一个有效值。";
     }
 
     // Read-only preview driven only by the saved page-level value: active when
