@@ -271,8 +271,9 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             : samples is < 30 ? $"达标概率未知（仅 {samples} 局，样本不足）" : "达标概率未知"));
         var reason = latest.TryGetProperty("reason", out var why) && why.ValueKind == JsonValueKind.String ? why.GetString() : null;
         var margin = Count(opening, "map_opening_margin", 6000);
-        var floor = PcrLabyrinthSettings.OpeningScoreFloor(target);
-        var usesRouteFloor = margin == PcrLabyrinthSettings.OpeningScoreMargin && target > 0 && initial > 0;
+        // Earlier runs used a 2,000-point floor margin. Keep their original decision.
+        var floor = Math.Max(0, target - margin.GetValueOrDefault());
+        var usesRouteFloor = margin is PcrLabyrinthSettings.OpeningScoreMargin or 2000 && target > 0 && initial > 0;
         var explanation = reason switch {
             "maximize" => "不限目标", "target_met" when !ended => "已达目标",
             "possible" when !ended => "当时仍有机会达标",

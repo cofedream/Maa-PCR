@@ -570,7 +570,7 @@ internal static class SettingsUxChecks
             require(settings.Difficulty == "5" && settings.TargetScore == "50000"
                 && input.IsEffectivelyVisible && retries.IsEffectivelyVisible && retries.Text == "2",
                 "new_profile_shows_editable_target_and_reroll_count");
-            require(HasFloor(48000), "default_target_shows_inclusive_uncalibrated_floor");
+            require(HasFloor(49000), "default_target_shows_inclusive_uncalibrated_floor");
             void CaptureRoute(int level)
             {
                 var output = Path.Combine(fixtureRoot, "settings-ux");
@@ -595,10 +595,10 @@ internal static class SettingsUxChecks
                     && Effective(current) == references[level] && current.TargetScoreHint.Contains(references[level].ToString("N0"))
                     && current.Overview.Route.Contains(references[level].ToString()),
                     "changing_difficulty_uses_its_own_visible_reference_" + level);
-                require(HasFloor(references[level]-2000), "difficulty_updates_the_live_floor_" + level);
+                require(HasFloor(references[level]-1000), "difficulty_updates_the_live_floor_" + level);
                 if (level == 1) CaptureRoute(1);
                 Edit(input, level == 1 ? "50000" : (references[level] + 100).ToString());
-                require(HasFloor(level == 1 ? 48000 : references[level]-1900), "manual_target_updates_the_live_floor_" + level);
+                require(HasFloor(level == 1 ? 49000 : references[level]-900), "manual_target_updates_the_live_floor_" + level);
                 require(Effective(Reopen()) == (level == 1 ? 50000 : references[level] + 100),
                     "manual_target_persists_independently_" + level);
             }
@@ -613,12 +613,12 @@ internal static class SettingsUxChecks
                 blur.Invoke(input, new object[] { new RoutedEventArgs(InputElement.LostFocusEvent) });
                 Dispatcher.UIThread.RunJobs();
                 var current = Reopen();
-                require(HasFloor(references[level]-2000), "cleared_target_restores_the_live_floor_" + level);
+                require(HasFloor(references[level]-1000), "cleared_target_restores_the_live_floor_" + level);
                 require(string.IsNullOrEmpty(input.Text) && current.TargetScore == "" && Effective(current) == references[level]
                     && current.Snapshot()["draft_score_targets"] == null && current.ScoreMaxRerolls == "2",
                     "clearing_target_restores_reference_after_blur_and_reload_" + level);
             }
-            Edit(input, "1999");
+            Edit(input, "999");
             require(HasFloor(0), "small_targets_never_show_a_negative_floor");
             Edit(input, "1000000");
             require(preview.Text!.Contains("目标分数请填") && !preview.Text.Contains("门槛"),
@@ -647,7 +647,7 @@ internal static class SettingsUxChecks
             require((bool?)disabled["reroll"] == false && (string?)disabled["route"]?["score_action"] == "hint"
                 && (int?)disabled["route"]?["target_score"] == 50000, "zero_turns_off_automatic_restarts_but_keeps_smart_routing");
             Edit(retries, "340");
-            require(HasFloor(48000), "positive_retries_restore_the_live_floor");
+            require(HasFloor(49000), "positive_retries_restore_the_live_floor");
             Edit(difficulty, "1");
             Edit(input, "16789");
             var primary = settings.SelectedAccount;

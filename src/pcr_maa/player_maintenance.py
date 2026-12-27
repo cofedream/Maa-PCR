@@ -227,7 +227,7 @@ def repair_legacy_maafw_metadata(player):
 # Only these explicitly marked trials may return to the stable channel.
 # _version verifies that each semantic tag has the corresponding revision.
 SHOP_PREVIEW = 'labyrinth-shop-v1'
-SHOP_PREVIEW_VERSIONS = ('v0.4.901', 'v0.4.902')
+SHOP_PREVIEW_VERSIONS = ('v0.4.901', 'v0.4.902', 'v0.4.903')
 SHOP_PREVIEW_BASE = '00a5909fa9c58ab2da6a1d02125ab00f4e0ea566169e37c673b9882509a70f17'
 
 

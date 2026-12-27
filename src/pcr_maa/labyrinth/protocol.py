@@ -12,6 +12,7 @@ import secrets
 from enum import Enum
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import monotonic
 import sys
 from urllib.parse import urlsplit
 from .. import player_log
@@ -24,14 +25,21 @@ class ProtocolFailure(RuntimeError):
     pass
 
 
-class _EnterGatewayError(ProtocolFailure):
-    """Only an explicitly guarded ENTER can leave the SDK available for readback."""
+class _MutationGatewayError(ProtocolFailure):
+    """Only a guarded opening operation can leave the SDK available for readback."""
 
 
 class IdleAfterGateway:
-    """Two authenticated idle reads. Not an ENTER acknowledgement."""
+    """Two authenticated idle reads. No acknowledgement of the lost request."""
     def __init__(self, top):
         self.top = top
+
+
+class ActiveAfterGateway:
+    """New session TOP/RESUME/TOP. The owner still needs to prove no progress."""
+    def __init__(self, before, resumed, after, started):
+        self.before, self.resumed, self.after = before, resumed, after
+        self.started = started
 
 
 # One request may spend 10 s on connect/TLS and 10 s on the response. A login
@@ -465,8 +473,9 @@ class LabyrinthClient:
                 player_log.text(f'黎明界协议 {endpoint.name} 第 {attempt} 次请求失败：HTTP {status}，'
                                 f'响应 {size} 字节，{decision}。')
                 if (gateway and not retry_after and size <= 16*1024*1024
-                        and endpoint is Endpoint.ENTER and self._gateway_task is asyncio.current_task()):
-                    raise _EnterGatewayError('network_failed')
+                        and endpoint in (Endpoint.ENTER,Endpoint.RETIRE)
+                        and self._gateway_task is asyncio.current_task()):
+                    raise _MutationGatewayError('network_failed')
                 if not retry:raise ProtocolFailure('network_failed')
                 await asyncio.sleep(.5)
             raw=self.auth.no_null_key(self.auth.unpack(response.content))
@@ -481,7 +490,7 @@ class LabyrinthClient:
             if header.get('sid'):self.auth.headers['SID']=hashlib.md5((header['sid']+'c!SID!n').encode()).hexdigest()
             if header.get('request_id'):self.auth.headers['REQUEST-ID']=header['request_id']
             return result
-        except _EnterGatewayError:
+        except _MutationGatewayError:
             # The operation lock stays held until a new session has checked TOP.
             raise
         except ProtocolFailure:
@@ -525,11 +534,18 @@ class LabyrinthClient:
         """Only the owner with a verified idle state may request reconciliation."""
         return await self._enter(guild_id,difficulty,check_gateway=True,stopped=stopped)
 
-    async def _reconcile_gateway_locked(self):
+    def _guard_gateway(self):
+        if (self.phase=='protocol' and self.session_generation is not None
+                and self._sdk_uid and self._sdk_access_key and self._positive_id(self._expected_viewer_id)
+                and self.auth.viewer_id==self._expected_viewer_id):
+            self._gateway_task=asyncio.current_task()
+
+    async def _reconcile_gateway_locked(self,retiring=None):
         self._check_open()
         # Never replay the original POST, or use its possibly stale SID. A new
-        # login fences the old session. An active run has no trusted ENTER ack.
-        player_log.text('开图回执丢失，正在重新登录并核对当前开局。不会重发原请求。')
+        # login fences the old session. Only a screened RETIRE has an ENTER ack.
+        action='筛图撤退' if retiring is not None else '开图'
+        player_log.text(f'{action}回执丢失，正在重新登录并核对当前开局。不会重发原请求。')
         self.logged_in=False
         self._session_generation=None
         self.auth.headers.pop('SID',None)
@@ -540,6 +556,7 @@ class LabyrinthClient:
         self._check_open()
         await self._resume_locked()
         generation=self.session_generation
+        before=None
         for delay in (0, .5):
             self._check_open()
             if delay:await asyncio.sleep(delay)
@@ -549,22 +566,28 @@ class LabyrinthClient:
             if (self.session_generation is not generation or self.auth.viewer_id!=self._expected_viewer_id
                     or not self.logged_in or self.phase!='protocol'):
                 raise ProtocolFailure('account_mismatch')
+            if delay and before is not None:
+                if top.get('enter_id')!=retiring:raise ProtocolFailure('gateway_active_run')
+                return ActiveAfterGateway(before,resumed,top,started)
             if top.get('enter_id') not in (None,0):
-                player_log.text('重新登录后已有活动局，缺少开图回执，已保留该局。请先在游戏里核对进度。')
+                if not delay and top['enter_id']==retiring:
+                    before=top
+                    started=monotonic()
+                    resumed=await self._request_locked(Endpoint.RESUME,dict(enter_id=retiring))
+                    resumed['map_list']=self._map(resumed.get('map_list'))
+                    continue
+                player_log.text('重新登录后发现无法确认的活动局，已保留该局。请先在游戏里核对进度。')
                 raise ProtocolFailure('gateway_active_run')
         return IdleAfterGateway(top)
 
     async def _enter(self,guild_id,difficulty,*,check_gateway,stopped=None):
         if not valid_guild_id(guild_id) or type(difficulty) is not int or not 1<=difficulty<=5:raise ProtocolFailure('request_rejected')
         async with self._operation():
-            if (check_gateway and self.phase=='protocol' and self.session_generation is not None
-                    and self._sdk_uid and self._sdk_access_key and self._positive_id(self._expected_viewer_id)
-                    and self.auth.viewer_id==self._expected_viewer_id):
-                self._gateway_task=asyncio.current_task()
+            if check_gateway:self._guard_gateway()
             try:
                 try:
                     value=await self._request_locked(Endpoint.ENTER,dict(guild_id=guild_id,difficulty=difficulty))
-                except _EnterGatewayError:
+                except _MutationGatewayError:
                     if self._gateway_task is not asyncio.current_task():raise
                     self._gateway_stop=stopped
                     return await self._reconcile_gateway_locked()
@@ -592,9 +615,26 @@ class LabyrinthClient:
 
     async def retire_and_readback(self,enter_id):
         """Return the actual immediate readback to the one transaction that requested it."""
+        return await self._retire(enter_id)
+
+    async def retire_for_screening(self,enter_id,*,stopped):
+        """Only for a fresh, low-scoring opening with a persisted retry reservation."""
+        return await self._retire(enter_id,stopped=stopped)
+
+    async def _retire(self,enter_id,*,stopped=None):
         async with self._operation():
             self._request_fields(Endpoint.RETIRE,dict(enter_id=enter_id))
-            await self._request_locked(Endpoint.RETIRE,dict(enter_id=enter_id))
+            if stopped is not None:self._guard_gateway()
+            try:
+                await self._request_locked(Endpoint.RETIRE,dict(enter_id=enter_id))
+            except _MutationGatewayError:
+                self._gateway_stop=stopped
+                try:return await self._reconcile_gateway_locked(retiring=enter_id)
+                except (Exception,asyncio.CancelledError):
+                    self.close();raise
+            finally:
+                self._gateway_task=None
+                self._gateway_stop=None
             # This is a fresh readback, never a retry of the consuming request.
             # Any unknown readback closes the SDK session and leaves the Owner's
             # persisted intent pending, so resume_protocol cannot replay it.

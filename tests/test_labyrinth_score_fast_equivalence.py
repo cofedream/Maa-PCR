@@ -102,7 +102,7 @@ def _floor_choice(monkeypatch, ex_score, normal_score, *, same_group=False, offs
 @pytest.mark.parametrize('target', [50000, 47123])
 @pytest.mark.parametrize('action', ['opening', 'continuous'])
 def test_eligible_expected_score_wins_within_and_across_evidence_groups(monkeypatch, same_group, target, action):
-    floor = target - 2000
+    floor = target - 1000
     selected, report = _floor_choice(monkeypatch, floor - 1, floor, same_group=same_group,
                                       target_score=target, score_action=action)
     assert selected.nodes[1].block_type == 2
@@ -117,11 +117,11 @@ def test_eligible_expected_score_wins_within_and_across_evidence_groups(monkeypa
     dict(score_screening='normal'), dict(score_screening='strict'), dict(target_score=2000),
 ])
 def test_floor_ranking_does_not_apply_outside_automatic_smart_openings(monkeypatch, settings):
-    selected, report = _floor_choice(monkeypatch, 47000, 48000, **settings)
+    selected, report = _floor_choice(monkeypatch, 47000, 49000, **settings)
     assert selected.nodes[1].block_type == 3 and report['expected_score'] == 47000
 
 
-@pytest.mark.parametrize('first,second', [(47000, 47999), (48000, 48700)])
+@pytest.mark.parametrize('first,second', [(48000, 48999), (49000, 49700)])
 def test_floor_ranking_retains_original_leader_when_both_have_same_eligibility(monkeypatch, first, second):
     selected, report = _floor_choice(monkeypatch, first, second)
     assert selected.nodes[1].block_type == 3

@@ -10,7 +10,7 @@ namespace MFAAvalonia.Pcr;
 public partial class PcrLabyrinthSettings
 {
     private const int DefaultScoreTarget = 50000;
-    internal const int OpeningScoreMargin = 2000;
+    internal const int OpeningScoreMargin = 1000;
     internal static int OpeningScoreFloor(int target) => Math.Max(0, target - OpeningScoreMargin);
     private const int MaxScoreRerolls = 9999;
     private const int MaxLegacyRerolls = 4999;

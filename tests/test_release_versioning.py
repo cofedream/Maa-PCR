@@ -75,8 +75,8 @@ def test_public_tags_match_original_manifests_and_next_update_has_a_real_base():
     elif releases.RELEASE_VERSION == 'v0.4.0':
         assert releases.RELEASE_REVISION == 4000
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.3.4'
-    elif releases.RELEASE_VERSION in ('v0.4.901', 'v0.4.902'):
-        assert releases.RELEASE_REVISION == {'v0.4.901': 4901, 'v0.4.902': 4902}[releases.RELEASE_VERSION]
+    elif releases.RELEASE_VERSION in ('v0.4.901', 'v0.4.902', 'v0.4.903'):
+        assert releases.RELEASE_REVISION == {'v0.4.901': 4901, 'v0.4.902': 4902, 'v0.4.903': 4903}[releases.RELEASE_VERSION]
         assert releases.RELEASE_VERSION in maintenance.SHOP_PREVIEW_VERSIONS
         assert maintenance._sha(path) == maintenance.SHOP_PREVIEW_BASE
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.4.0'

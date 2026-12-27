@@ -387,15 +387,31 @@ class OpeningProjections(dict):
             lucky = simulate(legs, better_events=True) if smart and has_events else central
             return central, positive, faster, lucky, control(plain) if has_events else central
 
-        self.legs = lru_cache(maxsize=512)(_wallet_legs)
+        # The display-only ceiling has no wallet dependencies. Count the
+        # initial inventory once, then cache each leg's incremental points
+        # alongside its wallet keys. Never reuse them across opening plans.
+        base = _theoretical_collection((), (), known, policy, guild, enhancements)
+
+        @lru_cache(maxsize=512)
+        def count_leg(leg):
+            plain, events = _wallet_legs(leg)
+            score = _theoretical_collection((), (leg,), known, policy, guild, enhancements)
+            return plain, events, score - base
+
+        self.base = base
+        self.legs = count_leg
         self.bundle = bundle
         self.pieces = {}
+        self.last_nodes = None
+        self.last_kinds = b''
 
     def path(self, nodes, final_area):
         # The validated graph has exactly one START on each area transition.
         # From the starting area and the ordered block types within a section
         # we can therefore recover every event area, even across empty shops.
         kinds = bytes(map(_KIND, nodes))
+        # Keep just the current path for the planner's independent EX count.
+        self.last_nodes, self.last_kinds = nodes, kinds
         ex, events = kinds.count(EX), kinds.count(EVENT)
         direct = (final_area * AREA_POINTS + (len(nodes) - final_area) * MOVE_POINTS
                   + kinds.count(NORMAL) * WIN_POINTS[NORMAL] + ex * WIN_POINTS[EX]
@@ -430,10 +446,12 @@ class OpeningProjections(dict):
         # inventory. Only the explicit no-event control discards event areas.
         plain, events = [], []
         units = relics = 0
+        theory = self.base
         for leg in future:
             units += leg.units
             relics += leg.relics
-            a, b = self.legs(leg)
+            a, b, points = self.legs(leg)
+            theory += points
             plain.append(a)
             events.append(b)
         central, positive, combat, lucky, control = self.bundle(
@@ -447,7 +465,7 @@ class OpeningProjections(dict):
             return dict(row, final_units=row['units'] + units + row['shop_units'] + row['event_units'],
                         final_relics=row['relics'] + relics + row['shop_relics'] + row['event_relics'])
 
-        return scenario
+        return scenario, theory
 
 
 def _theoretical_collection(past, future, known, policy, guild, enhancements):
@@ -517,10 +535,11 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
         raise ValueError('invalid_score_state')
     revived = state.get('revived_blocks', ())
     if (type(revived) not in (tuple, list, set, frozenset)
-            or any(type(uid) is not int or uid <= 0 for uid in revived)
+            or revived and any(type(uid) is not int or uid <= 0 for uid in revived)
             or revived and not set(revived) <= {n.block_id for n in nodes[:offset] if n.block_type in (NORMAL, EX)}):
         raise ValueError('invalid_score_revivals')
-    revived = frozenset(revived)
+    if revived:
+        revived = frozenset(revived)
 
     final_area = 3 if difficulty == 1 else 5
     rate = RATES[difficulty - 1]
@@ -543,7 +562,7 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
         direct, ex, events, shop_count, future = state.path(nodes, final_area)
         remaining_ex = ex
         past = []
-        scenario = state.scenarios(future, bool(shop_count), bool(events))
+        scenario, theory = state.scenarios(future, bool(shop_count), bool(events))
     else:
         shop_indices = []
         for i, node in enumerate(nodes):
@@ -623,16 +642,19 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
         combat = alternate(faster=True) if shop_count and not certified else estimate
         random_event = alternate(better_events=True) if events else estimate
         cases.update(combat_score=combat, event_score=random_event)
-    theory = _theoretical_collection(past, future, known, policy, guild, enhancements)
-    return dict(confirmed_score=scale(cleared + assets), conservative_score=scale(direct + assets),
+    if not opening:
+        theory = _theoretical_collection(past, future, known, policy, guild, enhancements)
+    route_score = scale(direct)
+    return dict(confirmed_score=scale(cleared + assets),
+                conservative_score=scale(direct + assets) if assets else route_score,
                 expected_score=estimate, no_event_score=no_event_score,
                 event_basis='equal_roots' if events and guild else 'none',
                 upper_score=upper, upper_certified=certified,
                 theoretical_score=upper if certified else max(upper, scale(direct + uncertain + theory)),
                 revived_battles=len(revived), unconfirmed_win_score=scale(uncertain),
                 ex_battles=ex, risk=remaining_ex + events, remaining_ex_battles=remaining_ex, remaining_events=events,
-                remaining_shops=len(central['shops']), route_score=scale(direct),
-                collection_score=estimate - scale(direct),
+                remaining_shops=len(central['shops']), route_score=route_score,
+                collection_score=estimate - route_score,
                 shop_score=scale(collection(central['shop_units'], central['shop_relics'])),
                 inventory_verified=verified, gold_verified=known[2] is not None,
                 enhancements_known=enhancements is not None, economy=central, upper_economy=positive, **cases)

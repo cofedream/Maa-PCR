@@ -56,6 +56,7 @@ public static class PcrSoftwareUpdateService
         {
             (4901, "v0.4.901") => 1,
             (4902, "v0.4.902") => 2,
+            (4903, "v0.4.903") => 3,
             _ => 0
         };
     }

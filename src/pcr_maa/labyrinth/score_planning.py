@@ -5,6 +5,7 @@ prove that a target is impossible. Only the caller can decide to end a run.
 """
 from collections import Counter
 from dataclasses import replace
+from operator import itemgetter
 
 from .route_geometry import can_move
 from .route_planning import BOSS, EX, SHOP, START, _layout
@@ -21,6 +22,7 @@ _MAX_TRANSITIONS = 150_000
 _MAX_PROJECTIONS = 12_000
 _MAX_CELLS = 4_000_000
 _SCORE_FIELDS = ('confirmed_score', 'conservative_score', 'expected_score', 'upper_score')
+_scores = itemgetter(*_SCORE_FIELDS)
 
 
 class _BudgetExceeded(Exception):
@@ -103,6 +105,9 @@ def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node],
     # after its last consumer, keeping the roots for the ordered final pass.
     consumers = Counter(child for children in edges.values() for child in children)
     consumers.update(roots)
+    # Charge the storage limit only for tables still in memory. The
+    # transition and projection limits independently bound total work.
+    table_cells = {None: 0}
     transitions = cells = 0
     for uid in reversed(edges):  # _forward inserts the live subgraph in topological order
         node = nodes[uid]
@@ -110,6 +115,7 @@ def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node],
         boundary = (0, -kind) if kind in (START, SHOP) else None
         delta = weights[kind]
         result = {}
+        size = 0
         for child in edges[uid]:
             transitions += len(states[child])
             if transitions > _MAX_TRANSITIONS:
@@ -117,14 +123,17 @@ def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node],
             for key, tail in states[child].items():
                 new_key = boundary + key if boundary else (key[0] + delta,) + key[1:]
                 if new_key not in result:
-                    cells += len(new_key) + len(tail) + 1
-                    if cells > _MAX_CELLS:
+                    size += len(new_key) + len(tail) + 1
+                    if cells + size > _MAX_CELLS:
                         raise _BudgetExceeded
                     result[new_key] = (node,) + tail
             consumers[child] -= 1
             if not consumers[child]:
                 del states[child]
+                cells -= table_cells.pop(child)
         states[uid] = result
+        table_cells[uid] = size
+        cells += size
 
     prefix = route.nodes[:offset]
     needed = minimum - sum(n.block_type == EX for n in prefix)
@@ -300,11 +309,15 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
 
     def project(candidate):
         row = project_score(candidate, difficulty, offset, state)
-        earned, low, expected, high = (row[k] for k in _SCORE_FIELDS)
+        earned, low, expected, high = _scores(row)
+        if not offset and getattr(state, 'last_nodes', None) is candidate.nodes:
+            ex_count = state.last_kinds.count(EX)
+        else:
+            ex_count = sum(n.block_type == EX for n in candidate.nodes)
         if (type(earned) is not int or type(low) is not int or type(expected) is not int or type(high) is not int
                 or not 0 <= earned <= low <= expected <= high
                 or type(row['upper_certified']) is not bool or type(row['ex_battles']) is not int
-                or row['ex_battles'] != sum(n.block_type == EX for n in candidate.nodes)):
+                or row['ex_battles'] != ex_count):
             raise ValueError('invalid_score_projection')
         clear_only = _clear_reaches_target(row, target)
         key = row['expected_score'], row['ex_battles'], clear_only
@@ -317,7 +330,8 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
                 evidence[ex] = calibration(history, offset, ex)
             advise(row, evidence[ex], offset)
         report['evaluated'] += 1
-        return {**row, **assessments[key]}
+        row.update(assessments[key])
+        return row
 
     def forecasts(old):
         yield route, old

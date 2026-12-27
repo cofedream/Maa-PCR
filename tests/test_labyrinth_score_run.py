@@ -140,8 +140,8 @@ def test_strict_requires_all_paths_and_uses_unrounded_upper_not_raw_hit_rate():
     dict(score_action='hint', score_estimate_filter=True), dict(score_max_rerolls=0),
     # This D1 fixture predicts 5,100. Old controls never change the current
     # opening rule; a qualifying map can start even without enhancement data.
-    dict(score_ticket_limit=1, target_score=7100), dict(score_estimate_filter=False, target_score=7100),
-    dict(target_score=0), dict(score_screening='strict', target_score=7100),
+    dict(score_ticket_limit=1, target_score=6100), dict(score_estimate_filter=False, target_score=6100),
+    dict(target_score=0), dict(score_screening='strict', target_score=6100),
 ])
 def test_no_automatic_retirement_without_consent_evidence_or_spare_budget(tmp_path, changes):
     config = settings(**dict(dict(score_estimate_filter=True), **changes))
@@ -161,9 +161,9 @@ def test_cross_goal_budget_and_final_playable_map_not_discarded(tmp_path):
     from test_labyrinth import handoff_map_nodes
 
     # First D1 map predicts 5,100. Both following maps add an EX in area 2,
-    # reaching exactly 6,200, the minimum required for an 8,200 target.
+    # reaching exactly 6,200, the minimum required for a 7,200 target.
     config = settings(goals=[dict(guild_id=1, clears=1), dict(guild_id=2, clears=1)],
-                      target_score=8200, score_ticket_limit=1, score_max_rerolls=1)
+                      target_score=7200, score_ticket_limit=1, score_max_rerolls=1)
     config = replace(config, max_attempts=1)
 
     class Enhanced(Maps):

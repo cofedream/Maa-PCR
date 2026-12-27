@@ -642,12 +642,17 @@ try {
             var report=Report(36,reason);
             report["target_score"]=50000; report["expected_score"]=raw;
             report["map_opening_margin"]=margin; report["map_expected_score"]=53000;
-            report["calibrated_score"]=raw<48000 ? 49000 : 46000; report["calibration_samples"]=36;
+            report["calibrated_score"]=raw<50000-margin ? 50000 : 46000; report["calibration_samples"]=36;
             using var json=System.Text.Json.JsonDocument.Parse(new JObject { ["smart_score"]=report }.ToString(Formatting.None));
             var forecast=(ValueTuple<string,int?>)typeof(PcrLabyrinthStatistics).GetMethod("SmartForecast",fields)!
                 .Invoke(null,[json.RootElement,50000,null,false])!;
             return forecast.Item1;
         }
+        Require(OpeningDecision("smart_low",1000,48999).Contains($"低于 {49000:N0} 分门槛")
+            && OpeningDecision("within_margin",1000,49000).Contains($"达到 {49000:N0} 分门槛")
+            && !OpeningDecision("smart_low",1000,49000).Contains("分门槛")
+            && !OpeningDecision("within_margin",1000,48999).Contains("分门槛"),
+            "current_opening_uses_chosen_raw_score_and_one_thousand_margin");
         Require(OpeningDecision("smart_low",2000,47999).Contains($"低于 {48000:N0} 分门槛")
             && OpeningDecision("within_margin",2000,48000).Contains($"达到 {48000:N0} 分门槛")
             && !OpeningDecision("smart_low",2000,48000).Contains("分门槛")

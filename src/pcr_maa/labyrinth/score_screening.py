@@ -5,7 +5,7 @@ residuals anchored to the uncorrected, wallet-constrained forecast.  Only
 the raw estimate of the chosen route can satisfy the opening threshold.
 """
 
-OPENING_MARGIN = 2000
+OPENING_MARGIN = 1000
 
 
 def opening_floor(target):
@@ -63,7 +63,7 @@ def opening_reason(report, target):
         'expected_score', 'map_expected_score', 'upper_score', 'map_upper_score', 'map_opening_margin'))
     if (not all(type(v) is int for v in (chosen, expected, high, bound, margin))
             or not (0 < chosen <= expected <= bound and chosen <= high <= bound
-                    and (margin == OPENING_MARGIN or 4200 <= margin <= 6000))):
+                    and (margin in (OPENING_MARGIN, 2000) or 4200 <= margin <= 6000))):
         return 'incomplete'
     # Accept older reports for comparison, but never use their larger margin.
     if chosen >= opening_floor(target):

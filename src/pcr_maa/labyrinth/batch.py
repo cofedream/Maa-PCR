@@ -324,9 +324,55 @@ class Batch:
                 lambda oid:self.port.retire(enter_id,oid),operation_id=operation_id)
             self.observation(self.port.top(),enter_id=0,**({'fresh_start':True} if self.score else {}))
         else:
-            self.transaction('retire',dict(enter_id=enter_id),
-                lambda oid:self.port.retire_screened(window,enter_id,oid),operation_id=operation_id,
-                before_intent=lambda:self.port.check_fast_retire(self,window))
+            from .acquisition import GatewayIdle,GatewayOpening
+            recover=self._low_opening(window,operation_id)
+            try:
+                self.transaction('retire',dict(enter_id=enter_id),
+                    lambda oid:self.port.retire_screened(window,enter_id,oid,recover=recover),
+                    operation_id=operation_id,before_intent=lambda:self.port.check_fast_retire(self,window))
+            except (GatewayIdle,GatewayOpening) as lost:
+                if not recover:raise BatchStopped('restart_state_changed') from None
+                self._recover_screened(lost,window,operation_id)
+
+    def _low_opening(self,window,oid):
+        from .score_run import score_reason
+        score=self.score
+        ack=window.ack
+        return (score is not None and not score.adopted and score.budget.automatic
+                and score.budget.pending==(ack.guild_id,oid,ack.enter_id,'smart_low')
+                and score.opening is not None and score.opening.enter_id==ack.enter_id
+                and score.opening.full_map==ack.nodes and score.enhancements==window.enhancements
+                and window.enhancements is not None and score_reason(score.policy,score.report)=='smart_low')
+
+    def _recover_screened(self,lost,window,oid):
+        from .acquisition import GatewayIdle
+        from .restart import _archive,_supersede,is_superseded_history
+        self.checkpoint()
+        ack=window.ack
+        pending=self.journal.last_event()
+        if pending!=dict(state='in_flight',operation='retire',operation_id=oid,
+                         binding=self.binding.payload(),enter_id=ack.enter_id):
+            raise BatchStopped('restart_records_invalid')
+        if type(lost) is GatewayIdle:
+            top=self.observation(self.port.consume_gateway_idle(lost,oid),enter_id=0,fresh_start=True)
+            _archive(self.journal,pending,top,session_reestablished=True)
+            self.emit_log('重新登录后两次确认空局，原撤退结果保留为未知。继续筛图，重刷次数照常计算。')
+            return
+
+        def guard():
+            self.port.check_gateway_opening(lost,window,oid)
+            if not self._low_opening(window,oid):raise BatchStopped('score_retire_unverified')
+        def before_intent():
+            guard()
+            if not is_superseded_history(self.journal.last_event(),pending):
+                raise BatchStopped('restart_records_invalid')
+        guard()
+        top=self.observation(lost.top,enter_id=ack.enter_id,guild_id=ack.guild_id,
+                             difficulty=ack.difficulty,fresh_start=False)
+        _supersede(self.journal,pending,top)
+        self.emit_log('重新登录后核实仍为同一张未推进的低分图，原撤退结果保留为未知。独立撤退一次。')
+        self.transaction('retire',dict(enter_id=ack.enter_id,previous_operation_id=oid),
+            lambda new_oid:self.port.retire_rechecked(lost,new_oid),before_intent=before_intent)
 
     def _archive_gateway(self,lost,oid,guild_id):
         from .restart import _archive

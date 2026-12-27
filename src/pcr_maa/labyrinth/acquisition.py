@@ -57,9 +57,19 @@ class _FreshMap:
 
 
 class GatewayIdle(Exception):
-    """Owner-only evidence to archive, never settle, a missing ENTER response."""
+    """Owner-only evidence to archive, never settle, a missing response."""
     def __init__(self, port, operation_id, top):
         self.port, self.operation_id, self.top = port, operation_id, top
+
+
+class GatewayOpening(Exception):
+    """One new-session proof for a screened, untouched opening only."""
+    def __init__(self, port, window, oid, top, started):
+        self.window, self.oid, self.top = window, oid, top
+        self.generation = port.client.session_generation
+        self.sequence = port.client.request_sequence
+        self.paused = getattr(port.stopped, 'paused_seconds', 0)
+        self.started = started
 
 
 @dataclass(frozen=True)
@@ -99,6 +109,7 @@ class ProtocolAcquisitionPort:
         self._idle=None
         self.entry_started=False
         self._gateway_idle=None
+        self._gateway_opening=None
         self._screen_permit=None
         self._fresh_map=None
         self._handoff_receipt=None
@@ -184,6 +195,18 @@ class ProtocolAcquisitionPort:
         if generation is not None and type(sequence) is int and top.get('enter_id') in (None,0):
             self._idle=(generation,sequence,top)
 
+    def _gateway_stopped(self):
+        event=getattr(self.stopped,'event',None)
+        return self.stopped() or (event is not None and event.is_set())
+
+    def _gateway_empty(self,value,generation,oid):
+        if (self.client.session_generation is generation or self.client.session_generation is None
+                or value.top.get('enter_id') not in (None,0)):
+            self._fail('restart_state_changed')
+        self._remember_idle(value.top)
+        self._gateway_idle=GatewayIdle(self,oid,self.stamp(enter_id=0,fresh_start=True))
+        raise self._gateway_idle
+
     def enter(self,guild,difficulty,oid):
         if type(oid) is not str or not oid:self._fail("enter_identity_unknown")
         generation=getattr(self.client,"session_generation",None)
@@ -197,19 +220,12 @@ class ProtocolAcquisitionPort:
         started=monotonic()
         self.entry_started=True
         if owned:
-            def stopped():
-                event=getattr(self.stopped,'event',None)
-                return self.stopped() or (event is not None and event.is_set())
-            value=self._call(lambda: self.client.enter_for_batch(guild,difficulty,stopped=stopped))
+            value=self._call(lambda: self.client.enter_for_batch(guild,difficulty,stopped=self._gateway_stopped))
         else:
             value=self._call(self.client.enter,guild,difficulty)
         if type(value) is IdleAfterGateway:
-            if (not owned or self.client.session_generation is generation
-                    or self.client.session_generation is None or value.top.get('enter_id') not in (None,0)):
-                self._fail('restart_state_changed')
-            self._remember_idle(value.top)
-            self._gateway_idle=GatewayIdle(self,oid,self.stamp(enter_id=0,fresh_start=True))
-            raise self._gateway_idle
+            if not owned:self._fail('restart_state_changed')
+            self._gateway_empty(value,generation,oid)
         # ENTER proves creation; read its actual active identity before settling.
         # Configuration is only the expectation, never observed guild/difficulty.
         top=self._call(self.client.top)
@@ -285,7 +301,7 @@ class ProtocolAcquisitionPort:
                 self._fail('opening_changed')
         self._screen_permit=window,self.client.request_sequence,self.sequence
 
-    def retire_screened(self,window,enter_id,oid):
+    def retire_screened(self,window,enter_id,oid,*,recover=False):
         """Settle once from RETIRE's own authenticated TOP, never a cached TOP."""
         permit,self._screen_permit=self._screen_permit,None
         if (not permit or permit[0] is not window or permit[1:]!=(self.client.request_sequence,self.sequence)
@@ -293,13 +309,65 @@ class ProtocolAcquisitionPort:
                 or type(oid) is not str or not oid or self._score_retired or self._score_retire is not None):
             self._fail('opening_creation_unknown')
         self._fresh_map=None
-        top=self._call(self.client.retire_and_readback,enter_id)
+        if recover and callable(getattr(self.client,'retire_for_screening',None)):
+            from .protocol import ActiveAfterGateway,IdleAfterGateway
+            top=self._call(lambda:self.client.retire_for_screening(enter_id,stopped=self._gateway_stopped))
+            if type(top) is IdleAfterGateway:
+                self._forget_opening(enter_id)
+                self._gateway_empty(top,window.ack.generation,oid)
+            if type(top) is ActiveAfterGateway:
+                self._verify_gateway_opening(top,window,oid)
+        else:
+            top=self._call(self.client.retire_and_readback,enter_id)
         if (window.ack.generation is not self.client.session_generation or type(top) is not dict
                 or top.get('enter_id') not in (None,0)):
             self._fail('retire_result_unknown')
         self._remember_idle(top)
         self._forget_opening(enter_id)
         return self.stamp(enter_id=enter_id,operation_id=oid,idle_verified=True)
+
+    def _verify_gateway_opening(self,proof,window,oid):
+        ack=window.ack
+        identity=dict(enter_id=ack.enter_id,guild_id=ack.guild_id,difficulty=ack.difficulty)
+        resume=proof.resumed
+        status=resume.get('status')
+        if (self.client.session_generation is None or self.client.session_generation is ack.generation
+                or any(type(row.get(k)) is not int or row[k]!=v for k,v in identity.items()
+                       for row in (proof.before,proof.after))
+                or any(k in resume and (type(resume[k]) is not int or resume[k]!=v) for k,v in identity.items())
+                or window.enhancements is None or _score_enhancements(proof.before,proof.after)!=window.enhancements
+                or type(status) is not dict or type(status.get('type')) is not int or status['type']!=1
+                or resume.get('unit_list')!=[] or resume.get('deck_list')!=[]):
+            self._fail('gateway_active_run')
+        try:
+            snapshot=OpeningSnapshot.read_created(ack.account_id,ack.enter_id,proof.after,resume,
+                enter_ack=dict(enter_id=ack.enter_id,map_list=[n.payload() for n in ack.nodes]))
+        except ValueError:self._fail('gateway_active_run')
+        if snapshot.protocol_current_block_id!=snapshot.initial_start_block_id:self._fail('gateway_active_run')
+        self._forget_opening(ack.enter_id)
+        top=self.stamp(**identity,fresh_start=False,map_sha256=snapshot.fingerprint)
+        self._gateway_opening=GatewayOpening(self,window,oid,top,proof.started)
+        raise self._gateway_opening
+
+    def check_gateway_opening(self,lost,window,oid):
+        self._protocol()
+        if self._gateway_stopped():self._fail('stopped')
+        if (lost is not self._gateway_opening or lost.window is not window or lost.oid!=oid
+                or lost.generation is not self.client.session_generation or lost.sequence!=self.client.request_sequence
+                or lost.top['frame']!=self.sequence or getattr(self.stopped,'paused_seconds',0)!=lost.paused
+                or monotonic()-lost.started>5):
+            self._fail('restart_state_changed')
+
+    def retire_rechecked(self,lost,oid):
+        self.check_gateway_opening(lost,lost.window,lost.oid)
+        self._gateway_opening=None
+        if not oid or oid==lost.oid:self._fail('restart_records_invalid')
+        enter=lost.window.ack.enter_id
+        top=self._call(self.client.retire_and_readback,enter)
+        if lost.generation is not self.client.session_generation or top.get('enter_id') not in (None,0):
+            self._fail('retire_result_unknown')
+        self._remember_idle(top)
+        return self.stamp(enter_id=enter,operation_id=oid,previous_operation_id=lost.oid,idle_verified=True)
 
     def remember_interrupted_launch(self,journal,top,settings):
         self._protocol()

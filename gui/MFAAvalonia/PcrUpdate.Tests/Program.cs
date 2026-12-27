@@ -219,7 +219,8 @@ void CheckShopTrial()
         return PcrSoftwareUpdateService.InstalledVersion(trialRoot);
     }
     foreach (var (revision, tag, label) in new[] {
-        (4901, "v0.4.901", "v0.4.901 群测1"), (4902, "v0.4.902", "v0.4.902 群测2") })
+        (4901, "v0.4.901", "v0.4.901 群测1"), (4902, "v0.4.902", "v0.4.902 群测2"),
+        (4903, "v0.4.903", "v0.4.903 群测3") })
     {
         var trial = new JObject {
             ["update"] = new JObject { ["revision"] = revision, ["version"] = tag },
@@ -234,7 +235,7 @@ void CheckShopTrial()
         foreach (var (key, value) in new (string, JToken)[] {
             ("status", "release"), ("distribution_ready", true), ("distribution_ready", "false"),
             ("preview_channel", "other"), ("update", new JObject { ["revision"] = 4900, ["version"] = "v0.4.900" }),
-            ("update", new JObject { ["revision"] = 4903, ["version"] = "v0.4.903" }) })
+            ("update", new JObject { ["revision"] = 4904, ["version"] = "v0.4.904" }) })
         {
             var mismatch = (JObject)trial.DeepClone();
             mismatch[key] = value;
@@ -281,7 +282,20 @@ void CheckShopTrial()
     Check(4902, "v0.4.902", 4001, "v0.4.1", null, "full", false);
     Check(4902, "v0.4.902", 4001, "v0.4.1", "other", "full", false);
     Check(4902, "v0.4.901", 4001, "v0.4.1", channel, "full", false);
-    Check(4903, "v0.4.903", 4001, "v0.4.1", channel, "full", false);
+    Check(4000, "v0.4.0", 4903, "v0.4.903", null, "full", true);
+    Check(4901, "v0.4.901", 4903, "v0.4.903", null, "full", true);
+    Check(4902, "v0.4.902", 4903, "v0.4.903", null, "full", true);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", channel, "full", true);
+    Check(4903, "v0.4.903", 4900, "v0.4.900", channel, "full", true);
+    Check(4903, "v0.4.903", 4000, "v0.4.0", channel, "full", false);
+    Check(4903, "v0.4.903", 4901, "v0.4.901", channel, "full", false);
+    Check(4903, "v0.4.903", 4902, "v0.4.902", channel, "full", false);
+    Check(4903, "v0.4.903", 4903, "v0.4.903", channel, "full", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", channel, "delta", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", null, "full", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", "other", "full", false);
+    Check(4903, "v0.4.902", 4001, "v0.4.1", channel, "full", false);
+    Check(4904, "v0.4.904", 4001, "v0.4.1", channel, "full", false);
     Check(4000, "v0.4.0", 4001, "v0.4.1", null, "delta", true);
     Check(4002, "v0.4.2", 4001, "v0.4.1", channel, "full", false);
 }

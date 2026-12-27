@@ -650,7 +650,7 @@ def _shop_preview_case(case, target=4001, *, trial=4901):
     return previous, current
 
 
-@pytest.mark.parametrize('trial', [4901, 4902])
+@pytest.mark.parametrize('trial', [4901, 4902, 4903])
 def test_grouptest_waiting_for_first_formal_release_still_identifies_the_trial(update_case, trial):
     preview, _ = _shop_preview_case(update_case, trial=trial)
     index = dict(schema_version=1, product=maintenance.PRODUCT, platform='win-x64',
@@ -663,10 +663,12 @@ def test_grouptest_waiting_for_first_formal_release_still_identifies_the_trial(u
     assert 'preview_channel' not in updater.validate_index(index, encode(preview))
 
 
-@pytest.mark.parametrize('source', [4000, 4901])
-def test_second_grouptest_full_package_can_replace_base_or_first_trial(update_case, source):
+@pytest.mark.parametrize('source,trial', [
+    (4000, 4902), (4901, 4902), (4000, 4903), (4901, 4903), (4902, 4903),
+])
+def test_grouptest_full_package_can_replace_base_or_earlier_trial(update_case, source, trial):
     player, packet, _, new, _, _ = update_case
-    old, target = _shop_preview_case(update_case, 4902, trial=source)
+    old, target = _shop_preview_case(update_case, trial, trial=source)
     if source == 4000:
         for key in ('preview_channel', 'preview_base_sha256'):
             del old[key]
@@ -677,13 +679,13 @@ def test_second_grouptest_full_package_can_replace_base_or_first_trial(update_ca
     (player / maintenance.MANIFEST).write_bytes(encode(old))
     archive(packet, new, target)
     result = updater.validate_archive(player, packet)
-    assert (result['archive_kind'], result['current_revision'], result['revision']) == ('full', source, 4902)
-    assert maintenance.apply_update(player, packet, process_probe=lambda _: [])['revision'] == 4902
+    assert (result['archive_kind'], result['current_revision'], result['revision']) == ('full', source, trial)
+    assert maintenance.apply_update(player, packet, process_probe=lambda _: [])['revision'] == trial
     assert maintenance.is_shop_preview(json.loads((player / maintenance.MANIFEST).read_bytes()))
     assert_private(update_case)
 
 
-@pytest.mark.parametrize('trial,tag', [(4901, 'v0.4.902'), (4902, 'v0.4.901')])
+@pytest.mark.parametrize('trial,tag', [(4901, 'v0.4.902'), (4902, 'v0.4.901'), (4903, 'v0.4.902')])
 def test_preview_rejects_mismatched_version_pair(update_case, trial, tag):
     old, _ = _shop_preview_case(update_case, trial=trial)
     old['update']['version'] = tag
@@ -691,7 +693,7 @@ def test_preview_rejects_mismatched_version_pair(update_case, trial, tag):
         maintenance.shop_preview_return(old, 4001)
 
 
-@pytest.mark.parametrize('trial', [4901, 4902])
+@pytest.mark.parametrize('trial', [4901, 4902, 4903])
 @pytest.mark.parametrize('revision', [4001, 4002, 4900])
 def test_preview_returns_only_via_full_accepted_release(update_case, revision, trial):
     player, packet, _, new, _, _ = update_case
@@ -716,7 +718,7 @@ def test_preview_returns_only_via_full_accepted_release(update_case, revision, t
     assert updater.validate_index(index, encode(old))['status'] == 'up_to_date'
 
 
-@pytest.mark.parametrize('trial', [4901, 4902])
+@pytest.mark.parametrize('trial', [4901, 4902, 4903])
 @pytest.mark.parametrize('fault', ['original', 'equal', 'not-preview', 'wrong-base', 'ordinary',
     'pending', 'checks', 'bad-hash', 'delta', 'blocked', 'staging', 'another-preview'])
 def test_preview_does_not_enable_generic_downgrades(update_case, fault, trial):
@@ -742,7 +744,9 @@ def test_preview_does_not_enable_generic_downgrades(update_case, fault, trial):
     assert_private(update_case)
 
 
-@pytest.mark.parametrize(('trial', 'target'), [(4902, 4901), (4903, 4001), (4900, 4001)])
+@pytest.mark.parametrize(('trial', 'target'), [
+    (4902, 4901), (4903, 4901), (4903, 4902), (4904, 4001), (4900, 4001),
+])
 def test_preview_transition_is_limited_to_registered_trials_and_release_range(update_case, trial, target):
     player, packet, _, new, _, _ = update_case
     old, replacement = _shop_preview_case(update_case, target, trial=trial)

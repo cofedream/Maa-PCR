@@ -21,15 +21,15 @@ def smart(**options):
 
 
 def opening(**updates):
-    return report(**dict(dict(enhancements_known=True, map_opening_margin=2000), **updates))
+    return report(**dict(dict(enhancements_known=True, map_opening_margin=1000), **updates))
 
 
-def test_chosen_route_needs_a_raw_estimate_within_two_thousand_points():
-    policy = smart(target_score=41800)
-    row = opening(target_score=41800)
+def test_chosen_route_needs_a_raw_estimate_within_one_thousand_points():
+    policy = smart(target_score=40800)
+    row = opening(target_score=40800)
     assert score_reason(policy, row) == 'within_margin'
-    policy = replace(policy, target_score=41801)
-    row = opening(target_score=41801)
+    policy = replace(policy, target_score=40801)
+    row = opening(target_score=40801)
     assert score_reason(policy, row) == 'smart_low'
     assert score_reason(policy, dict(row, map_expected_score=39801)) == 'smart_low'
     assert score_reason(policy, dict(row, expected_score=39801, map_expected_score=39801)) == 'within_margin'
@@ -83,7 +83,7 @@ def test_automatic_screen_preserves_the_last_low_map_without_playing(tmp_path, a
     assert result['batch_complete'] is (not retries)
     assert port.enters == 1 + retries and port.retires == retries
     assert [e['reason'] for e in events if e['stage'] == 'score_retired'] == ['smart_low'] * retries
-    assert any('开打门槛 48,000 分' in line for line in log)
+    assert any('开打门槛 49,000 分' in line for line in log)
     assert any('达标率未知' in line for line in log)
     records = list(summaries(tmp_path))
     assert len([s for s in records if s['outcome'] == 'score_retired']) == retries
@@ -94,7 +94,7 @@ def test_automatic_screen_preserves_the_last_low_map_without_playing(tmp_path, a
     cleared, = [item for item in records if item['outcome'] == 'cleared']
     assert cleared['estimated_score'] == cleared['smart_score']['calibrated_score']
     assert cleared['smart_score']['probability_percent'] is None
-    assert cleared['smart_score']['map_opening_margin'] == 2000
+    assert cleared['smart_score']['map_opening_margin'] == 1000
 
 
 def test_unknown_enhancements_and_legacy_reroll_veto_keep_opening(tmp_path):
@@ -163,7 +163,7 @@ def test_repeated_underestimates_do_not_lower_the_gate(monkeypatch):
     history._residuals[0, 1] = [-5000] * 4
     policy = smart(target_score=50000)
     _, row = planner.plan_score(_baseline(), 1, policy, history=history)
-    assert row['map_opening_margin'] == 2000 and row['map_expected_score'] == 44000
+    assert row['map_opening_margin'] == 1000 and row['map_expected_score'] == 44000
     assert score_reason(policy, dict(row, enhancements_known=True)) == 'smart_low'
     assert row['map_probability_upper_percent'] is None
 
@@ -246,7 +246,7 @@ def test_historical_upside_is_advisory_only(monkeypatch, count):
     [dict(guild_id=2, clears=2)], [dict(guild_id=2, clears=2, mode='attempts')]])
 @pytest.mark.parametrize('spare', [0, 1])
 def test_score_rerolls_ignore_legacy_entry_caps_across_goals(tmp_path, goals, spare):
-    config = settings(goals=goals, score_screening='smart', target_score=8200,
+    config = settings(goals=goals, score_screening='smart', target_score=7200,
                       score_action='continuous', score_max_rerolls=2, score_ticket_limit=2 + spare)
     from pcr_maa.labyrinth.snapshots import OpeningSnapshot
     from test_labyrinth import handoff_map_nodes
