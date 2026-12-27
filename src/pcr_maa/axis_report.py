@@ -62,6 +62,17 @@ def _executed_text(result):
     """The first console line: how many axis steps ran."""
     axis = result.get('axis') or {}
     executed = axis.get('executed') or []
+    seconds = axis.get('battle_seconds', result.get('battle_seconds', 90))
+    if type(seconds) is int and seconds < 90:
+        offset = axis.get('offset', result.get('offset', 90 - seconds))
+        source_total = axis.get('source_total', result.get('source_total', 0))
+        skipped = axis.get('skipped_steps', result.get('skipped_steps', 0))
+        return ('打轴器：返时刀本次战斗 ' + str(seconds) + ' 秒（整体前移 '
+            + str(offset) + ' 秒）：战斗内已按轴执行 '
+            + str(len(executed)) + '/' + str(axis.get('total', 0)) + ' 步（原轴 '
+            + str(source_total) + ' 步，本场跳过 '
+            + str(skipped)
+            + ' 步；含 UB 释放确认、AUTO／SET 切换与跳秒行）。')
     return ('打轴器：战斗内已按轴执行 ' + str(len(executed)) + '/'
         + str(axis.get('total', 0)) + ' 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。')
 
@@ -138,9 +149,12 @@ def _reason(reason, readback=None):
             ('axis_runner_speed_unsupported', '战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。'),
             ('axis_runner_battle_speed_unsupported', '战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。'),
             ('axis_runner_step_seconds_unsupported', '轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。'),
-            ('axis_runner_manual_start_timeout', '等待手动开战超时。请核对游戏画面和剩余次数。'),
+            ('axis_runner_manual_start_timeout', '等待手动确认超时（正式战手动开战，或返时模拟战的返还确认“战斗”）。请核对游戏画面，不要直接重启任务。'),
             ('axis_runner_manual_start_required', '请核对当前编队和开始场景，在游戏内手动开战。'),
             ('axis_runner_carry_time_unverified', '打轴器只接手标准 90 秒普通刀。已停在返还时间确认框，程序未确认使用返还时间。'),
+            ('axis_runner_battle_seconds_start_page_invalid', '返时刀必须从队伍编组页开始。请在游戏内手动选好“使用延长时间”并停在编队页后再重新开始；本次未发出任何输入。'),
+            ('axis_runner_battle_seconds_invalid', '返时时间设置无效：只有公会战正式战与模拟战可以填写 6 到 90 秒的返时时间，训练模式固定 90 秒。本次未发出任何输入。'),
+            ('axis_runner_no_executable_steps', '按本次返时后的实际目标换算，轴里没有任何可执行的步骤；本次未发出任何输入。请把返时时间调大或调整轴后再试。'),
             ('axis_runner_training_formal_dialog', '训练模式出现正式挑战确认框，请在游戏内取消。'),
             ('axis_runner_start_dialog_unexpected', '开战弹窗顺序异常。已停止，请核对游戏画面。'),
             ('axis_runner_start_page_invalid', '请按打轴器页的“开始设置”把游戏停在对应页面（魔物详情页或队伍编组页），再重新开始。'),
@@ -210,7 +224,14 @@ def summary(report, *, player=False):
     detail = []
     axis = result.get('axis')
     if isinstance(axis, dict) and axis.get('total'):
-        detail.append(f"战斗内已按轴执行 {len(axis.get('executed') or [])}/{axis['total']} 步后停止。")
+        stopped = f"战斗内已按轴执行 {len(axis.get('executed') or [])}/{axis['total']} 步后停止。"
+        seconds = axis.get('battle_seconds', result.get('battle_seconds'))
+        if type(seconds) is int and seconds < 90:
+            stopped += (f"（返时刀本次战斗 {seconds} 秒，整体前移 "
+                f"{axis.get('offset', result.get('offset', 90 - seconds))} 秒；原轴 "
+                f"{axis.get('source_total', result.get('source_total', 0))} 步，本场跳过 "
+                f"{axis.get('skipped_steps', result.get('skipped_steps', 0))} 步。）")
+        detail.append(stopped)
     if result.get('paused_for_user'):
         detail.append('已暂停战斗并发送弹窗通知，等待手动处理；程序不会补点或重试。')
     elif result.get('battle_start') == 'player_observed':

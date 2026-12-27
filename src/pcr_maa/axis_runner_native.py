@@ -17,9 +17,9 @@ from maa.custom_recognition import CustomRecognition
 
 from . import native, player_log
 from .axis_contract import (DELAY_UNIT_ID, END_MODE_FULL, END_MODE_PAUSE_01, END_MODE_RESULT,
-    START_PAGE_FORMATION, START_SCENE_CLAN_FORMAL,
-    START_SCENE_CLAN_SIMULATION, START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND,
-    readback_words, slots_of, units_of)
+    MAX_BATTLE_SECONDS, MIN_BATTLE_SECONDS, RETURN_TIME_SCENES, START_PAGE_FORMATION,
+    START_SCENE_CLAN_FORMAL, START_SCENE_CLAN_SIMULATION, START_SCENE_TRAINING,
+    START_SCENE_TRAINING_GROUND, battle_plan, readback_words, slots_of, units_of)
 from .frame_recognition import same_frame_context
 from .labyrinth.character_recognition import load_character_pack, scrollbar
 
@@ -143,10 +143,12 @@ RETURN_SECONDS = 30
 # the whole run is still bounded by the Owner grant deadline.
 BATTLE_STALL_SECONDS = 60
 # 结束设置 01暂停: the run keeps waiting after the axis until the battle clock
-# reads this last second, reads the top-left 伤害合计 counter from that same
-# frame, then opens the paused menu and ends there. The counter OCR is a single
-# read-only sample; a miss is retried on the next frame a few times before the
-# pause still happens and the damage is reported as 读不到.
+# reads this last second, opens the paused menu and confirms the paused page,
+# and only then reads the top-left 伤害合计 counter from an in-memory copy of
+# the exact 01 frame that read_tick identified (AXPauseDamage custom mode,
+# read-only; never the later paused/new frame). A miss is retried a few times
+# after the pause; the pause is already confirmed, so an unreadable counter is
+# reported as 读不到 without ever costing the 01-second click window.
 PAUSE_AT_SECONDS = 1
 PAUSE_DAMAGE_ATTEMPTS = 3
 DAMAGE_PATTERN = r'^\d{1,12}$'
@@ -177,7 +179,13 @@ START_LABEL = r'^(?:战斗开始|模拟战开始|开始模拟战)$'
 # The game uses 战斗开始 for both formal and training formations. Only the
 # player may start an ambiguous formation or commit a real attempt.
 FORMAL_START_WARNING = '打轴器：正式战仅支持 90 秒普通刀。请核对目标和次数，等配队完成后再手动开战。'
+FORMAL_RETURN_WARNING = ('打轴器：正式战返时刀：本次战斗 {seconds} 秒（原 90 秒 → 整体前移 {offset} 秒），'
+    '请先在游戏内选好“使用延长时间”并停在队伍编组页；开战时请在游戏内确认“使用返还时间”并点“战斗”，'
+    '程序不会点击返还时间或开战确认。')
 PLAYER_START_TIMEOUT = 90
+SIMULATION_RETURN_NOTICE = ('打轴器：返时模拟战：本次战斗 {seconds} 秒（原 90 秒 → 整体前移 {offset} 秒）；'
+    '将自动点击“模拟战开始”，若出现返还时间确认框，请在游戏内自己点“战斗”，程序不会点击确认；'
+    '等待战斗画面最多 {wait} 秒。')
 # 开始设置 player words: the configured scene and the actually-detected variant.
 START_SCENE_LABELS = {START_SCENE_TRAINING: '训练模式',
     START_SCENE_TRAINING_GROUND: '大家的训练场',
@@ -306,8 +314,9 @@ def build_pipeline(calibration):
         nodes[f'AXLabel_battle_{index}'] = _node(label)
     nodes['AXBattleClock'] = dict(recognition='OCR', roi=_roi(list(battle['fields']['remaining_seconds'])),
         expected=CLOCK.pattern, threshold=.9, action='DoNothing', next=[], timeout=1000, pre_delay=0, post_delay=0)
-    # The top-left 伤害合计 counter, read only when 结束设置 is 01暂停 and only on
-    # the 01-second frame: this node never sends input.
+    # The top-left 伤害合计 counter as a calibrated read-only OCR node. The live
+    # tick never uses it; 01暂停 reads the saved 01 frame through AXPauseDamage
+    # after the pause is confirmed. Kept read-only and never sending input.
     nodes['AXBattleDamage'] = dict(recognition='OCR', roi=_roi(list(battle['fields']['damage'])),
         expected=DAMAGE_PATTERN, threshold=.9, action='DoNothing', next=[], timeout=1000,
         pre_delay=0, post_delay=0)
@@ -337,6 +346,10 @@ def build_pipeline(calibration):
     # never sends input. Union bursts are released by the game's AUTO/SET state,
     # never by tapping a card.
     nodes['AXBattleTick'] = _custom('tick', timeout=TICK_NODE_TIMEOUT)
+    # 01暂停 的伤害合计：只读 read_tick 在识别到 01 的那一帧留下的内存副本
+    # （自定义模式 pause_damage，见 AxisCharacters.analyze）。暂停确认后才调用，
+    # 不读取暂停后的当前画面，不落盘，也不发送任何输入。
+    nodes['AXPauseDamage'] = _custom('pause_damage', timeout=5000)
     actions = calibration['actions']
     for name in ('challenge', 'start', 'cancel', 'abandon', 'abandon_confirm', 'character_detail_confirm'):
         nodes['AXActionLabel_' + name] = _node(actions[name]['label'])
@@ -634,6 +647,13 @@ class AxisCharacters(CustomRecognition):
         # instead of reused from the correlation cache (the cut-in flash starts on
         # the same frame, which is exactly when a cached second can be wrong).
         self.tick_gauges = None
+        # The exact in-memory copy of the frame whose tick identified remaining
+        # == PAUSE_AT_SECONDS (1). 01暂停 reads 伤害合计 only from this saved frame
+        # after the pause is confirmed; it is never written to disk and never
+        # OCRed before the pause click. A new AxisCharacters (a new run) starts
+        # with no saved frame.
+        self.pause_frame = None
+        self.pause_frame_sha256 = None
 
     def _templates(self, marker):
         names, digests = _names(marker), _digests(marker)
@@ -924,11 +944,12 @@ class AxisCharacters(CustomRecognition):
         return remaining
 
     def _damage_counter(self, context, image):
-        """Current 伤害合计 on this exact frame; unreadable or odd stays None.
+        """Parse 伤害合计 from one already available frame; unreadable/odd stays None.
 
-        This is read at most once per run and only on the 01-second frame the
-        结束设置 needs it, so a miss costs nothing: the caller may sample the
-        next frame (read-only) a few times and then reports 读不到.
+        Kept as a single-frame parsing helper used only by the read-only
+        ``pause_damage`` recognition mode on the saved 01 frame after 01暂停 has
+        confirmed AXPage_paused. ``read_tick`` never calls it and the counter is
+        never read before the pause click (see ``_read_paused_damage``).
         """
         try:
             word = self._word(context, image, 'AXBattleDamage')
@@ -949,10 +970,10 @@ class AxisCharacters(CustomRecognition):
         """
         if self._battle_page(image):
             remaining = self._clock_seconds(context, image)
-            # The 结束设置 01暂停 reads the damage counter on the same frame the
-            # countdown reaches 01; every other tick leaves it unread.
-            damage = (self._damage_counter(context, image)
-                      if remaining is not None and remaining <= PAUSE_AT_SECONDS else None)
+            # The battle tick never reads 伤害合计: 01暂停 reads AXBattleDamage
+            # only after the pause is confirmed, from the frozen paused frame.
+            # Every tick leaves the damage unread (None).
+            damage = None
             ready, evidence, unknown = [], [], []
             for slot in range(5):
                 fraction, unsure = self._tp_reading(image, slot)
@@ -984,6 +1005,14 @@ class AxisCharacters(CustomRecognition):
                 refreshed = self._fresh_clock_seconds(context, image)
                 if refreshed is not None:
                     remaining, clock_fresh = refreshed, True
+            if remaining == PAUSE_AT_SECONDS:
+                # This is the exact frame (same clock OCR) that identified 01.
+                # Keep an in-memory copy only: no OCR here, no disk write, no
+                # current/new frame read later. 01暂停 reads this copy after the
+                # pause is confirmed, through the read-only AXPauseDamage mode.
+                self.pause_frame = image.copy()
+                self.pause_frame_sha256 = hashlib.sha256(
+                    self.pause_frame.tobytes()).hexdigest()
             return dict(page='battle', paused=False, result=False, remaining_seconds=remaining,
                 damage=damage, ub_ready=ready, ub_fractions=evidence, ub_unknown=unknown,
                 gauges_trusted=trusted, auto=auto[0] if len(auto) == 1 else None,
@@ -1049,11 +1078,21 @@ class AxisCharacters(CustomRecognition):
     # ---- recognition dispatch -----------------------------------------
     def analyze(self, context, argv):
         try:
+            params = argv.custom_recognition_param
+            params = json.loads(params) if isinstance(params, str) else dict(params or {})
+            if params.get('mode') == 'pause_damage':
+                # 01暂停 的伤害合计：只 OCR read_tick 在识别到 01 的那一帧
+                # 留下的内存副本，不读取暂停后的当前画面。只读，不发送输入。
+                if context.tasker.stopping or self.pause_frame is None:
+                    return None
+                context = same_frame_context(context, self.pause_frame)
+                damage = self._damage_counter(context, self.pause_frame)
+                if damage is None or context.tasker.stopping:
+                    return None
+                return self.AnalyzeResult(box=[0, 0, 1, 1], detail=dict(damage=damage))
             if context.tasker.stopping or argv.image is None or argv.image.shape != HUD:
                 return None
             context = same_frame_context(context, argv.image)
-            params = argv.custom_recognition_param
-            params = json.loads(params) if isinstance(params, str) else dict(params or {})
             mode = params.get('mode')
             image = argv.image
             if mode in ('read', 'edit', 'start'):
@@ -1170,10 +1209,16 @@ class AxisCharacters(CustomRecognition):
 
 def _stop_notice(reason, readback=None):
     """Short player-facing notice for a battle that was left paused."""
+    if reason.startswith('axis_runner_no_executable_steps'):
+        return '按本次返时后的实际目标换算，轴里没有任何可执行的步骤，本次未发出任何输入。请把返时时间调大或调整轴后再试。'
+    if reason.startswith('axis_runner_battle_seconds_start_page_invalid'):
+        return '返时刀本次未开始：返时模式必须从队伍编组页开始。请在游戏内手动选好“使用延长时间”并停在编队页后重试，本次未发出任何输入。'
+    if reason.startswith('axis_runner_battle_seconds_invalid'):
+        return '返时时间设置无效：只有公会战正式战与模拟战可以填写 6 到 90 秒的返时时间，训练模式固定 90 秒。本次未发出任何输入。'
     if reason == 'axis_runner_carry_time_unverified':
         return '仅支持 90 秒普通刀。检测到返还时间确认框，程序已停止，未确认使用返还时间。'
     if reason == 'axis_runner_manual_start_timeout':
-        return '等待手动开战超时，请核对游戏画面和剩余次数。程序不会重试。'
+        return '等待手动确认超时（正式战手动开战，或返时模拟战的返还确认“战斗”）。请核对游戏画面；程序不会重试。'
     if reason == 'axis_runner_training_formal_dialog':
         return '训练模式出现正式挑战确认框，已停止。请取消该次挑战。'
     if reason.startswith('axis_runner_team_recognition_failed'):
@@ -1276,6 +1321,16 @@ class NativeAxisRunner:
         # 开始设置 for this run only: the starting page and the scene to verify.
         self.start_page = request['start_page']
         self.start_scene = request['start_scene']
+        # 返时刀 for this run only: battle_seconds (T) and the uniform shift
+        # offset = 90 - T. T=90 is the unchanged ordinary run (offset 0).
+        self.battle_seconds = request.get('battle_seconds', 90)
+        if (type(self.battle_seconds) is int
+                and MIN_BATTLE_SECONDS <= self.battle_seconds <= MAX_BATTLE_SECONDS):
+            self.offset = 90 - self.battle_seconds
+        else:
+            self.offset = 0
+        self.return_mode = (type(self.battle_seconds) is int
+            and MIN_BATTLE_SECONDS <= self.battle_seconds < 90)
         self._training_detail_verified = False
         self.characters = None
         # TP bar thresholds: "a bar reads empty" identifies a release/dim frame,
@@ -1284,6 +1339,10 @@ class NativeAxisRunner:
         self.tp_ready = float(calibration['pages']['battle']['ub']['ready_fraction'])
         self.sequence = 0
         self.inputs = []
+        # 同场菜单点击位置：只有首次 AXOpenMenu 点击被证实成功且取得
+        # 实际点击点后才缓存，仅保存在本 runner 实例内存中，每场重新识别。
+        self.menu_click_point = None
+        self._menu_click_direct = False
         self.battle_start = 'not_sent'
         # A sent or unknown transition stays pending across wrapped exceptions.
         # Error handlers may observe the page but must not send another input.
@@ -1372,17 +1431,38 @@ class NativeAxisRunner:
     def _step_label(self, row):
         return '[' + str(row.get('index', 0) + 1) + '/' + str(self.axis_total) + '] '
 
+    @staticmethod
+    def _clock_words(seconds):
+        """A countdown in the HUD's m:ss form, used only for return-mode words."""
+        return str(seconds // 60) + ':' + str(seconds % 60).zfill(2)
+
+    def _target_words(self, row):
+        """The target second in words: T=90 keeps '第 N 秒'; return mode names both."""
+        actual = row['remaining_seconds']
+        source = row.get('source_remaining_seconds')
+        if self.return_mode and type(source) is int:
+            return ('原 ' + self._clock_words(source) + ' → 本次 '
+                + self._clock_words(actual))
+        return '第 ' + str(actual) + ' 秒'
+
+    def _source_fields(self, row):
+        """Evidence fields naming the saved axis target; return mode only."""
+        source = row.get('source_remaining_seconds')
+        if self.return_mode and type(source) is int:
+            return dict(source_remaining_seconds=source)
+        return {}
+
     def _step_words(self, row):
         """The row being waited for: recorded second plus character or 跳秒."""
         if row['unit_id'] == DELAY_UNIT_ID:
-            return '第 ' + str(row['remaining_seconds']) + ' 秒 跳秒 ' + str(row['delay_ms']) + 'ms'
-        return ('第 ' + str(row['remaining_seconds']) + ' 秒 角色「'
+            return self._target_words(row) + ' 跳秒 ' + str(row['delay_ms']) + 'ms'
+        return (self._target_words(row) + ' 角色「'
             + self._unit_name(row['unit_id']) + '」UB')
 
     def _done_words(self, row):
         if row['unit_id'] == DELAY_UNIT_ID:
-            return '第 ' + str(row['remaining_seconds']) + ' 秒 跳秒已到点'
-        return ('第 ' + str(row['remaining_seconds']) + ' 秒「'
+            return self._target_words(row) + ' 跳秒已到点'
+        return (self._target_words(row) + '「'
             + self._unit_name(row['unit_id']) + '」UB 已确认发动')
 
     def _live_clock_words(self):
@@ -1439,6 +1519,11 @@ class NativeAxisRunner:
             if not self._can_send_start():
                 raise RuntimeError('axis_runner_manual_start_required')
             self.battle_start = 'unknown'
+        if (click and node == 'AXOpenMenu' and self.menu_click_point is not None
+                and not self._menu_click_direct):
+            # A cached point is only usable with the direct node installed.
+            if not self._install_menu_click_override(self.menu_click_point):
+                self.menu_click_point = None
         try:
             result = native.run(self.tasker, node, reset_hits=((node,) if click else ()),
                 tolerate_failure=tolerate_failure)
@@ -1469,7 +1554,76 @@ class NativeAxisRunner:
                 self.battle_start = 'sent'
         if result['native_ok'] is not True:
             raise RuntimeError('axis_runner_page_unknown:' + node)
+        if click and node == 'AXOpenMenu' and not self._menu_click_direct:
+            # First proven menu click: reuse its actual click point for the rest
+            # of this run. Only an accepted in-place override counts as cached.
+            self._cache_menu_click(result)
         return result
+
+    def _menu_point_from_receipt(self, receipt):
+        """The actual clicked point of one successful AXOpenMenu receipt, if provable."""
+        if type(receipt) is not dict or type(receipt.get('nodes')) is not list:
+            return None
+        points = []
+        for entry in receipt['nodes']:
+            if type(entry) is not dict or entry.get('name') != 'AXOpenMenu':
+                continue
+            action = entry.get('action')
+            if (type(action) is not dict or action.get('name') != 'AXOpenMenu'
+                    or action.get('success') is not True):
+                continue
+            raw = action.get('raw')
+            point = raw.get('point') if type(raw) is dict else None
+            if (type(point) in (list, tuple) and len(point) == 2
+                    and all(type(value) is int for value in point)):
+                points.append([point[0], point[1]])
+        if len(points) != 1:
+            return None
+        x, y = points[0]
+        if not (0 <= x < 1280 and 0 <= y < 720):
+            return None
+        return [x, y]
+
+    def _direct_menu_node(self, point):
+        """The cached-point DirectHit node: same single guarded Click, no recognition."""
+        return dict(recognition='DirectHit', action='Click',
+            target=[point[0], point[1], 1, 1], next=[], max_hit=1, timeout=5000,
+            pre_delay=0, post_delay=300)
+
+    def _install_menu_click_override(self, point):
+        """Replace AXOpenMenu with the cached-point DirectHit node for this run.
+
+        The override is in place only when the resource accepts it. A rejected
+        or unavailable override leaves the protected AXOpenMenu node untouched
+        and reports no cache.
+        """
+        if (type(point) not in (list, tuple) or len(point) != 2
+                or any(type(value) is not int for value in point)):
+            return False
+        x, y = point
+        if not (0 <= x < 1280 and 0 <= y < 720):
+            return False
+        override = getattr(self.tasker.resource, 'override_pipeline', None)
+        if not callable(override):
+            return False
+        try:
+            applied = override({'AXOpenMenu': self._direct_menu_node(point)})
+        except Exception:
+            return False
+        if not applied:
+            return False
+        self.menu_click_point = [x, y]
+        self._menu_click_direct = True
+        return True
+
+    def _cache_menu_click(self, receipt):
+        """Cache the first proven AXOpenMenu click point in memory for this runner."""
+        if self._menu_click_direct:
+            return False
+        point = self._menu_point_from_receipt(receipt)
+        if point is None:
+            return False
+        return self._install_menu_click_override(point)
 
     def _click_transition(self, node, **kwargs):
         """Only a proven pre-dispatch miss allows another click before readback."""
@@ -1594,23 +1748,43 @@ class NativeAxisRunner:
         # One bounded wait covers player input and every intervening dialog.
         # Support precedes a possible spend dialog. It may be confirmed once.
         # Neither an ordinary ticket nor carry time has a clickable action here.
-        deadline = time.monotonic() + (PLAYER_START_TIMEOUT if manual else 45)
+        # A return-time simulation still clicks its own 模拟战开始, but the
+        # following carry dialog is confirmed by the player, so it waits the
+        # manual-start limit instead of the ordinary auto-start 45 seconds.
+        waiting_for_player = manual or (self.return_mode
+            and self.start_scene == START_SCENE_CLAN_SIMULATION)
+        deadline = time.monotonic() + (PLAYER_START_TIMEOUT if waiting_for_player else 45)
         targets = ['AXPage_battle']
         if clan:
             targets.append('AXPage_support_confirm')
         if manual:
             targets += ['AXPage_carry_confirm', 'AXPage_formal_confirm']
+        elif waiting_for_player:
+            # Return-time simulation only: T=90 simulation keeps its old targets.
+            targets.append('AXPage_carry_confirm')
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError('axis_runner_manual_start_timeout' if manual
+                raise RuntimeError('axis_runner_manual_start_timeout' if waiting_for_player
                     else 'axis_runner_page_timeout:AXPage_battle')
             try:
                 hit = self.wait(targets, seconds=remaining)
             except RuntimeError as exc:
-                if manual and str(exc).startswith('axis_runner_page_timeout:'):
+                if waiting_for_player and str(exc).startswith('axis_runner_page_timeout:'):
                     raise RuntimeError('axis_runner_manual_start_timeout') from exc
                 raise
+            if hit == 'AXPage_carry_confirm' and self.return_mode:
+                # 返时刀 (formal manual start or simulation auto start): the
+                # player confirms "使用返还时间 → 战斗" in the game. The runner
+                # only prompts once, removes the dialog from the wait targets
+                # and never clicks it; a repeated read after removal keeps
+                # waiting silently for the battle HUD instead of prompting or
+                # looping on input.
+                if 'AXPage_carry_confirm' in targets:
+                    player_log.text('打轴器：检测到返还时间确认框。请在游戏内确认“使用返还时间”并点“战斗”；'
+                        '打轴器会等到战斗画面出现后继续，程序不会点击该确认。')
+                    targets = [name for name in targets if name != 'AXPage_carry_confirm']
+                continue
             if hit not in targets:
                 raise RuntimeError('axis_runner_start_dialog_unexpected')
             if hit == 'AXPage_battle':
@@ -1622,7 +1796,10 @@ class NativeAxisRunner:
             if hit == 'AXPage_formal_confirm':
                 if self.start_scene != START_SCENE_CLAN_FORMAL:
                     raise RuntimeError('axis_runner_training_formal_dialog')
-                player_log.text('打轴器：确认是本次普通刀后，请在游戏内点“战斗”。')
+                if self.return_mode:
+                    player_log.text('打轴器：请在游戏内确认本次返时刀后点“战斗”，程序不会点击开战确认。')
+                else:
+                    player_log.text('打轴器：确认是本次普通刀后，请在游戏内点“战斗”。')
                 targets = ['AXPage_battle', 'AXPage_carry_confirm']
                 continue
             player_log.text('打轴器：检测到支援角色，正在确认借用。游戏可能扣除玛那。')
@@ -1698,6 +1875,13 @@ class NativeAxisRunner:
             'clan_simulation': '已确认起始页（队伍编组页：公会战模拟战）。',
             'clan_formal': '已确认起始页（队伍编组页：公会战正式战）。'}[
                 self.start_scene]
+
+    def _formal_start_warning(self):
+        """The formal-battle warning: ordinary wording at T=90, return words below."""
+        if self.return_mode:
+            return FORMAL_RETURN_WARNING.format(seconds=self.battle_seconds,
+                offset=self.offset)
+        return FORMAL_START_WARNING
 
     def require_clan_simulation(self):
         """Refuse any formation input unless this is a simulation formation.
@@ -2352,14 +2536,15 @@ class NativeAxisRunner:
                 around = self.last_clock
                 self.last_clock = remaining
                 progress_at = self._countdown_progress(progress_at, around, remaining,
-                    target, unit_id)
+                    target, unit_id, row.get('source_remaining_seconds'))
                 if remaining > target:
                     time.sleep(MONITOR_SLEEP)
                     continue
                 if remaining < target:
                     player_log.text('打轴器：' + self._step_words(row)
                         + ' 已越过目标秒（读到剩余 ' + str(remaining) + ' 秒）。')
-                    self.save_frame('missed-second', dict(target=target, tick=tick))
+                    self.save_frame('missed-second', dict(target=target, tick=tick,
+                        **self._source_fields(row)))
                     raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
                 # No UB gauge exists for a 跳秒 row; pause after the row's own
                 # delay so the recorded second has already played out.
@@ -2384,7 +2569,7 @@ class NativeAxisRunner:
             around = self.last_clock
             self.last_clock = remaining
             progress_at = self._countdown_progress(progress_at, around, remaining,
-                target, unit_id)
+                target, unit_id, row.get('source_remaining_seconds'))
             gauge = None
             previous = None
             dropped = False
@@ -2595,11 +2780,13 @@ class NativeAxisRunner:
                 previous = self.last_gauge[index]
             except (ValueError, IndexError, KeyError):
                 pass
-        self.release_evidence.append(dict(index=row.get('index'), unit_id=row['unit_id'],
+        entry = dict(index=row.get('index'), unit_id=row['unit_id'],
             target=row.get('remaining_seconds'), observed=tick.get('remaining_seconds'),
             gauge=None if gauge is None else round(gauge, 3),
             previous=None if previous is None else round(previous, 3),
-            drops=drops))
+            drops=drops)
+        entry.update(self._source_fields(row))
+        self.release_evidence.append(entry)
 
     def _accept_early_release(self, tick, row, target):
         """Keep a release confirmed in the second before the recorded second.
@@ -2610,8 +2797,10 @@ class NativeAxisRunner:
         recorded second (not after it passes) so the pause/apply still happens in
         the same countdown second for same-second rows.
         """
-        self.early_releases.append(dict(index=row.get('index'), unit_id=row['unit_id'],
-            remaining_seconds=target, observed_seconds=tick['remaining_seconds']))
+        entry = dict(index=row.get('index'), unit_id=row['unit_id'],
+            remaining_seconds=target, observed_seconds=tick['remaining_seconds'])
+        entry.update(self._source_fields(row))
+        self.early_releases.append(entry)
         self._note_release(tick, row)
         player_log.text('打轴器：' + self._step_words(row) + ' 在记录秒前 1 秒确认到发动。')
         return tick
@@ -2627,6 +2816,7 @@ class NativeAxisRunner:
         observed = tick['remaining_seconds']
         entry = dict(index=row.get('index'), unit_id=row['unit_id'],
             remaining_seconds=target, observed_seconds=observed)
+        entry.update(self._source_fields(row))
         if bracket:
             entry['bracket'] = dict(
                 first=bracket.get('first'), last=bracket.get('last'),
@@ -2650,17 +2840,21 @@ class NativeAxisRunner:
         (the program never taps UB cards).
         """
         observed = tick['remaining_seconds']
-        self.unconfirmed_steps.append(dict(index=row.get('index'),
+        entry = dict(index=row.get('index'),
             unit_id=row['unit_id'], remaining_seconds=target,
-            observed_seconds=observed))
+            observed_seconds=observed)
+        entry.update(self._source_fields(row))
+        self.unconfirmed_steps.append(entry)
         player_log.text('打轴器：' + self._step_words(row)
             + ' 未在记录秒确认到发动；继续执行会让后面的轴全错，正在暂停战斗等待手动处理。')
         self.save_frame('ub-release-unconfirmed', dict(target=target,
-            unit_id=row['unit_id'], remaining=observed, tick=tick))
+            unit_id=row['unit_id'], remaining=observed, tick=tick,
+            **self._source_fields(row)))
         raise RuntimeError('axis_runner_miss:ub_release:'
             + str(target) + ':' + str(row['unit_id']))
 
-    def _countdown_progress(self, progress_at, previous, remaining, target, unit_id):
+    def _countdown_progress(self, progress_at, previous, remaining, target, unit_id,
+            source=None):
         """Refresh the countdown progress stamp; stop when the HUD clock is stuck.
 
         A live battle keeps the countdown moving, and cut-in animations freeze it
@@ -2674,8 +2868,11 @@ class NativeAxisRunner:
         stalled = now - progress_at
         if stalled <= BATTLE_STALL_SECONDS:
             return progress_at
-        self.save_frame('battle-stalled', dict(target=target, unit_id=unit_id,
-            remaining=remaining, stall_seconds=round(stalled, 1)))
+        detail = dict(target=target, unit_id=unit_id,
+            remaining=remaining, stall_seconds=round(stalled, 1))
+        if self.return_mode and type(source) is int:
+            detail['source_remaining_seconds'] = source
+        self.save_frame('battle-stalled', detail)
         player_log.text('打轴器：战斗读秒连续 ' + str(BATTLE_STALL_SECONDS)
             + ' 秒没有变化，疑似卡住或掉线。')
         raise RuntimeError('axis_runner_axis_stalled:' + str(target) + ':'
@@ -2686,23 +2883,37 @@ class NativeAxisRunner:
         order = units_of(self.request)
         auto = self.request['auto']
         sets = {int(unit): bool(value) for unit, value in self.request['set_by_unit'].items()}
+        # Return mode shifts every target by 90 - T; rows whose actual target is
+        # zero or below are skipped for this run (always a tail of the saved
+        # order). T=90 keeps the saved rows and targets exactly.
+        _, executable, _ = battle_plan(self.request)
+        actual = {entry['index']: entry['remaining_seconds'] for entry in executable}
         rows = []
         for index, row in enumerate(self.request['axis']):
             auto = auto if row['auto'] is None else row['auto']
             for unit, value in row['set_by_unit'].items():
                 sets[int(unit)] = bool(value)
+            if index not in actual:
+                continue
             unit_id = row['unit_id']
-            rows.append(dict(index=index, remaining_seconds=row['remaining_seconds'],
+            step = dict(index=index, remaining_seconds=actual[index],
                 unit_id=unit_id,
                 slot=None if unit_id == DELAY_UNIT_ID else display.index(unit_id),
                 auto=auto, sets={uid: sets[uid] for uid in order},
-                delay_ms=row['delay_ms']))
+                delay_ms=row['delay_ms'])
+            if self.return_mode:
+                step['source_remaining_seconds'] = row['remaining_seconds']
+            rows.append(step)
         return rows
 
     def _axis_evidence(self, executed, total, *, early=False):
         times = self.tick_times
         slowest = sorted(range(len(times)), key=lambda index: times[index], reverse=True)[:5]
+        _, _, skipped = battle_plan(self.request)
         return dict(executed=list(executed), total=total, early_end=early, ticks=len(times),
+            battle_seconds=self.battle_seconds, offset=self.offset,
+            source_total=len(self.request['axis']), skipped_steps=len(skipped),
+            skipped=list(skipped),
             max_tick_ms=round(max(times), 1) if times else None,
             mean_tick_ms=round(sum(times) / len(times), 1) if times else None,
             slowest_ticks=[dict(tick_ms=round(times[index], 1),
@@ -2893,6 +3104,7 @@ class NativeAxisRunner:
             menu_ms=round((paused_at - started) * 1000),
             apply_ms=round((applied_at - paused_at) * 1000),
             resume_ms=round((time.monotonic() - applied_at) * 1000))
+        entry.update(self._source_fields(row))
         try:
             with (self.directory / 'clock-diagnostics.jsonl').open('a',
                     encoding='utf-8', newline='') as fh:
@@ -2900,9 +3112,13 @@ class NativeAxisRunner:
         except OSError:
             pass
         if paused is not None and detected is not None and paused < detected:
+            if self.return_mode and type(row.get('source_remaining_seconds')) is int:
+                recorded = ('（记录 本次 ' + self._clock_words(row['remaining_seconds'])
+                    + '，原 ' + self._clock_words(row['source_remaining_seconds']) + '）')
+            else:
+                recorded = '（记录 ' + str(row.get('remaining_seconds')) + ' 秒）'
             player_log.text('打轴器：' + self._step_label(row) + ' 暂停时计时已到 '
-                + str(paused) + ' 秒（记录 ' + str(row.get('remaining_seconds'))
-                + ' 秒），后面的步骤按实际计时继续核对。')
+                + str(paused) + ' 秒' + recorded + '，后面的步骤按实际计时继续核对。')
 
     def _early_hold(self, rows, position):
         """Whether a release confirmed one second early must be accepted at once.
@@ -2948,7 +3164,13 @@ class NativeAxisRunner:
         rows = self._steps()
         self.axis_total = len(rows)
         executed = []
-        player_log.text('打轴器：开始按轴执行，共 ' + str(len(rows)) + ' 步。')
+        if self.return_mode:
+            player_log.text('打轴器：开始按轴执行，共 ' + str(len(rows)) + ' 步'
+                + '（返时刀本次战斗 ' + str(self.battle_seconds) + ' 秒，整体前移 '
+                + str(self.offset) + ' 秒；原轴 ' + str(len(self.request['axis']))
+                + ' 步，本场跳过 ' + str(len(self.request['axis']) - len(rows)) + ' 步）。')
+        else:
+            player_log.text('打轴器：开始按轴执行，共 ' + str(len(rows)) + ' 步。')
         try:
             for position, row in enumerate(rows):
                 row['early_hold'] = self._early_hold(rows, position)
@@ -2956,7 +3178,8 @@ class NativeAxisRunner:
                 row['next_target'] = (rows[position + 1]['remaining_seconds']
                     if position + 1 < len(rows) else None)
                 self.current_pending = dict(index=row['index'],
-                    target=row['remaining_seconds'])
+                    target=row['remaining_seconds'],
+                    **self._source_fields(row))
                 player_log.text('打轴器：' + self._step_label(row) + self._step_words(row)
                     + '（当前 ' + self._live_clock_words() + '）；'
                     + self._state_words(row['auto'],
@@ -2975,7 +3198,8 @@ class NativeAxisRunner:
                         # requirement 2026-11-29: "错了就是全错").
                         reason = str(exc) or type(exc).__name__
                         self.state_skips.append(dict(index=row['index'],
-                            remaining_seconds=row['remaining_seconds'], error=reason))
+                            remaining_seconds=row['remaining_seconds'], error=reason,
+                            **self._source_fields(row)))
                         player_log.text('打轴器：' + self._step_label(row)
                             + ' SET／AUTO 调整未能完成（' + reason
                             + '）；继续执行会让后面的轴全错，正在暂停战斗等待手动处理。')
@@ -2995,10 +3219,12 @@ class NativeAxisRunner:
                             + '；读回 ' + self._state_words(applied['auto'], applied['flags'])
                             + '。')
                         self.last_applied = None
-                executed.append(dict(index=row['index'],
+                executed_entry = dict(index=row['index'],
                     remaining_seconds=row['remaining_seconds'], unit_id=row['unit_id'],
                     auto=self.current_auto,
-                    set_by_unit={str(uid): value for uid, value in self.current_sets.items()}))
+                    set_by_unit={str(uid): value for uid, value in self.current_sets.items()})
+                executed_entry.update(self._source_fields(row))
+                executed.append(executed_entry)
                 self.axis_rows = executed
                 self.current_pending = None
         except AxisBattleFinished as exc:
@@ -3051,14 +3277,17 @@ class NativeAxisRunner:
         raise RuntimeError('axis_runner_resume_unverified')
 
     def pause_at_01(self):
-        """Wait for the battle clock to reach 01, read the damage, then pause.
+        """Wait for the battle clock to reach 01, pause first, then read damage.
 
         This is the 结束设置 01暂停 ending: after the axis the runner keeps the
-        battle running until the last readable countdown second, reads the
-        top-left 伤害合计 counter on that frame, clicks 菜单 and confirms the
-        paused menu. ``None`` means the battle ended before 01 (the caller then
-        falls back to reading the result page and staying there). The countdown
-        progress rule is the axis one: a clock that never changes is a stall.
+        battle running until the last readable countdown second, immediately
+        clicks 菜单 and confirms the paused menu, and only after AXPage_paused is
+        confirmed reads the top-left 伤害合计 counter from the in-memory copy of
+        the exact 01 frame that ``read_tick`` identified (read-only AXPauseDamage,
+        bounded retries; never the later paused/new frame). ``None`` means the
+        battle ended before 01 (the caller then falls back to reading the result
+        page and staying there). The countdown progress rule is the axis one: a
+        clock that never changes is a stall.
         """
         progress_at = time.monotonic()
         while True:
@@ -3081,33 +3310,34 @@ class NativeAxisRunner:
             if remaining < PAUSE_AT_SECONDS:
                 # The 01 second passed between two reads; the result page is next.
                 return None
-            damage = tick.get('damage')
-            for _ in range(PAUSE_DAMAGE_ATTEMPTS):
-                if damage is not None:
-                    break
-                # A single OCR miss is a read-only miss: sample the next frame,
-                # but never let the retry cost the 01-second pause window.
-                try:
-                    retry = self._poll_tick()
-                except AxisBattleFinished:
-                    return None
-                if retry is None:
-                    continue
-                if retry['remaining_seconds'] != PAUSE_AT_SECONDS:
-                    return None
-                damage = retry.get('damage')
-            if damage is None:
-                player_log.text('打轴器：倒计时 01 秒的伤害合计读不到，仍按结束设置暂停战斗。')
-            return self._pause_after_01(damage, remaining)
+            # Reaching 01 must not wait for any damage OCR: pause immediately,
+            # then read the counter from the frozen paused frame.
+            return self._pause_after_01(remaining)
 
-    def _pause_after_01(self, damage, remaining):
+    def _read_paused_damage(self):
+        """Read 伤害合计 from the saved 01 frame after the pause is confirmed, read-only."""
+        for _ in range(PAUSE_DAMAGE_ATTEMPTS):
+            try:
+                receipt = self.run('AXPauseDamage', tolerate_failure=True)
+                detail = _detail(receipt)
+            except Exception:
+                continue
+            damage = detail.get('damage') if type(detail) is dict else None
+            if (type(damage) is int and damage >= 0
+                    and DAMAGE.fullmatch(str(damage)) is not None):
+                return damage
+        return None
+
+    def _pause_after_01(self, remaining):
         """Click 菜单 on the 01-second frame and confirm the paused menu.
 
         The click is sent once: a guard that hit and clicked but did not show the
         paused menu stops the run instead of pressing 菜单 again, and a click with
         an unknown outcome is never re-sent either (only a proven no-input miss is
         retried). The page is still read after an unknown outcome so an opened menu
-        is accepted rather than needlessly stopping the run.
+        is accepted rather than needlessly stopping the run. 伤害合计 is read only
+        after the paused page is confirmed, from the saved 01 frame through the
+        read-only AXPauseDamage node; a failed read never undoes the pause.
         """
         for attempt in range(3):
             self.checkpoint()
@@ -3128,6 +3358,7 @@ class NativeAxisRunner:
         if hit != 'AXPage_paused':
             raise RuntimeError('axis_runner_pause_unverified')
         self._pending_transition = None
+        damage = self._read_paused_damage()
         player_log.text('打轴器：已按结束设置“01暂停”暂停战斗（倒计时 '
             + str(remaining) + ' 秒，伤害合计 '
             + (str(damage) if type(damage) is int else '读不到') + '）。')
@@ -3371,9 +3602,19 @@ class NativeAxisRunner:
             resumed=None, pause_seconds=None, cleanup=None, stars_verified=False,
             axis=None, result_page=None, returned_to_list=False, pause=None,
             paused_for_user=False, start_page=None, start_scene=self.start_scene,
-            start_variant=None, return_page=None, end_mode=self.end_mode)
+            start_variant=None, return_page=None, end_mode=self.end_mode,
+            battle_seconds=self.battle_seconds, offset=self.offset,
+            source_total=len(self.request['axis']), skipped_steps=0)
         clan = False
         try:
+            seconds = self.battle_seconds
+            if (type(seconds) is not int
+                    or not MIN_BATTLE_SECONDS <= seconds <= MAX_BATTLE_SECONDS
+                    or (seconds != 90 and self.start_scene not in RETURN_TIME_SCENES)):
+                raise RuntimeError('axis_runner_battle_seconds_invalid:' + str(seconds))
+            if seconds < 90 and self.start_page != START_PAGE_FORMATION:
+                raise RuntimeError('axis_runner_battle_seconds_start_page_invalid:'
+                    + str(self.start_page))
             speed = self.request['battle_speed']
             if speed not in EXECUTION_SPEEDS:
                 raise RuntimeError('axis_runner_speed_unsupported:' + str(speed))
@@ -3381,6 +3622,20 @@ class NativeAxisRunner:
                 if step['remaining_seconds'] > MAX_EXECUTABLE_SECONDS:
                     raise RuntimeError('axis_runner_step_seconds_unsupported:'
                         + str(step['remaining_seconds']))
+            plan_offset, executable, skipped = battle_plan(self.request)
+            result['offset'] = plan_offset
+            result['skipped_steps'] = len(skipped)
+            if self.return_mode:
+                player_log.text('打轴器：返时刀本次战斗 ' + str(seconds)
+                    + ' 秒（原 90 秒 → 整体前移 ' + str(plan_offset) + ' 秒）；原轴 '
+                    + str(len(self.request['axis'])) + ' 步，本场可执行 '
+                    + str(len(executable)) + ' 步，跳过 ' + str(len(skipped))
+                    + ' 步（跳过的步骤不触发、不改轴）。')
+            # Zero executable steps is refused for return mode only: T=90 keeps
+            # the old behaviour, where an empty axis simply runs its startup and
+            # ends without battle-time steps.
+            if self.return_mode and not executable:
+                raise RuntimeError('axis_runner_no_executable_steps:' + str(seconds))
             self.configure()
             try:
                 page = self.wait(self._start_pages(), seconds=5)
@@ -3403,7 +3658,7 @@ class NativeAxisRunner:
                 player_log.text('打轴器：' + self._formation_start_words())
                 player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
                 if self.start_scene == START_SCENE_CLAN_FORMAL:
-                    player_log.text(FORMAL_START_WARNING)
+                    player_log.text(self._formal_start_warning())
             else:
                 if page != 'AXPage_boss_detail':
                     player_log.text('打轴器：当前页面不是魔物详情页，本次未发出任何输入。')
@@ -3431,7 +3686,7 @@ class NativeAxisRunner:
                 player_log.text('打轴器：已进入队伍编组页，正在核对编队。')
                 if clan:
                     if self.start_scene == START_SCENE_CLAN_FORMAL:
-                        player_log.text(FORMAL_START_WARNING)
+                        player_log.text(self._formal_start_warning())
                         # Same read-only formal-formation proof as the formation-page
                         # entry: verify the visible label before editing the party.
                         self._require_formal_formation()
@@ -3446,18 +3701,33 @@ class NativeAxisRunner:
             if manual:
                 self.battle_start = 'awaiting_player'
                 if self.start_scene == START_SCENE_CLAN_FORMAL:
-                    player_log.text('打轴器：五人编队已就绪。请在 90 秒内核对并手动开始普通刀，'
-                        '需要时在游戏内确认消耗次数。请勿使用返还时间。')
+                    if self.return_mode:
+                        player_log.text('打轴器：五人编队已就绪。返时刀本次战斗 '
+                            + str(self.battle_seconds) + ' 秒（原 90 秒 → 整体前移 '
+                            + str(self.offset) + ' 秒），请在 ' + str(PLAYER_START_TIMEOUT)
+                            + ' 秒内核对并在游戏内手动开战：选择“使用返还时间”并点“战斗”；'
+                            '程序不会点击返还时间或开战确认。')
+                    else:
+                        player_log.text('打轴器：五人编队已就绪。请在 90 秒内核对并手动开始普通刀，'
+                            '需要时在游戏内确认消耗次数。请勿使用返还时间。')
                 else:
                     player_log.text('打轴器：五人编队已就绪。编队页无法区分训练和正式战，'
                         '请确认是训练后在 90 秒内手动点“战斗开始”。')
             else:
+                if self.return_mode and self.start_scene == START_SCENE_CLAN_SIMULATION:
+                    player_log.text(SIMULATION_RETURN_NOTICE.format(
+                        seconds=self.battle_seconds, offset=self.offset,
+                        wait=PLAYER_START_TIMEOUT))
                 player_log.text('打轴器：五人编队已就绪，正在点击开始按钮。')
                 self.run('AXStartBattle', click=True)
             self._await_battle(clan=clan, manual=manual)
             remaining = self.read_clock()
             result['pause_seconds'] = remaining
-            if not OPENING_MIN_SECONDS < remaining <= OPENING_MAX_SECONDS:
+            opening_low = (self.battle_seconds - 5 if self.return_mode
+                else OPENING_MIN_SECONDS + 1)
+            opening_high = (self.battle_seconds if self.return_mode
+                else OPENING_MAX_SECONDS)
+            if not opening_low <= remaining <= opening_high:
                 player_log.text('打轴器：错过了开局暂停窗口（剩余 '
                     + str(remaining) + ' 秒），已停止且不补点。')
                 raise RuntimeError('axis_runner_opening_window_missed:' + str(remaining))

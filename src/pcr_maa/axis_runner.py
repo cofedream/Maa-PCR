@@ -12,7 +12,8 @@ from pathlib import Path
 
 from . import player_log
 from .axis_calibration import load_calibration
-from .axis_contract import DELAY_UNIT_ID, START_PAGE_FORMATION, validate_request
+from .axis_contract import (DELAY_UNIT_ID, START_PAGE_FORMATION, battle_plan,
+    validate_request)
 from .control_io import atomic_json
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,13 +23,16 @@ OPERATION = 'axis_runner'
 
 def request_summary(request):
     units = [dict(unit_id=row['unit_id'], name=row['name']) for row in request['units']]
+    offset, executable, skipped = battle_plan(request)
     return dict(version=request['version'], kind=request['kind'], units=units, stars=list(request['stars']),
         battle_speed=request['battle_speed'], auto=request['auto'],
         set_by_unit=dict(request['set_by_unit']), axis_steps=len(request['axis']),
         delay_steps=sum(1 for step in request['axis'] if step['unit_id'] == DELAY_UNIT_ID),
         confirmed_for=request['confirmed_for'], adapter=request['adapter'],
         end_mode=request['end_mode'], start_page=request['start_page'],
-        start_scene=request['start_scene'])
+        start_scene=request['start_scene'],
+        battle_seconds=request.get('battle_seconds', 90), offset=offset,
+        executable_steps=len(executable), skipped_steps=len(skipped))
 
 
 def run_owned(tasker, request, directory):
