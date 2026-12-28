@@ -174,10 +174,11 @@ def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, 
     """At most six visible cards. Enumerate once, optimize projected suffixes by DP."""
     from itertools import combinations
     from .decision import Decision, DecisionPolicy
-    from .shop_budget import Stop, plan, shelf_points
+    from .shop_budget import Stop, imprint_points, plan, shelf_points
     from .relic_planning import mark_gain
 
     percent = floor // 12
+    unit_points = imprint_points(roster) if mode == 'smart_score' else ROLE_POINTS
     # Highest priority first within a basket. A subsequent transaction always
     # starts from fresh quotes, never from an earlier position or drawing.
     stock = [row[2] for row in sorted(ranked, key=lambda row: row[:2])]
@@ -219,7 +220,7 @@ def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, 
                 if refresh and not visits[0].prices:
                     continue
                 if suffix and mode == 'smart_score':
-                    projected = shelf_points(suffix, percent, minimum)
+                    projected = shelf_points(suffix, percent, minimum, unit_points)
                 total = now + projected
                 if mode == 'fast' and total == 0:
                     continue

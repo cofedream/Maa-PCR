@@ -11,9 +11,10 @@ BOSSES = {3: (301206,303306,319604,312505,306604),
           5: (302501,301701,310103,315004,319401)}
 PLANNED_MODES = ('stable', 'fast', 'score')
 SMART_MODE = 'smart_score'
+MAX_REROLLS = 9_999
 SCORE_LIMITS = {
     'score_min_probability': (1, 100),
-    'score_max_rerolls': (0, 9999),
+    'score_max_rerolls': (0, MAX_REROLLS),
 }
 # Existing history rows can be replayed directly via Policy(**record).
 # Accept retired caps as constructor inputs only; they never bound a batch.

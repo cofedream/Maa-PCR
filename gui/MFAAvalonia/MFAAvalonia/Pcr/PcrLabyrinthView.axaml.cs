@@ -63,7 +63,6 @@ public partial class PcrLabyrinthView : UserControl {
         bool Has(params string[] words) => words.Any(word => message.Contains(word, StringComparison.Ordinal));
         var (section, field) = Has("服务器", "渠道") ? ("AccountSettings", "ServerSelector")
             : Has("玩家 ID", "账号", "凭据", "登录") ? ("AccountSettings", "ExpectedPlayerIdInput")
-            : Has("截图方案", "截图方式") ? ("CaptureSettings", "LabyrinthCaptureSchemeSelector")
             : Has("难度") ? ("", "DifficultyInput")
             : Has("刷取次数") ? ("RouteSettings", "MaxAttemptsInput")
             : Has("响应间隔", "数据库") ? ("RerollSettings", "RerollSettings")

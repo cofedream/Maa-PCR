@@ -53,7 +53,9 @@ class Continuation:
     Keep a per-decision cache. Reproject the suffix once per distinct wallet
     and named recruit, not once per random class/duplicate combination.
     """
-    def __init__(self, forecast):
+    def __init__(self, forecast, roster=None):
+        from .shop_budget import imprint_points
+        self.unit_points = imprint_points(roster)
         self.forecast = forecast
         self.rate = RATES[forecast.difficulty - 1]
         self.shops = forecast.shops
@@ -86,7 +88,7 @@ class Continuation:
                     percent = 100 - report['economy']['discount_percent']
                     minimum = strategy_value(strategy, 'refresh_min_balance', 0)
                     # Replace, never add to, the reference basket already in the score.
-                    result += round(shelf_points(stops, percent, minimum) * self.rate / 100) - report['shop_score']
+                    result += round(shelf_points(stops, percent, minimum, self.unit_points) * self.rate / 100) - report['shop_score']
         elif self.shops and wallet is not None:
             result = self._known_shops(wallet)
         else:

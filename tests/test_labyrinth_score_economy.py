@@ -218,9 +218,9 @@ def test_reference_basket_and_actual_wallet_stay_distinct_after_a_different_shel
     before = next(i for i, n in enumerate(SCORE.nodes) if n.block_type == 7)
     model = project_score(SCORE, 5, before, state)['economy']
     first, fourth, last = model['shops']
-    assert (first['initial'], first['reserved'], first['balance']) == (10380, 0, 4660)
+    assert (first['initial'], first['reserved'], first['balance']) == (10380, 0, 3880)
     # At -35% a two-star relic and a choice imprint cost exactly the same.
-    assert first['prices'] == [1170, 1170, 1820, 780, 780] and last['reserved'] == 0
+    assert first['prices'] == [1170, 1170, 1820, 780, 780, 780] and last['reserved'] == 0
     assert fourth['prices'] == [780, 780] and fourth['relics'] == 0
     # Replace the first shop's projected future by the next absolute wallet.
     before_last = len(SCORE.nodes) - 2
@@ -264,7 +264,7 @@ def test_area_and_refresh_policy_limits_and_balance_floor_are_applied_per_shop()
     assert no_shops['economy']['refresh_cost'] == no_shops['economy']['shop_cost'] == 0
     limited = project_score(SCORE, 5, 0, dict(state, shop_strategy=dict(
         ADAPTIVE, area3_shop_min_relic_rarity=2), refresh_shop=False))['economy']
-    assert limited['shops'][0]['prices'] == [1800, 1800, 2800, 1200, 1200]
+    assert limited['shops'][0]['prices'] == [1800, 1800, 2800, 1200, 1200, 1200]
 
 
 def test_old_equal_share_reserve_and_first_area_refresh_are_retired():
@@ -290,25 +290,25 @@ def test_every_mode_spends_on_both_rows_and_only_refreshes_at_three_and_five(set
     shelf = [1170, 1170, 1820, 780, 780]
     for visit in (first, second):
         assert visit['prices'] == shelf and visit['refreshes'] == 0
-    for visit in (third, last):
-        assert visit['prices'] == shelf * 3 and visit['refresh_cost'] == 900
-        assert visit['refreshes'] == 2 and visit['units'] == 6 and visit['relics'] == 9
+    for visit, row, units in ((third, shelf + [780], 9), (last, shelf, 6)):
+        assert visit['prices'] == row * 3 and visit['refresh_cost'] == 900
+        assert visit['refreshes'] == 2 and visit['units'] == units and visit['relics'] == 9
     assert fourth['prices'] == [780, 780] and fourth['refreshes'] == 0
-    assert report['shop_score'] == 2 * (8 * (3 * 200 + 2 * 100) + 2 * 100)
+    assert report['shop_score'] == 2 * (8 * (3 * 200 + 2 * 100) + 3 * 100 + 2 * 100)
     assert not report['upper_certified']
     # Cached projections must never share a mutable ledger with a later call.
     third['prices'].clear()
-    assert project_score(route, 5, 0, state)['economy']['shops'][2]['prices'] == shelf * 3
+    assert project_score(route, 5, 0, state)['economy']['shops'][2]['prices'] == (shelf + [780]) * 3
 
 
 @pytest.mark.parametrize('surplus,floor,spent', [(779, 0, False), (780, 0, True),
                                                  (780, 900, False), (900, 900, True)])
 def test_third_area_refresh_after_both_rows_requires_an_affordable_next_purchase(surplus, floor, spent):
-    state = dict(guild_id=3, enhance_node_ids=[21], gold=5720 + 300 + surplus,
+    state = dict(guild_id=3, enhance_node_ids=[21], gold=6500 + 300 + surplus,
                  shop_strategy=dict(refresh_from_area=5, refresh_min_balance=floor))
     third, = project_score(path('16', '16', '178'), 1, 0, state)['economy']['shops']
     assert third['refresh_cost'] == (300 if spent else 0)
-    assert third['prices'] == [1170, 1170, 1820, 780, 780] + ([780] if spent else [])
+    assert third['prices'] == [1170, 1170, 1820, 780, 780, 780] + ([780] if spent else [])
     assert third['balance'] == (surplus - 780 if spent else 300 + surplus)
 
 

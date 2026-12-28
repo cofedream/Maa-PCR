@@ -8,9 +8,9 @@ from dataclasses import dataclass
 
 from .batch import GameRunSession
 from .equipment_state import _receipt
-from .route_planning import BOSS, EX, NORMAL, START
+from .route_planning import BOSS, EVENT, EX, NORMAL, SHOP, START
 from .routes import Route
-from .score_economy import battle_payout, project_score
+from .score_economy import battle_payout, project_score, usable_pace
 
 
 def _usable(state):
@@ -145,9 +145,12 @@ class NormalReturns:
                     elif kind == EX:
                         self._ex_count += 1
                         self._ex_total += earned['inferred_seconds']
-        if self._count < 2:
-            return {}
-        return dict(normal_samples=self._count, normal_remaining_seconds=self._pace(self._count, self._total))
+        hint = {}
+        if self._count >= 2:
+            hint.update(normal_samples=self._count, normal_remaining_seconds=self._pace(self._count, self._total))
+        if self._ex_count >= 2:
+            hint.update(ex_samples=self._ex_count, ex_remaining_seconds=self._pace(self._ex_count, self._ex_total))
+        return hint
 
 
 def preview(route, difficulty, offset, state):
@@ -156,13 +159,30 @@ def preview(route, difficulty, offset, state):
             or type(offset) is not int or not 0 < offset < len(route.nodes) or not _usable(state)
             or state.get('buy_relics', True) is not True):
         return {}
-    count = state.get('normal_samples')
-    seconds = state.get('normal_remaining_seconds')
-    if (type(count) is not int or not 2 <= count <= sum(n.block_type == NORMAL for n in route.nodes[:offset])
-            or type(seconds) is not int or not 15 <= seconds <= 75 or seconds == 45):
+    pending = set()
+    for node in route.nodes[offset:]:
+        if node.block_type == SHOP:
+            break
+        pending.add(node.block_type)
+    else:
         return {}
-    row = project_score(route, difficulty, offset, dict(state, smart_scenarios=False), normal_preview=seconds)
+    hint = {}
+    for kind, name in ((NORMAL, 'normal'), (EX, 'ex')):
+        # Unknown event income dominates the observed EX adjustment. Revisit
+        # it after the event has settled, using the new absolute wallet.
+        if kind not in pending or (kind == EX and EVENT in pending):
+            continue
+        count = state.get(name + '_samples')
+        seconds = state.get(name + '_remaining_seconds')
+        if (type(count) is int and 2 <= count <= sum(n.block_type == kind for n in route.nodes[:offset])
+                and usable_pace(seconds)):
+            hint[name + '_samples'] = count
+            hint[name + '_remaining_seconds'] = seconds
+    if not hint:
+        return {}
+    row = project_score(route, difficulty, offset, dict(state, smart_scenarios=False),
+                        normal_preview=hint.get('normal_remaining_seconds'), ex_preview=hint.get('ex_remaining_seconds'))
     if 'pace_score' not in row:
         return {}
-    return dict(normal_samples=count, normal_remaining_seconds=seconds, next_shop_block_id=row['next_shop_block_id'],
-                next_shop_gold=row['next_shop_gold'], pace_shop_gold=row['pace_shop_gold'], pace_score=row['pace_score'])
+    return dict(hint, next_shop_block_id=row['next_shop_block_id'], next_shop_gold=row['next_shop_gold'],
+                pace_shop_gold=row['pace_shop_gold'], pace_score=row['pace_score'])

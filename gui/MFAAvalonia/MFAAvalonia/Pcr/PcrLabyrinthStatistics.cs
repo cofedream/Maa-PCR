@@ -339,7 +339,7 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
         };
         if (explanation.Length > 0) decision.Add(explanation);
         if (Count(latest, "rerolls", 9999) is { } rerolls) decision.Add($"累计重刷 {rerolls} 次");
-        if (Count(latest, "tickets", 19989) is { } tickets) decision.Add($"累计开图 {tickets} 次");
+        if (Count(latest, "tickets", 29_988) is { } tickets) decision.Add($"累计开图 {tickets} 次");
         var text = string.Join("\n", new[] { string.Join(" · ", scores), string.Join(" · ", decision) }
             .Where(line => line.Length > 0));
         return (text, Count(latest, "theoretical_score"));

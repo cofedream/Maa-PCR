@@ -82,7 +82,7 @@ class _Evaluator:
         self.deadline, self.visited = deadline, 0
         self.guild = forecast.state.get('guild_id')
         self.enhancements = forecast.state.get('enhance_node_ids') or ()
-        self.remaining = Continuation(forecast)
+        self.remaining = Continuation(forecast, self.roster)
         self.start = _State(forecast.wallet, self.remaining.jun, forecast.spendable)
         self.note = ('按后续路线和商店估算' if self.remaining.full else
                      '只计已知后续商店和收集' if self.remaining.shops else '无完整后续路线，只计收集收益')

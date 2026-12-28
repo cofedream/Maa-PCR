@@ -237,8 +237,8 @@
      <StackPanel Name="LegacyRerollSettings" IsVisible="{Binding !LabyrinthSettings.IsSmartScoreRoute}">
       <StackPanel Spacing="6">
        <TextBlock Text="每局刷开局次数上限" FontWeight="SemiBold" />
-       <pcr:PcrCountInput Name="MaxAttemptsInput" DraftText="{Binding LabyrinthSettings.LegacyMaxRerolls, Mode=TwoWay}" Minimum="0" Maximum="4999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="每局刷开局次数上限" />
-       <TextBlock Text="首图不计次数，填 0 不重刷。每局最多重刷 4,999 次。" TextWrapping="Wrap" FontSize="13" />
+       <pcr:PcrCountInput Name="MaxAttemptsInput" DraftText="{Binding LabyrinthSettings.LegacyMaxRerolls, Mode=TwoWay}" Minimum="0" Maximum="9999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="每局刷开局次数上限" />
+       <TextBlock Text="首图不计次数，填 0 不重刷。每局最多重刷 9,999 次。" TextWrapping="Wrap" FontSize="13" />
       </StackPanel>
      </StackPanel>
      <Expander Name="RouteAdvancedSettings" Classes="Overview" Header="路线偏好与 Boss" Tag="{Binding LabyrinthSettings.ThirdChoice}" IsExpanded="False"><StackPanel Spacing="8" Margin="0,8">
@@ -450,13 +450,6 @@
      </StackPanel>
      <TextBlock Text="账号协议读取完整地图并筛选路线，Maa 执行游戏操作；网络异常或未知结果会先核对，不重复发送原操作。" TextWrapping="Wrap" FontSize="12" />
     </StackPanel></Expander>
-    <Expander Name="CaptureSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Capture}" Header="截图方案" IsExpanded="False">
-    <StackPanel Name="CaptureSchemeSettings" Spacing="6">
-     <TextBlock Text="仅用于当前黎明界账号，下次开始生效。" FontWeight="SemiBold" />
-     <pcr:PcrCaptureSchemeSelector Name="LabyrinthCaptureSchemeSelector"
-                                   Backend="{Binding LabyrinthSettings.CaptureBackend, Mode=TwoWay}" />
-    </StackPanel>
-    </Expander>
    </StackPanel>
   </StackPanel>
  </ScrollViewer>

@@ -90,7 +90,7 @@ try {
     var justCreated=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
     justCreated.Username=loginA;
     var credentialsSaved=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
-    Require(credentialsSaved.ScoreMaxRerolls=="100" && credentialsSaved.AutoScreening && credentialsSaved.Username==loginA
+    Require(credentialsSaved.ScoreMaxRerolls=="9999" && credentialsSaved.AutoScreening && credentialsSaved.Username==loginA
         && credentialsSaved.TargetScore=="50000",
         "new_account_credentials_only_save_persists_the_opening_policy");
     credentialsSaved.Password=passwordA;
@@ -116,7 +116,7 @@ try {
     credentialsSaved.DeleteAccountCommand.Execute(null);
     credentialsSaved.DeleteAccountCommand.Execute(null);
     var replacement=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
-    Require(replacement.ScoreMaxRerolls=="100" && replacement.AutoScreening && replacement.Username=="",
+    Require(replacement.ScoreMaxRerolls=="9999" && replacement.AutoScreening && replacement.Username=="",
         "replacing_the_last_deleted_account_creates_a_fresh_opening_plan");
     var oldSnapshot=settings.Snapshot();
     Require((string?)oldSnapshot["route"]?["mode"]=="value" && oldSnapshot["route"]?["target_score"]==null
@@ -294,7 +294,7 @@ try {
         && (string?)fresh["route"]?["third_choice"]=="either" && (string?)fresh["strategy"]?["shop_planning"]=="adaptive"
         && fresh["strategy"]?["special_equipment_battles"]?.Values<string>().SequenceEqual(new[]{"NORMAL","EX","BOSS"})==true,
         "new_account_starts_with_smart_score_and_no_hard_opening_filters");
-    Require(JToken.DeepEquals(fresh,Reload().Snapshot()) && Reload().TargetScore=="50000" && settings.ScoreMaxRerolls=="100"
+    Require(JToken.DeepEquals(fresh,Reload().Snapshot()) && Reload().TargetScore=="50000" && settings.ScoreMaxRerolls=="9999"
         && fresh["route"]?["score_ticket_limit"]==null && fresh["route"]?["score_time_limit"]==null,
         "adding_an_account_persists_both_limits_even_before_the_first_edit");
     Require(settings.RefreshMinBalance=="0","new_account_has_default_shop_refresh_reserve");
@@ -699,7 +699,7 @@ try {
         SaveSummary("cn-bilibili","34567",15,"cleared",53200,1,record=>{
             record["mode"]="smart_score"; record["smart_score"]=Report(32,"possible");
             var last=Report(36,"route_changed"); last["expected_score"]=52200; last["upper_score"]=55000;
-            last["rerolls"]=9999; last["tickets"]=19989;
+            last["rerolls"]=9999; last["tickets"]=29988;
             last["offset"]=2; last["route_changes"]=1; last["probability_percent"]=62.5; last["probability_upper_percent"]=73.2;
             record["last_smart_score"]=last;
             record["events"]=new JArray { new JObject { ["kind"]="equipment",["result"]="reused" } };
@@ -725,7 +725,7 @@ try {
             "smart_retirements_are_separate_from_failures_and_unknown_and_legacy_modes_reject_them");
         var scored=statistics.Rows[0];
         Require(scored.Forecast.Contains("开局预计 "+39800.ToString("N0")) && scored.Forecast.Contains("最近预计 "+52200.ToString("N0"))
-            && scored.Forecast.Contains("累计重刷 9999 次") && scored.Forecast.Contains("累计开图 19989 次")
+            && scored.Forecast.Contains("累计重刷 9999 次") && scored.Forecast.Contains("累计开图 29988 次")
             && scored.Forecast.Contains("改线 1 次") && scored.Forecast.Contains("情景范围")
             && scored.Forecast.Contains("结算超出 "+1200.ToString("N0")+" 分") && scored.Forecast.Contains("当时达标概率")
             && !scored.Forecast.Contains("已确认上限") && scored.Activity=="沿用装备 1 次"

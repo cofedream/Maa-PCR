@@ -34,8 +34,8 @@ internal static class SettingsUxChecks
             "settings_goal_editor_offers_only_clear_count");
         require(Named("MaxAttemptsInput").Ancestors().Contains(Named("RouteSettings"))
             && (string?)Named("MaxAttemptsInput").Attribute("Minimum") == "0"
-            && (string?)Named("MaxAttemptsInput").Attribute("Maximum") == "4999",
-            "legacy_routes_allow_zero_to_4999_additional_attempts");
+            && (string?)Named("MaxAttemptsInput").Attribute("Maximum") == "9999",
+            "legacy_routes_allow_zero_to_9999_additional_attempts");
         require(!nodes.Any(node => (string?)node.Attribute("Name") is "MaxMinutesInput" or "ScoreTimeLimitInput"
             or "ScoreTicketLimitInput" or "ScorePresetSelector" or "ScoreActionSelector" or "ScoreLimits"
             or "UpgradeScreeningButton" or "ShopRefreshToggle")
@@ -102,7 +102,7 @@ internal static class SettingsUxChecks
         require(settings.AccountSummary.Contains("待填写") && !settings.Status.StartsWith("已自动保存"),
             "settings_empty_account_and_unsaved_initial_state_are_explicit");
         require(settings.IsSmartScoreRoute && settings.Difficulty == "5" && settings.TargetScore == "50000"
-            && settings.ScoreMaxRerolls == "100" && settings.Reroll && (bool)settings.Snapshot()["reroll"]!
+            && settings.ScoreMaxRerolls == "9999" && settings.Reroll && (bool)settings.Snapshot()["reroll"]!
             && (string?)settings.Snapshot()["route"]?["score_screening"] == "smart"
             && (string?)settings.Snapshot()["route"]?["score_action"] == "continuous"
             && settings.AdaptiveShop && settings.AutoEquip,
@@ -245,15 +245,15 @@ internal static class SettingsUxChecks
             Dispatcher.UIThread.RunJobs();
             require(settings.LegacyMaxRerolls == "0" && !owner(new InstanceConfiguration(id)).LabyrinthSettings.Reroll,
                 "stable_route_does_not_inherit_reroll_permission");
-            reroll.SetCurrentValue(NumericUpDown.TextProperty, "4999");
+            reroll.SetCurrentValue(NumericUpDown.TextProperty, "9999");
             Dispatcher.UIThread.RunJobs();
             var savedLegacy = owner(new InstanceConfiguration(id)).LabyrinthSettings;
-            require(savedLegacy.LegacyMaxRerolls == "4999" && savedLegacy.Reroll
-                && (int?)savedLegacy.Snapshot()["max_attempts"] == 5000 && savedLegacy.Snapshot()["max_seconds"] == null,
+            require(savedLegacy.LegacyMaxRerolls == "9999" && savedLegacy.Reroll
+                && (int?)savedLegacy.Snapshot()["max_attempts"] == 10000 && savedLegacy.Snapshot()["max_seconds"] == null,
                 "last_valid_legacy_limit_counts_the_first_opening_on_wire");
-            reroll.SetCurrentValue(NumericUpDown.TextProperty, "5000");
+            reroll.SetCurrentValue(NumericUpDown.TextProperty, "10000");
             Dispatcher.UIThread.RunJobs();
-            require(settings.Status.StartsWith("保存失败") && owner(new InstanceConfiguration(id)).LabyrinthSettings.LegacyMaxRerolls == "4999",
+            require(settings.Status.StartsWith("保存失败") && owner(new InstanceConfiguration(id)).LabyrinthSettings.LegacyMaxRerolls == "9999",
                 "legacy_reroll_upper_bound_rejects_invalid_draft");
             reroll.SetCurrentValue(NumericUpDown.TextProperty, "0");
             Dispatcher.UIThread.RunJobs();
@@ -454,7 +454,7 @@ internal static class SettingsUxChecks
             require(view.FindControl<Expander>("AccountSettings")!.IsExpanded
                 && view.FindControl<TextBox>("ExpectedPlayerIdInput")!.PasswordChar == '*', "settings_error_reveals_account_without_unmasking");
             view.FindControl<Expander>("AccountSettings")!.IsExpanded = false;
-            view.RevealValidationField("本次未能开始：刷取次数请输入 0–4999 的整数。");
+            view.RevealValidationField("本次未能开始：刷取次数请输入 0–9999 的整数。");
             Dispatcher.UIThread.RunJobs();
             require(view.FindControl<Expander>("RouteSettings")!.IsExpanded
                 && File.ReadAllBytes(path).SequenceEqual(saved), "settings_error_navigation_does_not_revalidate_or_save");
@@ -572,7 +572,7 @@ internal static class SettingsUxChecks
                 Dispatcher.UIThread.RunJobs();
             }
             require(settings.Difficulty == "5" && settings.TargetScore == "50000"
-                && input.IsEffectivelyVisible && retries.IsEffectivelyVisible && retries.Text == "100",
+                && input.IsEffectivelyVisible && retries.IsEffectivelyVisible && retries.Text == "9999",
                 "new_profile_shows_editable_target_and_reroll_count");
             require(HasFloor(49000), "default_target_shows_calibrated_reference");
             void CaptureRoute(int level)
@@ -619,7 +619,7 @@ internal static class SettingsUxChecks
                 var current = Reopen();
                 require(HasFloor(references[level]-1000), "cleared_target_restores_the_live_floor_" + level);
                 require(string.IsNullOrEmpty(input.Text) && current.TargetScore == "" && Effective(current) == references[level]
-                    && current.Snapshot()["draft_score_targets"] == null && current.ScoreMaxRerolls == "100",
+                    && current.Snapshot()["draft_score_targets"] == null && current.ScoreMaxRerolls == "9999",
                     "clearing_target_restores_reference_after_blur_and_reload_" + level);
             }
             Edit(input, "999");
@@ -628,6 +628,8 @@ internal static class SettingsUxChecks
             require(preview.Text!.Contains("目标分数请填") && !preview.Text.Contains("门槛"),
                 "invalid_target_does_not_show_a_false_floor");
             Edit(input, "");
+            Edit(retries, "100");
+            require(Reopen().ScoreMaxRerolls == "100", "saved_reroll_limit_is_preserved");
             Edit(retries, "9999");
             var restored = Reopen();
             require(restored.ScoreMaxRerolls == "9999" && restored.AutoScreening && restored.Overview.Route.Contains("9999 次"),
@@ -672,7 +674,7 @@ internal static class SettingsUxChecks
             var primary = settings.SelectedAccount;
             settings.AddAccount();
             Dispatcher.UIThread.RunJobs();
-            require(settings.Difficulty == "5" && settings.TargetScore == "50000" && settings.ScoreMaxRerolls == "100",
+            require(settings.Difficulty == "5" && settings.TargetScore == "50000" && settings.ScoreMaxRerolls == "9999",
                 "another_account_starts_on_difficulty_five_without_a_custom_target");
             Edit(difficulty, "1");
             require(settings.TargetScore == "" && Effective(settings) == 12000,

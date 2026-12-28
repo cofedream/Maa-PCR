@@ -20,7 +20,7 @@ from .route_planning import (
     RELIC_POINTS, ROLE_POINTS, SHOP, START, WIN_POINTS,
 )
 from .routes import Route
-from .shop_budget import FEES as _REFRESH_FEES, Stop, plan as shopping_plan
+from .shop_budget import FEES as _REFRESH_FEES, Stop, plan as shopping_plan, random_imprint_slots
 from .shop_planning import area_shop_options, choose_shop, refresh_floor
 
 
@@ -131,9 +131,10 @@ def _shelf(area, discount, favorable):
     # higher-grade free relic.
     tiers = () if area == 4 else (1, 1, 1) if favorable else (1, 1, 2)
     items = [dict(kind='relic', rarity=t, price=price(_RELIC_PRICES[t - 1])) for t in tiers]
-    items.extend(dict(kind='role_imprint', choice_imprint=choice,
-                      price=price(_CHOICE_PRICE if choice else _RANDOM_PRICE))
-                 for choice in (False, False, True))
+    slots = random_imprint_slots(area)
+    items.extend(dict(kind='role_imprint', choice_imprint=i >= slots,
+                      price=price(_RANDOM_PRICE if i < slots else _CHOICE_PRICE))
+                 for i in range(3))
     return items
 
 
@@ -148,9 +149,10 @@ def _purchase(area, gold, discount, favorable, final_shop, fees, minimum, limits
     prices = []
     relics = cycle = 0
     stock = _shelf(area, discount, favorable)
+    # A sold-out shelf still has the same modeled discount.
+    threshold = refresh_floor(stock)
     while True:
         fee = fees[cycle] if cycle < len(fees) else None
-        threshold = refresh_floor(stock)
         if limits is not None:
             # While each item's affordability and refresh eligibility stay
             # unchanged, choose_shop makes the same choice. Intersect those
@@ -233,6 +235,10 @@ def _event(area, policy, jun_owned, offered_jun, guild, normal, extreme):
                 gold=(normal if standard else extreme) + prize(bonus, guild))
 
 
+def usable_pace(seconds):
+    return type(seconds) is int and 15 <= seconds <= 75 and seconds != 45
+
+
 def battle_payout(seconds, guild, enhancements, *, fixed=0):
     """Use the same rounding for the budget and the inverse wallet check."""
     amount = fixed + seconds * 10
@@ -242,7 +248,7 @@ def battle_payout(seconds, guild, enhancements, *, fixed=0):
 
 
 def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_owned,
-              *, faster=False, better_events=False, first_normal_seconds=None,
+              *, faster=False, better_events=False, first_normal_seconds=None, first_ex_seconds=None,
               visit_shop=_visit, draw_event=_event, no_events=False, verified_event_gold=None, shop_pace=None):
     # Invitations and guild effects are part of the initial totals. A snapshot
     # replaces those totals, including the guild 9 grant, even when it reads 0.
@@ -286,8 +292,11 @@ def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_o
         battle_gold = 0
         for leg in legs:
             payout = normal * leg.normal + extreme * leg.extreme + boss * leg.boss
-            if not completed and not shops and not schedule and first_normal_seconds is not None:
-                payout += leg.normal * (battle_payout(first_normal_seconds, guild, enhancements) - normal)
+            if not completed and not shops and not schedule:
+                if first_normal_seconds is not None:
+                    payout += leg.normal * (battle_payout(first_normal_seconds, guild, enhancements) - normal)
+                if first_ex_seconds is not None:
+                    payout += leg.extreme * (battle_payout(first_ex_seconds, guild, enhancements, fixed=300) - extreme)
             battle_gold += payout
             gold += payout
             units += leg.units
@@ -547,7 +556,7 @@ def _sealed_tail(route, offset, final_area, buying_disabled):
 
 
 def project_score(route: Route, difficulty: int, offset: int, state: dict | None, *,
-                  normal_preview: int | None = None) -> dict:
+                  normal_preview: int | None = None, ex_preview: int | None = None) -> dict:
     """Project a complete path. Offset counts completed nodes including starts.
 
     Units, relics and gold are inclusive totals at that boundary. Missing
@@ -656,15 +665,17 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
     # lucky event, nor does either imply a cheaper shelf. A discontinuity in a
     # shop budget can make a mixed case better than the combined one.
     cases = {}
-    if (type(normal_preview) is int and 15 <= normal_preview <= 75 and normal_preview != 45
-            and offset and verified and known[2] is not None and enhancements is not None and not revived
-            and future and future[0].shop_area and future[0].normal):
-        # The live wallet is an absolute balance. Only the ordinary fights
-        # before the next usable shop are varied. Later visits inherit the
-        # simulated purchases and change, but use the normal reference rate.
+    if normal_preview is not None and not (usable_pace(normal_preview) and future and future[0].normal):
+        normal_preview = None
+    if ex_preview is not None and not (usable_pace(ex_preview) and future and future[0].extreme and not future[0].events):
+        ex_preview = None
+    if ((normal_preview is not None or ex_preview is not None) and offset and verified
+            and known[2] is not None and enhancements is not None and not revived and future[0].shop_area):
+        # Adjust only battles before the next shop. The real balance and all
+        # later segments retain their original values.
         paced = _scenario((), future, known, policy, guild, enhancements, False,
                           state.get('jun_owned') is True, first_normal_seconds=normal_preview,
-                          verified_event_gold=verified_event_gold)
+                          first_ex_seconds=ex_preview, verified_event_gold=verified_event_gold)
         first = min(i for i in available if i >= offset)
         cases.update(next_shop_block_id=nodes[first].block_id, next_shop_gold=central['shops'][0]['initial'],
                      pace_shop_gold=paced['shops'][0]['initial'],

@@ -118,12 +118,13 @@ def test_ready_resume_allows_retired_caps_only(tmp_path, mode):
             assert RunRecord.recover(tmp_path, binding, current) is None
 
 
-def test_cumulative_openings_are_telemetry_not_an_extra_limit():
-    facts = dict(report(), rerolls=9999, tickets=19989)
+@pytest.mark.parametrize("tickets", [10002, 19989, 19990, 29988])
+def test_cumulative_openings_are_telemetry_not_an_extra_limit(tickets):
+    facts = dict(report(), rerolls=9999, tickets=tickets)
     saved = _forecast_fields(facts)
-    assert saved["tickets"] == 19989 and saved["rerolls"] == 9999
+    assert saved["tickets"] == tickets and saved["rerolls"] == 9999
     assert _forecast_fields(dict(facts, rerolls=10000)) is None
-    assert _forecast_fields(dict(facts, tickets=19990)) is None
+    assert _forecast_fields(dict(facts, tickets=29989)) is None
 
 
 @pytest.mark.parametrize("screening", ["smart", "normal", "strict"])

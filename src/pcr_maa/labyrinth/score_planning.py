@@ -362,7 +362,7 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
         return route, dict(report, **old, reason='projection_unavailable')
 
     changed, reason = _decision(route, old, best, forecast, offset, active, len(roots) > 1)
-    if offset and isinstance(state, dict) and state.get('normal_samples'):
+    if offset and isinstance(state, dict) and (state.get('normal_samples') or state.get('ex_samples')):
         from .score_returns import preview
         # A wallet projection is a secondary check only. It cannot trigger a
         # switch, undo recovery of a certified target, or change the odds.

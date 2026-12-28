@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 import math,re
-from .routes import LEGACY_SCORE_FIELDS, Policy, SCORE_FIELDS, SMART_MODE, SPLIT_SCORE_FIELDS
+from .routes import LEGACY_SCORE_FIELDS, MAX_REROLLS, Policy, SCORE_FIELDS, SMART_MODE, SPLIT_SCORE_FIELDS
 from .strategies import MARKS, ALIASES
 
 # 黎明界出发公会序号（游戏 2026-11-13 由 5 个增加到 10 个）；opening_rosters /
@@ -214,7 +214,7 @@ class Settings:
             result.append(Goal(g['guild_id'],g['clears'],g.get('mode','clears')))
         if len({g.guild_id for g in result})!=len(result): raise ValueError('duplicate_guild_goal')
         nums={k:v.get(k,d) for k,d in [('difficulty',DEFAULT_DIFFICULTY),('max_attempts',100),('max_seconds',1800)]}
-        for k,(lo,hi) in {'difficulty':(1,5),'max_attempts':(1,5000),'max_seconds':(1,1800)}.items():
+        for k,(lo,hi) in {'difficulty':(1,5),'max_attempts':(1,MAX_REROLLS + 1),'max_seconds':(1,1800)}.items():
             if type(nums[k]) is not int or not lo<=nums[k]<=hi: raise ValueError('invalid_'+k)
         flags={k:v.get(k,d) for k,d in [('reroll',True),('buy_relics',True),('refresh_shop',True)]}
         if any(type(x) is not bool for x in flags.values()): raise ValueError('invalid_flag')

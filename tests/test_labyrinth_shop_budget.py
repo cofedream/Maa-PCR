@@ -24,25 +24,42 @@ def test_adaptive_shelf_value_considers_scarce_and_rich_refreshes():
     assert shelf_points((Stop(4, 4050),), 75, 0) == 200
 
 
-def test_each_refresh_reveals_its_own_stock_after_paying():
+@pytest.mark.parametrize('unit_points', [0, 57, 88, 100])
+def test_each_refresh_reveals_its_own_stock_after_paying(unit_points):
     from pcr_maa.labyrinth.shop_budget import shelf_points
     # First choose a basket using only the current shelf. The cost of the
     # second shelf is known, its contents are not.
     stocks = ((1, 1, 1), (1, 1, 2), (1, 1, 2), (1, 2, 2), (1, 2, 2), (2, 2, 3))
     menus = []
     for tiers in stocks:
-        items = [((0, 1350, 2100, 2850)[t], 200) for t in tiers] + [(900, 100)] * 2
+        items = [((0, 1350, 2100, 2850)[t], 200) for t in tiers] + [(900, unit_points)] * 2
         menus.append({(sum(c for c, _ in row), sum(p for _, p in row)) for row in subsets(items)})
 
     def after(cash):
         return sum(max(p for c, p in menu if c <= cash) for menu in menus) / len(menus)
 
-    for cash, reserve in product((1349, 2700, 4350, 7080, 10980), (0, 5000)):
+    for cash, reserve in product((1349, 2100, 2700, 4350, 7080, 10980), (0, 5000)):
         def score(spent, points):
             left = cash - spent - 600
             return points + (after(left) if left >= max(900, reserve) else 0)
         expected = sum(max(score(c, p) for c, p in menu if c <= cash) for menu in menus) / len(menus)
-        assert shelf_points((Stop(5, cash, (600,)),), 75, reserve) == pytest.approx(expected)
+        assert shelf_points((Stop(5, cash, (600,)),), 75, reserve, unit_points) == pytest.approx(expected)
+
+
+def test_future_imprints_use_the_current_pool_without_changing_the_opening_estimate():
+    from pcr_maa.labyrinth.shop_budget import imprint_points, shelf_points
+    roster = NS(everyone=set(range(5)), owned={0, 1, 42}, roles={}, groups={})
+    assert imprint_points(roster) == 60
+    assert imprint_points(None) == imprint_points(NS(everyone=set())) == 100
+    route = (Stop(4, 0), Stop(4, 1800))
+    assert shelf_points(route, 75, 0, imprint_points(roster)) == 120
+    assert shelf_points(route, 75, 0) == plan(route, 75)[0] == 200
+    # With no new characters left, a refresh for a 900-coin imprint earns nothing.
+    roster.owned = set(range(5))
+    args = dict(area=5, balance=1200, offers=[], refresh_price=300, floor=900,
+                final_shop=True, adaptive=True, mode='smart_score')
+    assert choose_shop(**args, roster=roster).action == 'leave'
+    assert choose_shop(**args).action == 'refresh'
 
 
 def test_final_shop_keeps_a_useful_relic_before_an_uncertain_last_refresh():
@@ -108,12 +125,11 @@ def test_shop_need_uses_verified_map_and_battles_only():
 
 
 def test_all_small_wallets_match_exhaustive_two_shop_search():
-    # A real 25% discount, a three-card relic row, two random cards and a
-    # choice imprint (excluded). Area four has only the two random cards.
-    shelf = ((1350, 200), (1350, 200), (2100, 200), (900, 100), (900, 100))
+    # Actual 25% discount and row sizes. Area four has two random imprints.
+    shelf = ((1350, 200), (1350, 200), (2100, 200), (900, 100), (900, 100), (900, 100))
     def possibilities(items):
         return set((sum(c for c, _ in row), sum(p for _, p in row)) for row in subsets(items))
-    first, last = possibilities(shelf), possibilities(shelf[3:])
+    first, last = possibilities(shelf), possibilities(shelf[4:])
     for cash, earned, minimum in product(
             (0, 899, 900, 1199, 1200, 1349, 1350, 2699, 2700, 6599, 6600, 10500), (0, 400, 1850), (0, 3800)):
         attainable = []
@@ -130,6 +146,22 @@ def test_all_small_wallets_match_exhaustive_two_shop_search():
                     attainable.append((points+extra+score, change))
         actual = plan((Stop(3, cash, (300,)), Stop(4, earned)), 75, minimum=minimum)
         assert actual[:2] == max(attainable)
+
+
+def test_third_shop_prices_all_three_random_imprints_on_each_refresh():
+    from pcr_maa.labyrinth.shop_budget import shelf_points
+    from pcr_maa.labyrinth.score_economy import _shelf
+
+    for area, slots in ((3, 3), (4, 2), (5, 2)):
+        items = _shelf(area, 25, False)
+        assert sum(i['kind'] == 'role_imprint' and not i['choice_imprint'] for i in items) == slots
+        assert sum(i['price'] == 900 for i in items) == slots
+    # A full 3rd-area standard shelf costs 7,500, with 900 base points.
+    assert plan((Stop(3, 7500),), 75)[:2] == (900, 0)
+    assert plan((Stop(3, 15300, (300,)),), 75)[:2] == (1800, 0)
+    assert plan((Stop(5, 7500),), 75)[:2] == (800, 900)
+    # Cheap, standard, scarce and two-relic shelves each have three random slots.
+    assert shelf_points((Stop(3, 9000),), 75, 0) == pytest.approx((5 * 900 + 700) / 6)
 
 
 def test_no_spending_the_next_battle_before_it_is_played():

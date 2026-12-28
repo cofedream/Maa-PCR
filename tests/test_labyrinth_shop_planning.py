@@ -210,6 +210,19 @@ def test_compacted_imprints_stay_in_budget_without_rescanning_after_each_relic(m
     assert [e['state'] for e in batch.journal.events() if e['operation']=='purchase'] == ['in_flight','settled'] * 6
 
 
+@pytest.mark.parametrize('after_fee,minimum,refreshes', [(899, 0, 0), (900, 0, 1), (1199, 1200, 0), (1500, 0, 1)])
+def test_empty_shelf_keeps_the_confirmed_discount_only_until_refresh(monkeypatch, after_fee, minimum, refreshes):
+    # Three discounted relics and the entire lower row disappear. After the
+    # first refresh the fixture supplies no new quote, so the full floor applies.
+    shelf = [dict(relic(i, 1350, mark), rarity=1) for i, mark in enumerate(('守备', '弱体', '强化'))]
+    run, _, state, actions, _ = visit(monkeypatch, balance=6750 + 300 + after_fee, area=3,
+        strategy={'shop_planning': 'legacy', 'refresh_min_balance': minimum},
+        shelf=shelf, lower=[imprint(i, 900) for i in range(3)], refresh=True, compact=True)
+    assert [p['price'] for p in run()['purchases']] == [1350] * 3 + [900] * 3
+    assert actions.count('refresh') == refreshes
+    assert state['coins'] == after_fee + (0 if refreshes else 300)
+
+
 def test_each_purchase_uses_its_own_confirmed_intent_without_reserving_a_share(monkeypatch):
     run, batch, state, log, plans = visit(monkeypatch, balance=3900, remaining=3,
         shelf=[dict(relic(0, 1820), rarity=2), dict(relic(1, 1170), rarity=1), imprint(2, 780)])

@@ -12,8 +12,7 @@ public partial class PcrLabyrinthSettings
     private const int DefaultScoreTarget = 50000;
     internal const int OpeningScoreMargin = 1000;
     internal static int OpeningScoreFloor(int target) => Math.Max(0, target - OpeningScoreMargin);
-    private const int MaxScoreRerolls = 9999;
-    private const int MaxLegacyRerolls = 4999;
+    private const int MaxRerolls = 9999;
     private (string Target, string Minimum) otherScoreDraft = ("0", "0");
     private readonly JObject scoreTargets = new();
     private readonly JObject scoreLimits = new();
@@ -51,7 +50,7 @@ public partial class PcrLabyrinthSettings
         get {
             if (!IsSmartScoreRoute) return "";
             if (!int.TryParse(ScoreMaxRerolls, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
-                || count is < 0 or > MaxScoreRerolls) return $"刷开局次数上限请填 0–{MaxScoreRerolls}。";
+                || count is < 0 or > MaxRerolls) return $"刷开局次数上限请填 0–{MaxRerolls}。";
             if (!string.IsNullOrWhiteSpace(OpeningMinScore))
                 return ValidDraft(OpeningMinScore)
                     ? $"只接受原始预计分达到 {OpeningMinScore} 的路线。次数用完仍不达标时保留末图。"
@@ -65,7 +64,7 @@ public partial class PcrLabyrinthSettings
     }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Reroll), nameof(AutoScreening), nameof(OpeningScoreHint))]
-    private string scoreMaxRerolls = "100";
+    private string scoreMaxRerolls = MaxRerolls.ToString(CultureInfo.InvariantCulture);
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Reroll))]
     private string legacyMaxRerolls = "99";
 
@@ -248,10 +247,10 @@ public partial class PcrLabyrinthSettings
         route["opening_min_score"] = string.IsNullOrWhiteSpace(OpeningMinScore) ? 0
             : Number(OpeningMinScore, 1, 999999, "最低开局分");
         route["settlement_min_score"] = CheckSettlement ? target : 0;
-        route["score_max_restarts"] = Number(ScoreMaxRestarts, 0, MaxScoreRerolls, "整局重打次数");
+        route["score_max_restarts"] = Number(ScoreMaxRestarts, 0, MaxRerolls, "整局重打次数");
         route["score_action"] = CheckSettlement ? "continuous" : AutoScreening ? "opening" : "hint";
         route["score_screening"] = "smart";
-        route["score_max_rerolls"] = Number(ScoreMaxRerolls, 0, MaxScoreRerolls, "重刷上限");
+        route["score_max_rerolls"] = Number(ScoreMaxRerolls, 0, MaxRerolls, "重刷上限");
     }
 
     private void SaveRouteDrafts(JObject settings)
@@ -264,7 +263,7 @@ public partial class PcrLabyrinthSettings
         if (!IsSmartScoreRoute) return;
         // Preserve the inactive route independently without validating an abandoned edit.
         var valid = int.TryParse(LegacyMaxRerolls, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
-            && count is >= 0 and <= MaxLegacyRerolls;
+            && count is >= 0 and <= MaxRerolls;
         settings["draft_legacy_route"] = new JObject {
             ["reroll"] = valid && count > 0, ["max_attempts"] = valid ? count + 1 : 1,
             ["target_score"] = otherScoreDraft.Target, ["min_ex_battles"] = otherScoreDraft.Minimum

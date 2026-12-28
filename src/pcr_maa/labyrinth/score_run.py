@@ -173,8 +173,10 @@ def describe(report, stage):
     model = report.get('theoretical_score')
     theoretical = f"，模型理论上限 {model:,}" if type(model) is int and not report.get('upper_certified') else ''
     pace = ''
-    if report.get('normal_samples'):
-        pace = (f"按本局 {report['normal_samples']} 场普通战实收推算，下家商店前约 {report['pace_shop_gold']:,} 金币"
+    if 'pace_shop_gold' in report:
+        samples = '、'.join(f"{report[key]} 场{label}" for key, label in (
+            ('normal_samples', '普通战'), ('ex_samples', '极难战')) if report.get(key))
+        pace = (f"按本局 {samples}实收推算，下家商店前约 {report['pace_shop_gold']:,} 金币"
                 f"（原估 {report['next_shop_gold']:,}），通关参考 {report['pace_score']:,} 分。")
     return (f"智能冲分 · {stage} · EX {report['ex_battles']} 场，"
             f"保守 {_points(report.get('conservative_score'))}，预计通关 {_points(estimate)}，"
@@ -431,7 +433,7 @@ class ScoreRun:
                           missing_assets='inventory' if uncertain else 'gold')
         if report.get('reason') == 'pace_hold':
             report['route_reason'] = 'pace_hold'
-            self.batch.emit_log(f"按本局普通战实收复核，改线预计得分变化 {report['pace_gain']:+,} 分，保留当前路线。")
+            self.batch.emit_log(f"按本局战斗实收复核，改线预计得分变化 {report['pace_gain']:+,} 分，保留当前路线。")
         if selected != route:
             if (type(selected) is not Route or selected.enter_id != route.enter_id
                     or selected.source != 'protocol' or selected.full_map != route.full_map

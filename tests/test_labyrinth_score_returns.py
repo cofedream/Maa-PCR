@@ -58,12 +58,57 @@ def test_shop_income_tracks_real_ex_and_normal_wins_separately():
     replay.observe(4, units=7, relics=4, gold=4570)
     assert replay.returns.shop_pace(replay.route, 4) == {2: 62}
     replay.result(4)
-    replay.observe(5, units=8, relics=5, gold=5490)
+    hint = replay.observe(5, units=8, relics=5, gold=5490)
+    assert hint == dict(normal_samples=2, normal_remaining_seconds=62, ex_samples=2, ex_remaining_seconds=55)
     # 980 and 920 represent 68 and 62 seconds after removing the EX bonus.
     assert replay.returns.shop_pace(replay.route, 5) == {2: 62, 3: 55}
     assert not replay.returns.shop_pace(replay.route, 4)
     replay.batch.run_id = 'other'
     assert not replay.returns.shop_pace(replay.route, 5)
+
+
+def test_ex_income_reaches_the_next_shop_display_and_history_without_changing_the_reference():
+    from pcr_maa.labyrinth.run_statistics import _forecast_fields
+    from pcr_maa.labyrinth.score_run import describe
+
+    route = path('12233', '133', '18', '16', '136378')
+    state = snapshot(13770, 36, relics=19, enhance_node_ids=(11, 21, 31, 41),
+                     ex_samples=4, ex_remaining_seconds=58, normal_samples=2, normal_remaining_seconds=65)
+    offset = len(route.nodes) - 5
+    row = preview(route, 5, offset, state)
+    # Two EX wins, no ordinary fights. Each adds 13 × 10 × 1.5 coins.
+    assert (row['next_shop_gold'], row['pace_shop_gold']) == (16020, 16410)
+    assert 'normal_samples' not in row
+    reference = project_score(route, 5, offset, state)
+    assert project_score(route, 5, offset, state, ex_preview=58) == dict(
+        reference, **{k: v for k, v in row.items() if not k.startswith('ex_')})
+    report = dict(state, forecast_version=1, offset=offset, ex_battles=6, target_score=50000,
+                  samples=0, rerolls=45, tickets=46, expected_score=reference['expected_score'])
+    report.update(row)
+    report.pop('normal_samples')
+    report.pop('normal_remaining_seconds')
+    saved = _forecast_fields(report)
+    assert saved['ex_samples'] == 4 and saved['ex_remaining_seconds'] == 58
+    assert '4 场极难战实收推算，下家商店前约 16,410 金币' in describe(saved, '途中')
+    assert 'pace_score' not in _forecast_fields(dict(report, ex_samples=1))
+    assert 'pace_score' not in _forecast_fields(dict(report, gold_verified=False))
+    for change in (dict(ex_samples=1), dict(ex_samples=5), dict(ex_remaining_seconds=True),
+                   dict(ex_remaining_seconds=45), dict(revived_blocks=[10201]), dict(gold_verified=False)):
+        assert not preview(route, 5, offset, dict(state, **change))
+    for invalid in (True, 0, 45, 91):
+        assert project_score(route, 5, offset, state, ex_preview=invalid) == reference
+
+
+def test_use_both_payouts_but_recheck_ex_after_an_unknown_event():
+    state = snapshot(13770, 36, relics=19, enhance_node_ids=(11, 21, 31, 41),
+                     ex_samples=4, ex_remaining_seconds=58, normal_samples=2, normal_remaining_seconds=65)
+    route = path('12233', '133', '18', '16', '12378')
+    row = preview(route, 5, len(route.nodes) - 4, state)
+    assert (row['next_shop_gold'], row['pace_shop_gold']) == (15570, 16065)
+    assert row['normal_samples'] == 2 and row['ex_samples'] == 4
+    route = path('12233', '133', '18', '16', '135378')
+    assert not preview(route, 5, len(route.nodes) - 5, state)
+    assert preview(route, 5, len(route.nodes) - 3, state)['ex_samples'] == 4
 
 
 def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop(monkeypatch):

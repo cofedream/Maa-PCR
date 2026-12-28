@@ -205,8 +205,8 @@ def _forecast_fields(report):
     if result['upper_score'] is None:
         result['upper_certified'] = False
     for key, maximum in (('offset', 1000), ('ex_battles', 1000), ('target_score', 999999),
-                         # Ten guilds × 999 goals and at most 9,999 extra openings.
-                         ('samples', 999999), ('rerolls', 9999), ('tickets', 19989)):
+                         # Ten guilds × 999 goals, plus 9,999 rerolls and 9,999 full restarts.
+                         ('samples', 999999), ('rerolls', 9999), ('tickets', 29_988)):
         result[key] = _number(report.get(key), 0, maximum)
         if result[key] is None:
             return None
@@ -242,10 +242,14 @@ def _forecast_fields(report):
         result.update(gold=gold)
     if result['offset'] and result['inventory_verified'] and result['gold_verified']:
         pace = {k: _number(report.get(k), lo, hi) for k, lo, hi in (
-            ('normal_samples', 2, result['offset']), ('normal_remaining_seconds', 15, 75),
             ('next_shop_block_id', 1, 99999), ('next_shop_gold', 0, 9_999_999),
             ('pace_shop_gold', 0, 9_999_999), ('pace_score', 0, 999999))}
-        if None not in pace.values():
+        for kind in ('normal', 'ex'):
+            samples, seconds = kind + '_samples', kind + '_remaining_seconds'
+            if samples in report or seconds in report:
+                pace[samples] = _number(report.get(samples), 2, result['offset'])
+                pace[seconds] = _number(report.get(seconds), 15, 75)
+        if None not in pace.values() and ('normal_samples' in pace or 'ex_samples' in pace):
             result.update(pace)
             gain = _number(report.get('pace_gain'), -999999, 200)
             if report.get('route_reason') == 'pace_hold' and gain is not None:

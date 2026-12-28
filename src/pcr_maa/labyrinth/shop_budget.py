@@ -26,19 +26,34 @@ class Basket(NamedTuple):
 _EMPTY = Basket(0, 0, 0, (), 0, 0)
 
 
-def _one_shelf(area, percent, stock):
+def random_imprint_slots(area):
+    # Area 3 offers three random imprints. Later shops reserve one slot
+    # for a choice imprint, which the automatic buyer skips.
+    return 3 if area == 3 else 2
+
+
+def imprint_points(roster):
+    """An unseen random imprint draws from the known pool, with no guaranteed recruit."""
+    if roster is None or not roster.everyone:
+        return ROLE_POINTS
+    return round(ROLE_POINTS * len(roster.everyone - roster.owned) / len(roster.everyone))
+
+
+def _one_shelf(area, percent, stock, unit_points=ROLE_POINTS):
     # Area four has special relics and only the two eligible random imprints.
     relics = () if area == 4 else stock
     for count in range(len(relics), -1, -1):
-        for units in (2, 1, 0):
+        for units in range(random_imprint_slots(area), -1, -1):
             prices = tuple(p * percent for p in relics[:count] + (12,) * units)
-            yield count * RELIC_POINTS + units * ROLE_POINTS, prices, count
+            yield count * RELIC_POINTS + units * unit_points, prices, count
 
 
 @lru_cache(maxsize=256)
-def _menu(area, percent, stock, fees, minimum):
+def _menu(area, percent, stock, fees, minimum, unit_points=ROLE_POINTS):
     """Keep only baskets that improve the score or lower its cost at a given wallet."""
-    shelf = tuple(_one_shelf(area, percent, stock))
+    # Price the imprints before pruning. A relic can beat two cheaper
+    # imprints once the list of possible recruits starts to shrink.
+    shelf = tuple(_one_shelf(area, percent, stock, unit_points))
     options, previous = [], [_EMPTY]
     for cycle, fee in enumerate((0,) + fees):
         best = {}
@@ -130,7 +145,7 @@ def plan(stops, percent, favorable=False, minimum=0):
 
 
 @lru_cache(maxsize=16384)
-def shelf_points(stops, percent, minimum):
+def shelf_points(stops, percent, minimum, unit_points=ROLE_POINTS):
     """Reveal one shelf at a time. These weights are scenarios, not drop rates."""
     here = stops[0]
     cash, fees = here.income, here.fees
@@ -138,17 +153,17 @@ def shelf_points(stops, percent, minimum):
 
     def value(stock):
         best = 0
-        for basket in _menu(here.area, percent, stock, (), 0):
+        for basket in _menu(here.area, percent, stock, (), 0, unit_points):
             if basket.cost > cash:
                 break
             left = cash - basket.cost
             extra = 0
             if later:
                 onward = (later[0]._replace(income=later[0].income + left),) + later[1:]
-                extra = shelf_points(onward, percent, minimum)
+                extra = shelf_points(onward, percent, minimum, unit_points)
             if fees and left - fees[0] >= max(minimum, 12 * percent):
                 again = Stop(here.area, left - fees[0], fees[1:])
-                extra = max(extra, shelf_points((again,) + later, percent, minimum))
+                extra = max(extra, shelf_points((again,) + later, percent, minimum, unit_points))
             best = max(best, basket.points + extra)
         return best
 

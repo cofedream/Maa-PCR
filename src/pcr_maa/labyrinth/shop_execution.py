@@ -1231,6 +1231,7 @@ class MaaShop:
                 if adaptive and final_shop and buy_relics and mode == 'smart_score' else 0)
         rows = {}
         lower = None
+        last_purchase = ()
         roster = None
 
         def ready(value):
@@ -1272,7 +1273,9 @@ class MaaShop:
                                and (not refresh_limit or cycle < refresh_limit))
                 price = refresh_quote(current)
                 fee = price if can_refresh and _refresh_within_budget(current, price, minimum_balance) else None
-                floor = refresh_floor(items)
+                # A sold-out row has no visible price. The last verified sale
+                # on this shelf informs the budget only, never a new quote.
+                floor = refresh_floor(items or last_purchase)
                 if lower_floor is not None:
                     floor = min(floor, lower_floor)
                 if adaptive and viewport in ('top', 'bottom') and characters is not None:
@@ -1292,7 +1295,8 @@ class MaaShop:
                         bottom, lower_floor, _ = rows['bottom']
                         offers = top + bottom
                         floor = min(upper_floor, lower_floor)
-                if adaptive and any(i['kind'] == 'role_imprint' for i in offers):
+                if adaptive and characters is not None and (
+                        any(i['kind'] == 'role_imprint' for i in offers) or mode == 'smart_score' and (fee or future)):
                     from .recruitment import Roster
                     from .roles import load_optimizer
                     if roster is None or roster.owned != frozenset(roles):
@@ -1337,6 +1341,7 @@ class MaaShop:
                     result = self._refresh(batch, enter_id, block_id, current, cycle) or {}
                     current = None
                     rows.clear()
+                    last_purchase = ()
                     lower = None
                     if result.get('refresh_refused') is True:
                         refresh_unavailable = True
@@ -1414,6 +1419,7 @@ class MaaShop:
                 expected_balance=quote['balance']-quote['price']
                 current,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
                     reason='purchase_result_unknown')
+                last_purchase = (selected,)
                 lower = _remaining_imprints(lower, current) if viewport == 'top' else None
                 if lower is not None:
                     hints = _verified_offers(lower, expected_balance, collected, seen_names, True, 'bottom')

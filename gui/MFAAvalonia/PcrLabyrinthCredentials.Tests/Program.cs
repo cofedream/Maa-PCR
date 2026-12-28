@@ -94,7 +94,7 @@ try
         "installed_title_has_no_development_suffix");
     SettingsUxChecks.Run(args[1], root, Owner, Require);
     var settings = new PcrLabyrinthSettings(firstOwner);
-    Require(settings.IsSmartScoreRoute && settings.AutoScreening && settings.ScoreMaxRerolls == "100" && settings.ScoreMaxRestarts == "2" && settings.CheckSettlement
+    Require(settings.IsSmartScoreRoute && settings.AutoScreening && settings.ScoreMaxRerolls == "9999" && settings.ScoreMaxRestarts == "2" && settings.CheckSettlement
         && settings.Difficulty == "5" && settings.TargetScore == "50000"
         && (bool?)settings.Snapshot()["reroll"] == true,
         "new_smart_route_protects_the_existing_game_and_screens_only_at_opening");

@@ -48,7 +48,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public PcrLabyrinthModelSetup BattleModelSetup { get; }
     // Summaries show the current draft without validating, changing or saving it.
     public sealed record SectionOverview(string Targets, string Route, string Team, string Shop,
-        string Events, string Opening, string Recognition, string Capture);
+        string Events, string Opening, string Recognition);
 
     public SectionOverview Overview {
         get {
@@ -86,8 +86,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 : custom == 0 ? "全部自动选人" : $"{custom} 个公会使用自定义阵容";
             return new SectionOverview(targets, route,
                 $"{selection}Boss {BossMode} · {equipment} · 玩家评分 {PlayerWeight}%",
-                shop, events, opening, $"{ResponseIntervalMs} 毫秒 · {(AutoDatabaseUpdate ? "自动检查更新" : "不检查更新")}",
-                PcrCaptureBackends.IsKnown(CaptureBackend) ? PcrCaptureBackends.UiLabel(CaptureBackend) : "请核对截图方案");
+                shop, events, opening, $"{ResponseIntervalMs} 毫秒 · {(AutoDatabaseUpdate ? "自动检查更新" : "不检查更新")}");
         }
     }
     public bool CanEditCredentials => !credentialsDeferred;
@@ -312,10 +311,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private int ExLimit => int.TryParse(Difficulty, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n == 1 ? 16 : 29;
     public string[] ThirdChoices { get; } = { "必须遗物", "必须事件", "两者都行" };
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RouteHint), nameof(BattleModelHint), nameof(TargetScoreHint), nameof(OpeningScoreHint))] private string difficulty = "5";
-    // Labyrinth's own screenshot scheme. The option list, labels and note come
-    // from the shared PcrCaptureScheme module; other profiles that offer the same
-    // MAA-level option keep their own separately saved value.
-    [ObservableProperty] private string captureBackend = PcrCaptureScheme.Default;
     [ObservableProperty] private bool buyRelics = true;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsScoreRoute), nameof(IsSmartScoreRoute), nameof(HasScoreOptions),
@@ -608,7 +603,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         ["version"]=1, ["difficulty"]=5, ["reroll"]=newAccount,
         ["route"]=new JObject {
             ["mode"]="smart_score", ["target_score"]=DefaultScoreTarget, ["score_screening"]="smart",
-            ["score_max_rerolls"]=newAccount ? 100 : 0, ["score_max_restarts"]=newAccount ? 2 : 0,
+            ["score_max_rerolls"]=newAccount ? MaxRerolls : 0, ["score_max_restarts"]=newAccount ? 2 : 0,
             ["opening_min_score"]=0, ["settlement_min_score"]=newAccount ? DefaultScoreTarget : 0,
             ["score_action"]=newAccount ? "continuous" : "hint", ["third_choice"]="either",
             ["area3_bosses"]=new JArray(), ["area5_bosses"]=new JArray()
@@ -622,9 +617,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             _ => PcrAccountChannelCatalog.AccountPassword
         };
         Difficulty=d["difficulty"]?.ToString() ?? "5";
-        var captureBackend=d["capture_backend"];
-        CaptureBackend=PcrCaptureScheme.Normalize(captureBackend?.Type==JTokenType.String
-            ? captureBackend.Value<string>() : null);
         BuyRelics=(bool?)d["buy_relics"] ?? true;
         var strategy=d["strategy"] as JObject ?? new JObject();
         {
@@ -1062,7 +1054,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             ["buy_relics"]=BuyRelics,["refresh_shop"]=true,["strategy"]=StrategySnapshot(),["route"]=route };
         // Only legacy routes count the first map in their wire format.
         if (!IsSmartScoreRoute)
-            settings["max_attempts"] = Number(LegacyMaxRerolls, 0, MaxLegacyRerolls, "刷取次数") + 1;
+            settings["max_attempts"] = Number(LegacyMaxRerolls, 0, MaxRerolls, "刷取次数") + 1;
         return settings;
     }
     public JObject BuildStartRequest(string adbPath,string serial,bool webgpu,bool cpuOnly,bool deferCapture=false) {
@@ -1071,7 +1063,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         var channel=CurrentChannel;
         if (channel is not { IsEnabled: true })
             throw new InvalidOperationException(!string.IsNullOrWhiteSpace(channel?.Tip) ? channel!.Tip : "当前渠道暂不可用，请重新选择渠道。");
-        var backend=PcrCaptureScheme.Require(CaptureBackend);
+        var backend=PcrCaptureScheme.ConnectionBackend(vm.Processor.InstanceConfiguration);
         var request=new JObject { ["version"]=1,["settings"]=snapshot,["server"]=Server,
             ["keep_old_run"]=false,
             ["webgpu"]=webgpu,["cpu_only"]=cpuOnly,["capture_backend"]=backend,
@@ -1106,7 +1098,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             SaveRouteDrafts(data);
             data["draft_access_mode"]=NeedsLoginChoice ? "pending" : "protocol";
             data["token_source"]=UseDeviceToken || !CanUsePasswordLogin ? "device" : "password";
-            data["capture_backend"]=PcrCaptureScheme.Require(CaptureBackend);
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();
             data["draft_goals"]=new JArray(Goals.Select(g=>new JObject { ["guild_id"]=g.GuildId,["enabled"]=g.Enabled,["clears"]=g.Clears,["mode"]=g.Mode }));
             var value=data.ToString(Formatting.None);
