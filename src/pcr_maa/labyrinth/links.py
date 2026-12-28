@@ -162,6 +162,33 @@ def preferred_choice(offers,ordered_elements=ELEMENT_PRIORITY):
     return min(offers,key=lambda offer:ordered_elements.index(offer.element))
 
 
+def plan_link(offers, profiles, owned, forecast, priority=ELEMENT_PRIORITY):
+    """Choose one of the three observed elements. A missing pool falls back as a set."""
+    from .decision import Decision, DecisionPolicy
+    from .recruitment import Roster
+    from .route_planning import RATES, ROLE_POINTS
+
+    baseline = preferred_choice(offers, priority)
+    roster = Roster(profiles, owned, forecast)
+    gains = roster.compare({o.element: (roster.elements.get(o.element), o.quantity) for o in offers}, forecast)
+    if not gains:
+        return baseline, '角色池不完整，沿用属性顺序'
+    mode = forecast.state.get('route_mode', 'smart_score')
+    unit = ROLE_POINTS * RATES[forecast.difficulty - 1] / 100
+    selected = []
+    for optimistic in (False, True):
+        proposals = []
+        for offer in sorted(offers, key=lambda o: priority.index(o.element)):
+            gain = gains[offer.element]
+            added = gain.no_duplicates if optimistic else gain.added
+            proposals.append(Decision(offer, added * unit + gain.points, gain.win,
+                                      -gain.seconds, fit=gain.fit, reason=gain.describe()))
+        selected.append(DecisionPolicy.decide(mode, proposals, 'recruit', 0))
+    winner, optimistic = selected
+    note = '，抽取规则会影响首选，按允许重复估算' if winner.action != optimistic.action else ''
+    return winner.action, f'{winner.action.element}属性，{winner.reason}{note}'
+
+
 def selection_override(offers,slot):
     offers=_validate_offers(offers)
     if type(slot) is not int or slot not in (0,1,2):raise BatchStopped('link_guard_invalid')
@@ -258,7 +285,7 @@ class MaaLinkReward:
             raise BatchStopped('link_input_unknown' if input else 'link_result_unknown')
         return receipt
 
-    def choose(self, batch, enter_id, reward_id, *, ordered_elements=ELEMENT_PRIORITY):
+    def choose(self, batch, enter_id, reward_id, *, ordered_elements=ELEMENT_PRIORITY, planning=None):
         from .. import native
         from .scene import read_item_reward_through_connection
         if (type(enter_id) is not int or enter_id <= 0 or type(reward_id) is not str
@@ -276,7 +303,11 @@ class MaaLinkReward:
             raise BatchStopped('blocked_in_flight')
         offers = link_offers(self._run('LabyLinkObserved'))
         with self.timings.measure('strategy'):
-            selected = preferred_choice(offers, ordered_elements)
+            if planning is not None and ordered_elements == ELEMENT_PRIORITY:
+                selected, note = plan_link(offers, *planning(), priority=ordered_elements)
+                batch.emit_log(f'连结印记 · {note}')
+            else:
+                selected = preferred_choice(offers, ordered_elements)
         fields = dict(enter_id=enter_id, reward_id=reward_id, slot=selected.slot,
                       element=selected.element, imprint_name=selected.element+'属性的随机印记',
                       quantity=selected.quantity)

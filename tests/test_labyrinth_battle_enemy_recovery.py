@@ -14,7 +14,7 @@ def challenge(layout='multi', *, pair=1):
     return dict(page='challenge', layout=layout, target=list(box), encounter_id=None)
 
 
-def scenario(monkeypatch, returns, *, model=True, available=True, dual=False, floor5=None, details=None):
+def scenario(monkeypatch, returns, *, model=True, available=True, dual=False, floor5=None, details=None, destruction=False):
     """Each item after CloseOnce specifies a read duration and a page or exception."""
     state = NS(now=0., tasks=[], actions=[], saved=[], deadlines=[], detail_deadlines=[], stopped=False)
     monkeypatch.setattr(native, 'active_now', lambda: state.now)
@@ -23,6 +23,8 @@ def scenario(monkeypatch, returns, *, model=True, available=True, dual=False, fl
         name, hp, qid = {50401: ('multi_ny_karyl_shadow', 8118225, 770521001),
                          50602: ('multi_kurumi_shadow', 13314615, 770520901)}[floor5]
         level, block = 400, floor5
+    elif destruction:
+        name, level, hp, qid, block = 'multi_destruction_relic', 370, 1714280, 770220801, 20503
     elif dual:
         name, level, hp, qid, block = 'queen_bee', 590, 48000000, 770421301, 40502
     else:
@@ -32,7 +34,7 @@ def scenario(monkeypatch, returns, *, model=True, available=True, dual=False, fl
     reader = object.__new__(encounters.MaaEncounter)
     reader.tasker, reader.namespace, reader.stamp = object(), 'Test', lambda **kw: kw
     reader._panel_ready = lambda: available
-    batch = NS(settings=NS(difficulty=2), last_frame=0)
+    batch = NS(settings=NS(difficulty=5 if destruction else 2), last_frame=0)
     node = Node(block, block // 10000, block // 100 % 100, block % 100, 3, (), None)
     route = Route(7, (node,), (node,), 'protocol')
     ids = [qid + 4, qid] if dual else list(range(qid, qid + 5))
@@ -255,6 +257,18 @@ def test_floor_five_rechecks_one_whole_profile_without_guessing_hp(monkeypatch, 
     assert [r['task_id'] for r in detail.receipts] == [1, 2, 4, 5, 5 + len(returned)]
     assert case.saved[0]['native'] is detail.receipts[2]
     assert case.capture(detail)['quest_id'] == case.qid
+
+
+@pytest.mark.parametrize('second_name', ['破坏·遗物', '破坏・遗物'])
+def test_d5_detail_rereads_a_missed_bar_with_the_client_middle_dot(monkeypatch, second_name):
+    # D5 20503. The first bar read had an extra letter. Keep both verified
+    # readings and accept only the same exact guide name after normalization.
+    changes = [(.4, dict(_MISS, raw_name='破坏·遗物')), (.4, dict(raw_name=second_name))]
+    case = scenario(monkeypatch, [(.2, challenge())], destruction=True, details=changes)
+    result = case.observe()
+    assert case.detail_deadlines == [10., 10.]
+    assert case.actions == ['OpenOnce', 'CloseOnce']
+    assert case.capture(result['model_detail'])['quest_id'] == 770220801
 
 
 @pytest.mark.parametrize('profile', [

@@ -5,7 +5,7 @@ remain the responsibility of the Maa adapter, using a new frame after input.
 """
 from dataclasses import dataclass
 
-# One table for both entry modes. Guilds 6..10 were added from
+# One table for all login methods. Guilds 6..10 were added from
 # SatenRuiko10032/limingjie-assistant a9ac22e6. The guild 2 healer fallback
 # and guild 8 trio follow Flysky701/LimingjieDesktop 6271e88f, checked
 # against the CN selection lists. See LABYRINTH_GUILD_ROSTERS.md.
@@ -64,7 +64,7 @@ def relic_focus(stacks,*,locked_focus=None,priority=(),debuff_pivot_minimum=12,d
 
 
 def choose_relic(offers, *, priority=(), planning=None, explain=None):
-    """Filter to the highest tier before evaluating any party or shop benefits.
+    """With a verified protocol snapshot compare every identified card.
 
     A visible three-star card is a proven maximum even if another card's
     tier was unreadable. Otherwise do not silently favor a lower-tier card.
@@ -94,6 +94,11 @@ def choose_relic(offers, *, priority=(), planning=None, explain=None):
             best, key = offer, rank
     if unknown and (key is None or key[0] < 3):
         return None
+    if (getattr(planning, 'state', {}).get('route_mode') in ('smart_score', 'stable', 'fast')
+            and len(offers) > 1 and not unknown
+            and all(getattr(card, 'identity', None) is not None for card in offers)):
+        from .relic_planning import choose_free
+        return choose_free(offers, planning, weights, explain=explain)
     if (planning is not None and len(highest) > 1
             and all(getattr(card, 'identity', None) is not None for card in highest)):
         # The fallback above also covers OCR-only cards, including mixed

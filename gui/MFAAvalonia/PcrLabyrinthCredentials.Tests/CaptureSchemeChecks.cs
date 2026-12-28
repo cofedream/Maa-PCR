@@ -10,27 +10,19 @@ using MFAAvalonia.ViewModels.Pages;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-// The screenshot scheme is a shared module: the Labyrinth page embeds its selector,
-// the profile saves its own value, and the start request carries it to the Python
-// child. No device, controller or network is used here.
+// The active connection owns capture. No device, controller or network is used here.
 internal static class CaptureSchemeChecks
 {
     private const string DefaultBackend = "raw-gzip";
-    private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     internal static void Run(string sourceRoot, Func<InstanceConfiguration, TaskQueueViewModel> owner,
         Action<bool, string> require)
     {
         var gui = Path.Combine(sourceRoot, "gui", "MFAAvalonia", "MFAAvalonia");
-        XElement Labyrinth(string name) => XDocument.Load(Path.Combine(gui, "Pcr", "PcrLabyrinthView.axaml"))
-            .Descendants().Single(node => ((string?)node.Attribute(Xaml + "Name") ?? (string?)node.Attribute("Name")) == name);
-
-        require(Labyrinth("CaptureSchemeSettings").Name.LocalName == "StackPanel", "labyrinth_capture_section_present");
-        var labyrinthSelector = Labyrinth("LabyrinthCaptureSchemeSelector");
-        require(labyrinthSelector.Name.LocalName == "PcrCaptureSchemeSelector"
-            && ((string?)labyrinthSelector.Attribute("Backend"))?.Contains("LabyrinthSettings.CaptureBackend",
-                StringComparison.Ordinal) == true,
-            "labyrinth_page_embeds_shared_capture_selector");
+        var page = XDocument.Load(Path.Combine(gui, "Pcr", "PcrLabyrinthView.axaml"));
+        require(!page.Descendants().Any(node => node.Name.LocalName == "PcrCaptureSchemeSelector"
+                || (string?)node.Attribute("Name") == "CaptureSettings"),
+            "labyrinth_has_no_second_capture_selector");
 
         // The shared selector must show the player-facing label and note, not the
         // option record's ToString().
@@ -70,8 +62,8 @@ internal static class CaptureSchemeChecks
         const string id = "pcr-capture-scheme";
         const string adbPath = @"C:\fixture\adb.exe";
         const string serial = "127.0.0.1:16384";
-        var settings = new PcrLabyrinthSettings(owner(new InstanceConfiguration(id)));
-        require(settings.CaptureBackend == DefaultBackend, "labyrinth_capture_defaults_to_raw_gzip");
+        var connection = new InstanceConfiguration(id);
+        var settings = new PcrLabyrinthSettings(owner(connection));
         settings.ExpectedPlayerId = "123456789";
         settings.Username = "fixture-user";
         settings.Password = "fixture-password";
@@ -79,30 +71,46 @@ internal static class CaptureSchemeChecks
         require((string?)request["capture_backend"] == DefaultBackend
             && !request.ContainsKey("capture_extras"), "labyrinth_start_request_defaults_to_raw_gzip");
 
-        settings.CaptureBackend = "encode";
-        require(settings.Status.StartsWith("已自动保存", StringComparison.Ordinal),
-            "labyrinth_capture_change_saves_automatically");
-        var reopened = new PcrLabyrinthSettings(owner(new InstanceConfiguration(id)));
-        require(reopened.CaptureBackend == "encode", "labyrinth_capture_persists_per_profile");
-        var encodeRequest = settings.BuildStartRequest(adbPath, serial, false, true);
-        require((string?)encodeRequest["capture_backend"] == "encode"
-            && !encodeRequest.ContainsKey("capture_extras"), "labyrinth_start_request_carries_the_scheme");
+        foreach (var (method, expected) in new[] {
+            ("Encode", "encode"), ("RawByNetcat", "raw-netcat"), ("MinicapStream", "minicap-stream"),
+            ("MinicapDirect", "minicap-direct"), ("EncodeToFileAndPull", "encode-pull"),
+            ("RawWithGzip", "raw-gzip-only"), ("None", DefaultBackend) })
+        {
+            connection.SetValueAndPersist(ConfigurationKeys.AdbControlScreenCapType, method);
+            var next = settings.BuildStartRequest(adbPath, serial, false, true);
+            require((string?)next["capture_backend"] == expected && !next.ContainsKey("capture_extras")
+                    && next["settings"]?["capture_backend"] == null,
+                "labyrinth_follows_connection_at_next_start_" + method);
+        }
+        require((string?)request["capture_backend"] == DefaultBackend, "existing_start_snapshot_is_unchanged");
 
-        // A value from a newer/older build must not brick the account.
         var stale = new InstanceConfiguration("pcr-capture-scheme-stale");
         stale.SetValueAndPersist(PcrLabyrinthSettings.Key, new JObject {
             ["goals"] = new JArray(new JObject { ["guild_id"] = 1, ["clears"] = 1 }),
-            ["capture_backend"] = "bogus" }.ToString(Formatting.None));
-        require(new PcrLabyrinthSettings(owner(stale)).CaptureBackend == DefaultBackend,
-            "labyrinth_capture_unknown_saved_value_falls_back");
+            ["draft_access_mode"] = "protocol", ["capture_backend"] = "emulator-extras" }.ToString(Formatting.None));
+        stale.SetValueAndPersist(ConfigurationKeys.AdbControlScreenCapType, "Encode");
+        var migrated = new PcrLabyrinthSettings(owner(stale));
+        migrated.ExpectedPlayerId = "123456789";
+        migrated.Username = "fixture-user";
+        migrated.Password = "fixture-password";
+        migrated.Save();
+        var saved = InstanceConfiguration.ReadValueFromFile("pcr-capture-scheme-stale", PcrLabyrinthSettings.Key);
+        require(saved != null && !JObject.Parse(saved).ContainsKey("capture_backend")
+                && (string?)migrated.BuildStartRequest(adbPath, serial, false, true)["capture_backend"] == "encode",
+            "old_capture_override_is_ignored_and_not_resaved");
+        require((string?)settings.BuildStartRequest(adbPath, serial, false, true)["capture_backend"] == DefaultBackend,
+            "connections_do_not_share_instance_overrides");
 
         // emulator-extras needs a resolved vendor; without one Start refuses before
         // any device work instead of silently falling back to another scheme.
-        var extras = new PcrLabyrinthSettings(owner(new InstanceConfiguration("pcr-capture-scheme-extras")));
+        var extraConfig = new InstanceConfiguration("pcr-capture-scheme-extras");
+        extraConfig.SetValueAndPersist(ConfigurationKeys.AdbControlScreenCapType, "EmulatorExtras");
+        var extras = new PcrLabyrinthSettings(owner(extraConfig));
         extras.ExpectedPlayerId = "123456789";
         extras.Username = "fixture-user";
         extras.Password = "fixture-password";
-        extras.CaptureBackend = "emulator-extras";
+        require((string?)extras.BuildStartRequest(adbPath, serial, false, true, deferCapture: true)["capture_backend"]
+            == "emulator-extras", "explicit_mumu_is_resolved_by_the_owner");
         var refused = false;
         try { extras.BuildStartRequest(adbPath, serial, false, true); }
         catch (InvalidOperationException) { refused = true; }

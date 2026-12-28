@@ -12,10 +12,24 @@ public partial class PcrLabyrinthSettings
     private const int DefaultScoreTarget = 50000;
     internal const int OpeningScoreMargin = 1000;
     internal static int OpeningScoreFloor(int target) => Math.Max(0, target - OpeningScoreMargin);
-    private const int MaxScoreRerolls = 9999;
-    private const int MaxLegacyRerolls = 4999;
+    private const int MaxRerolls = 9999;
     private (string Target, string Minimum) otherScoreDraft = ("0", "0");
     private readonly JObject scoreTargets = new();
+    private readonly JObject scoreLimits = new();
+    [ObservableProperty] private bool checkSettlement;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(OpeningScoreHint))] private string openingMinScore = "";
+    [ObservableProperty] private string scoreMaxRestarts = "0";
+    private void LoadLimits() {
+        var saved = scoreLimits[LevelKey(Level)];
+        CheckSettlement = (bool?)saved?["check"] ?? false;
+        OpeningMinScore = (string?)saved?["opening"] ?? "";
+    }
+    private void RememberLimits() {
+        if (ready && IsSmartScoreRoute && Level != 0 && ValidDraft(OpeningMinScore))
+            scoreLimits[LevelKey(Level)] = new JObject { ["check"]=CheckSettlement, ["opening"]=OpeningMinScore };
+    }
+    partial void OnCheckSettlementChanged(bool value) => RememberLimits();
+    partial void OnOpeningMinScoreChanged(string value) => RememberLimits();
     private int Level => int.TryParse(Difficulty, NumberStyles.None, CultureInfo.InvariantCulture, out var level)
         && level is >= 1 and <= 5 ? level : 0;
     private static int ReferenceScore(int level) => level switch {
@@ -36,18 +50,21 @@ public partial class PcrLabyrinthSettings
         get {
             if (!IsSmartScoreRoute) return "";
             if (!int.TryParse(ScoreMaxRerolls, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
-                || count is < 0 or > MaxScoreRerolls) return $"刷开局次数上限请填 0–{MaxScoreRerolls}。";
-            if (count == 0) return "不按分数筛图，不自动重刷。Boss 等路线条件仍生效。";
+                || count is < 0 or > MaxRerolls) return $"刷开局次数上限请填 0–{MaxRerolls}。";
+            if (!string.IsNullOrWhiteSpace(OpeningMinScore))
+                return ValidDraft(OpeningMinScore)
+                    ? $"只接受原始预计分达到 {OpeningMinScore} 的路线。次数用完仍不达标时保留末图。"
+                    : "最低开局分请填 1–999999，留空使用智能判断。";
+            if (count == 0) return "不自动换图。指定 Boss 等条件仍然生效。";
             if (Level == 0) return "";
             if (!int.TryParse(EffectiveTarget, NumberStyles.None, CultureInfo.InvariantCulture, out var target)
                 || target is < 1 or > 999999) return "目标分数请填 1–999999，或留空采用参考分。";
-            return $"选中路线的原始预计分至少达到 {OpeningScoreFloor(target):N0} 分才开打（目标减 {OpeningScoreMargin:N0} 分）。"
-                + "次数用完仍低于门槛，或无法确认达到门槛时，保留本图并停止。";
+            return $"智能筛图参考线为 {OpeningScoreFloor(target):N0} 分。难度 5 换图额度充足时优先选接近目标的图，再看同条件地图和同账号战绩。";
         }
     }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Reroll), nameof(AutoScreening), nameof(OpeningScoreHint))]
-    private string scoreMaxRerolls = "2";
+    private string scoreMaxRerolls = MaxRerolls.ToString(CultureInfo.InvariantCulture);
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Reroll))]
     private string legacyMaxRerolls = "99";
 
@@ -65,6 +82,7 @@ public partial class PcrLabyrinthSettings
         ready = false;
         try {
             TargetScore = CurrentDraft;
+            LoadLimits();
             ScoreMigrationNotice = "";
         } finally { ready = true; }
     }
@@ -93,7 +111,7 @@ public partial class PcrLabyrinthSettings
     public bool HasScoreOptions => IsScoreRoute || IsSmartScoreRoute;
     public bool HasScoreTarget => TargetScore != "0";
     public bool IsLegacyRoute => RouteKey is "value" or "template" or "score";
-    public bool ShowLegacyRouteNotice => !UseScreenRoute && IsLegacyRoute;
+    public bool ShowLegacyRouteNotice => IsLegacyRoute;
     public bool HasLegacyMinimum => HasScoreOptions && MinExBattles != "0";
     public string LegacyMinimumHint => $"旧配置要求至少 {MinExBattles} 场 EX。取消后不再限制场次。";
     public string LegacyRouteSummary => RouteKey switch {
@@ -102,9 +120,6 @@ public partial class PcrLabyrinthSettings
         "score" => HasScoreTarget ? $"沿用旧版冲分，目标 {TargetScore} 分。" : "沿用旧版冲分，未设目标分数。",
         _ => ""
     };
-    public bool CanSwitchToScreen => screenCandidate && bossCatalog != null && !UseScreenRoute
-        && !Area3Bosses.Any(choice => choice.Selected) && !Area5Bosses.Any(choice => choice.Selected);
-
     private void SelectRoute(string next)
     {
         if (!ready || !vm.CanEditPcrTarget || next == RouteMode) return;
@@ -117,28 +132,14 @@ public partial class PcrLabyrinthSettings
                         scoreTargets[LevelKey(Level)] = TargetScore;
                     otherScoreDraft = (TargetScore, MinExBattles);
                 }
-                ScoreMaxRerolls = "0";
+                ScoreMaxRerolls = ScoreMaxRestarts = "0";
+                LoadLimits();
             } else LegacyMaxRerolls = "0";
         } finally { ready = true; }
         RouteMode = next;
     }
 
     [RelayCommand] private void SwitchToSmart() => SelectRoute(RouteLabels["smart_score"]);
-    [RelayCommand] private void SwitchToScreen() {
-        if (!ready || !vm.CanEditPcrTarget || !CanSwitchToScreen) return;
-        // Old profiles may require protocol access solely because of shop_planning.
-        ready = false;
-        try {
-            LegacyMaxRerolls = "0";
-            AdaptiveShop = false;
-        } finally { ready = true; }
-        if (!IsValueRoute) RouteMode = RouteLabels["value"];
-        else {
-            NotifyAccessRoute();
-            vm.NotifyPcrSelectionChanged();
-            SaveCore(automatic:true);
-        }
-    }
     [RelayCommand] private void ClearLegacyMinimum() {
         if (ready && vm.CanEditPcrTarget && HasLegacyMinimum) MinExBattles = "0";
     }
@@ -187,7 +188,22 @@ public partial class PcrLabyrinthSettings
                     scoreTargets[key] = draft;
             }
         }
-        var target = route?["target_score"]?.ToString() ?? "0";
+        scoreLimits.RemoveAll();
+        if (settings["draft_score_limits"] is JObject savedLimits) {
+            for (var i = 1; i <= 5; i++) {
+                var key = LevelKey(i);
+                if (savedLimits[key] is JObject item && item["check"]?.Type == JTokenType.Boolean
+                    && item["opening"] is JValue { Value: string text } && ValidDraft(text))
+                    scoreLimits[key] = item.DeepClone();
+            }
+        }
+        var floor = smart?["settlement_min_score"]?.ToString() ?? "0";
+        CheckSettlement = floor != "0";
+        OpeningMinScore = smart?["opening_min_score"]?.ToString() is string min && min != "0" ? min : "";
+        ScoreMaxRestarts = smart?["score_max_restarts"]?.ToString() ?? "0";
+        if (smart != null && Level != 0)
+            scoreLimits[LevelKey(Level)] = new JObject { ["check"]=CheckSettlement, ["opening"]=OpeningMinScore };
+        var target = CheckSettlement ? floor : route?["target_score"]?.ToString() ?? "0";
         ScoreMigrationNotice = "";
         if (smart == null) {
             TargetScore = target;
@@ -208,7 +224,7 @@ public partial class PcrLabyrinthSettings
         ScoreMaxRerolls = enabled ? smart["score_max_rerolls"]?.ToString() ?? "2" : "0";
 
         var existing = (string?)scoreTargets[LevelKey(Level)];
-        var oldPreset = existing == null && Level is >= 1 and <= 4 && target is "40000" or "45000" or "50000";
+        var oldPreset = !smart.ContainsKey("score_max_restarts") && existing == null && Level is >= 1 and <= 4 && target is "40000" or "45000" or "50000";
         var useReference = target == "0" || followedDifficulty || oldPreset;
         var matches = existing != null && (existing.Length == 0
             ? ReferenceScore(Level).ToString(CultureInfo.InvariantCulture) : existing) == target;
@@ -228,13 +244,18 @@ public partial class PcrLabyrinthSettings
         if (target > 0 || IsSmartScoreRoute) route["target_score"] = target;
         if (minimum > 0) route["min_ex_battles"] = minimum;
         if (!IsSmartScoreRoute) return;
-        route["score_action"] = AutoScreening ? "opening" : "hint";
+        route["opening_min_score"] = string.IsNullOrWhiteSpace(OpeningMinScore) ? 0
+            : Number(OpeningMinScore, 1, 999999, "最低开局分");
+        route["settlement_min_score"] = CheckSettlement ? target : 0;
+        route["score_max_restarts"] = Number(ScoreMaxRestarts, 0, MaxRerolls, "整局重打次数");
+        route["score_action"] = CheckSettlement ? "continuous" : AutoScreening ? "opening" : "hint";
         route["score_screening"] = "smart";
-        route["score_max_rerolls"] = Number(ScoreMaxRerolls, 0, MaxScoreRerolls, "重刷上限");
+        route["score_max_rerolls"] = Number(ScoreMaxRerolls, 0, MaxRerolls, "重刷上限");
     }
 
     private void SaveRouteDrafts(JObject settings)
     {
+        if (scoreLimits.Count != 0) settings["draft_score_limits"] = scoreLimits.DeepClone();
         var drafts = (JObject)scoreTargets.DeepClone();
         if (IsSmartScoreRoute)
             drafts[LevelKey(Level)] = string.IsNullOrWhiteSpace(TargetScore) ? "" : TargetScore;
@@ -242,7 +263,7 @@ public partial class PcrLabyrinthSettings
         if (!IsSmartScoreRoute) return;
         // Preserve the inactive route independently without validating an abandoned edit.
         var valid = int.TryParse(LegacyMaxRerolls, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
-            && count is >= 0 and <= MaxLegacyRerolls;
+            && count is >= 0 and <= MaxRerolls;
         settings["draft_legacy_route"] = new JObject {
             ["reroll"] = valid && count > 0, ["max_attempts"] = valid ? count + 1 : 1,
             ["target_score"] = otherScoreDraft.Target, ["min_ex_battles"] = otherScoreDraft.Minimum

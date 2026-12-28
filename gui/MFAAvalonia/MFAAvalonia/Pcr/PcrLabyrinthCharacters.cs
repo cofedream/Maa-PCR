@@ -54,7 +54,7 @@ public sealed class PcrLabyrinthGuildRoster {
     public int GuildId { get; }
     public string Name { get; }
     public IReadOnlyList<PcrLabyrinthCharacter> Characters { get; }
-    // 三个槽位的内置默认候选：GUI 只回显；未自定义时 Python 使用同一份默认（测试校验一致）。
+    // 三个槽位的内置默认候选：GUI 回显这一备用名单，自动选人缺少资料时 Python 也使用它。
     public IReadOnlyList<IReadOnlyList<string>> Defaults { get; }
     // 公会开局附赠角色（如有），不可编辑。
     public IReadOnlyList<string> Granted { get; }

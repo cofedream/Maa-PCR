@@ -599,7 +599,7 @@ class SceneRecognition(CustomRecognition):
                 and not move_modal and (connection is None or connection['score']<.8)):
             read('DATE');read('DISCONNECT')
             if 'DATE' not in anchors and 'DISCONNECT' not in anchors:
-                from .screen_entry import settlement_home
+                from .home_readback import settlement_home
                 idle_home=settlement_home(context,argv.image,read)
         if idle_home is None and not move_modal and (connection is None or connection['score']<.8) and (scope is None or
                 'battle_defeat' in scope and ('battle_victory' in scope or 'boss_summary' in scope)):

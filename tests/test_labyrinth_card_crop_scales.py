@@ -41,6 +41,42 @@ def test_conflicting_trusted_crops_revoke_identity(matcher, monkeypatch):
     assert actual.rival_margin < cr.RIVAL_MARGIN
 
 
+@pytest.mark.parametrize('page', ['battle', 'boss'])
+@pytest.mark.parametrize('wide,hint,expected', [(.694, .611, '1293'), (.53, .611, '1293'),
+                                                (.694, None, '1293'), (.53, .51, None)])
+def test_member_identity_is_checked_even_when_tight_crop_looks_trusted(matcher, monkeypatch, page, wide, hint, expected):
+    frame = np.full((720, 1280, 3), 240, np.uint8)
+    roster = ['1170', '1293']
+    # There is no duplicate in the team to warn us about the first crop.
+    def slots(frame, *, refine=True):
+        if refine:
+            return [(61, 539, 133, 133)]
+        # A missing fixed slot must not borrow the next member's portrait.
+        return ([(63, 541, 130, 130)] if hint else []) + [(209, 541, 130, 130)]
+
+    def match(frame, box, **options):
+        assert options['roster'] == roster
+        scores = {(67, 545, 119, 119): (.520, .455),
+                  (64, 542, 127, 127): (.297, wide),
+                  (66, 544, 124, 124): (.304, hint)}[box]
+        candidates = sorted((cr.IconCandidate(role, role, '31', score, role, role+'31')
+                             for role, score in zip(roster, scores)), key=lambda c: -c.confidence)
+        best, other = candidates
+        return cr.IconMatch(best.character_id, best.name, best.variant, best.confidence,
+                            other.confidence, best.confidence-other.confidence, True, tuple(candidates), best.unit_icon_id)
+
+    monkeypatch.setattr(matcher, 'match', match)
+    monkeypatch.setattr(cr, 'detect_grid', lambda *a, **kw: [])
+    monkeypatch.setattr(cr, 'member_slots', slots)
+    monkeypatch.setattr(cr, 'boss_team_index', lambda frame: 1)
+    reader = cr.CharacterRecognizer(matcher=matcher)
+    for members_only in (False, True):
+        result = reader.recognize(frame, page, roster=roster, current_filter='ALL', members_only=members_only)
+        assert result['selected'] == ([expected] if expected else [])
+        assert result['members'][0]['trusted'] == bool(expected)
+    assert result['stable']
+
+
 @pytest.fixture
 def grid(matcher, monkeypatch):
     frame = np.full((720, 1280, 3), 245, np.uint8)

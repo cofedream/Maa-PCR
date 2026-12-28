@@ -1,7 +1,8 @@
 """Screen-only ordinary self-pick tickets. Each action sends at most one input."""
 from .batch import BatchStopped
 from .character_recognition import canonical_id, game_unit_id
-from .rewards import ranked_role, screen_held, screen_role_forecast, screen_roster
+from .rewards import ranked_role
+from .screen_replay_state import screen_held, screen_role_forecast, screen_roster
 from .roles import Context, configured_optimizer, strategy_value
 
 

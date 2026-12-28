@@ -1,4 +1,4 @@
-"""Compare only the highest-star free relics, after card identity checks.
+"""Compare confirmed free relics and the thresholds their marks unlock.
 
 Adapted independently from Flysky701/LimingjieDesktop 6271e88f,
 MarginalEval.kt:291–329 (CC BY-NC-SA 4.0). Use our actual remaining route,
@@ -12,7 +12,7 @@ from .route_planning import BOSS, EX, RATES, RELIC, WIN_POINTS
 
 
 def from_actions(actions, route, node):
-    """Take a read-only snapshot only when two or more top-tier cards tie."""
+    """Capture the verified inventory and the remaining route at this offer."""
     from .event_context import protocol_boundary
     from .event_battle import verified_inventory
 
@@ -191,3 +191,46 @@ def break_tie(offers, forecast, weights, *, explain=None):
     if explain is not None:
         explain(f'同为 {selected.rarity} 星，选择第 {selected.slot + 1} 格，{reason}')
     return selected
+
+
+def mark_gain(current, bonus):
+    """All five series use these trigger counts in CN labyrinth_relic_mark_effect."""
+    after = min(15, current + bonus)
+    unlocked = next((n for n in (15, 9, 4) if current < n <= after), 0)
+    return unlocked, max(0, after - current)
+
+
+def choose_free(offers, forecast, weights, *, explain=None):
+    """A new relic scores equally at any tier. Compare the effects separately."""
+    from .decision import Decision, DecisionPolicy
+    owned = set(forecast.state.get('owned_relic_ids', ()))
+    cards = {o.identity['id']: o for o in offers}
+    fresh = {uid: o for uid, o in cards.items() if uid not in owned}
+    cards = fresh or cards
+    battle = _battle_values(forecast, cards) if len(cards) > 1 and fresh else {}
+    party = _party_fit(forecast.state.get('owned'), cards) if not battle else {}
+    discount = _discount_points(forecast) if 40003 in fresh else 0
+    mode = forecast.state['route_mode']
+    rows = []
+    for uid, card in cards.items():
+        win_points, seconds = battle.get(uid, (0., 0.))
+        unlock, useful = mark_gain(card.current, card.bonus)
+        # The trigger count is a tie breaker, not an extra score award.
+        fit = (bool(unlock), weights.get(card.mark, 0), useful, party.get(uid, False), card.rarity)
+        points = win_points + (discount if uid == 40003 else 0)
+        rows.append((fit, Decision(card, points=points, seconds=seconds,
+                                   reason=f'{card.mark}达到 {unlock} 层' if unlock else f'{card.mark}有效增加 {useful} 层')))
+    if battle and mode in ('stable', 'fast'):
+        # Preserve the safest option before comparing kill times.
+        safest = max(battle[o.identity['id']][0] for o in cards.values())
+        rows = [row for row in rows if battle[row[1].action.identity['id']][0] == safest]
+    rows.sort(key=lambda row: row[0], reverse=True)
+    choice = DecisionPolicy.decide(mode, (row for _, row in rows), 'relic', 0)
+    if explain:
+        reason = choice.reason
+        if discount and choice.action.identity['id'] == 40003:
+            reason += f'，商店折扣预计增加 {discount} 分'
+        if battle:
+            reason += '，已比较下一场极难或首领战'
+        explain(f'免费遗物选择第 {choice.action.slot + 1} 格，{reason}')
+    return choice.action

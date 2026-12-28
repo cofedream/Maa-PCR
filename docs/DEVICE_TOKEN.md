@@ -55,7 +55,7 @@ B 服设备令牌模式下的 `expires` 来自 `users.db` 的 `expires`，过期
 
 - `token_source="device"`：允许 B 服，必须不带 `credentials`；只使用设备令牌，不发送、不保存账号密码。
 - `token_source="password"`（缺省值）：B 服允许 `account_password`；走既有 `login1/login2`，可继续使用 DPAPI 缓存的
-  账密/令牌。`access_mode="screen"` 的免协议识屏模式不登录账号，保持原有约束。
+  账密或令牌。黎明界仅接受 `access_mode="protocol"`，旧识屏配置需要重新选择登录方式。
 - B 服 `account_id` 仍是必填游戏玩家 ID，用于登录后 `viewer_id` 校验。
 - 切换登录方式不会清空原有账密、玩家 ID 或缓存；只有显式切换服务器才沿用清空旧服务器凭据并要求重填玩家 ID 的规则
   （若当前账号已填写内容会先弹出确认，取消则保留原数据）。

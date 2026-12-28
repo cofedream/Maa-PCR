@@ -6,12 +6,12 @@ area rules. Battle failure earns no incremental collection or store return.
 """
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from math import comb
 from time import monotonic
 
 from .event_battle import estimate_event_battles
+from .recruitment import Roster as _Roster
 from .event_forecast import Continuation, EventForecast
-from .event_outcomes import BATTLES, OPTIONS, PRINCIPAL, ROLE_CLASSES, outcomes, preferred, prize
+from .event_outcomes import BATTLES, OPTIONS, PRINCIPAL, ROLE_OPTIONS, outcomes, preferred, prize
 from .route_planning import RATES, RELIC_POINTS, ROLE_POINTS
 from .score_economy import battle_payout
 
@@ -26,6 +26,8 @@ class Evaluation:
     seconds: float
     source: str
     clear: float = 1.
+    fit: float = 0.
+    win_gain: float = 0.
 
     def rank(self, uid):
         return (-round(self.score, 8), -round(self.reaches, 8), round(self.seconds, 8), uid)
@@ -42,52 +44,6 @@ class _State:
 
 class _BudgetExceeded(Exception):
     pass
-
-
-def _draws(size, collected, count):
-    """Distribution of new recruits in a draw without replacement."""
-    count = min(size, count)
-    total = comb(size, count)
-    missing = size - collected
-    return {n: comb(missing, n) * comb(collected, count - n) / total
-            for n in range(max(0, count - collected), min(count, missing) + 1)}
-
-
-class _Roster:
-    def __init__(self, profiles, owned):
-        self.owned = frozenset(owned)
-        self.groups = {}
-        for uid, profile in profiles.items():
-            role = getattr(profile, 'data', {}).get('roleClass')
-            if role in ROLE_CLASSES:
-                self.groups.setdefault(role, set()).add(uid)
-        self.everyone = set().union(*self.groups.values())
-
-    def additions(self, branch):
-        """Use the actual class pool, including existing recruits, for random rolls."""
-        count, mode = branch.units, branch.selection
-        if not count or mode == 'battle':
-            return {count: 1.}
-        owned = self.owned | {'1047'} if branch.jun else self.owned
-        if mode in ROLE_CLASSES:
-            pools = [self.groups.get(mode, set())]
-        elif mode in ('choose_class', 'random_class'):
-            pools = list(self.groups.values())
-        else:
-            pools = [self.everyone]
-        pools = [p for p in pools if p]
-        if not pools:
-            # No catalogue evidence is available to distinguish these options.
-            return {count: 1.}
-        dist = {}
-        for pool in pools:
-            if mode.startswith('choose_'):
-                draw = {min(count, len(pool - owned)): 1.}
-            else:
-                draw = _draws(len(pool), len(owned & pool), count)
-            for n, mass in draw.items():
-                dist[n] = dist.get(n, 0.) + mass / len(pools)
-        return dist
 
 
 @lru_cache(maxsize=1)
@@ -121,12 +77,12 @@ class _Evaluator:
     def __init__(self, forecast, profiles, owned, overrides, chain, risks, deadline):
         self.f = forecast
         self.overrides, self.chain, self.risks = overrides, chain, risks
-        self.roster = _Roster(profiles, owned)
+        self.roster = _Roster(profiles, owned, forecast)
         self.known_relics = frozenset(forecast.state.get('owned_relic_ids') or ())
         self.deadline, self.visited = deadline, 0
         self.guild = forecast.state.get('guild_id')
         self.enhancements = forecast.state.get('enhance_node_ids') or ()
-        self.remaining = Continuation(forecast)
+        self.remaining = Continuation(forecast, self.roster)
         self.start = _State(forecast.wallet, self.remaining.jun, forecast.spendable)
         self.note = ('按后续路线和商店估算' if self.remaining.full else
                      '只计已知后续商店和收集' if self.remaining.shops else '无完整后续路线，只计收集收益')
@@ -227,6 +183,14 @@ def evaluate(ids, forecast, profiles, owned, overrides, chain, normal, extreme):
                                            deadline=deadline, **inputs)
         evaluator = _Evaluator(forecast, profiles, owned, overrides, chain, risks, deadline)
         result = {uid: evaluator.option(evaluator.start, uid, {uid // 10}) for uid in ids}
+        if ids and all(uid in ROLE_OPTIONS for uid in ids):
+            roster = evaluator.roster
+            gains = roster.compare({uid: (roster.groups.get(ROLE_OPTIONS[uid]), outcomes(uid)[0].units)
+                                    for uid in ids}, forecast)
+            for uid, gain in gains.items():
+                row = result[uid]  # Includes coins and the draw distribution exactly once.
+                result[uid] = replace(row, score=row.score + gain.points, fit=gain.fit, win_gain=gain.win,
+                                      seconds=row.seconds - gain.seconds, source=f'{row.source}，{gain.describe()}')
         evaluator.check()
         return result
     except _BudgetExceeded:

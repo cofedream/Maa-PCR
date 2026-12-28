@@ -323,3 +323,17 @@ def test_autoplay_only_collects_total_after_a_won_final_boss(tmp_path):
     assert payload['settled_score'] == 11400
     assert [e['block_id'] for e in payload['events'] if e['kind'] == 'node'] == [10101, 10201]
     assert runtime.inputs.count('settlement_next') == 3
+
+
+def test_real_coins_and_inferred_time_only_compare_against_the_last_adopted_team(tmp_path):
+    record = begin(tmp_path)
+    for block, killer in [(10201, None), (10401, 2)]:
+        record.event('formation', block_id=block, teams=[TEAM], selection='model',
+                     simulation='adopted', coins=1310, remaining=64.75)
+        record.event('battle_income', block_id=block, income=1350, inferred_seconds=60, inferred_team=killer)
+    record.event('formation', block_id=10201, teams=[TEAM], selection='model', simulation='timeout')
+    record.event('battle_income', block_id=10201, income=1305, inferred_seconds=57)
+    ex, boss, fallback = [row for row in record._record['events'] if row['kind'] == 'battle_income']
+    assert ex['gold_error'] == 40 and ex['time_error'] == -4.75
+    assert boss['inferred_team'] == 2 and 'time_error' not in boss
+    assert 'gold_error' not in fallback and 'time_error' not in fallback

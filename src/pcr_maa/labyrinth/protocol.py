@@ -12,7 +12,7 @@ import secrets
 from enum import Enum
 from contextlib import asynccontextmanager
 from pathlib import Path
-from time import monotonic
+from time import time
 import sys
 from urllib.parse import urlsplit
 from .. import player_log
@@ -35,11 +35,25 @@ class IdleAfterGateway:
         self.top = top
 
 
-class ActiveAfterGateway:
-    """New session TOP/RESUME/TOP. The owner still needs to prove no progress."""
-    def __init__(self, before, resumed, after, started):
-        self.before, self.resumed, self.after = before, resumed, after
-        self.started = started
+def _game_day():
+    return int((time() + 4 * 3600) // 86400)  # 04:00 China standard time
+
+
+def _tickets(items, *, refund=False):
+    """InventoryInfo.stock is the balance. count is only a change on RETIRE."""
+    if not items:
+        return None
+    balance = None
+    for item in items:
+        fields = item if isinstance(item, dict) else vars(item)
+        if fields.get('id') != 99013:
+            continue
+        stock = fields.get('stock')
+        if (balance is not None or type(stock) is not int or not 0 <= stock <= 99
+                or refund and 'count' in fields and (type(fields['count']) is not int or fields['count'] != 1)):
+            raise ProtocolFailure('passport_unverified')
+        balance = stock
+    return balance
 
 
 # One request may spend 10 s on connect/TLS and 10 s on the response. A login
@@ -110,7 +124,10 @@ class LabyrinthClient:
         self._active_task=None
         self._gateway_task=None
         self._gateway_stop=None
+        self.passports = self.refund = self._opening_balance = None
+        self._balance_day = _game_day()
         self.request_sequence=0
+        self._first_visit = False
         self._sdk_uid=self._sdk_access_key=''
         self._expected_viewer_id=None
         self._session_generation=None
@@ -256,6 +273,9 @@ class LabyrinthClient:
             await self._auth_request(HomeIndexRequest(message_id=1,gold_history=0,is_first=1,tips_id_list=[]),expected_viewer_id)
             if not self._positive_id(self.auth.viewer_id) or self.auth.viewer_id!=expected_viewer_id:
                 raise ProtocolFailure('account_mismatch')
+            self.passports = _tickets(getattr(load, 'item_list', None))
+            self._balance_day = _game_day()
+            self._opening_balance = self.refund = None
             return load
         finally:proof=None
 
@@ -360,6 +380,7 @@ class LabyrinthClient:
                 # SID and request state are never restored from the SDK token cache.
                 self._sdk_uid,self._sdk_access_key=uid,key
                 self._expected_viewer_id=expected_viewer_id
+                self._first_visit = True
                 self.logged_in=True
                 self._session_generation=object()
                 self._phase='protocol'
@@ -408,7 +429,10 @@ class LabyrinthClient:
         self.auth.headers.pop('REQUEST-ID',None)
         self.auth.viewer_id=0
         try:
-            await self._login_game(self._sdk_uid,self._sdk_access_key,self._expected_viewer_id)
+            load=await self._login_game(self._sdk_uid,self._sdk_access_key,self._expected_viewer_id)
+            refresh=getattr(self, 'refresh_training', None)
+            if refresh:
+                refresh(load)
             self._check_open()
             self.logged_in=True
             self._session_generation=object()
@@ -522,10 +546,29 @@ class LabyrinthClient:
                     raise ProtocolFailure('top_invalid')
         return value
 
+    async def _inventory_passports(self):
+        from autopcr_sync.model.requests import LoadIndexRequest
+        inventory = await self._auth_request(LoadIndexRequest(carrier='OPPO'), self._expected_viewer_id)
+        return _tickets(inventory.item_list)
+
     async def top(self):
         async with self._operation():
-            try:return self._top(await self._request_locked(Endpoint.TOP,{}))
-            except ProtocolFailure:self.close();raise
+            try:
+                top = self._top(await self._request_locked(Endpoint.TOP, {}))
+                # HOME or the first TOP can grant passes after the login snapshot.
+                # Use the server's stock, never add the grant count ourselves.
+                stock = _tickets(top.get('reward_list'))
+                if self._first_visit and stock is None:
+                    stock = await self._inventory_passports()
+                    if stock is None and self.passports is not None:
+                        raise ProtocolFailure('passport_unverified')
+                self._first_visit = False
+                if stock is not None:
+                    self.passports = stock
+                return top
+            except (Exception, asyncio.CancelledError):
+                self.close()
+                raise
 
     async def enter(self,guild_id,difficulty):
         return await self._enter(guild_id,difficulty,check_gateway=False)
@@ -540,8 +583,9 @@ class LabyrinthClient:
                 and self.auth.viewer_id==self._expected_viewer_id):
             self._gateway_task=asyncio.current_task()
 
-    async def _reconcile_gateway_locked(self,retiring=None):
+    async def _reconcile_gateway_locked(self,expected,*,retiring=None):
         self._check_open()
+        old_day = self._balance_day
         # Never replay the original POST, or use its possibly stale SID. A new
         # login fences the old session. Only a screened RETIRE has an ENTER ack.
         action='筛图撤退' if retiring is not None else '开图'
@@ -556,7 +600,6 @@ class LabyrinthClient:
         self._check_open()
         await self._resume_locked()
         generation=self.session_generation
-        before=None
         for delay in (0, .5):
             self._check_open()
             if delay:await asyncio.sleep(delay)
@@ -566,18 +609,13 @@ class LabyrinthClient:
             if (self.session_generation is not generation or self.auth.viewer_id!=self._expected_viewer_id
                     or not self.logged_in or self.phase!='protocol'):
                 raise ProtocolFailure('account_mismatch')
-            if delay and before is not None:
-                if top.get('enter_id')!=retiring:raise ProtocolFailure('gateway_active_run')
-                return ActiveAfterGateway(before,resumed,top,started)
             if top.get('enter_id') not in (None,0):
-                if not delay and top['enter_id']==retiring:
-                    before=top
-                    started=monotonic()
-                    resumed=await self._request_locked(Endpoint.RESUME,dict(enter_id=retiring))
-                    resumed['map_list']=self._map(resumed.get('map_list'))
-                    continue
                 player_log.text('重新登录后发现无法确认的活动局，已保留该局。请先在游戏里核对进度。')
                 raise ProtocolFailure('gateway_active_run')
+        if expected is None or self.passports != expected or self._balance_day != old_day:
+            raise ProtocolFailure('passport_unverified')
+        if retiring is not None:
+            self.refund = dict(enter_id=retiring, expected=expected, after=self.passports, source='relogin')
         return IdleAfterGateway(top)
 
     async def _enter(self,guild_id,difficulty,*,check_gateway,stopped=None):
@@ -590,8 +628,15 @@ class LabyrinthClient:
                 except _MutationGatewayError:
                     if self._gateway_task is not asyncio.current_task():raise
                     self._gateway_stop=stopped
-                    return await self._reconcile_gateway_locked()
+                    return await self._reconcile_gateway_locked(self.passports)
                 if not self._positive_id(value.get('enter_id')):raise ProtocolFailure('opening_invalid')
+                before = self.passports
+                self.passports = _tickets(value.get('item_list'))
+                self.refund = None
+                if before is not None:
+                    if self.passports is not None and self.passports != before - 1:
+                        raise ProtocolFailure('passport_unverified')
+                    self._opening_balance = value['enter_id'], before
                 value['map_list']=self._map(value.get('map_list'))
                 return value
             except (Exception,asyncio.CancelledError):
@@ -624,12 +669,23 @@ class LabyrinthClient:
     async def _retire(self,enter_id,*,stopped=None):
         async with self._operation():
             self._request_fields(Endpoint.RETIRE,dict(enter_id=enter_id))
+            # On a fresh map compare to the pre-ENTER balance, even if the
+            # debit row was omitted. After re-login we only know active stock.
+            self.refund = None
+            if self._opening_balance and self._opening_balance[0] == enter_id:
+                expected = self._opening_balance[1]
+            elif self.passports is not None:
+                expected = self.passports + 1
+            else:
+                raise ProtocolFailure('passport_unverified')
+            if not 1 <= expected <= 99 or self._balance_day != _game_day():
+                raise ProtocolFailure('passport_unverified')
             if stopped is not None:self._guard_gateway()
             try:
-                await self._request_locked(Endpoint.RETIRE,dict(enter_id=enter_id))
+                ack = await self._request_locked(Endpoint.RETIRE,dict(enter_id=enter_id))
             except _MutationGatewayError:
                 self._gateway_stop=stopped
-                try:return await self._reconcile_gateway_locked(retiring=enter_id)
+                try:return await self._reconcile_gateway_locked(expected, retiring=enter_id)
                 except (Exception,asyncio.CancelledError):
                     self.close();raise
             finally:
@@ -642,8 +698,21 @@ class LabyrinthClient:
                 top=self._top(await self._request_locked(Endpoint.TOP,{}))
                 if top.get('enter_id') not in (None,0):
                     raise ProtocolFailure('retire_result_unknown')
+                after = _tickets(ack.get('reward_list'), refund=True)
+                source = 'retire'
+                if after is None:
+                    after = await self._inventory_passports()
+                    source = 'inventory'
+                if (after != expected or self._balance_day != _game_day()
+                        or self.auth.viewer_id != self._expected_viewer_id):
+                    raise ProtocolFailure('passport_unverified')
+                self.passports = after
+                self._opening_balance = None
+                self.refund = dict(enter_id=enter_id, expected=expected, after=after, source=source)
                 return top
-            except ProtocolFailure:self.close();raise
+            except (Exception, asyncio.CancelledError):
+                self.close()
+                raise
 
     @staticmethod
     def _map(value):

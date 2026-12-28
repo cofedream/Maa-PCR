@@ -4,8 +4,8 @@ from . import screen_event_choice, screen_free_roles, screen_link_choice, screen
 from .batch import BatchStopped
 from .character_recognition import canonical_id, game_unit_id
 from .game_session import _root
-from .rewards import (portrait_offers, portrait_selection, ranked_role, screen_held,
-                      screen_role_forecast, screen_roster)
+from .rewards import portrait_offers, portrait_selection, ranked_role
+from .screen_replay_state import screen_held, screen_role_forecast, screen_roster
 from .roles import Context, configured_optimizer
 
 

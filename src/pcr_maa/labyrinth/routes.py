@@ -11,14 +11,16 @@ BOSSES = {3: (301206,303306,319604,312505,306604),
           5: (302501,301701,310103,315004,319401)}
 PLANNED_MODES = ('stable', 'fast', 'score')
 SMART_MODE = 'smart_score'
+MAX_REROLLS = 9_999
 SCORE_LIMITS = {
     'score_min_probability': (1, 100),
-    'score_max_rerolls': (0, 9999),
+    'score_max_rerolls': (0, MAX_REROLLS),
 }
 # Existing history rows can be replayed directly via Policy(**record).
 # Accept retired caps as constructor inputs only; they never bound a batch.
 RETIRED_SCORE_LIMITS = {'score_time_limit': (60, 86_400), 'score_ticket_limit': (1, 10000)}
 SCORE_FIELDS = frozenset(('score_action', 'score_screening', 'score_max_rerolls'))
+SPLIT_SCORE_FIELDS = frozenset(('opening_min_score', 'settlement_min_score', 'score_max_restarts'))
 LEGACY_SCORE_FIELDS = frozenset(('score_estimate_filter', 'score_min_probability', *RETIRED_SCORE_LIMITS))
 
 
@@ -75,6 +77,19 @@ class Policy:
     score_max_rerolls: int = 2
     score_time_limit: InitVar[int] = 5400
     score_ticket_limit: InitVar[int] = 3
+    # A missing restart limit is an older profile. Reading it cannot authorize
+    # a new end-of-run withdrawal. Zero is an explicit, independent limit.
+    opening_min_score: int = 0
+    settlement_min_score: int = 0
+    score_max_restarts: int | None = None
+
+    @property
+    def split_budget(self):
+        return self.mode == SMART_MODE and self.score_max_restarts is not None
+
+    @property
+    def restart_limit(self):
+        return self.score_max_restarts if self.split_budget else self.score_max_rerolls
 
     def __post_init__(self, score_time_limit, score_ticket_limit):
         if type(self.perfect_start) is not bool: raise ValueError('invalid_route_flag')
@@ -86,6 +101,12 @@ class Policy:
             raise ValueError('invalid_route_min_ex_battles')
         if type(self.target_score) is not int or not 0 <= self.target_score <= 999_999:
             raise ValueError('invalid_route_target_score')
+        for score in (self.opening_min_score, self.settlement_min_score):
+            if type(score) is not int or not 0 <= score <= 999_999:
+                raise ValueError('invalid_score_threshold')
+        if self.score_max_restarts is not None and (type(self.score_max_restarts) is not int
+                                                   or not 0 <= self.score_max_restarts <= 9999):
+            raise ValueError('invalid_score_max_restarts')
         if self.score_action not in ('hint', 'opening', 'continuous'):
             raise ValueError('invalid_score_action')
         if type(self.score_estimate_filter) is not bool:

@@ -1,4 +1,4 @@
-"""Server-state restart recovery, bounded same-run retries, and keep-run policy."""
+"""Server-state restart recovery, one RETIRE per explicit Start, and keep-run policy."""
 import io
 from dataclasses import replace
 
@@ -554,11 +554,9 @@ def test_lost_retire_stops_on_changed_or_idle_after_relogin(
 
 @pytest.mark.parametrize('unknown', ['normal_retire', 'startup_retire'])
 @pytest.mark.parametrize('failure', ['network_failed', 'network_or_protocol_failed'])
-@pytest.mark.parametrize('outages,configured_limit,expected_attempts', [
-    (1, 5, 2), (10, 100, 5), (10, 3, 3),
-])
-def test_lost_retire_retries_same_run_within_budget(
-        tmp_path, monkeypatch, unknown, failure, outages, configured_limit, expected_attempts):
+@pytest.mark.parametrize('configured_limit', [2, 3, 100])
+def test_lost_retire_never_posts_again_on_automatic_retry(
+        tmp_path, monkeypatch, unknown, failure, configured_limit):
     from test_labyrinth_owned_startup import runtime
     from pcr_maa.labyrinth import acquisition
     from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
@@ -581,55 +579,22 @@ def test_lost_retire_retries_same_run_within_budget(
         def retire(self, enter, oid):
             self.calls.append(('retire', enter, oid))
             retire_attempts.append(oid)
-            if len(retire_attempts) <= outages:
-                raise ProtocolFailure(failure)
-            self.enter = 0
-            return self.stamp(enter_id=enter, operation_id=oid, retired=True)
+            raise ProtocolFailure(failure)
         def close(self): self.client.close()
 
     monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
     owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
-    succeeded = outages < expected_attempts
-    expected = dict(outcome='stopped' if succeeded else failure, batch_complete=False)
-    assert owned.run() == expected
-    assert len(ports) == expected_attempts
-    assert calls.count('authenticate') == expected_attempts
-    assert calls.count('batch') == int(succeeded)
-    assert [value['stage'] for value in events].count('retrying') == expected_attempts - 1
-    assert [call[:2] for port in ports for call in port.calls] == (
-        [('top', 169), ('retire', 169)] * expected_attempts
-        + ([('top', 0)] if succeeded else []))
-    assert len(set(retire_attempts)) == expected_attempts
+    assert owned.run() == dict(outcome='restart_state_changed', batch_complete=False)
+    assert len(ports) == calls.count('authenticate') == 2
+    assert [value['stage'] for value in events].count('retrying') == 1
+    assert [call[:2] for port in ports for call in port.calls] == [('top', 169), ('retire', 169), ('top', 169)]
     rows = Journal(journal.directory / 'restart').events()
-    states = [row['state'] for row in rows]
-    if succeeded:
-        assert states == ['in_flight', 'historical_unknown'] * (expected_attempts - 1) + [
-            'in_flight', 'settled']
-    else:
-        assert states == ['in_flight', 'historical_unknown'] * (expected_attempts - 1) + [
-            'in_flight']
-    assert [row['operation_id'] for row in rows if row['state'] == 'in_flight'] == retire_attempts
-    superseded = [row for row in rows if row['state'] == 'historical_unknown']
-    assert [row['operation_id'] for row in superseded] == retire_attempts[:-1]
-    for row in superseded:
-        assert row['resolution'] == 'session_reestablished'
-        assert row['original_result_unknown'] and row['replay_forbidden']
-        assert row['evidence']['enter_id'] == 169
-        assert row['evidence']['session_reestablished'] is True
-    assert journal.events()[0] == original
-    if succeeded:
-        assert 'batch' in calls
-        history = journal.events()[-1]
-        assert history['state'] == 'historical_unknown'
-        assert history['original_result_unknown'] and history['replay_forbidden']
-        assert history['evidence']['enter_id'] == 0
-        assert 'result' not in history
-    else:
-        assert 'batch' not in calls
-        assert journal.events() == [original]
+    assert len(rows) == len(retire_attempts) == 1 and rows[0]['state'] == 'in_flight'
+    assert rows[0]['operation_id'] == retire_attempts[0]
+    assert 'batch' not in calls and journal.events() == [original]
 
 
-def test_lost_top_after_retire_ack_retries_same_run_in_fresh_attempt(tmp_path):
+def test_lost_top_after_retire_ack_stops_on_conflict(tmp_path):
     class LostTop(Port):
         def top(self):
             if self.enter == 0:
@@ -647,16 +612,13 @@ def test_lost_top_after_retire_ack_retries_same_run_in_fresh_attempt(tmp_path):
     assert recovery.events()[-1]['state'] == 'settled'
     acknowledged = recovery.events()
     retry = Port(enter=169)
-    prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
-        lambda _: None, retry_target=target)
-    assert [call[:2] for call in retry.calls] == [('top', 169), ('retire', 169), ('top', 0)]
-    assert retry.calls[1][2] != first.calls[1][2]
-    rows = recovery.events()
-    assert rows[:2] == acknowledged
-    assert [row['state'] for row in rows] == ['in_flight', 'settled', 'in_flight', 'settled']
+    with pytest.raises(BatchStopped, match='restart_state_changed'):
+        prepare_restart(request(), retry, journal, StopSignal(io.StringIO()),
+            lambda _: None, retry_target=target)
+    assert retry.calls == [('top', 169)] and recovery.events() == acknowledged
 
 
-def test_lost_top_after_ack_retries_same_run_and_counts_attempt(tmp_path, monkeypatch):
+def test_lost_top_after_ack_reconciles_only_once(tmp_path, monkeypatch):
     from test_labyrinth_owned_startup import runtime
     from pcr_maa.labyrinth import acquisition
     from pcr_maa.labyrinth.owned_runtime import OwnedRuntime
@@ -685,19 +647,15 @@ def test_lost_top_after_ack_retries_same_run_and_counts_attempt(tmp_path, monkey
 
     monkeypatch.setattr(acquisition, 'ProtocolAcquisitionPort', RuntimePort)
     owned._prepare_restart = lambda journal: OwnedRuntime._prepare_restart(owned, journal)
-    assert owned.run() == dict(outcome='stopped', batch_complete=False)
+    assert owned.run() == dict(outcome='restart_state_changed', batch_complete=False)
     assert len(ports) == 2 and calls.count('authenticate') == 2
-    assert calls.count('batch') == 1
+    assert 'batch' not in calls
     assert [value['stage'] for value in events].count('retrying') == 1
     assert [call[:2] for port in ports for call in port.calls] == [
-        ('top', 169), ('retire', 169), ('top', 169), ('retire', 169), ('top', 0)]
-    first, second = ports[0].calls[1][2], ports[1].calls[1][2]
-    assert first != second
+        ('top', 169), ('retire', 169), ('top', 169)]
     rows = Journal(journal.directory / 'restart').events()
-    assert [row['state'] for row in rows] == ['in_flight', 'settled', 'in_flight', 'settled']
-    assert [row['operation_id'] for row in rows] == [first, first, second, second]
-    assert journal.events()[0] == original
-    assert journal.events()[-1]['state'] == 'historical_unknown'
+    assert [row['state'] for row in rows] == ['in_flight', 'settled']
+    assert journal.events() == [original]
 
 
 def test_player_new_start_may_retire_a_run_preserved_by_retry_stop(tmp_path):
@@ -798,3 +756,14 @@ def test_owned_start_device_change_reconciles_same_account_ledger(
         assert rows[1]['evidence']['binding'] == new_binding.payload()
     else:
         assert [row['state'] for row in recovery.events()] == ['in_flight', 'settled']
+
+
+def test_startup_reconciliation_requires_credited_ticket_even_if_idle():
+    target = RestartTarget()
+    active = dict(enter_id=123, passports=18)
+    target.observe(active)
+    target.retiring(active)
+    for balance in (None, 18, 20):
+        with pytest.raises(BatchStopped, match='passport_unverified'):
+            target.observe(dict(enter_id=0, passports=balance))
+    target.observe(dict(enter_id=0, passports=19))

@@ -130,7 +130,11 @@ class Planner:
         result = Evaluation(0., 0., 0., '')
         if uid is None:
             rows = self.evaluations(eligible, owned, forecast=forecast)
-            uid = min(rows, key=lambda i: rows[i].rank(i))
+            from .decision import DecisionPolicy, Decision as Proposal
+            proposals = [Proposal(i, row.score, row.win_gain if i in ROLE_OPTIONS else row.clear,
+                                  row.seconds, row.reaches, row.fit,
+                                  PRINCIPAL.get(i, 0)) for i, row in sorted(rows.items())]
+            uid = DecisionPolicy.decide(self.route_mode, proposals, 'event', forecast.spendable).action
             result = rows[uid]
             why = f'{result.source}，预计增益 {result.score:+.0f} 分'
         missing = (uid in ROLE_OPTIONS

@@ -19,7 +19,9 @@ from .batch import BatchStopped
 from .scene import (MaaSceneRuntime, OBSERVATION_TIMEOUT_SECONDS, _primitive,
                     _box, _complete_ocr_miss, runtime_resource, _RULES)
 from .strategies import Relic, MARKS
-from .shop_planning import area_shop_options, choose_shop, offer_tier, refresh_floor
+from .shop_budget import FEES
+from .shop_planning import area_shop_options, choose_shop, closing_need, future_stops, offer_tier, refresh_floor
+from .route_planning import RELIC_POINTS, ROLE_POINTS
 from .relics import Word,_attribute,RelicIconCapture,THRESHOLD,relic_catalog
 from .timing import Timings
 from .shop_viewport import shop_scroll_position, lower_row_offsets, lower_sold_slots, top_sold_slots
@@ -228,9 +230,15 @@ def _dialog_amount(words, label):
     if len(labels) != 1 or not _box(labels[0].get('box')):
         raise BatchStopped('shop_quote_unknown')
     x, y, width, height = labels[0]['box']
-    candidates = [word for word in words if re.fullmatch(r'[0-9][0-9,， ]*', word['text'])
+    candidates = [word for word in words if re.fullmatch(r'[0-9][0-9,，. ]*', word['text'])
                   and _box(word.get('box')) and word['box'][0] >= x + width
                   and word['box'][1] < y + height and word['box'][1] + word['box'][3] > y]
+    # The refresh modal sometimes reads 5,560 as 5.560. Only the held
+    # balance is checked against a known wallet. Never reinterpret the fee.
+    if label == '持有阿尔法金币' and len(candidates) == 1:
+        value = candidates[0]['text']
+        if re.fullmatch(r'[1-9][0-9]{0,2}\.[0-9]{3}', value):
+            return int(value.replace('.', ''))
     amount = _wallet_amount(candidates)
     if amount is None:
         raise BatchStopped('shop_quote_unknown')
@@ -523,6 +531,21 @@ def _bottom_imprint_row(reading):
               or item.get('purchasable') is not (button['enabled'] and item['price'] <= reading['balance'])):
             return None
     return cards
+
+
+def _remaining_imprints(lower, upper):
+    """After an upper sale, verify the exact card that moved up. Hints only."""
+    if lower is None or upper.get('viewport') != 'top' or not _verified_shop_balance(upper):
+        return None
+    if not lower:
+        return () if len(upper['items']) < 3 else None
+    moved = next((i for i in upper['items'] if i.get('slot') == 2), None)
+    if (not moved or moved.get('verified') is not True or moved.get('kind') != 'role_imprint'
+            or any(moved.get(k) != lower[0][k] for k in ('item_id', 'name', 'price', 'currency'))):
+        return None
+    # Slot positions are local to each row. Re-read the lower row before a
+    # purchase there, even if a previous quote still wins the comparison.
+    return tuple(dict(card, slot=i) for i, card in enumerate(lower[1:]))
 
 
 def _proposal_recognition_missed(error):
@@ -1187,7 +1210,7 @@ class MaaShop:
 
     def run(self,batch,enter_id,block_id,*,owned=(),stacks=None,context=None,buy_relics=True,refresh_shop=False,
             area=None,locked_focus=None,priority=(),characters=None,final_shop=False,remaining_shops=None,
-            owned_relic_ids=(),reward_forecast=None):
+            owned_relic_ids=(),reward_forecast=None,forecast=None):
         if self.blocked:raise BatchStopped('shop_blocked')
         self.observer.stopped = self.scene.stopped = self.scene.observer.stopped = batch.stopped
         observed_stacks = None if stacks is None else dict(stacks)
@@ -1201,6 +1224,15 @@ class MaaShop:
         collected = {rid for rid in owned_relic_ids if type(rid) is int and rid > 0}
         seen_names = set()
         lower_floor = None
+        adaptive = strategy_value(strategy, 'shop_planning') == 'adaptive'
+        mode = strategy_value(getattr(batch.settings, 'policy', None), 'mode', 'smart_score')
+        future = future_stops(forecast) if adaptive and buy_relics else ()
+        need = (closing_need(getattr(batch, 'score', None), forecast, block_id)
+                if adaptive and final_shop and buy_relics and mode == 'smart_score' else 0)
+        rows = {}
+        lower = None
+        last_purchase = ()
+        roster = None
 
         def ready(value):
             viewport = value.get('viewport', 'absent')
@@ -1241,17 +1273,48 @@ class MaaShop:
                                and (not refresh_limit or cycle < refresh_limit))
                 price = refresh_quote(current)
                 fee = price if can_refresh and _refresh_within_budget(current, price, minimum_balance) else None
-                floor = refresh_floor(items)
+                # A sold-out row has no visible price. The last verified sale
+                # on this shelf informs the budget only, never a new quote.
+                floor = refresh_floor(items or last_purchase)
                 if lower_floor is not None:
                     floor = min(floor, lower_floor)
+                if adaptive and viewport in ('top', 'bottom') and characters is not None:
+                    if viewport == 'bottom':
+                        cards = _bottom_imprint_row(current)
+                        lower = (tuple(cards[i] for i in range(len(cards)))
+                                 if cards is not None and set(cards) == set(range(len(cards))) else None)
+                    rows[viewport] = offers, floor, fee
+                    if (viewport == 'top' and 'bottom' not in rows and balance > 0
+                            and needs_lower_row(items)):
+                        current, receipt = self._change_row(batch, enter_id, block_id, current, 'bottom')
+                        continue
+                    if 'top' in rows and 'bottom' in rows:
+                        # After a sale, a lower imprint moves to the top row.
+                        # Both rows now describe distinct physical slots.
+                        top, upper_floor, fee = rows['top']
+                        bottom, lower_floor, _ = rows['bottom']
+                        offers = top + bottom
+                        floor = min(upper_floor, lower_floor)
+                if adaptive and characters is not None and (
+                        any(i['kind'] == 'role_imprint' for i in offers) or mode == 'smart_score' and (fee or future)):
+                    from .recruitment import Roster
+                    from .roles import load_optimizer
+                    if roster is None or roster.owned != frozenset(roles):
+                        roster = Roster(load_optimizer().profiles, roles, forecast)
                 plan = choose_shop(area=area, balance=balance, offers=offers, final_shop=final_shop,
-                                   refresh_price=fee, floor=floor)
+                                   refresh_price=fee, floor=floor, adaptive=adaptive, future=future,
+                                   later_fees=FEES[cycle+1:refresh_limit or len(FEES)], minimum=minimum_balance,
+                                   roster=roster, mode=mode, focus=locked_focus, need=need)
+                if plan.offer is not None and not any(plan.offer is item for item in items):
+                    target = 'top' if viewport == 'bottom' else 'bottom'
+                    current, receipt = self._change_row(batch, enter_id, block_id, current, target)
+                    continue
                 selected = plan.offer
                 # The first three cards can hide the entire random-imprint row.
                 # A visible title alone is not a quote. Return to the top before
                 # refreshing or spending spare coins on a three-star relic.
                 ordinary = selected and offer_tier(selected) != 3
-                if (not ordinary and viewport == 'top' and lower_floor is None
+                if (not adaptive and not ordinary and viewport == 'top' and lower_floor is None
                         and characters is not None and balance > 0 and needs_lower_row(items)):
                     current, receipt = self._change_row(batch, enter_id, block_id, current, 'bottom')
                     continue
@@ -1277,6 +1340,9 @@ class MaaShop:
                 if plan.action == 'refresh':
                     result = self._refresh(batch, enter_id, block_id, current, cycle) or {}
                     current = None
+                    rows.clear()
+                    last_purchase = ()
+                    lower = None
                     if result.get('refresh_refused') is True:
                         refresh_unavailable = True
                         continue
@@ -1319,6 +1385,11 @@ class MaaShop:
                     clicked_purchase=batch.transaction('purchase',fields_purchase,lambda oid:self.purchase_once(quote,oid,batch=batch))
                     result=batch.observation(self.purchase_readback(batch,quote,clicked_purchase),**fields_purchase)
                 purchased.append(result)
+                # Always replace the paid row with a fresh observation.
+                rows.pop('bottom', None)
+                if viewport != 'bottom':
+                    rows.clear()
+                    lower_floor = None
                 close_fields=dict(enter_id=enter_id,item_id=identifier,navigation_target='shop')
                 complete=_readback(result['native'])
                 confirm=complete['words']['Confirm'][0]['box']
@@ -1340,10 +1411,19 @@ class MaaShop:
                             relic_ids=relics if all(type(r) is int and r > 0 for r in relics) else None))
                     joined=self._imprint_following(batch,enter_id,identifier,roles,characters,selected,
                                                    picker_forecast if reward_forecast else None)
+                    before_count = len(roles)
                     roles.extend(role for role in joined if role not in roles)
+                    need = max(0, need - (len(roles) - before_count) * ROLE_POINTS)
+                elif result.get('inventory_added'):
+                    need = max(0, need - RELIC_POINTS)
                 expected_balance=quote['balance']-quote['price']
                 current,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
                     reason='purchase_result_unknown')
+                last_purchase = (selected,)
+                lower = _remaining_imprints(lower, current) if viewport == 'top' else None
+                if lower is not None:
+                    hints = _verified_offers(lower, expected_balance, collected, seen_names, True, 'bottom')
+                    rows['bottom'] = hints, refresh_floor(lower), None
                 batch.observation(self.stamp(operation_id=clicked['operation_id'],**close_fields,page='shop',native=receipt,input_native=clicked['input_native'],source='maa'),**close_fields)
                 if selected['kind'] == 'relic':
                     seen_names.add(selected['relic'].relic_id)

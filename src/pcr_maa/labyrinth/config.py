@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 import math,re
-from .routes import LEGACY_SCORE_FIELDS, Policy, SCORE_FIELDS, SMART_MODE
+from .routes import LEGACY_SCORE_FIELDS, MAX_REROLLS, Policy, SCORE_FIELDS, SMART_MODE, SPLIT_SCORE_FIELDS
 from .strategies import MARKS, ALIASES
 
 # 黎明界出发公会序号（游戏 2026-11-13 由 5 个增加到 10 个）；opening_rosters /
@@ -24,7 +24,7 @@ class Goal:
 
 @dataclass(frozen=True)
 class Strategy:
-    boss_mode: str = 'multi'
+    boss_mode: str = 'single'
     deployment_weights: tuple[float,...] = (1.0, .35, .2)
     scoring_overrides: object = field(default_factory=lambda:MappingProxyType({}))
     personal_scores: object = field(default_factory=lambda:MappingProxyType({}))
@@ -36,7 +36,7 @@ class Strategy:
     effective_character_system_bonus: int = 8
     prefer_pure_boss_damage_system: bool = True
     single_boss_fallback_to_multi_after_three_failures: bool = True
-    single_boss_retry_count_before_multi: int = 2
+    single_boss_retry_count_before_multi: int = 0
     reroll_after_three_battle_failures: bool = True
     baseline_last_area: int = 3
     baseline_target: int = 4
@@ -61,6 +61,7 @@ class Strategy:
     area3_shop_min_relic_rarity: int = 0
     shop_planning: str = 'legacy'
     use_battle_model: bool = True
+    fine_simulation: bool = True
 
     def payload(self):
         values={key:getattr(self,key) for key in self.__dataclass_fields__}
@@ -73,6 +74,8 @@ class Strategy:
             del values['shop_planning']
         if self.use_battle_model:
             del values['use_battle_model']
+        if self.fine_simulation:
+            del values['fine_simulation']
         values.update(deployment_weights=list(self.deployment_weights),
             scoring_overrides=dict(self.scoring_overrides),personal_scores=dict(self.personal_scores),
             relic_mark_priority=list(self.relic_mark_priority),
@@ -86,7 +89,7 @@ class Strategy:
     def parse(cls,value):
         allowed=set(cls.__dataclass_fields__)
         if type(value) is not dict or set(value)-allowed:raise ValueError('invalid_strategy')
-        mode=value.get('boss_mode','multi')
+        mode=value.get('boss_mode',cls.boss_mode)
         if mode not in ('multi','single'):raise ValueError('invalid_boss_mode')
         weights=value.get('deployment_weights',[1.0,.35,.2])
         def number(x,lo,hi):
@@ -130,7 +133,7 @@ class Strategy:
             item=value.get(key,getattr(defaults,key))
             if type(item) is not int or not lo<=item<=hi:raise ValueError('invalid_'+key)
             extra[key]=item
-        for key in ('attribute_pairing_bonus_enabled','prefer_pure_boss_damage_system','use_battle_model',
+        for key in ('attribute_pairing_bonus_enabled','prefer_pure_boss_damage_system','use_battle_model','fine_simulation',
                 'single_boss_fallback_to_multi_after_three_failures','reroll_after_three_battle_failures','auto_database_update'):
             item=value.get(key,getattr(defaults,key))
             if type(item) is not bool:raise ValueError('invalid_'+key)
@@ -187,6 +190,8 @@ class Settings:
         if self.policy.mode == SMART_MODE:
             route_options.update((key, getattr(self.policy, key)) for key in sorted(SCORE_FIELDS))
             route_options['target_score'] = self.policy.target_score
+            if self.policy.split_budget:
+                route_options.update((key, getattr(self.policy, key)) for key in sorted(SPLIT_SCORE_FIELDS))
         return dict(version=1,goals=[dict(guild_id=g.guild_id,clears=g.clears,**({'mode':g.mode} if g.mode!='clears' else {})) for g in self.goals],
             difficulty=self.difficulty,reroll=self.reroll,max_attempts=self.max_attempts,
             buy_relics=self.buy_relics,refresh_shop=self.refresh_shop,strategy=self.strategy.payload(),route=dict(mode=self.policy.mode,
@@ -209,7 +214,7 @@ class Settings:
             result.append(Goal(g['guild_id'],g['clears'],g.get('mode','clears')))
         if len({g.guild_id for g in result})!=len(result): raise ValueError('duplicate_guild_goal')
         nums={k:v.get(k,d) for k,d in [('difficulty',DEFAULT_DIFFICULTY),('max_attempts',100),('max_seconds',1800)]}
-        for k,(lo,hi) in {'difficulty':(1,5),'max_attempts':(1,5000),'max_seconds':(1,1800)}.items():
+        for k,(lo,hi) in {'difficulty':(1,5),'max_attempts':(1,MAX_REROLLS + 1),'max_seconds':(1,1800)}.items():
             if type(nums[k]) is not int or not lo<=nums[k]<=hi: raise ValueError('invalid_'+k)
         flags={k:v.get(k,d) for k,d in [('reroll',True),('buy_relics',True),('refresh_shop',True)]}
         if any(type(x) is not bool for x in flags.values()): raise ValueError('invalid_flag')
@@ -221,14 +226,29 @@ class Settings:
         if type(r) is not dict:
             raise ValueError('invalid_route_policy')
         if r.get('mode') == SMART_MODE:
-            allowed_route.update(SCORE_FIELDS, LEGACY_SCORE_FIELDS)
+            allowed_route.update(SCORE_FIELDS, LEGACY_SCORE_FIELDS, SPLIT_SCORE_FIELDS)
+            if SPLIT_SCORE_FIELDS.intersection(r):
+                if 'score_max_restarts' in r and r['score_max_restarts'] is None:
+                    raise ValueError('invalid_score_max_restarts')
+                r = dict(r)
+                r.setdefault('score_max_restarts', 0)
+                r.setdefault('opening_min_score', 0)
+                r.setdefault('settlement_min_score', 0)
+                r.setdefault('score_max_rerolls', 0)
         if set(r) - allowed_route:
             raise ValueError('invalid_route_policy')
         if any(type(x) is not list for k,x in r.items() if k.endswith('_bosses')): raise ValueError('invalid_boss_filter')
         strategy=Strategy.parse(v.get('strategy',{}))
         policy=Policy(**{k:tuple(x) if k.endswith('_bosses') else x for k,x in r.items()})
-        if policy.mode == SMART_MODE:
-            # The new UI has one opening filter and one count of additional attempts.
+        if policy.split_budget:
+            flags['reroll'] = flags['reroll'] and policy.score_max_rerolls > 0
+            target = policy.settlement_min_score or policy.target_score or SCORE_TARGETS[nums['difficulty'] - 1]
+            policy = replace(policy, score_action='continuous' if policy.settlement_min_score else
+                             'opening' if flags['reroll'] else 'hint', score_screening='smart',
+                             score_max_rerolls=policy.score_max_rerolls if flags['reroll'] else 0,
+                             score_estimate_filter=False, score_min_probability=5, target_score=target)
+        elif policy.mode == SMART_MODE:
+            # Migrate old opening-only profiles without granting whole-run restarts.
             # A saved zero target previously disabled score-based retirement. Do not
             # turn it into a new automatic filter just by loading an old profile.
             reference = SCORE_TARGETS[nums['difficulty'] - 1]

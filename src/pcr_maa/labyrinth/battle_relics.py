@@ -9,7 +9,7 @@ import numpy as np
 from .batch import BatchStopped
 from .config import valid_guild_id
 from .relic_recognition import load_catalog
-from .screen_inventory import status_tab_selected
+from .inventory_view import status_tab_selected
 
 
 # Known layout in 1920x1080 coordinates. Maa supplies a 720p frame.
@@ -54,15 +54,21 @@ def _thumb(image):
 
 
 def _overlap(previous, current):
-    scores = cv2.matchTemplate(previous, current[:172], cv2.TM_CCOEFF_NORMED).ravel()
-    dy = int(scores.argmax())
-    best = float(scores[dy])
-    scores[max(0, dy - 7):dy + 8] = -1
-    _require(dy >= 8 and best >= .935 and best - float(scores.max()) >= .08)
-    before, after = previous[dy:], current[:len(previous) - dy]
-    _require(cv2.absdiff(before, after).mean() <= 7
-             and cv2.matchTemplate(before, after, cv2.TM_CCOEFF_NORMED)[0, 0] >= .96)
-    return dy
+    # A 482px swipe on MuMu leaves only 154px of the 636px body in common.
+    for height in (172, 128):
+        scores = cv2.matchTemplate(previous, current[:height], cv2.TM_CCOEFF_NORMED).ravel()
+        dy = int(scores.argmax())
+        best = float(scores[dy])
+        scores[max(0, dy - 7):dy + 8] = -1
+        if height == 128 and dy <= len(previous) - 172:
+            break
+        if dy < 8 or best < .935 or best - float(scores.max()) < .08:
+            continue
+        before, after = previous[dy:], current[:len(previous) - dy]
+        if (cv2.absdiff(before, after).mean() <= 7
+                and cv2.matchTemplate(before, after, cv2.TM_CCOEFF_NORMED)[0, 0] >= .96):
+            return dy
+    raise IncompleteRelics('incomplete_relic_inventory')
 
 
 def _titles(image, x):

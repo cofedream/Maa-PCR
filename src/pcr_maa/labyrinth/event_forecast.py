@@ -19,6 +19,7 @@ class EventForecast:
     target: int | None = None
     battle: dict = field(default_factory=dict)
     future_shop_areas: tuple[int, ...] | None = None
+    recruit_gains: dict = field(default_factory=dict, compare=False)
 
     @property
     def wallet(self):
@@ -52,7 +53,9 @@ class Continuation:
     Keep a per-decision cache. Reproject the suffix once per distinct wallet
     and named recruit, not once per random class/duplicate combination.
     """
-    def __init__(self, forecast):
+    def __init__(self, forecast, roster=None):
+        from .shop_budget import imprint_points
+        self.unit_points = imprint_points(roster)
         self.forecast = forecast
         self.rate = RATES[forecast.difficulty - 1]
         self.shops = forecast.shops
@@ -73,7 +76,19 @@ class Continuation:
             # route. The current event is behind the offset, never drawn again.
             state = dict(f.state, gold=wallet, gold_verified=wallet is not None,
                          jun_owned=jun, smart_scenarios=False, pending_rewards=True)
-            result = project_score(f.route, f.difficulty, f.offset, state)['expected_score']
+            report = project_score(f.route, f.difficulty, f.offset, state)
+            result = report['expected_score']
+            if wallet is not None and self.shops and state.get('route_mode') == 'smart_score':
+                from .roles import strategy_value
+                strategy = state.get('shop_strategy')
+                if strategy_value(strategy, 'shop_planning') == 'adaptive':
+                    from .shop_budget import shelf_points
+                    from .shop_planning import future_stops
+                    stops = future_stops(f, projection=report)
+                    percent = 100 - report['economy']['discount_percent']
+                    minimum = strategy_value(strategy, 'refresh_min_balance', 0)
+                    # Replace, never add to, the reference basket already in the score.
+                    result += round(shelf_points(stops, percent, minimum, self.unit_points) * self.rate / 100) - report['shop_score']
         elif self.shops and wallet is not None:
             result = self._known_shops(wallet)
         else:
@@ -90,6 +105,13 @@ class Continuation:
         policy = _Policy.read(state.get('shop_strategy'))
         discount = 10 * (state.get('guild_id') == 3 or 40003 in (state.get('owned_relic_ids') or ()))
         discount += 25 * (21 in (state.get('enhance_node_ids') or ()))
+        if policy.adaptive:
+            from .shop_budget import plan
+            from .shop_planning import future_stops
+            stops = future_stops(self.forecast)
+            points, _, _ = plan((stops[0]._replace(income=wallet),) + stops[1:],
+                                100 - discount, minimum=policy.refresh_min_balance)
+            return points * self.rate // 100
         points = 0
         for i, area in enumerate(self.shops):
             allowed, refresh = area_shop_options(area, refresh_shop=state.get('refresh_shop', True))

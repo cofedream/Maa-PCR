@@ -94,7 +94,7 @@ try
         "installed_title_has_no_development_suffix");
     SettingsUxChecks.Run(args[1], root, Owner, Require);
     var settings = new PcrLabyrinthSettings(firstOwner);
-    Require(settings.IsSmartScoreRoute && settings.AutoScreening && settings.ScoreMaxRerolls == "2"
+    Require(settings.IsSmartScoreRoute && settings.AutoScreening && settings.ScoreMaxRerolls == "9999" && settings.ScoreMaxRestarts == "2" && settings.CheckSettlement
         && settings.Difficulty == "5" && settings.TargetScore == "50000"
         && (bool?)settings.Snapshot()["reroll"] == true,
         "new_smart_route_protects_the_existing_game_and_screens_only_at_opening");
@@ -479,7 +479,7 @@ try
     var snapshotGuildIds = snapshotGuildArrays.SelectMany(array => array!.Values<string>()).ToArray();
     Require(snapshotGuildIds.Length == expectedGuildSizes.Sum() && snapshotGuildIds.Distinct().Count() == snapshotGuildIds.Length,
         "guild_units_snapshot_ids_unique_across_guilds: " + snapshotGuildIds.Length);
-    // 1–10 号公会三个槽位留空都等于沿用上游默认（6–10 号默认候选于 2026-11-13 从上游同步）。
+    // 1–10 号公会三个槽位留空都等于由引擎自动选人。
     var newGuildConfig = new InstanceConfiguration("pcr-labyrinth-new-guild-roster");
     var newGuildSettings = new PcrLabyrinthSettings(Owner(newGuildConfig));
     Require(newGuildSettings.Goals.Select(goal => goal.GuildId).SequenceEqual(Enumerable.Range(1, 10)),
@@ -496,9 +496,9 @@ try
             "opening_empty_slots_keep_upstream_default_for_guild_" + newGoal.GuildId);
         newGoal.Enabled = wasEnabled;
     }
-    // 未自定义时 GUI 回显内置默认：逐槽列出实际会使用的默认角色，5 号公会显示附赠角色。
+    // 未自定义时 GUI 回显内置默认：逐槽列出备用角色，5 号公会显示附赠角色。
     var defaultPlanGoal = newGuildSettings.Goals[1];
-    Require(defaultPlanGoal.PlanLabel == "使用内置默认" && defaultPlanGoal.UsingBuiltInPlan && !defaultPlanGoal.HasCustomRoster,
+    Require(defaultPlanGoal.PlanLabel == "自动选人 · 备用阵容" && defaultPlanGoal.UsingBuiltInPlan && !defaultPlanGoal.HasCustomRoster,
         "opening_builtin_plan_label_for_empty_slots");
     Require(defaultPlanGoal.DefaultPlanText.Contains("怜") && defaultPlanGoal.DefaultPlanText.Contains("优衣")
         && defaultPlanGoal.DefaultPlanText.Contains("日和莉（公主）（当前公会不可选）")
@@ -566,7 +566,7 @@ try
     Require(!rosterExpanderNode.Descendants().Any(node => (string?)node.Attribute("Name") == "OpeningPickerPanel"),
         "opening_popup_removed_from_view");
     Require(rosterExpanderNode.Descendants(xaml + "TextBlock").Any(node =>
-            ((string?)node.Attribute("Text"))?.Contains("逐槽显示默认角色") == true),
+            ((string?)node.Attribute("Text"))?.Contains("自动选人。下方显示备用阵容") == true),
         "opening_default_roster_hint_in_view");
     Require(rosterSettings.Goals.Sum(goal => goal.Slots.Count) == 30, "opening_goals_have_three_slots_each");
     Require(rosterSettings.Goals.Select(goal => goal.Pool.Count).SequenceEqual(expectedGuildSizes),
@@ -709,7 +709,7 @@ try
                 ["2"] = new JArray(new JArray("1089"), new JArray("1088"), new JArray("1801")) } } }.ToString(Newtonsoft.Json.Formatting.None));
     var guiOwner = Owner(guiConfig);
     var guiView = new PcrLabyrinthView { DataContext = guiOwner, Background = Brushes.White };
-    var guiExpander = guiView.GetLogicalDescendants().OfType<Expander>().Single(control => (string?)control.Header == "各公会开局三人候选");
+    var guiExpander = guiView.GetLogicalDescendants().OfType<Expander>().Single(control => control.Header is "各公会开局三人候选");
     guiExpander.IsExpanded = true;
     var guiWindow = new Window { Content = guiView, Width = 1100, Height = 1400, ShowActivated = false,
         ShowInTaskbar = false, Position = new PixelPoint(-12000, -12000) };

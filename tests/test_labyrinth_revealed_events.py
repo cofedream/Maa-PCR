@@ -108,6 +108,37 @@ def test_same_wallet_changes_decision_with_remaining_shops_and_no_purchase_optio
     assert select(1111, context(0, (5,), gold_verified=False)).choice.choice_id == 11112
 
 
+def test_event_gold_competes_with_the_relic_at_the_same_imprint_value_as_the_shop():
+    from test_labyrinth_score_economy import path
+
+    # Beyond this card only the fourth-area imprint shop and final boss remain.
+    route = path('12', '16', '18', '157', '18')
+    f = replace(context(0, guild_id=5, units=4, route_mode='smart_score',
+                        shop_strategy=Strategy(shop_planning='adaptive')),
+                route=route, offset=len(route.nodes) - 3)
+    profiles = {str(i): NS(data={'roleClass': '攻击者', 'attribute': 'FIRE'}) for i in range(1001, 1021)}
+    owned = tuple(profiles)[:4]
+    choices = engine.evaluate(OPTIONS[1111], f, profiles, frozenset(owned), {}, 'auto', 95, 70)
+    # The 2,000 coins cover two random imprints. Four of twenty are already owned.
+    assert choices[11111].score == 320
+    assert choices[11112].score == 400
+    assert select(1111, f, planner=Planner(NS(profiles=profiles)), owned=owned).choice.choice_id == 11112
+    assert f.wallet == 0
+
+
+def test_d5_replay_prefers_direct_relic_or_two_imprints_over_a_speculative_purchase():
+    from test_labyrinth_score_economy import path
+    route = path('124246', '1427346', '1255378', '14353247', '12536378')
+    # After the stone tablet, before choosing a side in the maze.
+    f = context(4890, guild_id=5, units=21, relics=8, enhance_node_ids=(11, 21, 31),
+                route_mode='smart_score', shop_pace={2: 66},
+                shop_strategy=Strategy(shop_planning='adaptive', boss_mode='single'))
+    f = replace(f, route=route, offset=17, area=3)
+    scores = engine.evaluate(OPTIONS[1108], f, {}, (), {}, 'auto', 95, 70)
+    assert scores[11081].score == 400 and scores[11082].score < scores[11081].score
+    assert select(1108, f).choice.choice_id == 11081
+
+
 def test_principal_charged_once_and_only_once_against_actual_history():
     # Observed 8,820 -> 9,320 with 1st win and 2nd loss, no other purchases.
     first, lost = outcomes(13161)[0], outcomes(23161)[1]

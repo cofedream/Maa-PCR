@@ -13,9 +13,10 @@ from ..character.catalog import BatchStopped
 from .config import valid_guild_id
 
 
-REJECTIONS = ('upper_below', 'probability_low')
-OPENING_REJECTIONS = (*REJECTIONS, 'estimate_low', 'smart_low')
-RETRY_REASONS = (*OPENING_REJECTIONS, 'hard_filter', 'defeated')
+REJECTIONS = ('upper_below', 'probability_low', 'settlement_low')
+OPENING_REJECTIONS = ('upper_below', 'probability_low', 'estimate_low', 'smart_low')
+RETRY_REASONS = (*OPENING_REJECTIONS, 'hard_filter', 'defeated', 'settlement_low')
+WHOLE_RUN = ('defeated', 'settlement_low')
 
 
 def _unknown():
@@ -36,7 +37,7 @@ class ScoreBudget:
         self.start = clock() if started_at is None else started_at
         self.clock = clock
         self.started_utc = started_utc if started_utc is not None else datetime.now(timezone.utc)
-        self.tickets = self.rerolls = self.previous_ms = 0
+        self.tickets = self.rerolls = self.restarts = self.previous_ms = 0
         self.record = None
         self.pending = None
         self._last_entry = None
@@ -95,9 +96,14 @@ class ScoreBudget:
                         self.tickets += 1
                         last_entry, gateway_guild = (guild, key), None
                     else:
-                        if row['reason'] not in RETRY_REASONS or not self.automatic:
+                        if row['reason'] not in RETRY_REASONS:
                             _unknown()
-                        self.rerolls += 1
+                        if self.policy.split_budget and row['reason'] in WHOLE_RUN:
+                            self.restarts += 1
+                        elif self.automatic and row['reason'] != 'settlement_low':
+                            self.rerolls += 1
+                        else:
+                            _unknown()
                         last_entry = None
                         pending = guild, key, row['enter_id'], row['reason']
                 if (type(row['elapsed_ms']) is not int or row['elapsed_ms'] < last_ms
@@ -117,14 +123,21 @@ class ScoreBudget:
 
     def _matches(self, row):
         return (type(row['tickets']) is int and type(row['rerolls']) is int
+                and (type(row.get('restarts')) is int and row['restarts'] == self.restarts <= self.policy.restart_limit
+                     if self.policy.split_budget else 'restarts' not in row)
                 and row['tickets'] == self.tickets
                 and row['rerolls'] == self.rerolls <= self.policy.score_max_rerolls)
+
+    def counters(self):
+        fields = dict(tickets=self.tickets, rerolls=self.rerolls, elapsed_ms=self.elapsed_ms())
+        if self.policy.split_budget:
+            fields['restarts'] = self.restarts
+        return fields
 
     def snapshot(self):
         if self.pending is not None:
             _unknown()
-        return dict(tickets=self.tickets, rerolls=self.rerolls, elapsed_ms=self.elapsed_ms(),
-                    at=datetime.now(timezone.utc).isoformat())
+        return dict(self.counters(), at=datetime.now(timezone.utc).isoformat())
 
     def check_time(self):
         # Keep rejecting invalid clocks before an action, without a time cap.
@@ -133,8 +146,12 @@ class ScoreBudget:
     def check_entry(self):
         self.check_time()
 
-    def check_retry(self):
+    def check_retry(self, reason=None):
         self.check_entry()
+        if reason in WHOLE_RUN and self.policy.split_budget:
+            if self.restarts >= self.policy.restart_limit:
+                raise BatchStopped('score_restart_limit')
+            return
         if not self.automatic or self.rerolls >= self.policy.score_max_rerolls:
             raise BatchStopped('score_reroll_limit')
 
@@ -153,13 +170,15 @@ class ScoreBudget:
         else:
             if reason not in RETRY_REASONS or type(enter_id) is not int or enter_id <= 0:
                 _unknown()
-            self.check_retry()
-            self.rerolls += 1
+            self.check_retry(reason)
+            if reason in WHOLE_RUN and self.policy.split_budget:
+                self.restarts += 1
+            else:
+                self.rerolls += 1
             stage = 'score_retry'
             fields = dict(enter_id=enter_id, reason=reason)
             self.pending = guild_id, key, enter_id, reason
-        self.record.append(stage, guild_id=guild_id, operation_id=key, tickets=self.tickets,
-                           rerolls=self.rerolls, elapsed_ms=self.elapsed_ms(), **fields)
+        self.record.append(stage, guild_id=guild_id, operation_id=key, **self.counters(), **fields)
         if enter_id is None:
             self._last_entry = guild_id, key
             self._gateway_guild = None
@@ -176,7 +195,7 @@ class ScoreBudget:
         self._last_entry = None
         self.rerolls += 1
         self.record.append('score_gateway_retry', guild_id=guild_id, operation_id=operation_id,
-                           tickets=self.tickets, rerolls=self.rerolls, elapsed_ms=self.elapsed_ms())
+                           **self.counters())
         self._gateway_guild = guild_id
 
     def retired(self, guild_id, enter_id, key, reason):

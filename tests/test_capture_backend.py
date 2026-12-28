@@ -9,21 +9,21 @@ def test_default_is_the_first_ui_backend_and_ui_is_a_subset():
     assert backend.UI[0] == backend.DEFAULT
     assert len(backend.UI) == 4
     assert set(backend.UI).issubset(set(backend.ALL))
-    # raw-netcat is protocol-only: accepted but not offered in the settings UI.
+    # The connection page has more choices than the axis editor.
     assert 'raw-netcat' in backend.ALL and 'raw-netcat' not in backend.UI
     # emulator-extras is one backend; only the verified local MuMu 12 route is open.
     assert backend.TESTED_EMULATOR_EXTRAS_KIND == 'mumu'
     assert backend.EMULATOR_EXTRAS_KINDS == ('mumu',)
 
 
-def test_screencap_masks_are_distinct_maafw_single_methods():
+def test_screencap_masks_cover_the_seven_maafw_single_methods():
     masks = {name: backend.screencap_mask(name) for name in backend.ALL}
     assert masks == backend.SCREENCAP_METHODS
-    assert set(masks.values()) == {2, 4, 8, 32, 64}
+    assert set(masks.values()) == {1, 2, 4, 8, 16, 32, 64}
     assert backend.screencap_mask('emulator-extras') == 64
     assert len(backend.EXPECTED_LOG_NAMES['emulator-extras']) == 3
     assert len({name for value in backend.EXPECTED_LOG_NAMES.values()
-                for name in (value if isinstance(value, tuple) else (value,))}) == 7
+                for name in (value if isinstance(value, tuple) else (value,))}) == 9
 
 
 @pytest.mark.parametrize('value', ['', 'bogus', None, 1, ['raw-gzip']])
@@ -39,13 +39,14 @@ def test_validate_passes_known_backends():
 
 def test_requested_mask_keeps_the_lossless_pair_only_for_the_default_scheme():
     assert backend.requested_mask('raw-gzip') == 6
-    for name in ('encode', 'raw-netcat', 'minicap-stream', 'emulator-extras'):
+    assert backend.requested_mask('raw-gzip-only') == 4
+    for name in set(backend.ALL) - {backend.DEFAULT}:
         assert backend.requested_mask(name) == backend.screencap_mask(name)
     assert backend.LOSSLESS_PAIR_MASK == 6
 
 
-@pytest.mark.parametrize('name', ['raw-netcat', 'minicap-stream'])
-def test_stream_schemes_require_the_default_display(name):
+@pytest.mark.parametrize('name', ['raw-netcat', 'minicap-stream', 'minicap-direct', 'encode-pull'])
+def test_methods_without_display_selection_require_the_default_display(name):
     assert backend.requires_default_display(name)
     assert backend.expected_log_names(name)
 

@@ -53,7 +53,7 @@
                               AutomationProperties.Name="MuMu 截图加速（试用）"
                               IsEnabled="{Binding Idle, Source={x:Static helper:Instances.RootViewModel}}"
                               IsChecked="{Binding UseMuMuCapture, Mode=TwoWay}"
-                              ToolTip.Tip="下次启动日常、公会战或免协议黎明界时测速选择。点击和滑动仍使用 ADB。" />
+                              ToolTip.Tip="下次启动日常、公会战或黎明界时测速选择。点击和滑动仍使用 ADB。" />
             </Grid>
             <DockPanel IsVisible="{Binding IsWindows}">
                 <ToggleSwitch

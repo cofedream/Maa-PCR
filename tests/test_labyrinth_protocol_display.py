@@ -53,8 +53,10 @@ def owner(monkeypatch, tmp_path):
     assert not instance.tasker.live and not instance.controller.live
 
 
+@pytest.mark.parametrize('backend', ['raw-gzip', 'raw-gzip-only'])
 @pytest.mark.parametrize('fast', [True, False, None])
-def test_fresh_window_preserves_protocol_shell_and_requires_same_input_display(owner, monkeypatch, fast):
+def test_fresh_window_preserves_protocol_shell_and_requires_same_input_display(owner, monkeypatch, fast, backend):
+    owner.request.capture_backend = backend
     display = [3, '778']
     plans = []
     monkeypatch.setattr(screen_display, 'discover_display', lambda *_: tuple(display))

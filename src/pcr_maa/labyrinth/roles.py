@@ -328,6 +328,7 @@ class Optimizer:
             team=list(dict.fromkeys(forced+ordered))[:bound]
         excluded={tuple(sorted(group)) for group in excluded}
         members=tuple(p.id for p in team)
+        defenders={p.id for p in team if battle and p.data.get('roleClass')=='掩护者'}
         if len(required_ids)>size or not required_ids<=set(members):return ()
         if gated:
             # An unqualified role at the same foremost position blocks the team.
@@ -358,11 +359,12 @@ class Optimizer:
                 if cohesive and not physical.isdisjoint(keys) and not magic.isdisjoint(keys):continue
                 evaluation=evaluate(keys,c)
                 risk=formation_risk(tuple(self.profiles[x] for x in keys),c) if isolated else 0
-                item=(-risk,evaluation.system_score if system_only else evaluation.score,-ordinal,evaluation)
+                extra=max(0,len(defenders.intersection(keys))-1) if len(defenders)>1 else 0
+                item=(-risk,-extra,evaluation.system_score if system_only else evaluation.score,-ordinal,evaluation)
                 if len(ranked)<limit: heapq.heappush(ranked,item)
-                elif item[:3]>ranked[0][:3]: heapq.heapreplace(ranked,item)
-            ranked.sort(key=lambda v:v[:3],reverse=True)
-            return tuple(v[3] for v in ranked)
+                elif item[:-1]>ranked[0][:-1]: heapq.heapreplace(ranked,item)
+            ranked.sort(key=lambda v:v[:-1],reverse=True)
+            return tuple(v[-1] for v in ranked)
         token = _RANK_ROSTER.set(_RankSearch(self, c, team))
         try:
             found = rank(gated)

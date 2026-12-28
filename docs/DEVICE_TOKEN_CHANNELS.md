@@ -121,7 +121,7 @@ gui/MFAAvalonia/MFAAvalonia/Pcr/   GUI 账号与登录方式界面（消费方�
 - `token_source="device"`：所有已配置渠道均只允许该模式；必须不带 `credentials`，否则 `invalid_configuration`。
 - `token_source="password"`（缺省值）：只有配置 `modes` 包含 `account_password` 的渠道（当前仅 `cn-bilibili`）允许；
   非 B 渠道或未知值一律 `invalid_configuration`，传入凭据会被清空。
-- 免协议识屏模式（`access_mode="screen"`）不登录账号，保持原有约束，不受上述协议登录方式影响。
+- 两种登录方式共用黎明界协议入口和同一套决策。旧 `access_mode="screen"` 配置必须由玩家重新选择协议登录方式。
 - 非 B 渠道的 `account_id` 仍是必填游戏玩家 ID，用于登录后 `viewer_id` 校验。
 
 ### 4.2 协议客户端（`LabyrinthClient`）

@@ -19,8 +19,9 @@ Maintainers masked identifying details outside the areas needed for
 recognition. Rights to the underlying game artwork remain with the
 respective rights holders. The project source license excludes that artwork.
 
-The optional PCRCalculator v2.11.0 and PCR Labyrinth Decision System run as
-separate local programs. Their original license texts, pinned upstream sources
+The optional PCRCalculator v2.11.0 runs locally for clan trials and Labyrinth
+battle estimates. The PCR Labyrinth Decision System adapter is retained for
+historical offline replays only. Their original license texts, pinned upstream sources
 and file checksums are in [licenses/local-services](licenses/local-services/SOURCES.json).
 PCRCalculator uses the MZQ Noncommercial and Source-Sharing License. The
 Labyrinth Decision System uses the GNU Affero General Public License v3.

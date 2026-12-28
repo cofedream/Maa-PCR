@@ -220,8 +220,11 @@ def _tight_map_gold(context, image, node, roi):
 @lru_cache(maxsize=1)
 def _dialog_coin():
     import cv2
-    from .screen_map_anchor import _art
-    return cv2.GaussianBlur(_art('alpha_coin.png'), (0, 0), 1.2)
+    import numpy as np
+    from pathlib import Path
+    icon = Path(__file__).resolve().parents[3] / 'assets/resource/image/labyrinth/map_anchor/alpha_coin.png'
+    original = cv2.imdecode(np.frombuffer(icon.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    return cv2.GaussianBlur(original, (0, 0), 1.2)
 
 
 def _dimmed_coin(result, image):

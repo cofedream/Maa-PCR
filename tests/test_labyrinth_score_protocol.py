@@ -18,7 +18,7 @@ from pcr_maa.labyrinth.routes import Policy, select_route
 from pcr_maa.preset_execution import Journal
 from test_labyrinth import map_nodes
 from test_labyrinth_restart_policy import Port, pending, request
-from test_labyrinth_screen_run import request_body
+from test_labyrinth_legacy_checkpoint import request_body
 
 
 POLICY = Policy(mode='smart_score', target_score=45000, score_action='continuous')
@@ -477,3 +477,92 @@ def test_effective_start_time_includes_owner_setup_and_uses_same_clock(tmp_path,
     monkeypatch.setattr(batch, 'Batch', run_batch)
     assert owner.run()['outcome'] == 'stopped'
     assert seen == [(123.0, 149.0, False, True)]
+
+
+@pytest.mark.parametrize('case,outcome,entries,withdrawals', [
+    ('unqualified', 'score_final_refund_unverified', 1, 0),
+    ('no_minimum', 'complete', 1, 0),
+    ('no_budget', 'score_restart_limit', 1, 0),
+    ('lost_refund', 'passport_unverified', 1, 1),
+    ('incomplete_wins', 'score_final_unverified', 1, 0),
+    ('two_restarts', 'complete', 3, 2),
+    ('all_low', 'score_restart_limit', 3, 2),
+    ('equality', 'complete', 1, 0),
+    ('unexpected_score', 'score_settlement_mismatch', 1, 0),
+    ('unreadable', 'score_settlement_unverified', 1, 0),
+])
+def test_five_area_final_checkpoint_through_receipts_and_shared_budgets(
+        tmp_path, case, outcome, entries, withdrawals):
+    from pcr_maa.labyrinth.servers import get_server
+    from test_labyrinth_score_economy import path
+    from test_labyrinth_score_goals import settings as limits
+    # Use the real channel policy with a synthetic transport and wallet.
+    client = Client()
+    client.server = get_server('cn-mumu' if case == 'unqualified' else 'cn-bilibili')
+    client.active = False
+    client.passports = 4
+    nodes = path('123446', '1232364', '1234678', '14353247', '12646578').nodes
+    client.nodes = [n.payload() for n in nodes]
+    block = nodes[-2].block_id
+    goals = 2 if case in ('unexpected_score', 'unreadable') else 1
+    config = replace(limits(score_max_rerolls=0, score_max_restarts=0 if case == 'no_budget' else 2,
+                            settlement_min_score=0 if case == 'no_minimum' else 50000,
+                            area3_bosses=[], area5_bosses=[]),
+                     goals=(Goal(1, goals),))
+    port = adapter(client)
+    port.score_enhancements = lambda enter_id: (11, 21, 31, 41)
+    batch = Batch(config, port, Journal(tmp_path), BINDING)
+
+    def mutate(kind, value):
+        if kind == 'resume' and client.played:
+            value['block_id'] = block
+        if kind == 'retire':
+            if case == 'lost_refund':
+                raise ProtocolFailure('passport_unverified')
+            client.passports += 1
+            client.refund = dict(enter_id=client.enter_id, expected=4, after=client.passports)
+
+    def play(route, owner):
+        client.passports -= 1
+        reached = case in ('equality', 'unexpected_score', 'unreadable') or (
+            case == 'two_restarts' and route.enter_id == 177)
+        visited = [n.block_id for n in route.nodes[:-1]]
+        if case != 'incomplete_wins':
+            owner.score.won_blocks.update(n.block_id for n in nodes[:-1] if n.block_type in (2, 3, 8))
+        assets = dict(inventory_verified=True, units=43+reached, relics=27, gold=0, gold_verified=True)
+        actions = NS(score_observation=((route.enter_id, block), assets))
+        chosen, reason = owner.score.replan(owner.game_session(route), route, visited, actions)
+        if reason:
+            raw = port.stamp(enter_id=route.enter_id, guild_id=1, difficulty=5, source='maa',
+                             current_block_id=block, confirmed_nodes=visited,
+                             outcome='score_retire_requested', clear_verified=False, failure_verified=False)
+            return owner.score.request_retire(chosen, raw, reason)
+        owner.score.before_final_boss(chosen)
+        assert owner.score.final_score == (49800 if case == 'no_minimum' else 50000)
+        client.active = False
+        if case != 'unreadable':
+            owner.statistics.score(49800 if case in ('unexpected_score', 'no_minimum') else 50000)
+        return port.stamp(enter_id=route.enter_id, guild_id=1, difficulty=5, source='maa',
+                          outcome='cleared', clear_verified=True, failure_verified=False)
+
+    client.mutate = mutate
+    port.game.play = play
+    try:
+        result = batch.run()
+    finally:
+        port.close()
+    assert result['outcome'] == outcome, (result, client.calls, batch.score.final_score)
+    assert (client.calls.count('enter'), client.calls.count('retire')) == (entries, withdrawals)
+    assert batch.score.budget.rerolls == 0
+    row, = [json.loads(p.read_bytes()) for p in (tmp_path/'statistics').glob('*/goals/*.json')]
+    assert row['played'] == entries
+    if case == 'no_minimum':
+        assert row['settled_score'] == row['conditional_score'] == 49800
+        assert row['restarts'] == row['withdrawals'] == 0 and row['net_tickets'] == 1
+    if case == 'two_restarts':
+        assert row['restarts'] == row['refunds'] == row['withdrawals'] == 2
+        assert row['net_tickets'] == 1 and row['settled_score'] == 50000
+    if goals == 2:
+        assert row['outcome'] == 'cleared' and row['unstarted'] == 1 and row['stop'] == outcome
+        assert row['settled_score'] == (None if case == 'unreadable' else 49800)
+        assert result['completed'] == {1: 1}

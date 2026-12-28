@@ -81,7 +81,7 @@ def battle_inputs(actions, route, node):
     """Bind the arena event to its immediately preceding, connected node."""
     nodes = route.nodes
     i = next((i for i, value in enumerate(nodes) if value is node), None)
-    if (not i or node.block_type != 5 or nodes[i - 1].area != node.area
+    if (not i or node.block_type not in (4, 5) or nodes[i - 1].area != node.area
             or node.block_id not in nodes[i - 1].next_ids):
         return dict(unavailable_reason='map_binding_changed')
     data = verified_inventory(actions, route, nodes[i - 1])

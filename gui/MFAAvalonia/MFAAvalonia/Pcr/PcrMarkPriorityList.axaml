@@ -33,7 +33,7 @@
  <WrapPanel Name="Root" Orientation="Horizontal" VerticalAlignment="Center">
   <CheckBox Name="EnableToggle" Content="启用自定义" VerticalAlignment="Center" Margin="0,0,8,0"
             AutomationProperties.Name="启用自定义印记优先级"
-            ToolTip.Tip="免费遗物先选最高星。同星时可拖动印记调整优先级，关闭后使用内置策略。" />
+            ToolTip.Tip="免费遗物收益相近时，可拖动印记调整优先级，关闭后使用内置策略。" />
   <StackPanel Name="ChipHost" Orientation="Horizontal" VerticalAlignment="Center" />
  </WrapPanel>
 </UserControl>

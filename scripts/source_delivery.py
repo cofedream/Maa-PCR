@@ -24,6 +24,27 @@ OLD_GUI_IMAGES = frozenset((
     'gui/MFAAvalonia/SukiUI/OIG.N5o-removebg-preview.png',
     'gui/MFAAvalonia/docs/images/preview.png',
 ))
+# Offline fixtures for historical receipts and maps. No runtime dependency on
+# the retired screen owner or on its optional external decision service.
+LABYRINTH_REPLAY_ONLY = frozenset('src/pcr_maa/labyrinth/' + n + '.py' for n in """
+    decision_client decision_component decision_payload decision_receipts
+    decision_selection screen_account screen_archived_join screen_area_transfer
+    screen_battle screen_boss_area_transfer screen_departure_resume screen_encounters
+    screen_entry screen_event_battle screen_event_battle_trace screen_event_choice
+    screen_event_join_trace screen_event_navigation screen_event_navigation_store screen_event_recovery
+    screen_formation screen_frames screen_free_roles screen_goal_switch
+    screen_guild_entry screen_guild_resume screen_inventory screen_inventory_relics
+    screen_inventory_resume screen_joined_inventory screen_joined_resume screen_link_choice
+    screen_link_navigation screen_link_recovery screen_map screen_map_anchor
+    screen_map_atlas screen_map_checkpoint screen_map_entry_gate screen_map_history
+    screen_map_progress screen_map_rails screen_map_registration screen_map_survey
+    screen_move_resume screen_opening_invite screen_port screen_quest
+    screen_readback screen_relic_choice screen_relic_navigation_store screen_relic_offer_navigation
+    screen_relic_offer_resume screen_relic_policy screen_relic_preview screen_relic_reward_navigation
+    screen_relic_reward_recovery screen_reward_navigation_store screen_run screen_run_store
+    screen_settlement screen_shop screen_shop_area_transfer screen_shop_lineup
+    screen_shop_resume screen_shop_return screen_unissued_move_trace screen_replay_state
+""".split())
 LOCAL_ONLY_FILES = frozenset(('docs/GUIDE_CHECK.md',))
 LOCAL_ONLY_PREFIXES = (
     'assets/character-pack/', 'assets/.character-pack-', 'assets/character-pack.old-')

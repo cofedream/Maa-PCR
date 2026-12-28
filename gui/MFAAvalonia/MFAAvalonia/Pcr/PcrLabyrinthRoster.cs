@@ -10,7 +10,7 @@ using Newtonsoft.Json.Linq;
 namespace MFAAvalonia.Pcr;
 
 // 一个公会的「开局三人候选」：公会名 + 三个槽位，候选行直接列出该公会可选角色。
-// 点候选按空槽位顺序加入，再点一次移除；三个槽位都空时沿用上游默认。
+// 点候选按空槽位顺序加入，再点一次移除；三个槽位都空时按公会阵容自动选人。
 // 序列化格式保持 "a,b / c / d"，旧的多候选优先级列表仍可读取和移除。
 public partial class PcrLabyrinthGoal : ObservableObject {
     private readonly PcrLabyrinthSettings owner;
@@ -43,9 +43,9 @@ public partial class PcrLabyrinthGoal : ObservableObject {
     private string rosterHint = "";
     public bool HasRosterHint => RosterHint.Length>0;
     public bool HasCustomRoster => Slots.Any(slot=>!slot.IsEmpty);
-    // 未自定义时实际使用内置默认；GUI 把这份方案逐槽回显，避免“留空但不知道会邀请谁”。
+    // 自动选人时，内置候选作为名单缺失时的后备。
     public bool UsingBuiltInPlan => !HasCustomRoster;
-    public string PlanLabel => UsingBuiltInPlan ? "使用内置默认" : "已自定义";
+    public string PlanLabel => UsingBuiltInPlan ? "自动选人 · 备用阵容" : "已自定义";
     public string DefaultPlanText {
         get { EnsureDefaultPlan(); return defaultPlanText; }
     }

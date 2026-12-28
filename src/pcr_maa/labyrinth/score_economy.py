@@ -6,6 +6,7 @@ Only a verified inventory at a reward-free tail can certify a score ceiling.
 All prices in this module are planning inputs. Payment uses fresh shop quotes.
 """
 from bisect import bisect_left
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from math import floor
@@ -19,6 +20,7 @@ from .route_planning import (
     RELIC_POINTS, ROLE_POINTS, SHOP, START, WIN_POINTS,
 )
 from .routes import Route
+from .shop_budget import FEES as _REFRESH_FEES, Stop, plan as shopping_plan, random_imprint_slots
 from .shop_planning import area_shop_options, choose_shop, refresh_floor
 
 
@@ -26,7 +28,6 @@ from .shop_planning import area_shop_options, choose_shop, refresh_floor
 # labyrinth_enter_reward, labyrinth_enhance_node/data and guild relics
 # 40003, 40005, 40009, 50005. Imprint prices are consistent with the
 # observed 900/2100 (-25%) and 780/1820 (-35%) shop receipts.
-_REFRESH_FEES = (300, 600)
 _RELIC_PRICES = (1800, 2800, 3800)
 _RANDOM_PRICE = 1200
 _CHOICE_PRICE = 2800
@@ -50,6 +51,7 @@ class _Policy:
     team_slots: int
     events: EventPool
     has_discount_relic: bool
+    adaptive: bool
 
     @classmethod
     def read(cls, strategy, guild=None, state=None):
@@ -65,7 +67,8 @@ class _Policy:
         return cls(read('shop_refresh_limit', 0) or len(_REFRESH_FEES),
                    read('refresh_min_balance', 0),
                    5 if read('boss_mode', 'multi') == 'single' else 15,
-                   EventPool(read, guild, state.get('route_mode', 'smart_score')), discount)
+                   EventPool(read, guild, state.get('route_mode', 'smart_score')), discount,
+                   read('shop_planning', 'legacy') == 'adaptive')
 
 
 class _Leg(NamedTuple):
@@ -128,9 +131,10 @@ def _shelf(area, discount, favorable):
     # higher-grade free relic.
     tiers = () if area == 4 else (1, 1, 1) if favorable else (1, 1, 2)
     items = [dict(kind='relic', rarity=t, price=price(_RELIC_PRICES[t - 1])) for t in tiers]
-    items.extend(dict(kind='role_imprint', choice_imprint=choice,
-                      price=price(_CHOICE_PRICE if choice else _RANDOM_PRICE))
-                 for choice in (False, False, True))
+    slots = random_imprint_slots(area)
+    items.extend(dict(kind='role_imprint', choice_imprint=i >= slots,
+                      price=price(_RANDOM_PRICE if i < slots else _CHOICE_PRICE))
+                 for i in range(3))
     return items
 
 
@@ -145,9 +149,10 @@ def _purchase(area, gold, discount, favorable, final_shop, fees, minimum, limits
     prices = []
     relics = cycle = 0
     stock = _shelf(area, discount, favorable)
+    # A sold-out shelf still has the same modeled discount.
+    threshold = refresh_floor(stock)
     while True:
         fee = fees[cycle] if cycle < len(fees) else None
-        threshold = refresh_floor(stock)
         if limits is not None:
             # While each item's affordability and refresh eligibility stay
             # unchanged, choose_shop makes the same choice. Intersect those
@@ -230,6 +235,10 @@ def _event(area, policy, jun_owned, offered_jun, guild, normal, extreme):
                 gold=(normal if standard else extreme) + prize(bonus, guild))
 
 
+def usable_pace(seconds):
+    return type(seconds) is int and 15 <= seconds <= 75 and seconds != 45
+
+
 def battle_payout(seconds, guild, enhancements, *, fixed=0):
     """Use the same rounding for the budget and the inverse wallet check."""
     amount = fixed + seconds * 10
@@ -239,8 +248,8 @@ def battle_payout(seconds, guild, enhancements, *, fixed=0):
 
 
 def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_owned,
-              *, faster=False, better_events=False, first_normal_seconds=None,
-              visit_shop=_visit, draw_event=_event, no_events=False, verified_event_gold=None):
+              *, faster=False, better_events=False, first_normal_seconds=None, first_ex_seconds=None,
+              visit_shop=_visit, draw_event=_event, no_events=False, verified_event_gold=None, shop_pace=None):
     # Invitations and guild effects are part of the initial totals. A snapshot
     # replaces those totals, including the guild 9 grant, even when it reads 0.
     if enhancements is None:
@@ -272,13 +281,22 @@ def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_o
             units = known[0] if known[0] is not None else units
             relics = known[1] if known[1] is not None else relics
             gold = known[2] if known[2] is not None else gold
+        # A live pace only changes projected income after this observation.
+        # Do not apply it to the opening, the recorded wallet or a boss bonus.
+        if not completed and shop_pace and policy.adaptive and not (favorable or faster):
+            normal = battle_payout(shop_pace.get(NORMAL, seconds), guild, enhancements)
+            extreme = battle_payout(shop_pace.get(EX, seconds), guild, enhancements, fixed=300)
         start_units, start_relics, start_gold = units, relics, gold
         shops = []
+        schedule = []
         battle_gold = 0
         for leg in legs:
             payout = normal * leg.normal + extreme * leg.extreme + boss * leg.boss
-            if not completed and not shops and first_normal_seconds is not None:
-                payout += leg.normal * (battle_payout(first_normal_seconds, guild, enhancements) - normal)
+            if not completed and not shops and not schedule:
+                if first_normal_seconds is not None:
+                    payout += leg.normal * (battle_payout(first_normal_seconds, guild, enhancements) - normal)
+                if first_ex_seconds is not None:
+                    payout += leg.extreme * (battle_payout(first_ex_seconds, guild, enhancements, fixed=300) - extreme)
             battle_gold += payout
             gold += payout
             units += leg.units
@@ -314,6 +332,11 @@ def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_o
                     # across that shop. Never invent a past inventory addition.
                     gold = 0
                     continue
+                if policy.adaptive:
+                    fees = _REFRESH_FEES[:policy.refresh_limit] if leg.refresh else ()
+                    schedule.append(Stop(leg.shop_area, gold, fees))
+                    gold = 0
+                    continue
                 visit = visit_shop(leg, gold, policy, discount, favorable)
                 shops.append(visit)
                 shop_units += visit['units']
@@ -321,6 +344,22 @@ def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_o
                 shop_cost += sum(visit['prices'])
                 refresh_cost += visit['refresh_cost']
                 gold = visit['balance']
+    if schedule:
+        _, change, baskets = shopping_plan(tuple(schedule), 100 - discount, favorable, policy.refresh_min_balance)
+        balance = 0
+        for stop, basket in zip(schedule, baskets):
+            initial = balance + stop.income
+            balance = initial - basket.cost
+            roles = len(basket.prices) - basket.relics
+            fees = sum(stop.fees[:basket.cycles])
+            shops.append(dict(area=stop.area, initial=initial, reserved=0, balance=balance,
+                              prices=list(basket.prices), units=roles, relics=basket.relics,
+                              refresh_cost=fees, refreshes=basket.cycles))
+            shop_units += roles
+            shop_relics += basket.relics
+            shop_cost += basket.cost - fees
+            refresh_cost += fees
+        gold += change
     return dict(units=start_units, relics=start_relics, gold=start_gold,
                 final_units=units + shop_units + event_units, final_relics=relics + shop_relics + event_relics,
                 final_gold=gold,
@@ -360,7 +399,7 @@ _SHOP_SEPARATOR = bytes((SHOP,))
 
 
 class OpeningProjections(dict):
-    """Private copy of the opening inputs, scoped to one call to plan_score."""
+    """Pure estimates shared by one acquisition. No map IDs, players or receipts."""
     def __init__(self, state):
         super().__init__(state or {})
         self.inputs = _inputs(self)
@@ -376,7 +415,7 @@ class OpeningProjections(dict):
         control = lru_cache(maxsize=256)(simulate)
         smart = self.get('smart_scenarios') is True
 
-        @lru_cache(maxsize=1024)
+        @lru_cache(maxsize=4096)
         def bundle(legs, plain, has_shops, has_events):
             # All alternatives have the same guaranteed drops. Cache one
             # complete bundle per ordered wallet instead of looking it up
@@ -402,6 +441,7 @@ class OpeningProjections(dict):
         self.legs = count_leg
         self.bundle = bundle
         self.pieces = {}
+        self.estimates = OrderedDict()
         self.last_nodes = None
         self.last_kinds = b''
 
@@ -516,7 +556,7 @@ def _sealed_tail(route, offset, final_area, buying_disabled):
 
 
 def project_score(route: Route, difficulty: int, offset: int, state: dict | None, *,
-                  normal_preview: int | None = None) -> dict:
+                  normal_preview: int | None = None, ex_preview: int | None = None) -> dict:
     """Project a complete path. Offset counts completed nodes including starts.
 
     Units, relics and gold are inclusive totals at that boundary. Missing
@@ -560,6 +600,13 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
                            and not state.get('conflict') else None)
     if opening:
         direct, ex, events, shop_count, future = state.path(nodes, final_area)
+        # Validated routes with identical legs have the same earning and spending
+        # opportunities, even when they come from different ENTER responses.
+        key = difficulty, direct, ex, events, tuple(future)
+        cached = state.estimates.get(key)
+        if cached is not None:
+            state.estimates.move_to_end(key)
+            return cached.copy()
         remaining_ex = ex
         past = []
         scenario, theory = state.scenarios(future, bool(shop_count), bool(events))
@@ -600,7 +647,8 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
         def scenario(favorable=False, **flags):
             return _scenario(past if favorable else baseline, future, known, policy, guild, enhancements,
                              favorable, state.get('jun_owned') is True,
-                             verified_event_gold=verified_event_gold, **flags)
+                             verified_event_gold=verified_event_gold,
+                             shop_pace=state.get('shop_pace') if offset else None, **flags)
     central, positive = scenario(), scenario(True)
     if collection(positive['final_units'], positive['final_relics']) < collection(
             central['final_units'], central['final_relics']):
@@ -617,15 +665,17 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
     # lucky event, nor does either imply a cheaper shelf. A discontinuity in a
     # shop budget can make a mixed case better than the combined one.
     cases = {}
-    if (type(normal_preview) is int and 15 <= normal_preview <= 75 and normal_preview != 45
-            and offset and verified and known[2] is not None and enhancements is not None and not revived
-            and future and future[0].shop_area and future[0].normal):
-        # The live wallet is an absolute balance. Only the ordinary fights
-        # before the next usable shop are varied. Later visits inherit the
-        # simulated purchases and change, but use the normal reference rate.
+    if normal_preview is not None and not (usable_pace(normal_preview) and future and future[0].normal):
+        normal_preview = None
+    if ex_preview is not None and not (usable_pace(ex_preview) and future and future[0].extreme and not future[0].events):
+        ex_preview = None
+    if ((normal_preview is not None or ex_preview is not None) and offset and verified
+            and known[2] is not None and enhancements is not None and not revived and future[0].shop_area):
+        # Adjust only battles before the next shop. The real balance and all
+        # later segments retain their original values.
         paced = _scenario((), future, known, policy, guild, enhancements, False,
                           state.get('jun_owned') is True, first_normal_seconds=normal_preview,
-                          verified_event_gold=verified_event_gold)
+                          first_ex_seconds=ex_preview, verified_event_gold=verified_event_gold)
         first = min(i for i in available if i >= offset)
         cases.update(next_shop_block_id=nodes[first].block_id, next_shop_gold=central['shops'][0]['initial'],
                      pace_shop_gold=paced['shops'][0]['initial'],
@@ -645,7 +695,7 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
     if not opening:
         theory = _theoretical_collection(past, future, known, policy, guild, enhancements)
     route_score = scale(direct)
-    return dict(confirmed_score=scale(cleared + assets),
+    result = dict(confirmed_score=scale(cleared + assets),
                 conservative_score=scale(direct + assets) if assets else route_score,
                 expected_score=estimate, no_event_score=no_event_score,
                 event_basis='equal_roots' if events and guild else 'none',
@@ -658,3 +708,8 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
                 shop_score=scale(collection(central['shop_units'], central['shop_relics'])),
                 inventory_verified=verified, gold_verified=known[2] is not None,
                 enhancements_known=enhancements is not None, economy=central, upper_economy=positive, **cases)
+    if opening:
+        state.estimates[key] = result.copy()
+        if len(state.estimates) > 8192:
+            state.estimates.popitem(last=False)
+    return result

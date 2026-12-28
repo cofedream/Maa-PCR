@@ -241,6 +241,13 @@ class MaaTeam:
             return self._prepare_legacy(batch,enter_id,block_id,context)
         from .character_recognition import CharacterNotFound
         key=self._identity(batch,enter_id,block_id);pool=self.roster
+        self.observed_start=()
+        if hold_current and not self.retry_number and getattr(self.selector, 'work', None):
+            before,_=self.characters.read(batch,'battle',roster=self.roster)
+            if (len(before['selected'])==len(before['members'])==5
+                    and all(c['trusted'] for c in before['members'])
+                    and set(before['selected'])=={c['character_id'] for c in before['members']}<=set(self.roster)):
+                self.observed_start=tuple(before['selected'])
         while True:
             with self.timings.measure('strategy'):
                 model = (self.selector.select(self, batch, enter_id, block_id, context, hold_current=hold_current)
@@ -255,10 +262,14 @@ class MaaTeam:
             if plan is None or len(plan.members)!=min(5,sum(self.optimizer.profiles[role].position is not None for role in pool)):
                 raise BatchStopped('battle_retry_team_exhausted' if self.retry_number and plan is None else 'team_strategy_unknown')
             desired=sorted(plan.members);observation,_=self.characters.read(batch,'battle',roster=self.roster)
-            # Fixed upstream ordinary first attempt keeps a fully identified existing team.
-            if (hold_current and not self.retry_number and len(observation['selected'])==len(observation['members'])==5
+            if model and self.observed_start and tuple(observation['selected'])!=self.observed_start:
+                self.selector.stop('team_selection_changed')
+            if (not model and hold_current and not self.retry_number and len(observation['selected'])==len(observation['members'])==5
                     and all(c['trusted'] for c in observation['members']) and set(observation['selected'])<=set(self.roster)):
-                desired=observation['selected']
+                defenders=lambda group:sum(self.optimizer.profiles[u].data.get('roleClass')=='掩护者' for u in group)
+                if defenders(observation['selected'])<=max(1,defenders(desired)):
+                    desired=observation['selected']
+            start=native.active_now()
             try:actual,receipt=self._edit(batch,enter_id,block_id,'battle',desired,observation)
             except CharacterNotFound as missing:
                 if model:self.selector.stop('selected_character_not_visible')
@@ -266,6 +277,8 @@ class MaaTeam:
                 if remaining==pool:raise
                 pool=remaining
                 continue
+            if self.observed_start and list(self.observed_start)!=desired:
+                batch.formation_edit_seconds=native.active_now()-start
             equipment=self._equipment(batch,enter_id,block_id,desired,page='battle')
             if equipment:actual,receipt=self.characters.read(batch,'battle',roster=self.roster)
             if actual['selected']!=desired or any(not c['trusted'] for c in actual['members']):raise BatchStopped('team_readback_unknown')

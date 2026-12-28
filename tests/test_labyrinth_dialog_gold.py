@@ -32,10 +32,11 @@ def test_dialog_balance_requires_icon_and_its_own_same_frame_counter(icon, text,
 def test_modal_coin_requires_a_single_dimmed_icon_and_a_separate_number(case):
     import cv2
     import numpy as np
-    from pcr_maa.labyrinth.screen_map_anchor import _art
+    from pathlib import Path
 
     frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-    original = _art('alpha_coin.png')
+    path = Path(__file__).parents[1] / 'assets/resource/image/labyrinth/map_anchor/alpha_coin.png'
+    original = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
     icon = cv2.GaussianBlur(original, (0, 0), 1.6)
     if case != 'bright':
         icon = icon // 2

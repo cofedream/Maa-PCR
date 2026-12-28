@@ -50,6 +50,67 @@ class Replay:
         return self.observe(index+1, gold=self.state['gold'] + delta, units=self.state['units'] + 1)
 
 
+def test_shop_income_tracks_real_ex_and_normal_wins_separately():
+    replay = Replay(path('122337', '16', '18', '16', '18'))
+    replay.win(1, 820)
+    replay.win(2, 770)
+    replay.result(3)
+    replay.observe(4, units=7, relics=4, gold=4570)
+    assert replay.returns.shop_pace(replay.route, 4) == {2: 62}
+    replay.result(4)
+    hint = replay.observe(5, units=8, relics=5, gold=5490)
+    assert hint == dict(normal_samples=2, normal_remaining_seconds=62, ex_samples=2, ex_remaining_seconds=55)
+    # 980 and 920 represent 68 and 62 seconds after removing the EX bonus.
+    assert replay.returns.shop_pace(replay.route, 5) == {2: 62, 3: 55}
+    assert not replay.returns.shop_pace(replay.route, 4)
+    replay.batch.run_id = 'other'
+    assert not replay.returns.shop_pace(replay.route, 5)
+
+
+def test_ex_income_reaches_the_next_shop_display_and_history_without_changing_the_reference():
+    from pcr_maa.labyrinth.run_statistics import _forecast_fields
+    from pcr_maa.labyrinth.score_run import describe
+
+    route = path('12233', '133', '18', '16', '136378')
+    state = snapshot(13770, 36, relics=19, enhance_node_ids=(11, 21, 31, 41),
+                     ex_samples=4, ex_remaining_seconds=58, normal_samples=2, normal_remaining_seconds=65)
+    offset = len(route.nodes) - 5
+    row = preview(route, 5, offset, state)
+    # Two EX wins, no ordinary fights. Each adds 13 × 10 × 1.5 coins.
+    assert (row['next_shop_gold'], row['pace_shop_gold']) == (16020, 16410)
+    assert 'normal_samples' not in row
+    reference = project_score(route, 5, offset, state)
+    assert project_score(route, 5, offset, state, ex_preview=58) == dict(
+        reference, **{k: v for k, v in row.items() if not k.startswith('ex_')})
+    report = dict(state, forecast_version=1, offset=offset, ex_battles=6, target_score=50000,
+                  samples=0, rerolls=45, tickets=46, expected_score=reference['expected_score'])
+    report.update(row)
+    report.pop('normal_samples')
+    report.pop('normal_remaining_seconds')
+    saved = _forecast_fields(report)
+    assert saved['ex_samples'] == 4 and saved['ex_remaining_seconds'] == 58
+    assert '4 场极难战实收推算，下家商店前约 16,410 金币' in describe(saved, '途中')
+    assert 'pace_score' not in _forecast_fields(dict(report, ex_samples=1))
+    assert 'pace_score' not in _forecast_fields(dict(report, gold_verified=False))
+    for change in (dict(ex_samples=1), dict(ex_samples=5), dict(ex_remaining_seconds=True),
+                   dict(ex_remaining_seconds=45), dict(revived_blocks=[10201]), dict(gold_verified=False)):
+        assert not preview(route, 5, offset, dict(state, **change))
+    for invalid in (True, 0, 45, 91):
+        assert project_score(route, 5, offset, state, ex_preview=invalid) == reference
+
+
+def test_use_both_payouts_but_recheck_ex_after_an_unknown_event():
+    state = snapshot(13770, 36, relics=19, enhance_node_ids=(11, 21, 31, 41),
+                     ex_samples=4, ex_remaining_seconds=58, normal_samples=2, normal_remaining_seconds=65)
+    route = path('12233', '133', '18', '16', '12378')
+    row = preview(route, 5, len(route.nodes) - 4, state)
+    assert (row['next_shop_gold'], row['pace_shop_gold']) == (15570, 16065)
+    assert row['normal_samples'] == 2 and row['ex_samples'] == 4
+    route = path('12233', '133', '18', '16', '135378')
+    assert not preview(route, 5, len(route.nodes) - 5, state)
+    assert preview(route, 5, len(route.nodes) - 3, state)['ex_samples'] == 4
+
+
 def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop(monkeypatch):
     # Same business node types and balances as a D5 replay. The arena paid
     # 970, but neither its bonus nor its fight belongs in a normal sample.
@@ -65,18 +126,19 @@ def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop(monk
         control = project_score(replay.route, 5, 4, actual)
         old_pace = preview(replay.route, 5, 4, actual)
     assert old_pace == dict(**hint, next_shop_block_id=30601,
-                            next_shop_gold=7000, pace_shop_gold=7360, pace_score=47200)
+                            next_shop_gold=7000, pace_shop_gold=7360, pace_score=47400)
     before = project_score(replay.route, 5, 4, replay.state)
-    assert before['no_event_score'] == control['expected_score'] == 47000
+    assert before['no_event_score'] == control['expected_score'] == 47400
     # The one future draw is in area 4, after the next shop. It adds 306
-    # expected points directly. Its mean coins allow a two-star relic in
-    # place of an imprint at the final shop, worth another 200 points.
+    # expected points directly. Reserving for the final four relics allows
+    # one additional area-four imprint, worth another 200 points.
     ledger = before['economy']
     assert before['remaining_events'] == 1 and ledger['event_gold'] == 1063
     direct = int(200 * ledger['event_units'] + 400 * ledger['event_relics'])
     assert direct == 306 and before['shop_score'] - control['shop_score'] == 200
     assert before['expected_score'] == before['no_event_score'] + direct + 200
-    assert paced == dict(old_pace, pace_score=old_pace['pace_score'] + direct + 200)
+    assert ledger['shops'][1]['prices'] == [900] and control['economy']['shops'][1]['prices'] == []
+    assert paced == dict(old_pace, pace_score=old_pace['pace_score'] + direct + 400)
     assert paced['pace_score'] - before['expected_score'] == 200
     assert before == project_score(replay.route, 5, 4, actual)
     assert before['economy']['gold'] == actual['gold'] == 4600
@@ -240,3 +302,34 @@ def test_pace_alone_cannot_select_a_new_route(gold, seconds, gain, should_switch
     selected, report = plan_score(route, 5, policy, offset=3, state=paced)
     assert report['changed'] is should_switch
     assert selected.nodes == (alternative.nodes if should_switch else route.nodes)
+
+
+@pytest.mark.parametrize('bonus,team,seconds', [(2300, 1, 75), (1400, 2, 34), (0, 3, 72), (2300, None, 0)])
+def test_boss_payout_across_start_does_not_train_normal_pace(bonus, team, seconds):
+    route = path('12', '13', '18', '12', '18')
+    replay = Replay(route, enhancements=(41,))
+    rows = []
+    replay.batch.statistics = NS(event=lambda kind, **row: rows.append((kind, row)))
+    replay.win(1, 900)
+    replay.observe(3)
+    replay.result(3)
+    assert not replay.observe(5, gold=4250, units=6, relics=4)
+    delta = battle_payout(seconds, 5, (41,), fixed=bonus)
+    replay.result(5)
+    assert not replay.observe(7, gold=4250+delta, units=8, relics=5)
+    assert [row[1]['income'] for row in rows] == [900, 1350, delta]
+    assert rows[1][1]['inferred_seconds'] == 60
+    assert rows[2] == ('battle_income', dict(block_id=30201, income=delta, inferred_team=team,
+                                            inferred_seconds=seconds if team else None))
+    assert replay.win(7, 600)['normal_samples'] == 2
+
+
+def test_boss_income_requires_a_single_isolated_win():
+    route = path('12', '13', '18', '12', '18')
+    replay = Replay(route)
+    rows = []
+    replay.batch.statistics = NS(event=lambda *args, **kw: rows.append(kw))
+    replay.observe(5)
+    replay.result(5)
+    assert not replay.observe(8, gold=4700, units=6, relics=4)
+    assert rows == []

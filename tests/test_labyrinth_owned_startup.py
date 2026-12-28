@@ -519,6 +519,7 @@ def test_gateway_retries_only_the_readback(monkeypatch, operation, statuses, hea
     value=client()
     value._phase='protocol';value.logged_in=True
     value.auth.viewer_id=123
+    value.passports=42
     monkeypatch.setattr(value.auth,'validate_root',lambda root:'https://offline.invalid/')
     node=dict(block_id=1,area=1,column=1,row=1,block_type=1)
     monkeypatch.setattr(value.auth,'unpack',lambda data:dict(data_headers={'result_code':1},data={'enter_id':713,'map_list':[node]}))

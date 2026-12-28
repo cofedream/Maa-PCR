@@ -7,7 +7,7 @@ import json
 import pytest
 
 from pcr_maa.labyrinth.batch import BatchStopped
-from pcr_maa.labyrinth.config import Goal, Settings
+from pcr_maa.labyrinth.config import Goal, Settings, Strategy
 from pcr_maa.labyrinth.owned_runtime import ConfigurationError, parse_request
 from pcr_maa.labyrinth.routes import Policy
 from pcr_maa.labyrinth.screen_run_store import ScreenRunStore
@@ -15,7 +15,8 @@ from pcr_maa.preset_execution import Journal
 
 
 def ordinary_settings():
-    return Settings((Goal(1, 1),), policy=Policy(area3_bosses=(), area5_bosses=()), reroll=False)
+    return Settings((Goal(1, 1),), policy=Policy(area3_bosses=(), area5_bosses=()), reroll=False,
+                    strategy=Strategy(boss_mode='multi', single_boss_retry_count_before_multi=2))
 
 
 def request_body(tmp_path):
@@ -25,11 +26,9 @@ def request_body(tmp_path):
         adb_path=str(adb), serial='127.0.0.1:65530'), settings=ordinary_settings().payload())
 
 
-def test_screen_request_requires_neither_viewer_id_nor_credentials(tmp_path):
-    value = parse_request(request_body(tmp_path))
-    assert value.access_mode == 'screen' and value.account_id is None
-    assert value.keep_old_run is True
-    assert value.username == value.password == ''
+def test_retired_request_is_rejected_before_authentication(tmp_path):
+    with pytest.raises(ConfigurationError):
+        parse_request(request_body(tmp_path))
 
 
 def test_credentials_cannot_be_smuggled_into_screen_request(tmp_path):
@@ -55,63 +54,12 @@ def test_screen_request_rejects_conflicting_options(tmp_path, field):
         parse_request(body)
 
 
-@pytest.mark.parametrize('wrong_account', [False, True])
-@pytest.mark.parametrize('fast', [None, False, True])
-def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart(tmp_path, monkeypatch, wrong_account, fast):
-    import maa.controller
+def test_retired_owner_cannot_start_a_screen_session(tmp_path, monkeypatch):
     from test_labyrinth_owned_startup import runtime
-    from pcr_maa import sdk_session_store
-    from pcr_maa.device import fixed_config
-    from pcr_maa.labyrinth import protocol, screen_display, screen_port
-    from pcr_maa.labyrinth.decision_client import ScreenDecisionClient
     owner, events, calls = runtime(tmp_path, monkeypatch)
-    body = request_body(tmp_path)
-    if wrong_account:
-        body['account_id'] = 456
-    owner.request = parse_request(body)
-    game = Screen()
-
-    def forbidden(*args, **kwargs):
-        pytest.fail('screen start entered the credential, protocol or client-restart path')
-
-    class ScreenController(maa.controller.AdbController):
-        def __init__(self, *args, config):
-            expected = fixed_config(2, physical, preset_list=True)
-            if fast:
-                expected['command']['ScreencapRawWithGzip'] = ['fixed-reader']
-            assert config == expected
-            calls.append('controller')
-
-    def screen_for(tasker, settings, server, stop, *, timings):
-        assert timings is owner.timings and tasker is owner.tasker and stop is owner.stop
-        return game
-
-    physical = '4619827767814508545'
-    from pcr_maa import mumu_capture
-    monkeypatch.delenv('PCR_MUMU_CAPTURE', raising=False)
-    if fast is not None:
-        monkeypatch.setenv('PCR_MUMU_CAPTURE', '1')
-    def prepare(conn, server, logical, screen):
-        assert fast is not None and (logical, screen) == (2, physical)
-        return ['fixed-reader'] if fast else None
-    monkeypatch.setattr(mumu_capture, 'prepare', prepare)
-    monkeypatch.setattr(screen_display, 'discover_display', lambda connection, server: (2, physical))
-    monkeypatch.setattr(maa.controller, 'AdbController', ScreenController)
-    monkeypatch.setattr(protocol, 'LabyrinthClient', forbidden)
-    monkeypatch.setattr(sdk_session_store, 'SdkSessionStore', forbidden)
-    for method in ('_authenticate', '_prepare_restart', '_prepare_animation_setting', '_run_batch'):
-        monkeypatch.setattr(owner, method, forbidden)
-    monkeypatch.setattr(screen_port, 'ScreenGamePort', screen_for)
-    monkeypatch.setattr(ScreenDecisionClient, 'for_repository', lambda *args, **kwargs: nullcontext(None))
-    result = owner.run()
-    if wrong_account:
-        assert result['outcome'] == 'screen_account_unverified'
-        assert game.identity_steps == ['read'] and game.shop_inputs == 0
-    else:
-        assert result == dict(outcome='complete', batch_complete=True, completed={'1': 1})
-        assert game.identity_steps == ['read', 'restore'] and game.clear_readbacks == 1
-    assert 'authenticating' not in [event.get('stage') for event in events]
-    assert 'native_stop' in calls
+    owner.request.access_mode = 'screen'
+    assert owner.run() == dict(outcome='invalid_configuration', batch_complete=False)
+    assert not calls and not events
 
 
 @pytest.mark.parametrize('case,reason', [
@@ -148,7 +96,7 @@ def test_unsettled_legacy_action_blocks_screen_start_without_altering_original(t
     from test_labyrinth_owned_startup import runtime
     from test_labyrinth_restart_policy import pending
     owner, _, calls = runtime(tmp_path, monkeypatch)
-    owner.request = parse_request(request_body(tmp_path))
+    owner.request.access_mode = "screen"
     directory = tmp_path / '.runtime/labyrinth-work/ledger'
     journal = Journal(directory / 'restart' if recovery else directory)
     pending(journal, 'restart_retire' if recovery else 'purchase',
@@ -156,7 +104,7 @@ def test_unsettled_legacy_action_blocks_screen_start_without_altering_original(t
     original = journal.path.read_bytes()
     result = owner.run()
     assert result['batch_complete'] is False
-    assert result['outcome'] == 'blocked_in_flight'
+    assert result['outcome'] == 'invalid_configuration'
     assert 'client' not in calls and 'controller' not in calls
     assert journal.path.read_bytes() == original
 

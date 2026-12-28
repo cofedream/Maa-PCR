@@ -142,7 +142,7 @@ def capture_plan(connection, server, display, checkpoint, *, protocol,
             commands = {key: commands[key] for key in
                         ('Click', 'Swipe', 'ScreencapEncode', 'ScreencapRawWithGzip')}
         options['command'] = commands
-    if backend == capture_backend.DEFAULT and os.environ.get('PCR_MUMU_CAPTURE') == '1':
+    if backend in (capture_backend.DEFAULT, 'raw-gzip-only') and os.environ.get('PCR_MUMU_CAPTURE') == '1':
         from ..mumu_capture import prepare
         command = prepare(connection, server, logical, physical)
         checkpoint()

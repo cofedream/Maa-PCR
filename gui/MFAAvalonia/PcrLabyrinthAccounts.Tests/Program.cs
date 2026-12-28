@@ -68,6 +68,8 @@ try {
     PcrLabyrinthSettings Reload() => new(Owner(new InstanceConfiguration(profile)));
     var settings=new PcrLabyrinthSettings(Owner(config));
     Require(File.ReadAllBytes(file).SequenceEqual(beforeLoad),"loading_legacy_profile_does_not_modify_file");
+    Require(settings.NeedsLoginChoice && settings.Username=="", "ambiguous_account_defers_credentials");
+    settings.ConfirmProtocolCommand.Execute(null);
     Require(settings.Accounts.Count==1 && settings.Server=="cn-bilibili" && settings.ExpectedPlayerId==playerA
         && settings.Username==loginA && settings.Password==passwordA,"legacy_account_and_dpapi_values_loaded");
     Require(settings.Difficulty=="4" && !settings.Snapshot().ContainsKey("max_seconds")
@@ -88,7 +90,7 @@ try {
     var justCreated=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
     justCreated.Username=loginA;
     var credentialsSaved=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
-    Require(credentialsSaved.ScoreMaxRerolls=="2" && credentialsSaved.AutoScreening && credentialsSaved.Username==loginA
+    Require(credentialsSaved.ScoreMaxRerolls=="9999" && credentialsSaved.AutoScreening && credentialsSaved.Username==loginA
         && credentialsSaved.TargetScore=="50000",
         "new_account_credentials_only_save_persists_the_opening_policy");
     credentialsSaved.Password=passwordA;
@@ -100,10 +102,11 @@ try {
         var reference = new[] { 0,12000,30000,35000,42500,50000 }[difficulty];
         Require(resumed.TargetScore==(difficulty==5 ? "50000" : "")
             && (int?)request["settings"]?["route"]?["target_score"]==reference
-            && (string?)request["settings"]?["route"]?["score_action"]=="opening"
+            && (string?)request["settings"]?["route"]?["score_action"]==(difficulty==5 ? "continuous" : "opening")
+            && (int?)request["settings"]?["route"]?["settlement_min_score"]==(difficulty==5 ? 50000 : 0)
             && !request.Descendants().OfType<JProperty>().Any(property=>property.Name.StartsWith("draft_")),
             "reference_target_survives_difficulty_change_and_reload_"+difficulty);
-        Require(!resumed.UseScreenRoute && resumed.UseBattleModel && resumed.Overview.Team.Contains("模型优先")
+        Require(!resumed.NeedsLoginChoice && resumed.UseBattleModel && resumed.Overview.Team.Contains("模型优先")
             && resumed.BattleModelHint.Contains("仅供参考")==(difficulty<5)
             && (int?)request["settings"]?["difficulty"]==difficulty
             && request["settings"]?["strategy"]?["use_battle_model"]==null,
@@ -113,7 +116,7 @@ try {
     credentialsSaved.DeleteAccountCommand.Execute(null);
     credentialsSaved.DeleteAccountCommand.Execute(null);
     var replacement=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
-    Require(replacement.ScoreMaxRerolls=="2" && replacement.AutoScreening && replacement.Username=="",
+    Require(replacement.ScoreMaxRerolls=="9999" && replacement.AutoScreening && replacement.Username=="",
         "replacing_the_last_deleted_account_creates_a_fresh_opening_plan");
     var oldSnapshot=settings.Snapshot();
     Require((string?)oldSnapshot["route"]?["mode"]=="value" && oldSnapshot["route"]?["target_score"]==null
@@ -284,15 +287,16 @@ try {
         "fresh_account_model_preference_does_not_inherit_other_account_opt_out");
     Require(settings.AdaptiveShop && settings.AutoEquip && settings.IsSmartScoreRoute
         && settings.TargetScore=="50000" && settings.MinExBattles=="0"
-        && !settings.UseScreenRoute && settings.AutoScreening && (bool?)fresh["reroll"]==true
-        && (string?)fresh["route"]?["score_screening"]=="smart" && (string?)fresh["route"]?["score_action"]=="opening"
+        && !settings.NeedsLoginChoice && settings.AutoScreening && (bool?)fresh["reroll"]==true
+        && (string?)fresh["route"]?["score_screening"]=="smart" && (string?)fresh["route"]?["score_action"]=="continuous"
+        && (int?)fresh["route"]?["score_max_restarts"]==2 && (int?)fresh["route"]?["settlement_min_score"]==50000
         && fresh["route"]?["area3_bosses"] is JArray { Count: 0 } && fresh["route"]?["area5_bosses"] is JArray { Count: 0 }
         && (string?)fresh["route"]?["third_choice"]=="either" && (string?)fresh["strategy"]?["shop_planning"]=="adaptive"
         && fresh["strategy"]?["special_equipment_battles"]?.Values<string>().SequenceEqual(new[]{"NORMAL","EX","BOSS"})==true,
         "new_account_starts_with_smart_score_and_no_hard_opening_filters");
-    Require(JToken.DeepEquals(fresh,Reload().Snapshot()) && Reload().TargetScore=="50000" && settings.ScoreMaxRerolls=="2"
+    Require(JToken.DeepEquals(fresh,Reload().Snapshot()) && Reload().TargetScore=="50000" && settings.ScoreMaxRerolls=="9999"
         && fresh["route"]?["score_ticket_limit"]==null && fresh["route"]?["score_time_limit"]==null,
-        "adding_an_account_persists_opening_only_even_before_the_first_edit");
+        "adding_an_account_persists_both_limits_even_before_the_first_edit");
     Require(settings.RefreshMinBalance=="0","new_account_has_default_shop_refresh_reserve");
     Require(settings.ShopRefreshLimit=="0" && settings.Area3ShopMinRelicRarity=="0",
         "new_account_has_no_additional_shop_restrictions");
@@ -413,7 +417,9 @@ try {
     var legacyBefore=File.ReadAllBytes(legacyChannelConfig.GetConfigFilePath());
     var legacyLoaded=new PcrLabyrinthSettings(Owner(legacyChannelConfig));
     Require(File.ReadAllBytes(legacyChannelConfig.GetConfigFilePath()).SequenceEqual(legacyBefore)
-        && legacyLoaded.Server=="cn-vivo" && legacyLoaded.UseDeviceToken && !legacyLoaded.UsePasswordLogin
+        && legacyLoaded.NeedsLoginChoice && legacyLoaded.Username=="","legacy_channel_waits_for_confirmation");
+    legacyLoaded.ConfirmProtocolCommand.Execute(null);
+    Require(legacyLoaded.Server=="cn-vivo" && legacyLoaded.UseDeviceToken && !legacyLoaded.UsePasswordLogin
         && !legacyLoaded.DeviceTokenReaderAvailable && legacyLoaded.Username==legacyLogin && legacyLoaded.Password==legacyPass,
         "legacy_channel_account_migrates_to_device_mode_without_losing_credentials");
     legacyLoaded.Save();
@@ -433,39 +439,26 @@ try {
         fallbackConfig.SetValueAndPersist(PcrLabyrinthSettings.CredentialsKey,Encrypt(playerA,loginA,passwordA));
         var fallback=new PcrLabyrinthSettings(Owner(fallbackConfig));
         JObject Start() => fallback.BuildStartRequest(Path.Combine(root,"synthetic-adb.exe"),"127.0.0.1:5555",false,true);
+        var opaque=fallbackConfig.GetValue(PcrLabyrinthSettings.CredentialsKey,"");
         foreach (var difficulty in new[] { "1", "2", "3", "4", "5" }) {
             fallback.Difficulty=difficulty;
-            Require(fallback.UseBattleModel && fallback.UseScreenRoute && !fallback.Overview.Team.Contains("模型优先")
-                && (string?)Start()["access_mode"]=="screen","model_preference_does_not_opt_in_to_protocol_"+difficulty);
+            Require(fallback.NeedsLoginChoice && fallback.Username=="" && fallback.Password=="",
+                "model_preference_does_not_opt_in_to_protocol_"+difficulty);
+            try { Start(); Require(false,"blocked_before_explicit_choice"); }
+            catch (InvalidOperationException e) { Require(e.Message.Contains("登录方式"), "migration_hint"); }
         }
         fallback.SpecialEquipmentMode="自动装备";
-        Require(fallback.UseScreenRoute && Start()["credentials"]==null && fallback.Username==""
-            && fallback.Overview.Team.Contains("免协议不穿戴"),"existing_equipment_setting_never_opts_in_to_login");
-        fallback.RouteMode="稳定通关";
-        Require(!fallback.UseScreenRoute && fallback.RouteSummary.Contains("账号协议")
-            && (string?)Start()["credentials"]?["username"]==loginA && !fallback.ShowCredentials,
-            "new_route_uses_the_existing_protocol_account_even_without_boss_filters");
-        Require(fallback.CanSwitchToScreen, "candidate_protocol_account_offers_the_screen_backup");
-        fallback.SwitchToScreenCommand.Execute(null);
-        Require(fallback.UseScreenRoute && Start()["credentials"]==null,"restoring_old_route_keeps_the_backup_available");
-        fallback.RouteMode="智能冲分";
-        Require(!fallback.UseScreenRoute && Start()["credentials"]!=null && (bool?)Start()["keep_old_run"]==false,
-            "smart_score_requires_protocol_and_never_abandons_a_previous_game");
-        fallback.RouteMode="价值路线 v2";
-        fallback.AdaptiveShop=true;
-        Require(!fallback.UseScreenRoute && fallback.CanSwitchToScreen
-            && (string?)Start()["settings"]?["strategy"]?["shop_planning"]=="adaptive",
-            "legacy_protocol_profile_stays_on_its_saved_access_route");
-        fallback.SwitchToScreenCommand.Execute(null);
-        Require(fallback.UseScreenRoute && !fallback.AdaptiveShop && Start()["credentials"]==null
-            && Start()["settings"]?["strategy"]?["shop_planning"]==null,
-            "explicit_screen_switch_clears_saved_legacy_shop_flag");
-        fallback.RouteMode="智能冲分";
-        fallback.AdaptiveShop=true;
-        fallback.SwitchToScreenCommand.Execute(null);
-        Require(fallback.UseScreenRoute && Start()["credentials"]==null && (bool?)Start()["settings"]?["reroll"]==false
-            && Start()["settings"]?["strategy"]?["shop_planning"]==null,
-            "explicit_screen_switch_from_smart_route_does_not_request_protocol");
+        fallback.SelectedRoute="稳定通关";
+        Require(fallback.NeedsLoginChoice && new InstanceConfiguration(fallbackProfile)
+            .GetValue(PcrLabyrinthSettings.CredentialsKey,"")==opaque,"no_implicit_credential_replacement");
+        fallback.ConfirmProtocolCommand.Execute(null);
+        foreach (var route in new[] {"稳定通关","快速通关","智能冲分"}) {
+            fallback.SelectedRoute=route;
+            var start=Start();
+            Require(!fallback.NeedsLoginChoice && (string?)start["access_mode"]=="protocol"
+                && (string?)start["credentials"]?["username"]==loginA && (bool?)start["keep_old_run"]==false
+                && !fallback.ShowCredentials, "one_protocol_owner_for_"+route);
+        }
     } finally { Environment.SetEnvironmentVariable(candidate,oldCandidate); }
     Directory.CreateDirectory(Path.Combine(root,"assets","labyrinth","model","r3_v3_a128_b128_dist4_s45"));
     var guiOwner=Owner(new InstanceConfiguration(profile)); var view=new PcrLabyrinthView { DataContext=guiOwner,Background=Brushes.White };
@@ -525,6 +518,24 @@ try {
             var name=$"20261224T0100{index:D2}133456Z-{Guid.NewGuid():N}.json";
             File.WriteAllText(Path.Combine(folder.FullName,name),record.ToString(Formatting.None));
         }
+        void SaveGoal(string outcome, int? score, int played, int? ticket=null) {
+            var key=Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("laby-stats-v1:"+playerA)));
+            var dir=Directory.CreateDirectory(Path.Combine(root,".runtime","labyrinth-work","ledger","statistics",key,"goals"));
+            var id=Guid.NewGuid().ToString("N");
+            var r=new JObject {
+                ["goal_id"]=id, ["version"]=1, ["guild_id"]=1, ["difficulty"]=5, ["goal_count"]=1, ["played"]=played,
+                ["target"]=50000, ["max_restarts"]=2, ["max_rerolls"]=100, ["four_upgrades"]=true,
+                ["rerolls"]=2, ["restarts"]=Math.Max(0,played-1), ["settled_score"]=score, ["outcome"]=outcome,
+                ["duration_ms"]=600000, ["screening_ms"]=2000, ["handoff_ms"]=41000, ["net_tickets"]=ticket
+            };
+            File.WriteAllText(Path.Combine(dir.FullName,id+".json"),r.ToString(Formatting.None));
+        }
+        SaveGoal("cleared",50000,1,1);
+        SaveGoal("cleared",53200,2,1);
+        SaveGoal("cleared",49800,1,1);
+        SaveGoal("cleared",null,1,1);
+        SaveGoal("stopped",null,0);
+        SaveGoal("score_restart_limit",null,3);
         SaveSummary("cn-bilibili",playerA,5,"cleared",53200,1);
         SaveSummary("cn-bilibili",playerA,4,"cleared",null,2);
         SaveSummary("cn-bilibili",playerA,3,"failed",null,3);
@@ -545,6 +556,17 @@ try {
         guiSettings.ExpectedPlayerId=playerA;
         var beforeHistory=File.ReadAllBytes(file);
         ReadHistory();
+        Require(statistics.GoalSummary.Contains("五万结算达标 2/3") && statistics.GoalSummary.Contains("预算内完成 2/6")
+            && statistics.GoalDetails.Contains("首打五万 1/6") && statistics.GoalDetails.Contains("含缺分结算 2/4")
+            && statistics.GoalDetails.Contains("每小时 2 局五万") && statistics.GoalDetails.Contains("已核净耗 4 张")
+            && statistics.GoalDetails.Contains("预算耗尽 1") && statistics.GoalDetails.Contains("手动停止 1"),
+            "goal_denominators_must_include_unused_budget_stops_and_missing_scores");
+        var detail=view.FindControl<Expander>("ScoreGoalSummary")!;
+        detail.IsExpanded=true; Dispatcher.UIThread.RunJobs(); System.Threading.Thread.Sleep(400); Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
+        Require(view.FindControl<TextBlock>("ScoreGoalDetails")!.Text==statistics.GoalDetails && detail.IsEffectivelyVisible,
+            "score_goal_statistics_expands");
+        SaveView("score-goal-history");
+        detail.IsExpanded=false; Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
         Require(statistics.Rows.Count==4 && statistics.Rows[0].Title.Contains("美食殿堂")
             && statistics.Rows[0].Result.Contains(53200.ToString("N0"))
             && statistics.Rows[1].Result.Contains("未读到分数") && statistics.Rows[2].Result=="战败"
@@ -567,10 +589,10 @@ try {
         SaveView("statistics-view");
         statistics.RefreshCommand.Execute(null);
         guiSettings.ExpectedPlayerId="12345";
-        Require(!statistics.Expanded && statistics.Rows.Count==0 && statistics.Summary=="",
+        Require(!statistics.Expanded && statistics.Rows.Count==0 && statistics.Summary=="" && !statistics.HasGoals,
             "account_change_clears_previous_summary_during_refresh");
         ReadHistory();
-        Require(statistics.Rows.Count==1 && statistics.Rows[0].Result.Contains(65000.ToString("N0")),
+        Require(!statistics.HasGoals && statistics.Rows.Count==1 && statistics.Rows[0].Result.Contains(65000.ToString("N0")),
             "pending_previous_read_cannot_overwrite_new_account");
         SaveSummary("cn-bilibili","23456",9,"cleared",47000,5, record => {
             record["difficulty"]=4;
@@ -613,6 +635,17 @@ try {
             "selection_summary_is_from_formations_only_and_omits_unverified_durations_and_untrusted_text");
         Require(statistics.Rows[3].Activity=="规则选队 1 次（有效角色名单未核全）",
             "incomplete_effective_roster_explains_rule_fallback");
+        SaveSummary("cn-bilibili","23458",9,"cleared",51200,5,record => {
+            record["events"]=new JArray {
+                new JObject { ["kind"]="battle_income",["income"]=4200,["inferred_team"]=1,["gold_error"]=40 },
+                new JObject { ["kind"]="battle_income",["income"]=810,["gold_error"]=-60 },
+                new JObject { ["kind"]="battle_income",["income"]="bad",["inferred_team"]=3 }
+            };
+        });
+        guiSettings.ExpectedPlayerId="23458";
+        ReadHistory();
+        Require(statistics.Rows.Single().Activity == $"核实 2 场战斗实收 {5010:N0} 金币 · 按实收推算第 3 区首领由第 1 队击杀 · 2 场精算与实收平均相差 50 金币",
+            "isolated_income_and_absolute_error_exclude_unverified_samples");
         SaveSummary("cn-bilibili","23457",9,"cleared",47000,1,record => {
             record["events"]=new JArray {
                 new JObject { ["kind"]="formation",["selection"]="rules",["fallback"]="unreadable" }
@@ -666,7 +699,7 @@ try {
         SaveSummary("cn-bilibili","34567",15,"cleared",53200,1,record=>{
             record["mode"]="smart_score"; record["smart_score"]=Report(32,"possible");
             var last=Report(36,"route_changed"); last["expected_score"]=52200; last["upper_score"]=55000;
-            last["rerolls"]=9999; last["tickets"]=19989;
+            last["rerolls"]=9999; last["tickets"]=29988;
             last["offset"]=2; last["route_changes"]=1; last["probability_percent"]=62.5; last["probability_upper_percent"]=73.2;
             record["last_smart_score"]=last;
             record["events"]=new JArray { new JObject { ["kind"]="equipment",["result"]="reused" } };
@@ -692,7 +725,7 @@ try {
             "smart_retirements_are_separate_from_failures_and_unknown_and_legacy_modes_reject_them");
         var scored=statistics.Rows[0];
         Require(scored.Forecast.Contains("开局预计 "+39800.ToString("N0")) && scored.Forecast.Contains("最近预计 "+52200.ToString("N0"))
-            && scored.Forecast.Contains("累计重刷 9999 次") && scored.Forecast.Contains("累计开图 19989 次")
+            && scored.Forecast.Contains("累计重刷 9999 次") && scored.Forecast.Contains("累计开图 29988 次")
             && scored.Forecast.Contains("改线 1 次") && scored.Forecast.Contains("情景范围")
             && scored.Forecast.Contains("结算超出 "+1200.ToString("N0")+" 分") && scored.Forecast.Contains("当时达标概率")
             && !scored.Forecast.Contains("已确认上限") && scored.Activity=="沿用装备 1 次"
@@ -719,8 +752,13 @@ try {
         Dispatcher.UIThread.RunJobs();
         Require(guiSettings.RefreshMinBalance=="1100" && (int?)Reload().Snapshot()["strategy"]?["refresh_min_balance"]==1100,
             "real_shop_refresh_reserve_input_persists");
-        Require(view.FindControl<CheckBox>("AdaptiveShopToggle")==null,
-            "retired_budget_toggle_absent");
+        var adaptive=view.FindControl<CheckBox>("AdaptiveShopToggle")!;
+        var oldShop=guiSettings.AdaptiveShop;
+        adaptive.SetCurrentValue(CheckBox.IsCheckedProperty,!oldShop);
+        Dispatcher.UIThread.RunJobs();
+        Require(Reload().AdaptiveShop!=oldShop,"switch_shop_plan_persists_per_profile");
+        adaptive.SetCurrentValue(CheckBox.IsCheckedProperty,oldShop);
+        Dispatcher.UIThread.RunJobs();
         var purchase=view.FindControl<CheckBox>("ShopPurchasesToggle")!;
         var refreshLimit=view.FindControl<TextBox>("ShopRefreshLimitInput")!;
         Require(view.FindControl<CheckBox>("ShopRefreshToggle")==null && (bool?)Reload().Snapshot()["refresh_shop"]==true,
@@ -746,10 +784,10 @@ try {
             && guildOneTexts.Any(node=>node.Text=="已自定义"), "account_a_custom_roster_shows_custom_label");
         guiSettings.AddAccountCommand.Execute(null);
         Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
-        Require(!guildOne.HasCustomRoster && guildOne.PlanLabel=="使用内置默认"
+        Require(!guildOne.HasCustomRoster && guildOne.PlanLabel=="自动选人 · 备用阵容"
             && !string.IsNullOrEmpty(guildOne.DefaultPlanText),
             "account_switch_refreshes_builtin_plan: "+guildOne.PlanLabel);
-        Require(guildOneTexts.Any(node=>node.Text=="使用内置默认"),
+        Require(guildOneTexts.Any(node=>node.Text=="自动选人 · 备用阵容"),
             "account_switch_updates_bound_plan_label: "+string.Join("|",guildOneTexts.Select(node=>node.Text)));
         guiSettings.SelectedAccount=guiSettings.Accounts[0];
         Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
@@ -859,6 +897,11 @@ try {
             .Where(control=>control.DataContext is PcrLabyrinthBossChoice && control.Content is StackPanel panel
                 && panel.Children.OfType<Image>().Any()).ToArray();
         Require(bossChips.Length==10,"real_boss_filter_shows_ten_icon_chips");
+        if (!bossChips.Any(chip=>chip.IsChecked==true)) {
+            ((PcrLabyrinthBossChoice)bossChips[0].DataContext!).Selected=true;
+            Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
+            System.Threading.Thread.Sleep(350); Dispatcher.UIThread.RunJobs();
+        }
         Require(bossChips.Any(chip=>chip.IsChecked==true && chip.Background is ISolidColorBrush brush
                 && brush.Color==theme.ActiveColorTheme!.Primary), "real_selected_boss_chip_uses_theme_color");
         Require(bossChips.All(control=>control.Content is StackPanel panel
@@ -902,21 +945,44 @@ try {
             && modelStatus.Text.Contains("联网检查并自动应用兼容版本") && !modelStatus.Text.Contains("已核验")
             && modelStatus.TextWrapping==TextWrapping.Wrap && !guiSettings.BattleModelSetup.Busy,
             "bundled_model_credits_and_opt_in_updates");
+        var fine=view.FindControl<CheckBox>("CalculatorToggle")!;
+        var install=view.FindControl<Button>("DownloadCalculator")!;
+        var calcHint=view.FindControl<TextBlock>("CalculatorStatus")!;
+        Require(fine.IsEffectivelyVisible && fine.IsChecked==true && install.IsEffectivelyEnabled
+            && install.Command==guiSettings.BattleModelSetup.CalculatorCommand
+            && view.FindControl<Button>("TrialCalculator")!.Command==install.Command
+            && view.FindControl<Button>("PrepareCalculatorAssets")!.Command==install.Command
+            && !view.FindControl<Button>("CancelCalculator")!.IsEffectivelyVisible
+            && view.FindControl<Button>("ImportCalculator")!.IsEffectivelyVisible
+            && view.FindControl<Button>("ReuseCalculator")!.IsEffectivelyVisible
+            && calcHint.Text==guiSettings.BattleModelSetup.CalculatorStatus && !calcHint.Text.Contains("试算通过"),
+            "fine_simulation_defaults_on_without_starting_or_claiming_ready");
+        using (var frame=new RenderTargetBitmap(new PixelSize(1080,1100))) {
+            frame.Render(view); frame.Save(Path.Combine(root,"calculator-settings.png"));
+        }
+        var finePeer=(IToggleProvider)ControlAutomationPeer.CreatePeerForElement(fine);
+        finePeer.Toggle(); Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
+        Require(!install.IsEffectivelyVisible && !Reload().FineSimulation
+            && (bool?)Reload().BuildStartRequest(Path.Combine(root,"synthetic-adb.exe"),"127.0.0.1:5555",false,true)
+                ["settings"]?["strategy"]?["fine_simulation"]==false,"fine_simulation_opt_out_reaches_protocol");
+        finePeer.Toggle(); Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
+        Require(Reload().FineSimulation && Reload().Snapshot()["strategy"]?["fine_simulation"]==null,
+            "fine_simulation_preserves_default_payload");
         var modelPeer=(IToggleProvider)ControlAutomationPeer.CreatePeerForElement(model);
         foreach (var level in new[] { "5", "1", "2", "3", "4" }) {
             guiSettings.Difficulty=level; Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
             Require(model.IsEffectivelyVisible && model.IsEffectivelyEnabled && model.IsChecked==true
                 && (string?)teamPanel.Tag==guiSettings.Overview.Team && guiSettings.Overview.Team.Contains("模型优先")
-                && (string?)model.Content=="EX 和 Boss 优先用战斗模型选队"
+                && (string?)model.Content=="普通战、EX 和 Boss 优先用 R3 选队"
                 && hint.IsEffectivelyVisible && hint.TextWrapping==TextWrapping.Wrap && hint.Text==guiSettings.BattleModelHint
                 && hint.Text!.Contains("仅供参考")==(level!="5") && hint.Text.Contains("模型不可用") && !hint.Text.Contains("安装")
-                && hint.Text.Contains("按规则选队") && hint.Text.Contains("普通战优先沿用上队"),
+                && hint.Text.Contains("按规则选队") && hint.Text.Contains("普通战先比较原队与速杀队"),
                 "model_toggle_explains_scope_and_training_limit_"+level);
         }
         modelPeer.Toggle(); Dispatcher.UIThread.RunJobs();
         var modelOff=Reload();
         var requestOff=modelOff.BuildStartRequest(Path.Combine(root,"synthetic-adb.exe"),"127.0.0.1:5555",false,true);
-        Require(!modelOff.UseBattleModel && model.IsChecked==false && !modelAction.IsEffectivelyVisible
+        Require(!modelOff.UseBattleModel && !fine.IsEffectivelyVisible && model.IsChecked==false && !modelAction.IsEffectivelyVisible
             && !modelStatus.IsEffectivelyVisible && !modelSource.IsEffectivelyVisible && guiSettings.Overview.Team.Contains("规则选队")
             && !hint.Text!.Contains("仅供参考") && hint.Text.Contains("EX 和 Boss 按规则选队")
             && (int?)requestOff["settings"]?["difficulty"]==4

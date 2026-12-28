@@ -301,42 +301,6 @@ def ranked_role(optimizer, candidates, acquired, context, *, strategy, forecast=
     return winner['character_id']
 
 
-def screen_held(before, progress):
-    """Partial observations can exclude a duplicate, never prove a full party."""
-    return (set(progress.get('owned_unit_ids') or ()) | set(progress.get('known_unit_ids') or ())
-            | set(before.get('awaiting_join_ids') or ()))
-
-
-def screen_role_forecast(settings, before, progress, owned):
-    # A partial visual map cannot establish a suffix or turn a pre-move
-    # amount into the post-reward wallet.
-    from dataclasses import replace
-    from .event_context import base_forecast
-    source = (progress.get('move_target') or {}).get('map') or {}
-    area = before.get('region', source.get('region', progress.get('region')))
-    guild = before.get('actual_guild_id', progress.get('actual_guild_id'))
-    forecast = base_forecast(settings, area, guild, owned or ())
-    difficulty = before.get('actual_difficulty', progress.get('actual_difficulty'))
-    if type(difficulty) is int and 1 <= difficulty <= 5:
-        forecast = replace(forecast, difficulty=difficulty)
-    return forecast
-
-
-def screen_roster(optimizer, before, progress, *, keys=None):
-    """Include pending choices in planning only, never write them into inventory."""
-    from .character_recognition import canonical_id, game_unit_id
-    owned = progress.get('owned_unit_ids')
-    if (not isinstance(owned, list)
-            or not set(progress.get('known_unit_ids') or ()).issubset(owned)):
-        return None
-    if keys is None:
-        keys = {game_unit_id(key): key for key in optimizer.profiles if canonical_id(key) == key}
-    ids = [*owned, *before.get('awaiting_join_ids', ()), *before.get('free_selected_unit_ids', ())]
-    if any(type(uid) is not int or uid not in keys for uid in ids) or len(set(ids)) != len(ids):
-        return None
-    return tuple(keys[uid] for uid in ids)
-
-
 class MaaRoleReward:
     def __init__(self,tasker,stamp,*,optimizer=None,timings=None,characters=None,forecast=None):
         self.tasker,self.stamp=tasker,stamp

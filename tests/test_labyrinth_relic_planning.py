@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from pcr_maa.labyrinth import relic_planning, relics, route_battle, screen_relic_choice
+from pcr_maa.labyrinth import relic_planning, relics, route_battle
 from pcr_maa.labyrinth.battle_runtime import _MARKS
 from pcr_maa.labyrinth.battle_search import Unavailable
 from pcr_maa.labyrinth.event_forecast import EventForecast
@@ -97,16 +97,8 @@ def test_only_shops_after_the_offer_can_benefit_from_a_discount():
     assert relic_planning._discount_points(forecast(enhance_node_ids=(21,), gold=1169)) == 0
 
 
-@pytest.mark.parametrize('known', ['owned_relic_ids', 'known_relic_ids'])
-def test_screen_and_protocol_avoid_a_known_duplicate_and_keep_confirmed_state(known):
+def test_protocol_avoids_a_known_duplicate():
     cards = offers(21005, 24004, 15002)
-    port = NS(settings=NS(strategy={}), _screen_relic_offers=cards)
-    before = dict(scene='relic_choice', candidate_actions=screen_relic_choice._actions(cards))
-    progress = {'region': 4, known: [21005]}
-    original = deepcopy(progress)
-    action = screen_relic_choice.choose(port, before, progress, None)
-    assert action['relic_id'] == 24004
-    assert progress == original
     assert relics.choose_offer(cards, planning=forecast(owned_relic_ids=(21005,))) is cards[1]
 
 
@@ -270,3 +262,27 @@ def test_a_known_relic_survives_missing_hud_only_on_the_same_route():
     assert relics.choose_offer(cards, planning=f) is cards[0]
     f = relic_planning.from_screen(dict(owned_relic_ids=None, known_relic_ids=[21001]))
     assert relics.choose_offer(cards, planning=f) is cards[1]
+
+
+@pytest.mark.parametrize('count', [4, 9, 15])
+def test_lower_star_can_unlock_a_real_series_at_no_collection_penalty(count):
+    cards = offers(11001, 22001, 33001, current={'加速': count - 1, '会心': 15, '弱体': 15})
+    f = forecast(route_mode='smart_score', owned_relic_ids=())
+    logs = []
+    assert relics.choose_offer(cards, planning=f, explain=logs.append) is cards[0]
+    assert f'达到 {count} 层' in logs[0]
+
+
+def test_free_choice_skips_known_duplicate_even_when_it_has_the_highest_tier():
+    cards = offers(11001, 22001, 33001)
+    f = forecast(route_mode='smart_score', owned_relic_ids=(33001,))
+    assert relics.choose_offer(cards, planning=f) is cards[1]
+
+
+def test_free_choice_compares_discount_with_immediate_power_once(monkeypatch):
+    cards = offers(40003, 22001, 33001)
+    f = forecast(route_mode='smart_score', owned_relic_ids=())
+    monkeypatch.setattr(relic_planning, '_battle_values',
+                        lambda *_: {40003:(0, 42), 22001:(300, 30), 33001:(50, 20)})
+    assert relics.choose_offer(cards, planning=f) is cards[1]
+    assert relics.choose_offer(cards, planning=replace(f, state=dict(f.state, route_mode='fast'))) is cards[1]

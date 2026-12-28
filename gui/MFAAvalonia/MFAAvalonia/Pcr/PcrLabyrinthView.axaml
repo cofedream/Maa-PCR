@@ -64,13 +64,18 @@
    <Setter Property="Background" Value="#33000000" />
   </Style>
  </UserControl.Styles>
- <ScrollViewer Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+ <Grid RowDefinitions="Auto,*">
+ <Grid IsVisible="{Binding LabyrinthSettings.BattleModelSetup.CalculatorBusy}" ColumnDefinitions="*,Auto" Margin="14,6,20,4" ColumnSpacing="12">
+  <TextBlock Text="{Binding LabyrinthSettings.BattleModelSetup.CalculatorStatus}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+  <Button Grid.Column="1" Name="CancelCalculator" Content="取消准备" Command="{Binding LabyrinthSettings.BattleModelSetup.CancelCalculatorCommand}" />
+ </Grid>
+ <ScrollViewer Grid.Row="1" Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel Spacing="8" Margin="14,8,20,12" MaxWidth="1320">
    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16" RowDefinitions="Auto,Auto">
     <TextBlock Text="黎明界" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" />
     <TextBlock Grid.Column="1" Text="{Binding LabyrinthSettings.RouteSummary}" TextWrapping="Wrap" VerticalAlignment="Center" />
     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-     <ToggleButton Name="StatisticsToggle" Content="运行记录" IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}"
+     <ToggleButton Name="StatisticsToggle" Content="运行记录"
                    IsChecked="{Binding LabyrinthSettings.Statistics.Expanded, Mode=TwoWay}" />
      <Button Name="PauseLabyrinthButton" Content="{Binding LabyrinthSettings.PauseLabel}" Click="PauseClick" IsVisible="{Binding IsRunning}" IsEnabled="{Binding !LabyrinthSettings.PausePending}" />
     </StackPanel>
@@ -82,6 +87,12 @@
      <Button Grid.Column="1" Content="刷新记录" Command="{Binding LabyrinthSettings.Statistics.RefreshCommand}"
              IsEnabled="{Binding !LabyrinthSettings.Statistics.Reading}" Padding="10,4" />
     </Grid>
+    <Expander Name="ScoreGoalSummary" IsVisible="{Binding LabyrinthSettings.Statistics.HasGoals}" HorizontalContentAlignment="Stretch">
+     <Expander.Header>
+      <TextBlock Text="{Binding LabyrinthSettings.Statistics.GoalSummary}" TextWrapping="Wrap" FontWeight="SemiBold" />
+     </Expander.Header>
+     <TextBlock Name="ScoreGoalDetails" Text="{Binding LabyrinthSettings.Statistics.GoalDetails}" TextWrapping="Wrap" Margin="4,6" FontSize="13" LineHeight="21" />
+    </Expander>
     <ScrollViewer Name="StatisticsScroll" MaxHeight="340" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <ItemsControl Name="StatisticsRows" ItemsSource="{Binding LabyrinthSettings.Statistics.Rows}">
       <ItemsControl.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthRunStatistics">
@@ -131,12 +142,17 @@
        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLabyrinthServer"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
       </ComboBox>
       <TextBlock Text="{Binding LabyrinthSettings.LoginHint}" TextWrapping="Wrap" FontSize="12" />
-      <TextBlock Text="登录方式（仅国服 Bilibili 支持账号密码登录；渠道服仅从模拟器读取令牌）" TextWrapping="Wrap" FontSize="12" />
+      <TextBlock Text="B 服可用密码或 Root 设备令牌登录。应用宝服和 OPPO 服使用设备令牌。" TextWrapping="Wrap" FontSize="12" />
       <ComboBox Name="TokenSourceSelector" ItemsSource="{Binding LabyrinthSettings.AvailableLoginModes}" SelectedItem="{Binding LabyrinthSettings.SelectedLoginMode, Mode=TwoWay}" HorizontalAlignment="Stretch" IsEnabled="{Binding LabyrinthSettings.CanChooseTokenSource}" ToolTip.Tip="{Binding LabyrinthSettings.LoginModeTip}">
        <ComboBox.ItemTemplate><DataTemplate x:DataType="pcr:PcrLoginMode"><TextBlock Text="{Binding Label}" ToolTip.Tip="{Binding Tip}" /></DataTemplate></ComboBox.ItemTemplate>
       </ComboBox>
+      <StackPanel IsVisible="{Binding LabyrinthSettings.NeedsLoginChoice}" Spacing="6">
+       <TextBlock Text="旧配置没有确认登录方式。开始后会登录所选账号，放弃该账号的旧局并核对返票。" TextWrapping="Wrap" />
+       <Button Name="ConfirmProtocolButton" Content="确认使用所选登录方式" Command="{Binding LabyrinthSettings.ConfirmProtocolCommand}" HorizontalAlignment="Left" />
+      </StackPanel>
+      <CheckBox Name="ReviewOldRun" IsChecked="{Binding LabyrinthSettings.ReconcileLegacy, Mode=TwoWay}" Content="只核对旧局，不撤退、不开图" />
       <Button Content="{Binding LabyrinthSettings.CredentialsVisibilityText}" Command="{Binding LabyrinthSettings.ToggleCredentialsCommand}" HorizontalAlignment="Left" />
-      <TextBlock Text="游戏玩家 ID（个人简介，非 B 站 UID）" TextWrapping="Wrap" />
+      <TextBlock Text="游戏玩家 ID（见个人简介）" TextWrapping="Wrap" />
       <TextBox Name="ExpectedPlayerIdInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.ExpectedPlayerId, Mode=TwoWay}" MaxLength="19" Watermark="请输入个人简介中的数字 ID" />
       <StackPanel Spacing="8" IsVisible="{Binding LabyrinthSettings.UsePasswordLogin}">
       <TextBlock Text="{Binding LabyrinthSettings.LoginLabel}" /><TextBox Name="UsernameInput" IsEnabled="{Binding LabyrinthSettings.CanEditCredentials}" PasswordChar="{Binding LabyrinthSettings.CredentialMask}" Text="{Binding LabyrinthSettings.Username, Mode=TwoWay}" />
@@ -167,7 +183,7 @@
       </WrapPanel>
      </Grid></DataTemplate>
     </ItemsControl.ItemTemplate></ItemsControl>
-    <TextBlock Name="FreshStartHint" IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Margin="8,0" Text="账号模式每次开始都会先放弃旧局，已打进度会丢失。是否返还通行证以游戏结算为准。" TextWrapping="Wrap" FontSize="13" Foreground="OrangeRed" />
+    <TextBlock Name="FreshStartHint" Margin="8,0" IsVisible="{Binding !LabyrinthSettings.ReconcileLegacy}" Text="重新开始会无报酬撤退，旧局进度将丢失。确认返票后才刷开局。" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" />
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="8,0">
      <TextBlock Text="{Binding LabyrinthSettings.Status}" Foreground="{DynamicResource SukiLowText}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" />
      <Button Grid.Column="1" Padding="10,4" Content="{Binding LabyrinthSettings.SaveButtonText}" Command="{Binding LabyrinthSettings.SaveCommand}" />
@@ -181,26 +197,36 @@
      </StackPanel>
      <TextBlock Text="路线策略" />
      <ComboBox Name="RouteModeSelector" ItemsSource="{Binding LabyrinthSettings.RouteModes}" SelectedItem="{Binding LabyrinthSettings.SelectedRoute, Mode=TwoWay}" PlaceholderText="选择新路线" HorizontalAlignment="Stretch" AutomationProperties.Name="路线策略" />
-     <TextBlock Text="当前使用免协议备用模式。选择新路线后，下次开始时会登录所选账号。" IsVisible="{Binding LabyrinthSettings.UseScreenRoute}" TextWrapping="Wrap" />
-     <Button Name="SwitchToScreenButton" IsVisible="{Binding LabyrinthSettings.CanSwitchToScreen}" Content="切换到免协议备用模式" Command="{Binding LabyrinthSettings.SwitchToScreenCommand}" HorizontalAlignment="Left" />
-     <StackPanel IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Spacing="8">
+     <StackPanel Spacing="8">
       <TextBlock Text="{Binding LabyrinthSettings.RouteHint}" TextWrapping="Wrap" FontSize="13" />
       <StackPanel Name="ScoreRouteOptions" Spacing="8" IsVisible="{Binding LabyrinthSettings.HasScoreOptions}">
        <StackPanel Name="SmartScoreOptions" IsVisible="{Binding LabyrinthSettings.IsSmartScoreRoute}" Spacing="8">
-        <Grid Name="ScoreChoices" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="4" SizeChanged="ScoreChoicesSizeChanged">
-         <StackPanel Spacing="4">
-          <TextBlock Text="目标分数" FontWeight="SemiBold" />
+        <Grid Name="ScoreChoices" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="6" SizeChanged="ScoreChoicesSizeChanged">
+         <StackPanel Grid.Column="0" Spacing="4">
+          <TextBlock Text="最低开局分（留空智能判断）" TextWrapping="Wrap" FontWeight="SemiBold" />
+          <pcr:PcrCountInput Name="OpeningMinScoreInput" DraftText="{Binding LabyrinthSettings.OpeningMinScore, Mode=TwoWay}" Minimum="1" Maximum="999999" Increment="100" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="最低开局分（留空智能判断）" />
+         </StackPanel>
+         <StackPanel Grid.Column="1" Spacing="4">
+          <TextBlock Text="开局换图次数上限" TextWrapping="Wrap" FontWeight="SemiBold" />
+          <pcr:PcrCountInput Name="ScoreMaxRerollsInput" DraftText="{Binding LabyrinthSettings.ScoreMaxRerolls, Mode=TwoWay}" Minimum="0" Maximum="9999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="开局换图次数上限" />
+         </StackPanel>
+        </Grid>
+        <TextBlock Name="OpeningScorePreview" Text="{Binding LabyrinthSettings.OpeningScoreHint}" TextWrapping="Wrap" FontSize="13" />
+        <Grid Name="SettlementChoices" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="16" RowSpacing="6" SizeChanged="ScoreChoicesSizeChanged">
+         <StackPanel Grid.Column="0" Spacing="4">
+          <TextBlock Text="目标分数" TextWrapping="Wrap" FontWeight="SemiBold" />
           <pcr:PcrCountInput Name="SmartTargetScoreInput" DraftText="{Binding LabyrinthSettings.TargetScore, Mode=TwoWay}" Minimum="1" Maximum="999999" Increment="100" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="目标分数" />
          </StackPanel>
          <StackPanel Grid.Column="1" Spacing="4">
-          <TextBlock Text="刷开局次数上限" FontWeight="SemiBold" />
-          <pcr:PcrCountInput Name="ScoreMaxRerollsInput" DraftText="{Binding LabyrinthSettings.ScoreMaxRerolls, Mode=TwoWay}" Minimum="0" Maximum="9999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="刷开局次数上限" />
+          <TextBlock Text="整局重打次数上限" TextWrapping="Wrap" FontWeight="SemiBold" />
+          <pcr:PcrCountInput Name="ScoreMaxRestartsInput" DraftText="{Binding LabyrinthSettings.ScoreMaxRestarts, Mode=TwoWay}" Minimum="0" Maximum="9999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="整局重打次数上限" />
          </StackPanel>
         </Grid>
         <TextBlock Text="{Binding LabyrinthSettings.TargetScoreHint}" TextWrapping="Wrap" FontSize="13" />
+        <CheckBox Name="MinSettlementToggle" IsChecked="{Binding LabyrinthSettings.CheckSettlement, Mode=TwoWay}" Content="将目标分数设为最低结算分" />
+        <TextBlock IsVisible="{Binding LabyrinthSettings.CheckSettlement}" Text="最终首领前核分。分数不足时，仅 B 服难度 5 会在剩余次数内撤退重打。想优先通关，可取消勾选后再开始。" TextWrapping="Wrap" FontSize="13" />
+        <TextBlock Text="每局首图不计换图次数。换图与整局重打分别计数，本批公会共用。填 0 关闭对应重试，达到上限后保留末局。" TextWrapping="Wrap" FontSize="13" />
         <TextBlock Name="ScoreMigrationNotice" IsVisible="{Binding LabyrinthSettings.ShowScoreMigrationNotice}" Text="{Binding LabyrinthSettings.ScoreMigrationNotice}" TextWrapping="Wrap" FontWeight="SemiBold" />
-        <TextBlock Name="OpeningScorePreview" Text="{Binding LabyrinthSettings.OpeningScoreHint}" TextWrapping="Wrap" FontSize="13" />
-        <TextBlock Text="首图不计次数，填 0 不重刷。所有公会共用次数，战败后重开也计入。" TextWrapping="Wrap" FontSize="13" />
        </StackPanel>
        <StackPanel IsVisible="{Binding LabyrinthSettings.HasLegacyMinimum}" Spacing="4">
         <TextBlock Text="{Binding LabyrinthSettings.LegacyMinimumHint}" TextWrapping="Wrap" FontSize="13" />
@@ -209,10 +235,10 @@
       </StackPanel>
      </StackPanel>
      <StackPanel Name="LegacyRerollSettings" IsVisible="{Binding !LabyrinthSettings.IsSmartScoreRoute}">
-      <StackPanel IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Spacing="6">
+      <StackPanel Spacing="6">
        <TextBlock Text="每局刷开局次数上限" FontWeight="SemiBold" />
-       <pcr:PcrCountInput Name="MaxAttemptsInput" DraftText="{Binding LabyrinthSettings.LegacyMaxRerolls, Mode=TwoWay}" Minimum="0" Maximum="4999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="每局刷开局次数上限" />
-       <TextBlock Text="首图不计次数，填 0 不重刷。每局最多重刷 4,999 次。" TextWrapping="Wrap" FontSize="13" />
+       <pcr:PcrCountInput Name="MaxAttemptsInput" DraftText="{Binding LabyrinthSettings.LegacyMaxRerolls, Mode=TwoWay}" Minimum="0" Maximum="9999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" AutomationProperties.Name="每局刷开局次数上限" />
+       <TextBlock Text="首图不计次数，填 0 不重刷。每局最多重刷 9,999 次。" TextWrapping="Wrap" FontSize="13" />
       </StackPanel>
      </StackPanel>
      <Expander Name="RouteAdvancedSettings" Classes="Overview" Header="路线偏好与 Boss" Tag="{Binding LabyrinthSettings.ThirdChoice}" IsExpanded="False"><StackPanel Spacing="8" Margin="0,8">
@@ -240,8 +266,8 @@
      <TextBlock Text="{Binding LabyrinthSettings.BossFilterStatus}" TextWrapping="Wrap" FontSize="12" Foreground="OrangeRed" IsVisible="{Binding LabyrinthSettings.HasBossFilterStatus}" />
     </StackPanel></Expander>
     <Expander Name="TeamSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Team}" Header="队伍与角色评分" IsExpanded="False"><StackPanel Spacing="10" Margin="0,8">
-     <StackPanel Spacing="4" IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}">
-      <CheckBox Name="BattleModelToggle" Content="EX 和 Boss 优先用战斗模型选队" AutomationProperties.HelpText="{Binding LabyrinthSettings.BattleModelHint}" IsChecked="{Binding LabyrinthSettings.UseBattleModel, Mode=TwoWay}" />
+     <StackPanel Spacing="4">
+      <CheckBox Name="BattleModelToggle" Content="普通战、EX 和 Boss 优先用 R3 选队" AutomationProperties.HelpText="{Binding LabyrinthSettings.BattleModelHint}" IsChecked="{Binding LabyrinthSettings.UseBattleModel, Mode=TwoWay}" />
       <TextBlock Name="BattleModelHint" Text="{Binding LabyrinthSettings.BattleModelHint}" TextWrapping="Wrap" FontSize="12" />
       <Grid Name="BattleModelSetupRow" IsVisible="{Binding LabyrinthSettings.UseBattleModel}" ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="0,3,0,2">
        <Button Name="BattleModelAction" Content="{Binding LabyrinthSettings.BattleModelSetup.ActionText}"
@@ -254,12 +280,27 @@
                    TextWrapping="Wrap" FontSize="12" />
        </StackPanel>
       </Grid>
+      <StackPanel Name="CalculatorSettings" IsVisible="{Binding LabyrinthSettings.UseBattleModel}" Margin="0,6,0,0" Spacing="5">
+       <CheckBox Name="CalculatorToggle" Content="用 PCRCalculator 精算候选阵容" IsChecked="{Binding LabyrinthSettings.FineSimulation, Mode=TwoWay}" />
+       <StackPanel IsVisible="{Binding LabyrinthSettings.FineSimulation}" Spacing="6">
+        <TextBlock Text="R3 先选出候选队伍，再用相同种子模拟多次。普通战敌人未知时按本区抽样。未安装、超时或资料不全时沿用 R3。" TextWrapping="Wrap" FontSize="12" />
+        <TextBlock Name="CalculatorSource" Text="GitHub · cc004/PCRCalculator v2.11.0 · Windows x64 · 约 137 MiB · MZQ 非商业使用许可。点击下载安装或导入即表示同意该许可。" TextWrapping="Wrap" FontSize="12" FontWeight="Medium" ToolTip.Tip="许可全文见程序目录 licenses/local-services/PCRCalculator-LICENSE.txt" />
+        <WrapPanel IsEnabled="{Binding !LabyrinthSettings.BattleModelSetup.Busy}">
+         <Button Name="DownloadCalculator" Content="下载安装" Command="{Binding LabyrinthSettings.BattleModelSetup.CalculatorCommand}" CommandParameter="download" Padding="10,5" Margin="0,0,8,4" />
+         <Button Name="ImportCalculator" Content="离线导入 ZIP" Click="ImportCalculatorClick" Padding="10,5" Margin="0,0,8,4" />
+         <Button Name="ReuseCalculator" Content="复用公会战程序" Command="{Binding LabyrinthSettings.BattleModelSetup.CalculatorCommand}" CommandParameter="reuse" Padding="10,5" Margin="0,0,8,4" />
+         <Button Name="TrialCalculator" Content="试算" AutomationProperties.Name="用借用角色试算" Command="{Binding LabyrinthSettings.BattleModelSetup.CalculatorCommand}" CommandParameter="trial" Padding="10,5" Margin="0,0,8,4" />
+         <Button Name="PrepareCalculatorAssets" Content="准备难度 5 素材" Command="{Binding LabyrinthSettings.BattleModelSetup.CalculatorCommand}" CommandParameter="assets" Padding="10,5" Margin="0,0,0,4" />
+        </WrapPanel>
+        <TextBlock Name="CalculatorStatus" Text="{Binding LabyrinthSettings.BattleModelSetup.CalculatorStatus}" TextWrapping="Wrap" FontSize="13" />
+        <TextBlock Text="首次准备素材需联网，耗时较长，可取消。准备和试算都不登录游戏、不耗票。实战遇到缺少的素材会按需下载。" TextWrapping="Wrap" FontSize="12" />
+       </StackPanel>
+      </StackPanel>
      </StackPanel>
      <TextBlock Classes="Subheading" Text="角色与特别装备" />
      <Button Name="RoleRatingsButton" Content="编辑个人角色评分" Click="RatingsClick" HorizontalAlignment="Left" />
      <TextBlock Text="特别装备" />
-     <TextBlock Text="自动装备只在账号协议模式生效。当前按游戏画面运行，保留原设置，不会自动穿戴。" IsVisible="{Binding LabyrinthSettings.UseScreenRoute}" TextWrapping="Wrap" />
-     <StackPanel IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Spacing="6">
+     <StackPanel Spacing="6">
       <ComboBox Name="EquipmentModeSelector" ItemsSource="{Binding LabyrinthSettings.SpecialEquipmentModes}" SelectedItem="{Binding LabyrinthSettings.SpecialEquipmentMode, Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="特别装备" />
       <StackPanel Name="EquipmentScope" IsVisible="{Binding LabyrinthSettings.AutoEquip}" Spacing="4">
        <WrapPanel>
@@ -271,10 +312,11 @@
       </StackPanel>
      </StackPanel>
      <TextBlock Classes="Subheading" Text="Boss 战与失败处理" />
+     <TextBlock Text="第 3 区首队击杀能多拿金币，多队编组也能享受这份收益。最终 Boss 优先确保通关。" TextWrapping="Wrap" FontSize="12" />
      <TextBlock Text="Boss 编组" /><ComboBox ItemsSource="{Binding LabyrinthSettings.BossModes}" SelectedItem="{Binding LabyrinthSettings.BossMode}" HorizontalAlignment="Stretch" />
      <CheckBox Content="Boss 偏好纯物理或纯魔法伤害体系" IsChecked="{Binding LabyrinthSettings.PreferPureBossDamageSystem}" />
-     <CheckBox Content="单队 Boss 失败后允许切换多队" IsChecked="{Binding LabyrinthSettings.SingleBossFallbackToMultiAfterThreeFailures}" />
-     <TextBlock Text="转多队前重试次数（0–10）" /><TextBox Text="{Binding LabyrinthSettings.SingleBossRetryCountBeforeMulti, Mode=TwoWay}" />
+     <CheckBox Content="单队战败后改用三队（角色足够时满编）" IsChecked="{Binding LabyrinthSettings.SingleBossFallbackToMultiAfterThreeFailures}" />
+     <TextBlock Text="单队额外重试次数（0 表示首败即换，最多 10 次）" /><TextBox Text="{Binding LabyrinthSettings.SingleBossRetryCountBeforeMulti, Mode=TwoWay}" />
      <CheckBox Name="LegacyBattleRerollToggle" IsVisible="{Binding !LabyrinthSettings.IsSmartScoreRoute}" Content="连续三次战败后撤退重开" IsChecked="{Binding LabyrinthSettings.RerollAfterThreeBattleFailures}" />
      <TextBlock Classes="Subheading" Text="评分参数" />
      <TextBlock Text="玩家评分占比（0–100%）" /><TextBox Text="{Binding LabyrinthSettings.PlayerWeight, Mode=TwoWay}" />
@@ -295,15 +337,19 @@
     </StackPanel></Expander>
     <Expander Name="RelicSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Shop}" Header="遗物与商店策略" IsExpanded="False"><StackPanel Spacing="10" Margin="0,8">
      <TextBlock Classes="Subheading" Text="免费遗物" />
-     <TextBlock Name="FreeRelicTierHint" Text="免费选遗物时，优先拿星级最高的，不为凑满 15 层改选低星遗物。" TextWrapping="Wrap" />
+     <TextBlock Name="FreeRelicTierHint" Text="免费遗物按件计分。能认全候选时，优先比较战斗收益、商店折扣和能否达到 4、9、15 层。" TextWrapping="Wrap" />
      <TextBlock Text="遗物印记优先级" TextWrapping="Wrap" />
-     <TextBlock Name="FreeRelicPriorityHint" Text="同星免费遗物才会参考自定义顺序。启用后拖动印记，越靠前越优先。这个顺序不影响事件选择和商店购买。" TextWrapping="Wrap" FontSize="12" />
+     <TextBlock Name="FreeRelicPriorityHint" Text="预计收益和层数效果相近时，按自定义顺序挑选免费遗物。启用后拖动印记，越靠前越优先。这个顺序不影响事件选择和商店购买。" TextWrapping="Wrap" FontSize="12" />
      <pcr:PcrMarkPriorityList Name="RelicPriorityInput" AccountId="{Binding LabyrinthSettings.SelectedAccount.Id}" Priority="{Binding LabyrinthSettings.RelicMarkPriority, Mode=TwoWay}" />
      <TextBlock Text="{Binding LabyrinthSettings.RelicPriorityNotice}" TextWrapping="Wrap" FontSize="12"
                 Foreground="{DynamicResource SukiPrimaryColor}" IsVisible="{Binding LabyrinthSettings.HasRelicPriorityNotice}" />
      <TextBlock Classes="Subheading" Text="商店购买" />
      <CheckBox Name="ShopPurchasesToggle" Content="允许用局内金币购买遗物和随机角色印记" IsChecked="{Binding LabyrinthSettings.BuyRelics, Mode=TwoWay}" />
-     <TextBlock Text="第 1–3 区依次买一星遗物、二星遗物、随机角色印记。第 4 区只买随机角色印记。第 5 区按前三个区的顺序买，最后有余钱再买三星遗物。" TextWrapping="Wrap" />
+     <StackPanel IsEnabled="{Binding LabyrinthSettings.BuyRelics}" Spacing="4">
+      <CheckBox Name="AdaptiveShopToggle" Content="统筹本店和后续商店的金币" IsChecked="{Binding LabyrinthSettings.AdaptiveShop, Mode=TwoWay}" />
+      <TextBlock IsVisible="{Binding LabyrinthSettings.AdaptiveShop}" Text="结合余额、折扣和剩余商店，比较购买、刷新和留钱的收益。第 4 区只买随机角色印记，最后一家商店可考虑三星遗物。" TextWrapping="Wrap" FontSize="12" />
+      <TextBlock IsVisible="{Binding !LabyrinthSettings.AdaptiveShop}" Text="按一星遗物、二星遗物、随机角色印记的顺序购买。第 4 区只买随机角色印记，第 5 区有余钱再买三星遗物。" TextWrapping="Wrap" FontSize="12" />
+     </StackPanel>
      <TextBlock Text="队伍满员后仍可买随机角色印记。所有区域都不买自选角色印记。" TextWrapping="Wrap" FontSize="12" />
      <StackPanel Spacing="10" IsEnabled="{Binding LabyrinthSettings.BuyRelics}">
       <TextBlock Text="开启购买后，会根据金币和商品情况在第 3、5 区自动刷新商店。" TextWrapping="Wrap" />
@@ -339,7 +385,7 @@
      </ItemsControl.ItemTemplate></ItemsControl>
     </StackPanel></Expander>
     <Expander Name="OpeningSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Opening}" Header="各公会开局三人候选" IsExpanded="False"><StackPanel Spacing="8" Margin="0,8">
-     <TextBlock Text="点公会成员加入阵容，再点一次移除。三个槽位全空时逐槽显示默认角色，自定义时需选满三人。2 号公会的新后备角色和 6–10 号公会的默认阵容尚待实机验证。" TextWrapping="Wrap" FontSize="12" />
+     <TextBlock Text="留空会按公会成员和附赠角色自动选人。下方显示备用阵容。点成员加入，再点一次移除，手动指定时需选满三人。" TextWrapping="Wrap" FontSize="12" />
      <TextBlock Text="{Binding LabyrinthSettings.RosterStatus}" TextWrapping="Wrap" FontSize="12" Foreground="OrangeRed" IsVisible="{Binding LabyrinthSettings.HasRosterStatus}" />
      <ItemsControl ItemsSource="{Binding LabyrinthSettings.Goals}"><ItemsControl.ItemTemplate>
       <DataTemplate x:DataType="pcr:PcrLabyrinthGoal">
@@ -395,23 +441,17 @@
       </DataTemplate>
      </ItemsControl.ItemTemplate></ItemsControl>
     </StackPanel></Expander>
-    <Expander Name="RerollSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Recognition}" IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Header="识别与数据更新" IsExpanded="False"><StackPanel Spacing="10" Margin="0,8">
+    <Expander Name="RerollSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Recognition}" Header="识别与数据更新" IsExpanded="False"><StackPanel Spacing="10" Margin="0,8">
      <TextBlock Text="观察间隔（毫秒）" /><ComboBox ItemsSource="{Binding LabyrinthSettings.ResponseIntervals}" SelectedItem="{Binding LabyrinthSettings.ResponseIntervalMs}" HorizontalAlignment="Stretch" />
      <TextBlock Text="300 毫秒响应更快，500 毫秒减轻持续识别负担；下一次开始生效。" TextWrapping="Wrap" FontSize="12" />
      <StackPanel Spacing="4">
       <CheckBox Content="在后台检查游戏数据库更新（下一次任务使用）" IsChecked="{Binding LabyrinthSettings.AutoDatabaseUpdate}" />
-      <TextBlock Name="BattleModelDatabaseHint" IsVisible="{Binding !LabyrinthSettings.UseScreenRoute}" Text="模型选队会使用已核验的角色资料。更新数据库不会更换模型权重。" TextWrapping="Wrap" FontSize="12" />
+      <TextBlock Name="BattleModelDatabaseHint" Text="模型选队会使用已核验的角色资料。更新数据库不会更换模型权重。" TextWrapping="Wrap" FontSize="12" />
      </StackPanel>
      <TextBlock Text="账号协议读取完整地图并筛选路线，Maa 执行游戏操作；网络异常或未知结果会先核对，不重复发送原操作。" TextWrapping="Wrap" FontSize="12" />
     </StackPanel></Expander>
-    <Expander Name="CaptureSettings" Classes="Overview" Tag="{Binding LabyrinthSettings.Overview.Capture}" Header="截图方案" IsExpanded="False">
-    <StackPanel Name="CaptureSchemeSettings" Spacing="6">
-     <TextBlock Text="仅用于当前黎明界账号，下次开始生效。" FontWeight="SemiBold" />
-     <pcr:PcrCaptureSchemeSelector Name="LabyrinthCaptureSchemeSelector"
-                                   Backend="{Binding LabyrinthSettings.CaptureBackend, Mode=TwoWay}" />
-    </StackPanel>
-    </Expander>
    </StackPanel>
   </StackPanel>
  </ScrollViewer>
+ </Grid>
 </UserControl>

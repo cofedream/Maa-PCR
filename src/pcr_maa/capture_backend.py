@@ -7,17 +7,17 @@ vendor resolution; a profile that builds its Maa controller in Python (the
 Labyrinth child) uses this module to validate what reaches that controller and to
 record the requested mask for capture evidence.
 
-The C# side (PcrCaptureBackends.cs / PcrCaptureScheme.cs) keeps the matching
-backend names and settings UI; both lists must be updated together. The Maa
-method masks and speed-test log names are owned by this module.
+Labyrinth receives the connection page's selection at launch. The axis editor
+has a smaller list of choices. Both use Maa's existing capture methods.
 """
 import json
 import re
 from pathlib import Path
 
-ALL = ('raw-gzip', 'encode', 'raw-netcat', 'minicap-stream', 'emulator-extras')
+ALL = ('raw-gzip', 'raw-gzip-only', 'encode', 'raw-netcat', 'minicap-stream', 'emulator-extras',
+       'encode-pull', 'minicap-direct')
 
-# The subset offered in the settings dropdown, in display order.
+# The subset offered by the axis editor, in display order.
 UI = ('raw-gzip', 'emulator-extras', 'minicap-stream', 'encode')
 
 DEFAULT = 'raw-gzip'
@@ -32,9 +32,12 @@ TESTED_EMULATOR_EXTRAS_KIND = 'mumu'
 # MaaFramework MaaAdbScreencapMethod values. Keeping plain ints here avoids a
 # hard import of the native binding for callers that only validate data.
 SCREENCAP_METHODS = {
+    'encode-pull': 1,
     'encode': 2,
     'raw-gzip': 4,
+    'raw-gzip-only': 4,  # Explicit RawWithGzip skips automatic selection.
     'raw-netcat': 8,
+    'minicap-direct': 16,
     'minicap-stream': 32,
     'emulator-extras': 64,
 }
@@ -45,15 +48,18 @@ LOSSLESS_PAIR_MASK = SCREENCAP_METHODS['raw-gzip'] | SCREENCAP_METHODS['encode']
 
 # These backends cannot bind an explicit physical display id. The Labyrinth child
 # rejects a non-default display for them before allocating a controller.
-DEFAULT_DISPLAY_ONLY = ('raw-netcat', 'minicap-stream')
+DEFAULT_DISPLAY_ONLY = ('encode-pull', 'raw-netcat', 'minicap-direct', 'minicap-stream')
 
 # Name MaaFramework prints in its speed-test log when this backend is selected.
 # The emulator-native mask covers several vendor names; the caller only records
 # the one the framework actually selected.
 EXPECTED_LOG_NAMES = {
+    'encode-pull': 'EncodeToFileAndPull',
     'encode': 'Encode',
     'raw-gzip': 'RawWithGzip',
+    'raw-gzip-only': 'RawWithGzip',
     'raw-netcat': 'RawByNetcat',
+    'minicap-direct': 'MinicapDirect',
     'minicap-stream': 'MinicapStream',
     'emulator-extras': ('MuMuPlayerExtras', 'LDPlayerExtras', 'AndrowsExtras'),
 }

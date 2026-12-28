@@ -14,7 +14,7 @@ from .handoff import match_current_marker_consensus,VisibleBindingFailure
 from .portrait_cache import joined_portrait_readback
 from .interrupted_launch import InterruptedLaunch, interrupted_launch
 
-def _score_enhancements(before, after):
+def _enhancements(before, after):
     """Optional, same-session TOP evidence only. A missing list is not empty."""
     def nodes(row):
         values = row.get('labyrinth_enhance_node_list')
@@ -31,7 +31,15 @@ def _score_enhancements(before, after):
     first, second = nodes(before), nodes(after)
     if first is None or first != second:
         return None
-    return tuple(sorted(first.intersection((11, 21, 31, 41))))
+    return tuple(sorted(first))
+
+
+def _income_nodes(nodes):
+    return None if nodes is None else tuple(n for n in nodes if n in (11, 21, 31, 41))
+
+
+def _score_enhancements(before, after):
+    return _income_nodes(_enhancements(before, after))
 
 
 @dataclass(frozen=True)
@@ -60,16 +68,6 @@ class GatewayIdle(Exception):
     """Owner-only evidence to archive, never settle, a missing response."""
     def __init__(self, port, operation_id, top):
         self.port, self.operation_id, self.top = port, operation_id, top
-
-
-class GatewayOpening(Exception):
-    """One new-session proof for a screened, untouched opening only."""
-    def __init__(self, port, window, oid, top, started):
-        self.window, self.oid, self.top = window, oid, top
-        self.generation = port.client.session_generation
-        self.sequence = port.client.request_sequence
-        self.paused = getattr(port.stopped, 'paused_seconds', 0)
-        self.started = started
 
 
 @dataclass(frozen=True)
@@ -109,7 +107,6 @@ class ProtocolAcquisitionPort:
         self._idle=None
         self.entry_started=False
         self._gateway_idle=None
-        self._gateway_opening=None
         self._screen_permit=None
         self._fresh_map=None
         self._handoff_receipt=None
@@ -186,7 +183,8 @@ class ProtocolAcquisitionPort:
         enter=value.get('enter_id')
         if enter is None:enter=0
         if type(enter) is not int or enter<0:self._fail('top_unknown')
-        return self.stamp(enter_id=enter,fresh_start=enter==0,**{k:value[k] for k in ('guild_id','difficulty') if k in value})
+        return self.stamp(enter_id=enter,fresh_start=enter==0,passports=getattr(self.client,'passports',None),
+                          **{k:value[k] for k in ('guild_id','difficulty') if k in value})
 
     def _remember_idle(self,top):
         self._idle=None
@@ -204,7 +202,8 @@ class ProtocolAcquisitionPort:
                 or value.top.get('enter_id') not in (None,0)):
             self._fail('restart_state_changed')
         self._remember_idle(value.top)
-        self._gateway_idle=GatewayIdle(self,oid,self.stamp(enter_id=0,fresh_start=True))
+        self._gateway_idle=GatewayIdle(self,oid,self.stamp(enter_id=0,fresh_start=True,
+            passports=getattr(self.client,'passports',None)))
         raise self._gateway_idle
 
     def enter(self,guild,difficulty,oid):
@@ -310,13 +309,11 @@ class ProtocolAcquisitionPort:
             self._fail('opening_creation_unknown')
         self._fresh_map=None
         if recover and callable(getattr(self.client,'retire_for_screening',None)):
-            from .protocol import ActiveAfterGateway,IdleAfterGateway
+            from .protocol import IdleAfterGateway
             top=self._call(lambda:self.client.retire_for_screening(enter_id,stopped=self._gateway_stopped))
             if type(top) is IdleAfterGateway:
                 self._forget_opening(enter_id)
                 self._gateway_empty(top,window.ack.generation,oid)
-            if type(top) is ActiveAfterGateway:
-                self._verify_gateway_opening(top,window,oid)
         else:
             top=self._call(self.client.retire_and_readback,enter_id)
         if (window.ack.generation is not self.client.session_generation or type(top) is not dict
@@ -324,50 +321,11 @@ class ProtocolAcquisitionPort:
             self._fail('retire_result_unknown')
         self._remember_idle(top)
         self._forget_opening(enter_id)
-        return self.stamp(enter_id=enter_id,operation_id=oid,idle_verified=True)
+        return self.stamp(enter_id=enter_id,operation_id=oid,idle_verified=True,**self._refund(enter_id))
 
-    def _verify_gateway_opening(self,proof,window,oid):
-        ack=window.ack
-        identity=dict(enter_id=ack.enter_id,guild_id=ack.guild_id,difficulty=ack.difficulty)
-        resume=proof.resumed
-        status=resume.get('status')
-        if (self.client.session_generation is None or self.client.session_generation is ack.generation
-                or any(type(row.get(k)) is not int or row[k]!=v for k,v in identity.items()
-                       for row in (proof.before,proof.after))
-                or any(k in resume and (type(resume[k]) is not int or resume[k]!=v) for k,v in identity.items())
-                or window.enhancements is None or _score_enhancements(proof.before,proof.after)!=window.enhancements
-                or type(status) is not dict or type(status.get('type')) is not int or status['type']!=1
-                or resume.get('unit_list')!=[] or resume.get('deck_list')!=[]):
-            self._fail('gateway_active_run')
-        try:
-            snapshot=OpeningSnapshot.read_created(ack.account_id,ack.enter_id,proof.after,resume,
-                enter_ack=dict(enter_id=ack.enter_id,map_list=[n.payload() for n in ack.nodes]))
-        except ValueError:self._fail('gateway_active_run')
-        if snapshot.protocol_current_block_id!=snapshot.initial_start_block_id:self._fail('gateway_active_run')
-        self._forget_opening(ack.enter_id)
-        top=self.stamp(**identity,fresh_start=False,map_sha256=snapshot.fingerprint)
-        self._gateway_opening=GatewayOpening(self,window,oid,top,proof.started)
-        raise self._gateway_opening
-
-    def check_gateway_opening(self,lost,window,oid):
-        self._protocol()
-        if self._gateway_stopped():self._fail('stopped')
-        if (lost is not self._gateway_opening or lost.window is not window or lost.oid!=oid
-                or lost.generation is not self.client.session_generation or lost.sequence!=self.client.request_sequence
-                or lost.top['frame']!=self.sequence or getattr(self.stopped,'paused_seconds',0)!=lost.paused
-                or monotonic()-lost.started>5):
-            self._fail('restart_state_changed')
-
-    def retire_rechecked(self,lost,oid):
-        self.check_gateway_opening(lost,lost.window,lost.oid)
-        self._gateway_opening=None
-        if not oid or oid==lost.oid:self._fail('restart_records_invalid')
-        enter=lost.window.ack.enter_id
-        top=self._call(self.client.retire_and_readback,enter)
-        if lost.generation is not self.client.session_generation or top.get('enter_id') not in (None,0):
-            self._fail('retire_result_unknown')
-        self._remember_idle(top)
-        return self.stamp(enter_id=enter,operation_id=oid,previous_operation_id=lost.oid,idle_verified=True)
+    def _refund(self, enter_id):
+        receipt = getattr(self.client, 'refund', None)
+        return dict(refund=receipt) if receipt and receipt['enter_id'] == enter_id else {}
 
     def remember_interrupted_launch(self,journal,top,settings):
         self._protocol()
@@ -409,7 +367,7 @@ class ProtocolAcquisitionPort:
         if policy is not None:
             from .routes import select_route
             if select_route(enter,snapshot.nodes,difficulty,policy,source='protocol') is None:return None
-        self._score_nodes=snapshot,_score_enhancements(before,after)
+        self._score_nodes=snapshot,_enhancements(before,after)
         receipt=self.stamp(**dict(snapshot.payload(),operation_id=oid,source='protocol',opening_origin='observed_existing'))
         if launch is not None:receipt.update(launch.fields())
         source_record=dict(receipt)
@@ -519,13 +477,16 @@ class ProtocolAcquisitionPort:
         except ValueError as error:self._fail(str(error))
         self.openings[enter_id]=snapshot
         if ack:self._created_snapshots[enter_id]=snapshot
-        self._score_nodes=snapshot,_score_enhancements(before,after)
+        self._score_nodes=snapshot,_enhancements(before,after)
         receipt=self.stamp(**snapshot.payload());self._opening_receipts[enter_id]=receipt
         return receipt
 
     def score_enhancements(self,enter_id):
         if self._fresh_map and self._fresh_map.ack.enter_id==enter_id:
             return self._fresh_map.enhancements
+        return _income_nodes(self.battle_enhancements(enter_id))
+
+    def battle_enhancements(self, enter_id):
         if self._score_nodes and self.openings.get(enter_id) is self._score_nodes[0]:
             return self._score_nodes[1]
         return None
@@ -540,7 +501,7 @@ class ProtocolAcquisitionPort:
             self._game_enter_id=None
         if self._call(self.client.retire,enter_id) is not True:self._fail('retire_result_unknown')
         self._forget_opening(enter_id)
-        return self.stamp(enter_id=enter_id,operation_id=oid)
+        return self.stamp(enter_id=enter_id,operation_id=oid,**self._refund(enter_id))
 
     def _forget_opening(self,enter_id):
         self._fresh_map=None
@@ -755,11 +716,13 @@ class ProtocolAcquisitionPort:
         block=result.get('score_retire_block_id')
         visited=result.get('confirmed_nodes')
         if (getattr(policy,'mode',None)!=SMART_MODE or policy.score_action!='continuous'
-                or not policy.target_score or settings.reroll is not True
-                or policy.score_max_rerolls<1
+                or not policy.target_score or policy.restart_limit < 1
+                or (not policy.split_budget and settings.reroll is not True)
+                or (policy.split_budget and (not policy.settlement_min_score
+                    or result.get('score_retire_reason') != 'settlement_low'))
                 or result.get('score_retire_reason')=='probability_low' and policy.score_screening!='strict'
                 or result.get('source')!='maa'
-                or result.get('score_retire_reason') not in ('upper_below','probability_low')
+                or result.get('score_retire_reason') not in ('upper_below','probability_low','settlement_low')
                 or result.get('clear_verified') is not False or result.get('failure_verified') is not False
                 or any(type(result.get(k)) is not int for k in ('enter_id','guild_id','difficulty','current_block_id'))
                 or type(block) is not int or block!=result['current_block_id']
