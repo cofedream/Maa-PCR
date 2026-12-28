@@ -589,14 +589,12 @@ def choose_action(request, binding, observation, regular, grants, consumed, *, b
 
 def consumption_file_binding(request, *, root=None):
     from .alpha_owner import file_set_sha256
-    from .clan_battle_calibration import INDEX_PATH, INDEX_SHA256, _read, _json
+    from .clan_battle_calibration import INDEX_PATH, INDEX_SHA256, _read, _json, select_entry
     root = Path(root).resolve() if root is not None else Path(__file__).resolve().parents[2]
     _, data = _read(root, INDEX_PATH, INDEX_SHA256, limit=1024 * 1024)
     index, paths = _json(data), {INDEX_PATH}
     wanted = {(job['server'], job['content_version']) for job in request['slot_plans'].values()}
-    entries = [entry for entry in index['entries'] if (entry['server'], entry['content_version']) in wanted]
-    if len(entries) != len(wanted):
-        raise ValueError('clan_consumption_calibration_binding_missing')
+    entries = [(select_entry(index, server, version), version) for server, version in wanted]
     def verified(relative, digest, limit):
         _read(root, relative, digest, limit=limit)
         paths.add(relative)
@@ -619,9 +617,11 @@ def consumption_file_binding(request, *, root=None):
         elif type(value) is list:
             for child in value:
                 collect(child)
-    for entry in entries:
+    for entry, requested_version in entries:
         verified(entry['profile_path'], entry['profile_sha256'], 4 * 1024 * 1024)
         profile = _json((root / entry['profile_path']).read_bytes())
+        if entry['content_version'] != requested_version and not profile.get('layout_period'):
+            raise ValueError('clan_consumption_calibration_binding_missing')
         collect(profile)
         if 'timed' in entry.get('capabilities', []):
             measured = profile['timing_measurements']

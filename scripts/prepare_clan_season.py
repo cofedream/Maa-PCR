@@ -300,6 +300,8 @@ def prepare(database, manifest, day, root, previous_version, layout_path, reques
     missing = [item for item in requested if item[0] not in phases]
     profile['calibration_id'] = calibration_id
     update_identities(profile, season, names, phases)
+    if 'layout_period' in profile:
+        profile['layout_period'] = season['period']
     if source_profile is not None and profile != source_profile:
         raise ValueError('Reviewed phase choices, boss labels or nameplate levels differ from the current master')
     if source_profile is None:

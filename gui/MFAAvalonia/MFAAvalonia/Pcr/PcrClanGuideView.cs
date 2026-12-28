@@ -117,7 +117,7 @@ public sealed partial class PcrClanGuideView : UserControl
         PcrClanDailyExecution.Simulation => "模拟当前队伍一局",
         PcrClanDailyExecution.FormalDaily when !FormalAvailable => ManualExecutionHint,
         PcrClanDailyExecution.FormalDaily when !displayCalibration.Supports("carryover") => "准备正式三刀，核对现场后另行确认普通挑战。补偿刀请自行操作",
-        PcrClanDailyExecution.FormalDaily => "准备正式三刀，核对现场后另行确认普通挑战和补偿",
+        PcrClanDailyExecution.FormalDaily => "准备正式三刀，核对现场后一次确认普通挑战，可选自动使用原队补偿",
         _ => "会战执行模式尚未确认"
     };
     public int BattleSpeed => execution.BattleSpeed;
@@ -750,6 +750,15 @@ public sealed partial class PcrClanGuideView : UserControl
             : reason != null ? $"{prefix}：{label}不可用。{reason}"
             : $"{prefix}：已登记{label}校准。{(simulationTarget == null ? "" : $"本队目标为 {simulationTarget}。")}{(calibration.OwnUnitsOnly ? "支持全自有队伍。" : "")}"
                 + (formal ? "预览正式三目标可分别核对每队。" : "开始前会核对所选队伍、操作和当前游戏页面。");
+        if (calibration.LayoutPeriod != null && executionLoaded)
+        {
+            if (formal && calibration.Supports("carryover"))
+                calibrationSummary.Text += " 普通三刀可一次确认。可选本次自动使用原队补偿，默认逐次确认。";
+            else if (simulationTarget != null && (calibration.LayoutVersion != version || !calibration.HasTargetRecord("simulation", simulationTarget)))
+                calibrationSummary.Text += " 该目标尚无随包实测记录，可先免费模拟。";
+            if (calibration.LayoutVersion != version || period != null && string.CompareOrdinal(period, calibration.LayoutPeriod) > 0)
+                calibrationSummary.Text += " 开战前会用账号对应的国服数据库和游戏画面核对当期首领。";
+        }
         if (!formal && simulationTarget == "2026-12 C4")
             calibrationSummary.Text += " 12 月 C4 曾出现画面停滞，尚未完成结算验证。若结果未确认，后续模拟会暂停，请保留日志。";
     }
@@ -849,8 +858,8 @@ public sealed partial class PcrClanGuideView : UserControl
             + Environment.NewLine + "实际次数、日界与补偿未知。本次只预览，不执行。";
         try
         {
-            PcrClanDailyExecution.RequireCapabilities(request, repository);
-            executionSummary.Text = preview + Environment.NewLine + "三个目标均有正式校准，实际出刀仍需通过现场核对。";
+            var note = PcrClanDailyExecution.RequireCapabilities(request, repository);
+            executionSummary.Text = preview + Environment.NewLine + note + "开始后核对当期首领、队伍和剩余次数，再确认出刀。";
         }
         catch (InvalidOperationException ex)
         {

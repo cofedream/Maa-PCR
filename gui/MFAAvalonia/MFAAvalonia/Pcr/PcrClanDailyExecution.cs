@@ -95,16 +95,28 @@ public static class PcrClanDailyExecution
         }
         RequireCapabilities(CreatePlan(AppPaths.ConfigDirectory, repository, DateTimeOffset.Now), repository);
     }
-    public static void RequireCapabilities(JObject request, string repository)
+    public static string RequireCapabilities(JObject request, string repository)
     {
         if (request["slot_plans"] is not JObject plans || plans.Count != 3
             || !plans.Properties().Select(p => p.Name).Order().SequenceEqual(new[] { "1", "2", "3" })
             || plans.Properties().Any(p => p.Value is not JObject)) throw new InvalidDataException("正式校准核对需要完整三目标。");
-        foreach (var plan in plans.Properties().Select(p => (JObject)p.Value))
+        var unrecorded = new System.Collections.Generic.List<string>();
+        foreach (var slot in plans.Properties())
         {
-            try { PcrClanCalibration.Read(repository, (string?)plan["content_version"]).Require(plan, "formal", 2); }
+            var plan = (JObject)slot.Value;
+            try
+            {
+                var version = (string?)plan["content_version"];
+                var calibration = PcrClanCalibration.Read(repository, version);
+                calibration.Require(plan, "formal", 2);
+                var (target, _) = calibration.CheckTarget("formal", plan["period"], plan["phase"], plan["boss"], 2);
+                if (calibration.LayoutPeriod != null && target != null
+                    && (calibration.LayoutVersion != version || !calibration.HasTargetRecord("formal", target)))
+                    unrecorded.Add($"第 {slot.Name} 刀（{target}）");
+            }
             catch (InvalidOperationException ex) { throw new InvalidOperationException("正式三刀不可用：" + ex.Message + " [production_daily_adapter_unavailable]", ex); }
         }
+        return unrecorded.Count == 0 ? "" : string.Join("、", unrecorded) + "尚无随包正式实测记录，建议先免费模拟。";
     }
     public static void RequireSelectionAllowed(JObject selection)
     {

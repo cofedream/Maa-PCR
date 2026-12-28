@@ -1011,7 +1011,8 @@ class _DailyTeamReader(ClanBattleCharacters):
                 mode = params['mode']
                 start_confirmation = mode == 'formal_start_confirmation'
                 port = self.page.port
-                pending = port.opening_binding(pausing=start_confirmation)
+                pending = port.opening_binding(pausing=start_confirmation,
+                    late_reward=mode == 'late_result_reward_confirm')
                 name, count = (('carry_start_confirmation' if pending['action']['kind'] == 'carryover' else 'start_confirmation'), 3) if start_confirmation else ('result_reward', 2)
                 spec = self.calibration['daily']['execution'].get(name)
                 if spec is None or not all(self.page.hit(context, argv.image, f'CBDailyDialog_{name}_{i}') for i in range(count)):
@@ -1211,7 +1212,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
                     and 'carry_selection' in self.calibration['daily']['execution'] else DESTINATIONS[action])
         return receipt
 
-    def opening_binding(self, *, pausing=False):
+    def opening_binding(self, *, pausing=False, late_reward=False):
         from .clan_battle_batch import _timestamp
         from .game_day import current_game_day
         pending, now = self.pending, self.now()
@@ -1229,8 +1230,16 @@ class NativeClanDailyAdapter(NativeClanBattle):
                 or (now - _timestamp(observed_at)).total_seconds() < 0
                 or pausing and self.action['kind'] != 'carryover' and (now - _timestamp(observed_at)).total_seconds() > 60
                 or not self.page.bound or self.page.bound.get('formal') is not True
-                or any(self.page.bound.get(key) != self.action[key] for key in ('boss', 'phase', 'round', 'instance_id'))
-                or not (self.page.current == 'battle' or self.page.current == 'formation' and self.page.expected == 'battle')):
+                or any(self.page.bound.get(key) != self.action[key] for key in ('boss', 'phase', 'round', 'instance_id'))):
+            raise RuntimeError('clan_battle_daily_opening_binding_changed')
+        # Reading the result moves the page out of battle. Only the reward
+        # dismissal after the damage receipt was saved can use that state.
+        if late_reward:
+            if (pausing or self.unsettled_step != 'return_after_result' or self.battle_start != 'sent'
+                    or self.page.current != 'result' or self.page.expected is not None
+                    or self.page.bound.get('period') != self.plan['period'] or self.action['boss'] != self.plan['boss']):
+                raise RuntimeError('clan_battle_daily_result_binding_mismatch')
+        elif not (self.page.current == 'battle' or self.page.current == 'formation' and self.page.expected == 'battle'):
             raise RuntimeError('clan_battle_daily_opening_binding_changed')
         return pending
 
@@ -1577,7 +1586,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
 
     @staticmethod
     def _require_observed_target(calibration, job, target, capability):
-        if capability + '_targets' not in calibration:
+        if capability + '_targets' not in calibration and 'layout_period' not in calibration:
             return
         from .clan_battle_native import _require_target_scope
         phase = target['phase']
@@ -1594,7 +1603,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
             job = request['slot_plans'][str(grant['source_slot'])]
             try:
                 calibration = load_calibration(job, capability='carryover')
-                if 'carryover_targets' in calibration:
+                if 'carryover_targets' in calibration or 'layout_period' in calibration:
                     observed = self.last_bosses.get(job['boss'])
                     if observed and _target(job, [observed]) is not None:
                         self._require_observed_target(calibration, job, observed, 'carryover')

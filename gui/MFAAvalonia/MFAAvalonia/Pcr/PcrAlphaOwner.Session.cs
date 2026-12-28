@@ -55,6 +55,7 @@ public static partial class PcrAlphaOwner
         public readonly PcrClanCodeBinding? ClanCode = selection["selected_modules"] is JArray { Count: 1 } modules
             && (string?)modules[0] == "clan_battle_daily" ? PcrClanCodeBinding.Capture(repository, (JObject)JObject.Parse(config.Json)["config"]!) : null;
         public readonly System.Collections.Generic.HashSet<string> ClanRequests = new(StringComparer.Ordinal);
+        public readonly System.Collections.Generic.HashSet<string> ClanCarryPermissions = new(StringComparer.Ordinal);
         public readonly Stopwatch Watch = Stopwatch.StartNew();
         public readonly string Invocation = Guid.NewGuid().ToString("N");
         public bool Revoked, Started, Appending, Consumed, RawVerificationAttempted, RawVerified, ConstructionAttempted, CleanupUnconfirmed;
