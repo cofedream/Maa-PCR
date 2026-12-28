@@ -211,6 +211,7 @@ internal static class StartupActionsChecks
         PlayerLogChecks.Run(directory, id => Owner(manager, id));
         CheckUnreadableGlobalRestart(Owner(manager, "pcr-alpha-v1"));
         CheckUpdateProxySettings(root);
+        CheckUpdateAccelerateSettings(root);
         Console.WriteLine($"PCR startup/completion actions checks passed: {checks}; two fresh processes, real harmless launch marker; game inputs=0; OS shutdowns=0");
     }
 
@@ -453,8 +454,23 @@ internal static class StartupActionsChecks
         {
             window.Show();
             Dispatcher.UIThread.RunJobs();
-            var mode = view.GetLogicalDescendants().OfType<ComboBox>().Single();
-            var address = view.GetLogicalDescendants().OfType<TextBox>().Single();
+            // The settings page now holds two combo boxes and a multi-line text box;
+            // select the update controls by x:Name instead of type-unique lookups.
+            var proxyModeControl = view.FindControl<ComboBox>("UpdateProxyModeBox");
+            var proxyAddressControl = view.FindControl<TextBox>("UpdateProxyAddressBox");
+            var accelerateModeControl = view.FindControl<ComboBox>("AccelerateModeBox");
+            var acceleratePrefixesControl = view.FindControl<TextBox>("AcceleratePrefixesBox");
+            var accelerateErrorControl = view.FindControl<TextBlock>("AcceleratePrefixErrorText");
+            var acceleratePreferredControl = view.FindControl<TextBlock>("AcceleratePreferredText");
+            Require(proxyModeControl is not null && proxyAddressControl is not null
+                && accelerateModeControl is not null && acceleratePrefixesControl is not null
+                && accelerateErrorControl is not null && acceleratePreferredControl is not null,
+                "update_settings_controls_are_addressed_by_name");
+            Require(!ReferenceEquals(proxyModeControl, accelerateModeControl)
+                && !ReferenceEquals(proxyAddressControl, acceleratePrefixesControl),
+                "update_settings_have_second_combo_and_multiline_box");
+            var mode = proxyModeControl!;
+            var address = proxyAddressControl!;
             Require(mode.ItemCount == 3
                 && (VersionUpdateSettingsUserControlModel.UpdateProxyMode?)mode.SelectedValue
                 == VersionUpdateSettingsUserControlModel.UpdateProxyMode.FollowSystem,
@@ -500,6 +516,111 @@ internal static class StartupActionsChecks
             frame.Save(Path.Combine(root, "update-proxy-settings.png"));
         }
         finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+    }
+
+    private static void CheckUpdateAccelerateSettings(string root)
+    {
+        var config = ConfigurationManager.Current;
+        var previousMode = config.GetValue(ConfigurationKeys.UpdateAccelerateMode, string.Empty);
+        var previousPrefixes = config.GetValue(ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty);
+        try
+        {
+            config.SetValue(ConfigurationKeys.UpdateAccelerateMode, string.Empty);
+            config.SetValue(ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty);
+            var modelType = typeof(VersionUpdateSettingsUserControlModel);
+            var loadMode = modelType.GetMethod("LoadAccelerateMode", Hidden)!;
+            var loadPrefixes = modelType.GetMethod("LoadAcceleratePrefixes", Hidden)!;
+            var loadNormalized = modelType.GetMethod("LoadNormalizedAcceleratePrefixes", Hidden)!;
+            Require(loadMode.Invoke(null, null)?.ToString() == "Auto",
+                "accelerate_mode_defaults_to_auto");
+            Require((string?)loadPrefixes.Invoke(null, null) == string.Empty
+                && (string?)loadNormalized.Invoke(null, null) == string.Empty,
+                "accelerate_prefixes_default_to_empty");
+            // The shared test model is created uninitialized; seed the fields the
+            // real constructor initializes from the same loaders before binding.
+            var model = Instances.VersionUpdateSettingsUserControlModel;
+            model.AccelerateMode = VersionUpdateSettingsUserControlModel.UpdateAccelerateMode.Auto;
+            model.AcceleratePrefixesInput = string.Empty;
+            model.AcceleratePrefixes = string.Empty;
+            model.AcceleratePrefixError = string.Empty;
+            model.AcceleratePreferred = PcrSoftwareUpdateService.PreferredAccelerateLabel(
+                Path.Combine(root, "accelerate-player"));
+            config.SetValue(ConfigurationKeys.UpdateAccelerateMode, string.Empty);
+            config.SetValue(ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty);
+            var view = new VersionUpdateSettingsUserControl { Background = Brushes.White };
+            var window = new Window { Content = view, Width = 720, Height = 1100, ShowActivated = false,
+                ShowInTaskbar = false, Position = new PixelPoint(-12000, -12000) };
+            try
+            {
+                window.Show();
+                Dispatcher.UIThread.RunJobs();
+                var modeControl = view.FindControl<ComboBox>("AccelerateModeBox");
+                var prefixesControl = view.FindControl<TextBox>("AcceleratePrefixesBox");
+                var errorControl = view.FindControl<TextBlock>("AcceleratePrefixErrorText");
+                var preferredControl = view.FindControl<TextBlock>("AcceleratePreferredText");
+                Require(modeControl is not null && prefixesControl is not null
+                    && errorControl is not null && preferredControl is not null,
+                    "accelerate_controls_are_addressed_by_name");
+                var mode = modeControl!;
+                var prefixes = prefixesControl!;
+                var error = errorControl!;
+                var preferred = preferredControl!;
+                Require(mode.ItemCount == 3
+                    && (VersionUpdateSettingsUserControlModel.UpdateAccelerateMode?)mode.SelectedValue
+                    == VersionUpdateSettingsUserControlModel.UpdateAccelerateMode.Auto,
+                    "accelerate_view_defaults_to_auto");
+                Require(prefixes.Text == string.Empty && !error.IsVisible && preferred.Text == "无",
+                    "accelerate_view_starts_empty_with_no_preferred_site");
+                foreach (var (name, expected) in new[] {
+                    ("Always", "Always"), ("Never", "Never"), ("Auto", "Auto") })
+                {
+                    mode.SetCurrentValue(ComboBox.SelectedValueProperty,
+                        Enum.Parse<VersionUpdateSettingsUserControlModel.UpdateAccelerateMode>(name));
+                    Dispatcher.UIThread.RunJobs();
+                    Require(ConfigurationManager.Current.GetValue(
+                        ConfigurationKeys.UpdateAccelerateMode, string.Empty) == expected,
+                        "accelerate_mode_is_saved:" + name);
+                }
+                const string valid = "https://mirror.example/\nhttps://mirror.example/gh/";
+                prefixes.SetCurrentValue(TextBox.TextProperty,
+                    "  https://mirror.example/  \r\n\r\n  https://mirror.example/gh/  ");
+                Dispatcher.UIThread.RunJobs();
+                Require(!error.IsVisible && model.AcceleratePrefixError == string.Empty
+                    && model.AcceleratePrefixes == valid
+                    && ConfigurationManager.Current.GetValue(
+                        ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty) == valid,
+                    "valid_accelerate_prefixes_are_normalized_and_saved");
+                prefixes.SetCurrentValue(TextBox.TextProperty,
+                    "https://mirror.example/\nhttp://bad.example/");
+                Dispatcher.UIThread.RunJobs();
+                Require(error.IsVisible && error.Text is { } message && message.Contains("第 2 行")
+                    && model.AcceleratePrefixError.Contains("第 2 行"),
+                    "invalid_accelerate_prefix_draft_reports_line_number");
+                Require(model.AcceleratePrefixes == valid
+                    && ConfigurationManager.Current.GetValue(
+                        ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty) == valid,
+                    "invalid_accelerate_prefix_draft_is_not_saved");
+                prefixes.SetCurrentValue(TextBox.TextProperty, "  \r\n ");
+                Dispatcher.UIThread.RunJobs();
+                Require(!error.IsVisible && model.AcceleratePrefixes == string.Empty
+                    && ConfigurationManager.Current.GetValue(
+                        ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty) == string.Empty,
+                    "cleared_accelerate_prefixes_are_saved_empty");
+                model.AcceleratePreferred = "https://gh-proxy.com/";
+                Dispatcher.UIThread.RunJobs();
+                Require(preferred.Text == "https://gh-proxy.com/",
+                    "preferred_accelerate_site_is_displayed");
+                using var frame = new RenderTargetBitmap(new PixelSize(720, 1100));
+                frame.Render(view);
+                frame.Save(Path.Combine(root, "update-accelerate-settings.png"));
+            }
+            finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+        }
+        finally
+        {
+            config.SetValue(ConfigurationKeys.UpdateAccelerateMode, previousMode);
+            config.SetValue(ConfigurationKeys.UpdateAcceleratePrefixes, previousPrefixes);
+        }
     }
 
     private static void CheckLabyrinthCompletion(TaskQueueViewModel vm, string root)
