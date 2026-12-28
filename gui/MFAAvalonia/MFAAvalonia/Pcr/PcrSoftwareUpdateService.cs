@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -21,12 +22,19 @@ namespace MFAAvalonia.Pcr;
 public static class PcrSoftwareUpdateService
 {
     public const string CheckSetting = "PcrCheckStableUpdates";
+    // Keep the download command line far below the Windows CreateProcess limit of 32767
+    // characters: 16 prefixes of 512 characters cost at most 8528 characters.
+    public const int MaxAcceleratePrefixLength = 512;
+    public const int MaxAcceleratePrefixes = 16;
     private static int operation;
     // Share one reservation with software checks, downloads and local update installation.
     internal static bool TryReserveModelSetup() => Interlocked.CompareExchange(ref operation, 2, 0) == 0;
     internal static void ReleaseModelSetup() => Interlocked.CompareExchange(ref operation, 0, 2);
     private static CancellationTokenSource? downloadCancellation;
     private static readonly CancellationTokenSource shutdown = new();
+    private static readonly Regex AcceleratePathSegment = new(@"\A[A-Za-z0-9._~-]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex HostLabel = new(@"\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\z", RegexOptions.CultureInvariant);
+    private static readonly Regex NumericLabel = new(@"\A(?:0x[0-9a-f]+|[0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static string Player => Path.GetFullPath(AppContext.BaseDirectory);
     private static string Repository => PcrRuntimePaths.ResolveRepository(Player);
     private static VersionUpdateSettingsUserControlModel ViewModel => Instances.VersionUpdateSettingsUserControlModel;
@@ -405,7 +413,7 @@ public static class PcrSoftwareUpdateService
         LoggerHelper.Warning($"PCR 更新操作失败：{ex.Message}");
         ViewModel.PcrUpdateVisible = true;
         ViewModel.PcrUpdateIndeterminate = false;
-        var message = FailureMessage(ex.Message);
+        var message = FailureMessage(ex.Message, ex.Data["update_error_code"] as string);
         if (ex.Data["update_stage"] is string stage)
         {
             var step = stage switch
@@ -424,8 +432,13 @@ public static class PcrSoftwareUpdateService
         RefreshRecoveryState();
     }
 
-    public static string FailureMessage(string error) => error switch
+    // The updater already writes a complete Chinese message for site-level download failures.
+    public static string FailureMessage(string error, string? errorCode = null)
     {
+        if (errorCode is "accelerate_sites_failed" or "direct_download_failed"
+            or "invalid_accelerate_prefix" or "too_many_accelerate_prefixes") return error;
+        return error switch
+        {
         "archive_manifest_missing" => "这不是可直接导入的更新包。请从交付 ZIP 中取出完整运行包或补丁 ZIP，再导入。",
         "BadZipFile" => "更新包不是有效的 ZIP 文件，请重新下载后导入。",
         "update_not_newer" => "更新包版本未高于当前版本，未安装。相同版本的测试包请使用对应的专用替换工具。",
@@ -436,7 +449,8 @@ public static class PcrSoftwareUpdateService
         "task_owner_busy_update_not_started" => "请等待所有任务和 Agent 完全退出后再安装更新。",
         "previous_update_incomplete" => "上次更新尚未完成，请先恢复中断的更新。",
         _ => $"更新未启动或未完成，请查看更新记录。[{error}]"
-    };
+        };
+    }
 
     private static async Task<JObject> RunAsync(string command, CancellationToken cancellation, params string[] arguments)
     {
@@ -462,6 +476,7 @@ public static class PcrSoftwareUpdateService
             start.ArgumentList.Add(argument);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         ConfigureProxy(start, command, ViewModel.ProxyMode, ViewModel.UpdateProxyAddress);
+        ConfigureAccelerate(start, command, ViewModel.AccelerateMode, ViewModel.AcceleratePrefixesInput);
         if (command != "launch") shutdown.Token.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new InvalidOperationException("updater_process_not_started");
         using var timeout = new CancellationTokenSource(command == "download" ? TimeSpan.FromMinutes(30) : TimeSpan.FromMinutes(3));
@@ -492,6 +507,8 @@ public static class PcrSoftwareUpdateService
                     failure.Data["update_stage"] = (string)result["stage"]!;
                 if (result["log_path"]?.Type == JTokenType.String)
                     failure.Data["update_log"] = (string)result["log_path"]!;
+                if (result["error_code"]?.Type == JTokenType.String)
+                    failure.Data["update_error_code"] = (string)result["error_code"]!;
                 throw failure;
             }
             return result;
@@ -537,6 +554,294 @@ public static class PcrSoftwareUpdateService
         start.Environment.Remove("NO_PROXY");
     }
 
+    // Only the patch download accepts acceleration arguments; other subcommands
+    // reject them in argparse. The mode is always explicit, never the legacy default.
+    internal static void ConfigureAccelerate(ProcessStartInfo start, string command,
+        VersionUpdateSettingsUserControlModel.UpdateAccelerateMode mode, string? prefixText)
+    {
+        if (command != "download") return;
+        var modeArgument = mode switch
+        {
+            VersionUpdateSettingsUserControlModel.UpdateAccelerateMode.Auto => "auto",
+            VersionUpdateSettingsUserControlModel.UpdateAccelerateMode.Always => "always",
+            VersionUpdateSettingsUserControlModel.UpdateAccelerateMode.Never => "never",
+            _ => throw new InvalidOperationException("invalid_accelerate_mode")
+        };
+        IReadOnlyList<string> prefixes;
+        try
+        {
+            // The editor text is validated here as well, so an invalid draft can never be
+            // silently replaced by the built-in mirrors.
+            prefixes = ParseAcceleratePrefixes(prefixText);
+        }
+        catch (InvalidOperationException error)
+        {
+            var failure = new InvalidOperationException("自定义加速前缀不合法，未开始下载。\n" + error.Message);
+            failure.Data["update_error_code"] = "invalid_accelerate_prefix";
+            throw failure;
+        }
+        start.ArgumentList.Add("--accelerate");
+        start.ArgumentList.Add(modeArgument);
+        // Duplicated lines must not multiply the command line length; the updater
+        // deduplicates them anyway.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prefix in prefixes)
+        {
+            if (!seen.Add(prefix)) continue;
+            start.ArgumentList.Add("--accelerate-prefix");
+            start.ArgumentList.Add(prefix);
+        }
+    }
+
+    /// <summary>Validates one custom acceleration prefix. Returns a Chinese reason, or null when valid.</summary>
+    public static string? ValidateAcceleratePrefix(string? prefix)
+    {
+        if (prefix is null || prefix.Length == 0) return "前缀不能为空";
+        if (prefix.Length > MaxAcceleratePrefixLength) return $"前缀长度不能超过 {MaxAcceleratePrefixLength} 个字符";
+        if (prefix != prefix.Trim()) return "前缀首尾不能有空白";
+        foreach (var c in prefix)
+            if (char.IsWhiteSpace(c) || c < 32) return "前缀不能包含空白或控制字符";
+        if (prefix.Contains('?') || prefix.Contains('#') || prefix.Contains('\\'))
+            return "前缀不能包含 ?、# 或 \\";
+        if (!prefix.StartsWith("https://", StringComparison.Ordinal))
+            return "前缀必须以 https:// 开头";
+        var rest = prefix["https://".Length..];
+        var slash = rest.IndexOf('/');
+        if (slash < 0) return "主机后必须以 / 结尾";
+        var netloc = rest[..slash];
+        var path = rest[slash..];
+        if (netloc.Length == 0) return "主机不能为空";
+        if (netloc.Contains('@')) return "前缀不能包含账号或密码";
+        string host;
+        string? port = null;
+        if (netloc.StartsWith('['))
+        {
+            var close = netloc.IndexOf(']');
+            if (close < 0) return "主机格式不合法";
+            host = netloc[1..close];
+            if (host.Length == 0) return "主机不能为空";
+            if (!host.Contains(':')) return "主机格式不合法";
+            var after = netloc[(close + 1)..];
+            if (after.Length > 0)
+            {
+                if (!after.StartsWith(':')) return "主机格式不合法";
+                port = after[1..];
+            }
+        }
+        else
+        {
+            var colon = netloc.LastIndexOf(':');
+            if (colon >= 0)
+            {
+                host = netloc[..colon];
+                port = netloc[(colon + 1)..];
+            }
+            else host = netloc;
+            if (host.Contains(':')) return "主机格式不合法";
+        }
+        if (host.Length == 0) return "主机不能为空";
+        if (port is not null)
+        {
+            if (port.Length == 0) return "端口不合法";
+            foreach (var c in port)
+                if (!char.IsAsciiDigit(c)) return "端口不合法";
+            if (!int.TryParse(port, out var number) || number != 443) return "端口只能是 443 或省略";
+        }
+        var hostLower = host.ToLowerInvariant();
+        var bracketed = hostLower.Contains(':') ? "[" + hostLower + "]" : hostLower;
+        var netlocLower = netloc.ToLowerInvariant();
+        if (netlocLower != bracketed && netlocLower != bracketed + ":443")
+            return "主机或端口格式不合法";
+        if (ValidateAccelerateHost(hostLower) is { } hostError) return hostError;
+        if (path != "/")
+        {
+            if (!path.EndsWith('/')) return "路径必须以 / 结尾";
+            var segment = path[1..^1];
+            if (segment.Length == 0 || segment.Contains('/') || segment is "." or ".."
+                || !AcceleratePathSegment.IsMatch(segment))
+                return "路径只能是 / 或单段路径/，不能是多段、空段、. 或 ..";
+        }
+        return null;
+    }
+
+    private static string? ValidateAccelerateHost(string host)
+    {
+        if (host.Length > 253) return "主机名过长";
+        if (host.EndsWith('.')) return "主机不能以点结尾";
+        if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal))
+            return "主机不能是 localhost 或 *.localhost";
+        if (host.Contains(':'))
+        {
+            if (!IPAddress.TryParse(host, out var v6) || v6.AddressFamily != AddressFamily.InterNetworkV6)
+                return "IPv6 主机格式不合法";
+            return IsPublicAddress(v6) ? null : "主机不能是内网、回环、链路本地、未指定、多播或保留地址";
+        }
+        if (TryParseCanonicalIPv4(host, out var v4))
+            return IsPublicAddress(v4) ? null : "主机不能是内网、回环、链路本地、未指定、多播或保留地址";
+        var labels = host.Split('.');
+        var numeric = true;
+        foreach (var label in labels)
+        {
+            if (!NumericLabel.IsMatch(label)) numeric = false;
+            if (!HostLabel.IsMatch(label))
+                return numeric ? "不支持旧式数字 IPv4 写法" : "主机名格式不合法";
+        }
+        return numeric ? "不支持旧式数字 IPv4 写法" : null;
+    }
+
+    private static bool TryParseCanonicalIPv4(string host, out IPAddress address)
+    {
+        address = IPAddress.None;
+        var parts = host.Split('.');
+        if (parts.Length != 4) return false;
+        var bytes = new byte[4];
+        for (var i = 0; i < 4; i++)
+        {
+            var part = parts[i];
+            if (part.Length is 0 or > 3 || (part.Length > 1 && part[0] == '0')) return false;
+            var value = 0;
+            foreach (var c in part)
+            {
+                if (!char.IsAsciiDigit(c)) return false;
+                value = value * 10 + (c - '0');
+            }
+            if (value > 255) return false;
+            bytes[i] = (byte)value;
+        }
+        address = new IPAddress(bytes);
+        return true;
+    }
+
+    // Mirrors Python ipaddress flags used by validate_accelerate_prefix: reject
+    // private, loopback, link-local, unspecified, multicast and reserved literals.
+    private static bool IsPublicAddress(IPAddress address)
+    {
+        if (address.AddressFamily == AddressFamily.InterNetworkV6 && address.IsIPv4MappedToIPv6)
+            return IsPublicIPv4(address.MapToIPv4());
+        return address.AddressFamily == AddressFamily.InterNetwork
+            ? IsPublicIPv4(address)
+            : IsPublicIPv6(address);
+    }
+
+    private static bool IsPublicIPv4(IPAddress address)
+    {
+        var b = address.GetAddressBytes();
+        if (b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224) return false;
+        if (b[0] == 169 && b[1] == 254) return false;
+        if (b[0] == 172 && b[1] is >= 16 and <= 31) return false;
+        if (b[0] == 192 && b[1] == 0 && b[2] == 0) return b[3] is 9 or 10;
+        if (b[0] == 192 && b[1] == 0 && b[2] == 2) return false;
+        if (b[0] == 192 && b[1] == 168) return false;
+        if (b[0] == 198 && b[1] is 18 or 19) return false;
+        if (b[0] == 198 && b[1] == 51 && b[2] == 100) return false;
+        if (b[0] == 203 && b[1] == 0 && b[2] == 113) return false;
+        return true;
+    }
+
+    private static bool IsPublicIPv6(IPAddress address)
+    {
+        if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.IPv6Any)
+            || address.IsIPv6Multicast || address.IsIPv6LinkLocal) return false;
+        var b = address.GetAddressBytes();
+        if (InPrefix(b, 8, 0x00) || InPrefix(b, 8, 0x01)) return false;
+        if (InPrefix(b, 7, 0x02) || InPrefix(b, 6, 0x04) || InPrefix(b, 5, 0x08) || InPrefix(b, 4, 0x10)) return false;
+        if (InPrefix(b, 3, 0x40) || InPrefix(b, 3, 0x60) || InPrefix(b, 3, 0x80)
+            || InPrefix(b, 3, 0xA0) || InPrefix(b, 3, 0xC0)) return false;
+        if (InPrefix(b, 4, 0xE0) || InPrefix(b, 5, 0xF0) || InPrefix(b, 6, 0xF8) || InPrefix(b, 9, 0xFE, 0x00))
+            return false;
+        if (InPrefix(b, 48, 0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01)) return false;
+        if (InPrefix(b, 23, 0x20, 0x01, 0x00) && !IsPublicIPv6PrivateException(b)) return false;
+        if (InPrefix(b, 32, 0x20, 0x01, 0x0D, 0xB8)) return false;
+        if (InPrefix(b, 16, 0x20, 0x02)) return false;
+        if (InPrefix(b, 20, 0x3F, 0xFF, 0x00)) return false;
+        if (InPrefix(b, 7, 0xFC) || InPrefix(b, 10, 0xFE, 0x80)) return false;
+        return true;
+    }
+
+    private static bool IsPublicIPv6PrivateException(byte[] b)
+    {
+        static bool All(byte[] actual, params byte[] expected)
+        {
+            for (var i = 0; i < expected.Length; i++)
+                if (actual[i] != expected[i]) return false;
+            return true;
+        }
+        if (All(b, 0x20, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01)) return true;
+        if (All(b, 0x20, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02)) return true;
+        if (InPrefix(b, 32, 0x20, 0x01, 0x00, 0x03)) return true;
+        if (InPrefix(b, 48, 0x20, 0x01, 0x00, 0x04, 0x01, 0x12)) return true;
+        if (InPrefix(b, 28, 0x20, 0x01, 0x00, 0x20)) return true;
+        return InPrefix(b, 28, 0x20, 0x01, 0x00, 0x30);
+    }
+
+    private static bool InPrefix(byte[] address, int bits, params byte[] prefix)
+    {
+        var full = bits / 8;
+        for (var i = 0; i < full; i++)
+            if (address[i] != prefix[i]) return false;
+        var rest = bits % 8;
+        if (rest == 0) return true;
+        var mask = (byte)(0xFF << (8 - rest));
+        return (address[full] & mask) == (prefix[full] & mask);
+    }
+
+    /// <summary>Validates every non-empty line. Returns line-numbered reasons, or null when all are valid.</summary>
+    public static string? ValidateAcceleratePrefixes(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var errors = new List<string>();
+        var distinct = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].Trim();
+            if (line.Length == 0) continue;
+            if (ValidateAcceleratePrefix(line) is { } reason)
+                errors.Add($"第 {i + 1} 行：{reason}");
+            else
+                distinct.Add(line);
+        }
+        if (distinct.Count > MaxAcceleratePrefixes)
+            errors.Add($"自定义加速前缀最多 {MaxAcceleratePrefixes} 个，当前 {distinct.Count} 个");
+        return errors.Count == 0 ? null : string.Join("\n", errors);
+    }
+
+    /// <summary>Splits by line, trims, drops blanks and rejects the whole list on any invalid entry.</summary>
+    public static IReadOnlyList<string> ParseAcceleratePrefixes(string? text)
+    {
+        if (ValidateAcceleratePrefixes(text) is { } error) throw new InvalidOperationException(error);
+        var prefixes = new List<string>();
+        if (string.IsNullOrWhiteSpace(text)) return prefixes;
+        foreach (var raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length > 0) prefixes.Add(line);
+        }
+        return prefixes;
+    }
+
+    /// <summary>Reads the preferred site recorded by the updater for the settings display.</summary>
+    public static string PreferredAccelerateLabel() => PreferredAccelerateLabel(Player);
+
+    public static string PreferredAccelerateLabel(string player)
+    {
+        const string none = "无";
+        try
+        {
+            var path = Path.Combine(Path.GetFullPath(player), ".runtime", "player-maintenance", "accelerate-preferred.json");
+            if (!File.Exists(path)) return none;
+            if (new FileInfo(path).Length > 64 * 1024) return none;
+            var root = JObject.Parse(File.ReadAllText(path),
+                new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+            if (root["schema_version"]?.Type != JTokenType.Integer || (long)root["schema_version"]! != 1
+                || root["prefix"]?.Type != JTokenType.String) return none;
+            var prefix = (string)root["prefix"]!;
+            if (prefix == "direct") return "GitHub 直连";
+            return string.IsNullOrWhiteSpace(prefix) ? none : prefix;
+        }
+        catch { return none; }
+    }
+
     internal static string ResolveUpdateProxy(string url, IWebProxy settings)
     {
         if (url.Length > 32768 || !Uri.TryCreate(url, UriKind.Absolute, out var target)
@@ -572,6 +877,8 @@ public static class PcrSoftwareUpdateService
             {
                 var progress = JObject.Parse(line);
                 if (DownloadProgress(progress) is { } value)
+                {
+                    var mirror = DownloadMirror(progress);
                     DispatcherHelper.PostOnMainThread(() =>
                     {
                         if (!ViewModel.PcrUpdateDownloading) return;
@@ -579,8 +886,9 @@ public static class PcrSoftwareUpdateService
                         ViewModel.PcrUpdateIndeterminate = value >= 100;
                         ViewModel.PcrUpdateStatus = value >= 100
                             ? "下载完成，正在校验更新文件…"
-                            : $"正在下载更新：{value:F0}%（{(long)progress["bytes"]! / 1048576.0:F1} / {(long)progress["total"]! / 1048576.0:F1} MiB）";
+                            : DownloadStatusText(mirror, value, (long)progress["bytes"]!, (long)progress["total"]!);
                     });
+                }
             }
             catch (Newtonsoft.Json.JsonException) { }
         }
@@ -592,5 +900,22 @@ public static class PcrSoftwareUpdateService
             || progress["total"]?.Type != JTokenType.Integer || (long)progress["total"]! <= 0
             || (long)progress["bytes"]! < 0 || (long)progress["bytes"]! > (long)progress["total"]!) return null;
         return 100.0 * (long)progress["bytes"]! / (long)progress["total"]!;
+    }
+
+    /// <summary>Current download site host from the progress line, or null when absent/invalid.</summary>
+    public static string? DownloadMirror(JObject progress)
+    {
+        if (progress["mirror"]?.Type != JTokenType.String) return null;
+        var mirror = (string)progress["mirror"]!;
+        if (mirror.Length is 0 or > 253 || Uri.CheckHostName(mirror) == UriHostNameType.Unknown) return null;
+        return mirror;
+    }
+
+    public static string DownloadStatusText(string? mirror, double progress, long bytes, long total)
+    {
+        var detail = $"{progress:F0}%（{bytes / 1048576.0:F1} / {total / 1048576.0:F1} MiB）";
+        return mirror is null or "github.com"
+            ? $"正在从 GitHub 下载：{detail}"
+            : $"正在通过 {mirror} 下载：{detail}";
     }
 }

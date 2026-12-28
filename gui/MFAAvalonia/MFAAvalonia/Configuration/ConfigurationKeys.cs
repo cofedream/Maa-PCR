@@ -189,6 +189,8 @@ public static class ConfigurationKeys
     public const string ProxyType = "ProxyType";
     public const string UpdateProxyMode = "UpdateProxyMode";
     public const string UpdateProxyAddress = "UpdateProxyAddress";
+    public const string UpdateAccelerateMode = "UpdateAccelerateMode";
+    public const string UpdateAcceleratePrefixes = "UpdateAcceleratePrefixes";
     public const string CurrentTasks = "CurrentTasks";
     public const string ResourceUpdateChannelInitialized = "ResourceUpdateChannelInitialized";
 

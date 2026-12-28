@@ -56,13 +56,33 @@
         <Separator />
         <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="12" ColumnSpacing="20">
             <TextBlock Text="更新代理" VerticalAlignment="Center" />
-            <ComboBox Grid.Column="1" ItemsSource="{Binding ProxyModeList}" DisplayMemberBinding="{Binding Name}"
+            <ComboBox x:Name="UpdateProxyModeBox" Grid.Column="1" ItemsSource="{Binding ProxyModeList}" DisplayMemberBinding="{Binding Name}"
                       SelectedValueBinding="{Binding Other}" SelectedValue="{Binding ProxyMode}"
                       IsEnabled="{Binding PcrCanCheck}" HorizontalAlignment="Stretch" />
-            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding UpdateProxyAddress}" Watermark="&lt;IP&gt;:&lt;Port&gt;"
+            <TextBox x:Name="UpdateProxyAddressBox" Grid.Row="1" Grid.Column="1" Text="{Binding UpdateProxyAddress}" Watermark="&lt;IP&gt;:&lt;Port&gt;"
                      IsEnabled="{Binding IsCustomProxy}" HorizontalAlignment="Stretch" />
         </Grid>
         <TextBlock Text="仅影响在线更新检查与下载；本地校验、安装和恢复不联网。"
+                   TextWrapping="Wrap" FontSize="12" />
+        <Separator />
+        <TextBlock Text="GitHub 加速" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12" ColumnSpacing="20">
+            <TextBlock Text="加速模式" VerticalAlignment="Center" />
+            <ComboBox x:Name="AccelerateModeBox" Grid.Column="1" ItemsSource="{Binding AccelerateModeList}" DisplayMemberBinding="{Binding Name}"
+                      SelectedValueBinding="{Binding Other}" SelectedValue="{Binding AccelerateMode}"
+                      IsEnabled="{Binding PcrCanCheck}" HorizontalAlignment="Stretch" />
+            <TextBlock Grid.Row="1" Text="自定义加速前缀" VerticalAlignment="Top" />
+            <TextBox x:Name="AcceleratePrefixesBox" Grid.Row="1" Grid.Column="1" Text="{Binding AcceleratePrefixesInput}"
+                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" MaxHeight="160"
+                     Watermark="每行一个，例如 https://gh-proxy.com/"
+                     IsEnabled="{Binding PcrCanCheck}" HorizontalAlignment="Stretch" />
+            <TextBlock x:Name="AcceleratePrefixErrorText" Grid.Row="2" Grid.Column="1" Text="{Binding AcceleratePrefixError}"
+                       TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiDangerColor}"
+                       IsVisible="{Binding HasAcceleratePrefixError}" />
+            <TextBlock Grid.Row="3" Text="当前优选站点" VerticalAlignment="Center" />
+            <TextBlock x:Name="AcceleratePreferredText" Grid.Row="3" Grid.Column="1" Text="{Binding AcceleratePreferred}" VerticalAlignment="Center" />
+        </Grid>
+        <TextBlock Text="自动模式先看是否已使用代理，未使用时代理才考虑加速；随后探测 GitHub 能否正常下载（取附件前 1 MiB，10 秒内取满），能正常下载就直接从 GitHub 下载，不能才走加速站。加速请求始终直连，不经过更新代理。自定义前缀须为 https://主机/ 或 https://主机/单段路径/，每行一个，保存前会逐行校验。"
                    TextWrapping="Wrap" FontSize="12" />
     </StackPanel>
 </UserControl>
