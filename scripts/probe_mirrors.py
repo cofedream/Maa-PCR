@@ -17,8 +17,13 @@ release assets and nothing else. raw, Range, HEAD and api.github.com results
 are informational (rate limiting can return 429/403) and never affect the exit
 code. No files are written: the probe keeps everything in memory.
 
+The mirror list is imported from the updater itself and there is no fallback
+copy: probing a list the updater no longer uses would report on the wrong
+mirrors, so a failed import stops the run instead.
+
 Exit codes: 0 when every mirror is usable and matches the baseline, 1 when at
-least one mirror is unusable, 2 when the direct baseline itself failed.
+least one mirror is unusable, 2 when the direct baseline itself failed, 3 when
+the updater's mirror list could not be imported.
 """
 from pathlib import Path
 import argparse
@@ -51,13 +56,6 @@ GITHUB_REDIRECT_HOSTS = frozenset((
 # The raw probe starts on raw.githubusercontent.com, so a mirror redirect back
 # to that official host is acceptable for the raw target only.
 RAW_REDIRECT_HOSTS = frozenset(('raw.githubusercontent.com',))
-FALLBACK_PREFIXES = (
-    'https://gh-proxy.com/',
-    'https://xsadwsd.kdns.fr/',
-    'https://github.ednovas.xyz/',
-    'https://fastgit.cc/',
-    'https://ghproxy.imciel.com/',
-)
 IMPORT_MODULES = ('pcr_maa.github_accelerate', 'pcr_maa.player_update')
 PREFIX_NAMES = (
     'ACCELERATE_PREFIXES', 'GITHUB_ACCELERATE_PREFIXES', 'DEFAULT_ACCELERATE_PREFIXES',
@@ -80,13 +78,23 @@ def _looks_like_prefixes(value):
     return True
 
 
+class MirrorListUnavailable(RuntimeError):
+    """The updater's mirror list could not be imported; never probe a stale copy."""
+
+
 def _load_prefixes():
-    """Prefer the Python constant; fall back to the documented hardcoded order."""
+    """Read the mirror list from the updater itself.
+
+    There is deliberately no fallback copy here: probing a list that the
+    updater no longer uses would report on the wrong mirrors.
+    """
     sys.path.insert(0, str(ROOT / 'src'))
+    failures = []
     for module_name in IMPORT_MODULES:
         try:
             module = importlib.import_module(module_name)
-        except Exception:
+        except Exception as error:
+            failures.append('%s: %s: %s' % (module_name, type(error).__name__, error))
             continue
         for name in PREFIX_NAMES:
             value = getattr(module, name, None)
@@ -98,7 +106,8 @@ def _load_prefixes():
             value = getattr(module, name)
             if _looks_like_prefixes(value):
                 return list(value), '导入 %s.%s' % (module_name, name)
-    return list(FALLBACK_PREFIXES), '脚本内置回退清单（未从 src/pcr_maa 导入加速常量，请与 Python 侧常量核对）'
+        failures.append('%s: 未找到可用的加速前缀常量' % module_name)
+    raise MirrorListUnavailable('；'.join(failures) or '没有可导入的模块')
 
 
 def _proxy_info():
@@ -352,10 +361,16 @@ def _render_human(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description='探测硬编码 GitHub 加速站清单是否可用（只读，不写任何文件；不进 CI）',
-        epilog='退出码: 0 全部站点可用且内容一致；1 有站点不可用；2 直连基线获取失败。')
+        epilog='退出码: 0 全部站点可用且内容一致；1 有站点不可用；2 直连基线获取失败；'
+               '3 无法从更新器导入站点清单。')
     parser.add_argument('--json', action='store_true', help='只输出 JSON 报告')
     args = parser.parse_args(argv)
-    prefixes, source = _load_prefixes()
+    try:
+        prefixes, source = _load_prefixes()
+    except MirrorListUnavailable as error:
+        sys.stderr.write('无法从 src/pcr_maa 导入加速站清单，未进行探测：%s\n'
+                         '请在源码检出根目录运行，并确认更新器模块可以导入。\n' % error)
+        return 3
     proxy = _proxy_info()
     baseline = _probe_baseline()
     report = _build_report(prefixes, source, proxy, baseline)
