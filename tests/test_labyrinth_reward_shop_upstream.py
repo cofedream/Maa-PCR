@@ -219,6 +219,33 @@ def test_role_reward_waits_through_map_within_transition_timeout(monkeypatch,rem
  assert not any(e.get('result',{}).get('inventory_added') for e in batch.journal.events())
 
 
+@pytest.mark.parametrize('held,price,valid',[
+ ('5.560','300',True),('5,560','300',True),('5.561','300',False),
+ ('5.56','300',False),('55.60','300',False),('5.560','3.00',False),('5.560','301',False),
+])
+def test_refresh_readback_with_thousands_separator(held,price,valid):
+ batch,stamp=harness();shop=shops.MaaShop.__new__(shops.MaaShop);shop.stamp=stamp
+ before=dict(balance=5560,refresh_allowed=True,refresh_enabled=True,words={'Refresh':[word('用300更新')]})
+ body=[word('要消耗阿尔法金币更新列表吗？'),
+       dict(word('所需阿尔法金币'),box=[360,365,155,27]),dict(word(price),box=[875,365,43,22]),
+       dict(word('持有阿尔法金币'),box=[361,405,154,25]),dict(word(held),box=[858,405,59,22])]
+ dialog=dict(state='refresh_confirmation',words={'DialogBody':body,'Confirm':[word('确认')]})
+ calls=[]
+ shop._input=lambda state,*a,**k:calls.append(state) or dict(native_ok=True)
+ shop._probe_state=lambda *a:(dialog,{})
+ def read(batch,expected,*,accept,reason):
+  frame=dict(state='shop',balance=5260,items=[]) if expected=='shop' else dialog
+  if not accept(frame):raise BatchStopped(reason)
+  return frame,{}
+ shop._wait_state=read
+ if valid:
+  assert shop._refresh(batch,1,30601,before,0)['refresh_verified']
+  assert calls==['refresh','refresh_confirmation']
+ else:
+  with pytest.raises(BatchStopped):shop._refresh(batch,1,30601,before,0)
+  assert calls==['refresh']
+
+
 def test_refresh_quote_and_result_are_separate_new_intents_unknown_never_repeats():
  batch,stamp=harness();shop=shops.MaaShop.__new__(shops.MaaShop);shop.stamp=stamp
  before=dict(balance=900,refresh_allowed=True,refresh_enabled=True,refresh_price=300,stock_state='exhausted',items=[],words={'Refresh':[word('用300更新')]})

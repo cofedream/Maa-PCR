@@ -127,7 +127,7 @@ def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_
 
 
 def future_stops(forecast, *, projection=None):
-    """Turn a confirmed suffix into future income. Today's wallet is always excluded."""
+    """Use future income only, or the supplied projection with its opening wallet included once."""
     from .score_economy import project_score
     from .shop_budget import FEES, Stop
 

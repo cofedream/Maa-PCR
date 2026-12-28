@@ -230,9 +230,15 @@ def _dialog_amount(words, label):
     if len(labels) != 1 or not _box(labels[0].get('box')):
         raise BatchStopped('shop_quote_unknown')
     x, y, width, height = labels[0]['box']
-    candidates = [word for word in words if re.fullmatch(r'[0-9][0-9,， ]*', word['text'])
+    candidates = [word for word in words if re.fullmatch(r'[0-9][0-9,，. ]*', word['text'])
                   and _box(word.get('box')) and word['box'][0] >= x + width
                   and word['box'][1] < y + height and word['box'][1] + word['box'][3] > y]
+    # The refresh modal sometimes reads 5,560 as 5.560. Only the held
+    # balance is checked against a known wallet. Never reinterpret the fee.
+    if label == '持有阿尔法金币' and len(candidates) == 1:
+        value = candidates[0]['text']
+        if re.fullmatch(r'[1-9][0-9]{0,2}\.[0-9]{3}', value):
+            return int(value.replace('.', ''))
     amount = _wallet_amount(candidates)
     if amount is None:
         raise BatchStopped('shop_quote_unknown')
