@@ -87,7 +87,9 @@ def test_hidden_normal_uses_three_samples_and_keeps_verified_team(case, worker, 
         c.planner.selector.check_current()
 
 
-def test_ex_replaces_guess_after_effective_filter(case, worker):
+def test_ex_uses_verified_roster_without_repeating_filter_or_ranking(case, worker, monkeypatch):
+    from pcr_maa.labyrinth import encounters
+    monkeypatch.setattr(encounters, 'scan_effective', lambda *a, **kw: pytest.fail('redundant filter'))
     c = case
     c.planner.work = worker
     c.batch.port.battle_enhancements = lambda enter_id: ()
@@ -96,9 +98,9 @@ def test_ex_replaces_guess_after_effective_filter(case, worker):
     first.simulation.result(2)
     c.chars.tabs[1] = list(c.roster[-5:])
     c.actions.prepare_team(c.route, c.node)
-    assert first.cancelled.is_set()
-    assert not c.planner.summary['precomputed'] and c.planner.summary['simulation'] == 'adopted'
-    assert [q[2] for q in c.calls] == [(), (c.long[0],)]
+    assert c.planner.summary['precomputed'] and c.planner.summary['simulation'] == 'adopted'
+    assert [q[2] for q in c.calls] == [()]
+    assert not c.actions.effective_ids and c.actions.context_basis['effective_ids'] == 'model_full_roster'
 
 
 @pytest.mark.parametrize('different', [False, True])
@@ -209,7 +211,7 @@ def test_only_a_confirmed_loss_can_reuse_a_predicted_retry(case, worker, defeat)
 
 
 @pytest.mark.parametrize('gap', ['marks', 'gold', 'relics', 'effective', 'ex_panel', 'conflict'])
-def test_incomplete_battle_keeps_r3_and_does_not_simulate_guesses(case, worker, monkeypatch, gap):
+def test_r3_ignores_previous_filter_and_only_simulates_confirmed_inputs(case, worker, monkeypatch, gap):
     from pcr_maa.labyrinth import battle_enemy, battle_inventory, encounters
     c = case
     c.planner.work = worker
@@ -224,7 +226,8 @@ def test_incomplete_battle_keeps_r3_and_does_not_simulate_guesses(case, worker, 
         c.hud['relics'] = 2
         monkeypatch.setattr(battle_inventory, 'read_relics', lambda *args, **kwargs: None)
     elif gap == 'effective':
-        monkeypatch.setattr(encounters, 'scan_effective', lambda *args, **kw: (c.roster[:1], False))
+        monkeypatch.setattr(encounters, 'scan_effective', lambda *a, **kw: pytest.fail('redundant filter'))
+        c.actions.effective_ids = (c.roster[0],)  # Never reuse a previous encounter's filter.
     else:
         reason = 'enemy_panel_unreadable' if gap == 'ex_panel' else 'enemy_not_full'
         monkeypatch.setattr(battle_enemy, 'capture_enemy', lambda *args, **kw: dict(reason=reason))
@@ -238,13 +241,14 @@ def test_incomplete_battle_keeps_r3_and_does_not_simulate_guesses(case, worker, 
         return
     c.actions.prepare_team(c.route, c.node)
     assert c.planner.summary['selection'] == 'model'
-    assert c.planner.summary['simulation'] == 'partial'
     assert c.planner.summary['identity'] == ('ex_pool' if gap == 'ex_panel' else 'panels_only')
     assert 'R3' in c.notes[-1]
     if gap == 'effective':
         assert c.calls[-1][2] == () and not c.actions.effective_ids
-    else:
-        assert not worker.calculator.calls
+        assert c.planner.summary['simulation'] == 'adopted'
+        return
+    assert c.planner.summary['simulation'] == 'partial'
+    assert not worker.calculator.calls
     if gap == 'gold':
         assert c.calls[-1][0]['alpha_rupee'] == 0
     if gap == 'marks':

@@ -39,7 +39,7 @@ def _rank(models, match):
                                     256 if match.kind == 'NORMAL' else 1024, monotonic()+3)
     options = list(details.get('finalists') or [winner])
     if match.requested == 3:
-        groups, tested = fill_reserves(models, ctx, options, match.rejected, monotonic()+2)
+        groups, tested = fill_reserves(models, ctx, options[:3], match.rejected, monotonic()+2)
         return groups, dict(details, portfolio_comparisons=tested)
     if match.current and match.current not in options and match.current not in match.rejected:
         # Three waves by three seeds fit three candidates in one server batch.

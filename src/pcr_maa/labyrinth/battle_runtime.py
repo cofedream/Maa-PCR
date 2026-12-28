@@ -636,7 +636,7 @@ class BattlePlanner:
                 detail += '，采用后台预计算'
             if d['simulation'] == 'partial':
                 missing = {'inventory':'遗物、印记或金币未核全', 'enemy':'敌方详情未核全',
-                           'event':'事件战按本区敌人估算', 'effective':'有效角色筛选未核全'}[self.estimate]
+                           'event':'事件战按本区敌人估算'}[self.estimate]
                 detail += f'，{missing}，仅用已知资料进行 R3 估算'
             elif d['simulation'] == 'adopted':
                 detail += (f"，精算首队 {d['wins']}/{d['samples']} 胜，胜场平均剩 {d['remaining']} 秒"

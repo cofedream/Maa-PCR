@@ -220,6 +220,7 @@ class ModelPair:
     def _search(self, context, rejected, effective, budget, deadline):
         _check_time(deadline)
         units = sorted(context['owned_unit_ids'])
+        quest_type = self.catalog.rows.get('quests', {}).get(context['quest_id'], {}).get('quest_type')
         total = comb(len(units), 5)
         legal = total - len(rejected)
         _require(legal > 0, 'no_distinct_team')
@@ -263,7 +264,10 @@ class ModelPair:
             def ordered(i):
                 return sorted(units, key=lambda u: (-sum(x[u][i] for x in anchors), u))
             order, speed = ordered(0), ordered(1)
-            collect(_seeds(order, speed, self.catalog.rows['units'], effective), min(maximum, max(192, budget // 4)))
+            # The effective filter only seeded one fast team per visible unit.
+            # With a known opponent, seed every joined unit without scrolling the UI.
+            anchors_for_speed = units if not effective and quest_type in (2, 3) else effective
+            collect(_seeds(order, speed, self.catalog.rows['units'], anchors_for_speed), min(maximum, max(192, budget // 4)))
             for step in range(2):
                 left = maximum - len(scores)
                 if not left:
@@ -303,8 +307,12 @@ class ModelPair:
                          for k in ('p_win', 'p_win_epistemic_std', 'damage_ratio')),
                      'prediction_readback_changed')
         _check_time(deadline)
-        finalists = list(dict.fromkeys([winner, *sorted(scores, key=priority, reverse=True)[:3]]))[:3]
-        if self.catalog.rows.get('quests', {}).get(context['quest_id'], {}).get('quest_type') == 1:
+        # One calculator batch holds 32 trials. EX and Boss have one known
+        # wave (10 teams x 3 seeds), ordinary battles use three (3 x 3 x 3).
+        limit = 10 if quest_type in (2, 3) else 3
+        ordered_teams = sorted(scores, key=priority, reverse=True)
+        finalists = list(dict.fromkeys([winner, *ordered_teams[:limit]]))[:limit]
+        if quest_type == 1:
             # Give a fast ordinary team a place in the simulation, as long
             # as both estimates are close to the strongest team's odds.
             floor = min(.95, min(a['p_win'], b['p_win']))

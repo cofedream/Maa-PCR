@@ -697,19 +697,20 @@ class MaaRunActions:
         if boss:
             self.encounter=boss_encounter(node);self.encounter_targets=getattr(self.encounter,'targets',1)
         planner = getattr(self, 'battle_planner', None)
-        if boss or getattr(self,'combat_kind',None)=='ex_challenge':
-            needs_status = planner and planner.node is node and planner.enemy is not None
+        special = boss or getattr(self,'combat_kind',None)=='ex_challenge'
+        ranked = special and planner and planner.node is node and planner.enemy is not None
+        if ranked and planner.work:
+            self.effective_ids=()
+            self.context_basis.update(effective_ids='model_full_roster',encounter_strategy='pinned_encounter_readback')
+        elif special:
+            needs_status = ranked
             scan = scan_effective(self.characters,self.batch,self.stamp,route.enter_id,node.block_id,
                 page='boss' if boss else 'battle',roster=tuple(self.owned),
                 **({'with_status': True} if needs_status else {}))
             self.effective_ids, complete = scan if needs_status else (scan, True)
             if not complete:
-                if planner.work:
-                    self.effective_ids = ()
-                    planner.estimate = planner.estimate or 'effective'
-                else:
-                    planner.enemy = None
-                    planner.fallback = 'effective'
+                planner.enemy = None
+                planner.fallback = 'effective'
             self.context_basis.update(
                 effective_ids='maa_effective_filter_complete' if complete else 'maa_effective_filter_partial',
                 encounter_strategy='pinned_encounter_readback')

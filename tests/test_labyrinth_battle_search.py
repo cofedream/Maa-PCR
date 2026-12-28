@@ -119,6 +119,39 @@ def test_snapshot_failure_keeps_no_partial_models(monkeypatch, reason):
     assert result.problem == reason and not result._models and result.catalog is None
 
 
+@pytest.mark.parametrize('kind,quest_type', [('EX', 2), ('BOSS', 3)])
+def test_single_wave_can_use_a_winning_seventh_r3_team(pair, kind, quest_type):
+    from pcr_maa.labyrinth.battle_work import BattleWork, Match
+    from pcr_maa.labyrinth.calculator import Trial
+
+    class Simulator:
+        def open(self):
+            pass
+
+        def compare(self, quest, ctx, teams, enhancements, guild, *, equip=False):
+            self.teams = teams
+            return [Trial(team, 3 if i == 6 else 0, 3, 27, 0, 0) for i, team in enumerate(teams)]
+
+        def cancel(self):
+            pass
+
+        def close(self):
+            pass
+
+    ctx = context(8)
+    pair.catalog.rows['quests'] = {700: dict(quest_id=700, quest_type=quest_type)}
+    match = Match(('run', 20502), ctx, kind, 5, (11, 21, 31), 'smart_score', 1, frozenset())
+    sim = Simulator()
+    work = BattleWork(sim)
+    try:
+        work.prepare(pair, match).simulation.result(5)
+        groups, report = work.decide(pair, match)
+    finally:
+        work.close()
+    assert len(set(sim.teams)) == 10 and report['trials'] == 30
+    assert report['simulation'] == 'adopted' and groups == (sim.teams[6],)
+
+
 @pytest.mark.parametrize('gap,defenders', [(.01, 1), (.08, 2)])
 def test_double_defender_only_when_survival_materially_better(pair, gap, defenders):
     ctx = context(6)
