@@ -315,8 +315,8 @@
      <TextBlock Text="第 3 区首队击杀能多拿金币，多队编组也能享受这份收益。最终 Boss 优先确保通关。" TextWrapping="Wrap" FontSize="12" />
      <TextBlock Text="Boss 编组" /><ComboBox ItemsSource="{Binding LabyrinthSettings.BossModes}" SelectedItem="{Binding LabyrinthSettings.BossMode}" HorizontalAlignment="Stretch" />
      <CheckBox Content="Boss 偏好纯物理或纯魔法伤害体系" IsChecked="{Binding LabyrinthSettings.PreferPureBossDamageSystem}" />
-     <CheckBox Content="单队 Boss 失败后允许切换多队" IsChecked="{Binding LabyrinthSettings.SingleBossFallbackToMultiAfterThreeFailures}" />
-     <TextBlock Text="转多队前重试次数（0–10）" /><TextBox Text="{Binding LabyrinthSettings.SingleBossRetryCountBeforeMulti, Mode=TwoWay}" />
+     <CheckBox Content="单队战败后改用三队（角色足够时满编）" IsChecked="{Binding LabyrinthSettings.SingleBossFallbackToMultiAfterThreeFailures}" />
+     <TextBlock Text="单队额外重试次数（0 表示首败即换，最多 10 次）" /><TextBox Text="{Binding LabyrinthSettings.SingleBossRetryCountBeforeMulti, Mode=TwoWay}" />
      <CheckBox Name="LegacyBattleRerollToggle" IsVisible="{Binding !LabyrinthSettings.IsSmartScoreRoute}" Content="连续三次战败后撤退重开" IsChecked="{Binding LabyrinthSettings.RerollAfterThreeBattleFailures}" />
      <TextBlock Classes="Subheading" Text="评分参数" />
      <TextBlock Text="玩家评分占比（0–100%）" /><TextBox Text="{Binding LabyrinthSettings.PlayerWeight, Mode=TwoWay}" />

@@ -5,8 +5,8 @@ from threading import Event
 from time import monotonic
 
 from ..clan_calculator_runtime import CacheBusy
-from .battle_boss import search_trio
-from .battle_search import Unavailable
+from .battle_boss import fill_reserves, search_trio
+from .battle_search import Unavailable, extra_tanks
 from .decision import Decision, DecisionPolicy
 
 
@@ -27,19 +27,45 @@ class Match:
     swap_seconds: float = 0.
     equip: bool = False
     retry: int = 0
+    estimate: str = ''
 
 
 def _rank(models, match):
     ctx = match.context
-    if match.requested == 3:
+    if match.requested == 3 and len(ctx['owned_unit_ids']) >= 15:
         groups, details = search_trio(models, ctx, match.rejected, monotonic()+12)
         return tuple(details.get('alternatives', (tuple(groups),))), details
     winner, details = models.search(ctx, match.rejected, match.effective,
                                     256 if match.kind == 'NORMAL' else 1024, monotonic()+3)
     options = list(details.get('finalists') or [winner])
+    if match.requested == 3:
+        groups, tested = fill_reserves(models, ctx, options, match.rejected, monotonic()+2)
+        return groups, dict(details, portfolio_comparisons=tested)
     if match.current and match.current not in options and match.current not in match.rejected:
         # Three waves by three seeds fit three candidates in one server batch.
         options = options[:2] + [match.current]
+    if match.estimate and len(match.pool) > 1 and len(options) > 1:
+        # Only compare finalists across waves. The initial R3 search already
+        # covered the full roster on the median wave.
+        def compare():
+            scores = {team: [] for team in options}
+            for qid in match.pool:
+                views = models.evaluate_batch(dict(ctx, quest_id=qid), options)
+                for team, a, b in zip(options, *views, strict=True):
+                    scores[team].append((min(a['p_win'], b['p_win']),
+                                         min(a['win_remaining_seconds'], b['win_remaining_seconds'])))
+            floor = max(min(p for p, _ in rows) for rows in scores.values()) - .02
+            return max(options, key=lambda t: (
+                min(p for p, _ in scores[t]) >= floor,
+                -extra_tanks(t, models.catalog.rows['units']),
+                min(p for p, _ in scores[t]), sum(s for _, s in scores[t])))
+        try:
+            best = models.run_bounded(compare, monotonic() + .3)
+        except Unavailable:
+            pass  # Keep the median-wave R3 result.
+        else:
+            options.remove(best)
+            options.insert(0, best)
     return tuple((group,) for group in options), details
 
 
@@ -76,6 +102,9 @@ def _normal_baseline(models, match, groups):
 
     (win, seconds), (old_win, old_seconds) = models.run_bounded(evaluate, monotonic()+.2)
     keep = (match.current,)
+    units = models.catalog.rows['units']
+    if extra_tanks(match.current, units) > extra_tanks(groups[0], units) and win >= old_win - .02:
+        return groups
     if win < old_win:
         return keep
     if win - old_win >= .05:
@@ -91,11 +120,13 @@ def _normal_baseline(models, match, groups):
     return groups if value(seconds) > value(old_seconds) else keep
 
 
-def prefer(match, trials):
+def prefer(match, trials, units=None):
     best = max(row.wins for row in trials)
     if not best:
         return None
     legal = [row for row in trials if row.wins == best]
+    if units:
+        legal = [row for row in legal if not extra_tanks(row.team, units)] or legal
     rows = []
     for row in legal:
         value = _purchases(match, row.coins) if match.shops else row.coins
@@ -184,7 +215,7 @@ class BattleWork:
         cancelled = Event()
         rank = self.cpu.submit(_rank, models, match)
         simulation = None
-        if self.calculator and match.enhancements is not None:
+        if self.calculator and match.enhancements is not None and not match.estimate:
             quests = models.catalog.rows['quests']
             quest = tuple(quests[q] for q in match.pool) if match.pool else quests[match.context['quest_id']]
             simulation = self.server.submit(self._compare, rank, quest, match, cancelled)
@@ -204,7 +235,9 @@ class BattleWork:
             raise Unavailable('model_timeout') from None
         groups = options[0]
         report = dict(details, precomputed=ready, simulation='unavailable')
-        if self.calculator and match.enhancements is None:
+        if match.estimate:
+            report['simulation'] = 'partial'
+        elif self.calculator and match.enhancements is None:
             report['simulation'] = 'enhancements'
         elif task.simulation is not None:
             report['precomputed'] = ready and task.simulation.done()
@@ -219,7 +252,7 @@ class BattleWork:
                     # current normal team when the simulator misses the cut.
                     reserve = .2 if match.kind == 'NORMAL' and match.current else 0.
                     trials = task.simulation.result(timeout=max(0., deadline-reserve-monotonic()))
-                    choice = prefer(match, trials)
+                    choice = prefer(match, trials, models.catalog.rows['units'])
                     report['trials'] = sum(t.samples for t in trials)
                     if choice is None:
                         report['simulation'] = 'no_win'
@@ -239,10 +272,13 @@ class BattleWork:
                 or task.training is not getattr(self.calculator, 'training', None)):
             raise Unavailable('context_changed')
         self.discard()
-        if match.kind == 'NORMAL' and match.current and report.get('simulation') != 'adopted':
+        if match.kind == 'NORMAL' and match.current and report.get('simulation') not in ('adopted', 'partial'):
             # Penalize an unnecessary edit. A change must improve either the
             # weaker prediction or the attainable basket at the next shop.
-            groups = _normal_baseline(models, match, groups)
+            try:
+                groups = _normal_baseline(models, match, groups)
+            except Unavailable:
+                pass  # A comparison timeout does not invalidate the first ranking.
         return groups, report
 
     def close(self):

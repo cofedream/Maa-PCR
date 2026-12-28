@@ -127,6 +127,7 @@ class LabyrinthClient:
         self.passports = self.refund = self._opening_balance = None
         self._balance_day = _game_day()
         self.request_sequence=0
+        self._first_visit = False
         self._sdk_uid=self._sdk_access_key=''
         self._expected_viewer_id=None
         self._session_generation=None
@@ -379,6 +380,7 @@ class LabyrinthClient:
                 # SID and request state are never restored from the SDK token cache.
                 self._sdk_uid,self._sdk_access_key=uid,key
                 self._expected_viewer_id=expected_viewer_id
+                self._first_visit = True
                 self.logged_in=True
                 self._session_generation=object()
                 self._phase='protocol'
@@ -544,10 +546,29 @@ class LabyrinthClient:
                     raise ProtocolFailure('top_invalid')
         return value
 
+    async def _inventory_passports(self):
+        from autopcr_sync.model.requests import LoadIndexRequest
+        inventory = await self._auth_request(LoadIndexRequest(carrier='OPPO'), self._expected_viewer_id)
+        return _tickets(inventory.item_list)
+
     async def top(self):
         async with self._operation():
-            try:return self._top(await self._request_locked(Endpoint.TOP,{}))
-            except ProtocolFailure:self.close();raise
+            try:
+                top = self._top(await self._request_locked(Endpoint.TOP, {}))
+                # HOME or the first TOP can grant passes after the login snapshot.
+                # Use the server's stock, never add the grant count ourselves.
+                stock = _tickets(top.get('reward_list'))
+                if self._first_visit and stock is None:
+                    stock = await self._inventory_passports()
+                    if stock is None and self.passports is not None:
+                        raise ProtocolFailure('passport_unverified')
+                self._first_visit = False
+                if stock is not None:
+                    self.passports = stock
+                return top
+            except (Exception, asyncio.CancelledError):
+                self.close()
+                raise
 
     async def enter(self,guild_id,difficulty):
         return await self._enter(guild_id,difficulty,check_gateway=False)
@@ -680,9 +701,7 @@ class LabyrinthClient:
                 after = _tickets(ack.get('reward_list'), refund=True)
                 source = 'retire'
                 if after is None:
-                    from autopcr_sync.model.requests import LoadIndexRequest
-                    inventory = await self._auth_request(LoadIndexRequest(carrier='OPPO'), self._expected_viewer_id)
-                    after = _tickets(inventory.item_list)
+                    after = await self._inventory_passports()
                     source = 'inventory'
                 if (after != expected or self._balance_day != _game_day()
                         or self.auth.viewer_id != self._expected_viewer_id):

@@ -208,6 +208,135 @@ def test_only_a_confirmed_loss_can_reuse_a_predicted_retry(case, worker, defeat)
         assert worker.current is None and not c.actions.failed_teams
 
 
+@pytest.mark.parametrize('gap', ['marks', 'gold', 'relics', 'effective', 'ex_panel', 'conflict'])
+def test_incomplete_battle_keeps_r3_and_does_not_simulate_guesses(case, worker, monkeypatch, gap):
+    from pcr_maa.labyrinth import battle_enemy, battle_inventory, encounters
+    c = case
+    c.planner.work = worker
+    c.batch.port.battle_enhancements = lambda enter_id: (11, 21, 31)
+    if gap == 'marks':
+        c.actions.stack_conflicts.add('守备')
+        c.models.mark_stacks_for_relics = lambda ids: [0, 0, 0, 0, 1]
+    elif gap == 'gold':
+        c.hud.pop('gold')
+        c.hud['gold_verified'] = False
+    elif gap == 'relics':
+        c.hud['relics'] = 2
+        monkeypatch.setattr(battle_inventory, 'read_relics', lambda *args, **kwargs: None)
+    elif gap == 'effective':
+        monkeypatch.setattr(encounters, 'scan_effective', lambda *args, **kw: (c.roster[:1], False))
+    else:
+        reason = 'enemy_panel_unreadable' if gap == 'ex_panel' else 'enemy_not_full'
+        monkeypatch.setattr(battle_enemy, 'capture_enemy', lambda *args, **kw: dict(reason=reason))
+    assert stage(c) is (gap == 'relics')
+    c.runner.cursor = autoplay.RunCursor(index=1)
+    c.runner.confirmed_nodes.append(c.node.block_id)
+    c.actions.observe_encounter(Scene('ex_challenge', {}, {}), c.node)
+    c.chars.tabs[1] = list(c.roster[-5:])
+    if gap == 'conflict':
+        assert not c.planner.enemy and not c.calls
+        return
+    c.actions.prepare_team(c.route, c.node)
+    assert c.planner.summary['selection'] == 'model'
+    assert c.planner.summary['simulation'] == 'partial'
+    assert c.planner.summary['identity'] == ('ex_pool' if gap == 'ex_panel' else 'panels_only')
+    assert 'R3' in c.notes[-1]
+    if gap == 'effective':
+        assert c.calls[-1][2] == () and not c.actions.effective_ids
+    else:
+        assert not worker.calculator.calls
+    if gap == 'gold':
+        assert c.calls[-1][0]['alpha_rupee'] == 0
+    if gap == 'marks':
+        assert c.calls[-1][0]['mark_stacks'][4] == 1
+    if gap == 'relics':
+        assert c.planner.inventory == (12001,) and not c.planner.known_relics
+    c.actions.owned.reverse()
+    with pytest.raises(BatchStopped):
+        c.planner.selector.check_current()
+
+
+@pytest.mark.parametrize('kind', ['normal_challenge', 'ex_challenge'])
+def test_typed_event_uses_r3_only_after_challenge(case, worker, monkeypatch, kind):
+    from pcr_maa.labyrinth import event_context
+    monkeypatch.setattr(event_context, 'protocol_forecast', lambda *args: NS(battle={}))
+    c = case
+    c.planner.work = worker
+    c.batch.port.battle_enhancements = lambda enter_id: ()
+    c.node = replace(c.node, block_type=5)
+    c.route = c.runner.route = Route(7, (c.base, c.node), (c.base, c.node), 'protocol')
+    c.session = c.batch._game_session = replace(c.session, route=c.route)
+    c.actions.combat_kind = kind
+    for i in range(6):
+        c.rows['quests'][i+1] = dict(quest_id=i+1, quest_type=1, area=5, wave_total_hp=10+i)
+    assert not stage(c) and worker.current is None
+    c.runner.cursor = autoplay.RunCursor(index=1)
+    c.runner.confirmed_nodes.append(c.node.block_id)
+    c.actions.observe_encounter(Scene(kind, {}, {}), c.node)
+    c.chars.tabs[1] = list(c.roster[-5:])
+    c.actions.prepare_team(c.route, c.node)
+    assert c.planner.summary['selection'] == 'model'
+    assert c.planner.summary['simulation'] == 'partial'
+    assert not worker.calculator.calls and not c.captures
+
+
+@pytest.mark.parametrize('online', [True, False])
+def test_r3_lead_survives_legacy_vanguard_veto(worker, online):
+    c = formation(boss=True, single=True)
+    c.rules.eligible = lambda group, ctx: False
+    c.selector.work = worker
+    c.selector.match = lambda ctx, n, rejected, effective, held: match(
+        c, kind='BOSS', estimate='' if online else 'inventory')
+    assert select(c)
+    assert c.selector.last['teams'] == [list(c.roster[-5:])]
+    assert c.selector.last['simulation'] == ('adopted' if online else 'partial')
+
+
+@pytest.mark.parametrize('owned', [True, False])
+def test_protocol_boss_direct_return_uses_a_full_disjoint_trio_after_loss(worker, owned):
+    from test_labyrinth_battle_boss import multi
+    c = multi(size=15)
+    c.batch.settings.strategy.boss_mode = 'single'
+    c.live['observed_enemy'] = dict(identity='protocol_retry', enter_id=c.key[0], block_id=c.key[1],
+                                    server_quest_id=c.ctx['quest_id'], challenge='team')
+    c.live['prior_losses'] = [c.roster[:5]] if owned else []
+    c.selector.work = worker
+    c.selector.match = lambda ctx, n, rejected, effective, held: match(
+        c, requested=n, kind='BOSS', rejected=rejected)
+    plan = select(c, requested=3)
+    if not owned:
+        assert not plan and not worker.calculator.calls
+        return
+    assert c.selector.last['source'] == 'model'
+    assert len(plan.teams) == 3 and set().union(*(t.members for t in plan.teams)) == set(c.roster)
+    assert list(c.roster[:5]) not in c.selector.last['teams']
+
+
+@pytest.mark.parametrize('size', [6, 9, 10, 13, 14])
+def test_short_boss_roster_keeps_r3_and_only_last_reserve_can_be_partial(worker, size):
+    from test_labyrinth_battle_boss import multi
+    c = multi(size=size)
+    c.selector.work = worker
+    c.selector.match = lambda ctx, n, rejected, effective, held: match(
+        c, requested=n, kind='BOSS', rejected=rejected, estimate='inventory')
+    plan = select(c, requested=3)
+    assert c.selector.last['source'] == 'model'
+    assert c.selector.last['simulation'] == 'partial'
+    assert [len(t.members) for t in plan.teams] == [min(5, size-i) for i in range(0, size, 5)]
+    assert set().union(*(t.members for t in plan.teams)) == set(c.roster)
+    assert list(plan.teams[0].members) == list(c.roster[-5:])
+
+
+def test_equal_simulated_wins_break_double_tank_hold_but_a_real_win_is_first():
+    first, other = (1,2,3,4,5), (2,3,4,5,6)
+    units = {u:dict(role_id=7 if u in (1,2) else 1) for u in range(1,7)}
+    request = match(formation(), current=first, kind='NORMAL')
+    old = Trial(first, 9, 9, 48, 2, 740)
+    new = Trial(other, 9, 9, 55, 2, 800)
+    assert prefer(request, [old, new], units) is new
+    assert prefer(request, [old, replace(new, wins=8)], units) is old
+
+
 def test_relogin_changes_real_training_even_while_inventory_stays_the_same(worker):
     c = formation()
     worker.calculator.training = object()

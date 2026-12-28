@@ -65,6 +65,11 @@ def _swaps(seed, order, count):
             yield tuple(active.difference(outgoing).union(incoming))
 
 
+def extra_tanks(team, units):
+    # CN role 7 is a defender, even when the character also buffs or debuffs.
+    return max(0, sum(units.get(u, {}).get('role_id') == 7 for u in team) - 1)
+
+
 def _dual_score(a, b):
     # Both views share the same weights. This is an ordering key, never a confidence interval.
     return (min(a['p_win'], b['p_win']), -max(a['p_win_epistemic_std'], b['p_win_epistemic_std']),
@@ -279,6 +284,16 @@ class ModelPair:
         covered = len(set().union(*scores))
         _require(maximum == legal or covered == len(units), 'incomplete_roster_coverage')
         winner = max(scores, key=priority)
+        roster = self.catalog.rows['units']
+        # Preserve a materially higher survival estimate and retry diversity.
+        # Within two percentage points, free the second tank slot for damage.
+        floor = priority(winner)[1] - .02
+        diversity = priority(winner)[0]
+        balanced = [t for t in scores if not extra_tanks(t, roster)
+                    and min(x['p_win'] for x in scores[t]) >= floor
+                    and (not losses or priority(t)[0] == diversity)]
+        if extra_tanks(winner, roster) and balanced:
+            winner = max(balanced, key=priority)
         a, b = scores[winner]
         # A batched candidate may have occupied non-leading roster slots. Confirm
         # it independently with the same candidate-first layout as the golden data.
@@ -288,13 +303,13 @@ class ModelPair:
                          for k in ('p_win', 'p_win_epistemic_std', 'damage_ratio')),
                      'prediction_readback_changed')
         _check_time(deadline)
-        finalists = sorted(scores, key=priority, reverse=True)[:3]
+        finalists = list(dict.fromkeys([winner, *sorted(scores, key=priority, reverse=True)[:3]]))[:3]
         if self.catalog.rows.get('quests', {}).get(context['quest_id'], {}).get('quest_type') == 1:
             # Give a fast ordinary team a place in the simulation, as long
             # as both estimates are close to the strongest team's odds.
             floor = min(.95, min(a['p_win'], b['p_win']))
-            safe = [t for t in scores if min(v['p_win'] for v in scores[t]) >= floor]
-            fastest = max(safe, key=lambda t: min(v['win_remaining_seconds'] for v in scores[t]))
+            safe = [t for t in (balanced or scores) if min(v['p_win'] for v in scores[t]) >= floor]
+            fastest = max(safe or [winner], key=lambda t: min(v['win_remaining_seconds'] for v in scores[t]))
             if fastest not in finalists:
                 finalists[-1] = fastest
         return winner, dict(

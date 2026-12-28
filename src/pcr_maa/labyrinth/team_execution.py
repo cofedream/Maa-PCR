@@ -266,7 +266,9 @@ class MaaTeam:
                 self.selector.stop('team_selection_changed')
             if (not model and hold_current and not self.retry_number and len(observation['selected'])==len(observation['members'])==5
                     and all(c['trusted'] for c in observation['members']) and set(observation['selected'])<=set(self.roster)):
-                desired=observation['selected']
+                defenders=lambda group:sum(self.optimizer.profiles[u].data.get('roleClass')=='掩护者' for u in group)
+                if defenders(observation['selected'])<=max(1,defenders(desired)):
+                    desired=observation['selected']
             start=native.active_now()
             try:actual,receipt=self._edit(batch,enter_id,block_id,'battle',desired,observation)
             except CharacterNotFound as missing:

@@ -526,6 +526,21 @@ def _bottom_imprint_row(reading):
     return cards
 
 
+def _remaining_imprints(lower, upper):
+    """After an upper sale, verify the exact card that moved up. Hints only."""
+    if lower is None or upper.get('viewport') != 'top' or not _verified_shop_balance(upper):
+        return None
+    if not lower:
+        return () if len(upper['items']) < 3 else None
+    moved = next((i for i in upper['items'] if i.get('slot') == 2), None)
+    if (not moved or moved.get('verified') is not True or moved.get('kind') != 'role_imprint'
+            or any(moved.get(k) != lower[0][k] for k in ('item_id', 'name', 'price', 'currency'))):
+        return None
+    # Slot positions are local to each row. Re-read the lower row before a
+    # purchase there, even if a previous quote still wins the comparison.
+    return tuple(dict(card, slot=i) for i, card in enumerate(lower[1:]))
+
+
 def _proposal_recognition_missed(error):
     cause = error.__cause__
     if error.args != ('native_input_not_sent',) or not isinstance(cause, native.NativeInputNotSent):
@@ -1206,6 +1221,7 @@ class MaaShop:
         mode = strategy_value(getattr(batch.settings, 'policy', None), 'mode', 'smart_score')
         future = future_stops(forecast) if adaptive and buy_relics else ()
         rows = {}
+        lower = None
         roster = None
 
         def ready(value):
@@ -1251,17 +1267,21 @@ class MaaShop:
                 if lower_floor is not None:
                     floor = min(floor, lower_floor)
                 if adaptive and viewport in ('top', 'bottom') and characters is not None:
+                    if viewport == 'bottom':
+                        cards = _bottom_imprint_row(current)
+                        lower = (tuple(cards[i] for i in range(len(cards)))
+                                 if cards is not None and set(cards) == set(range(len(cards))) else None)
                     rows[viewport] = offers, floor, fee
                     if (viewport == 'top' and 'bottom' not in rows and balance > 0
                             and needs_lower_row(items)):
                         current, receipt = self._change_row(batch, enter_id, block_id, current, 'bottom')
                         continue
                     if 'top' in rows and 'bottom' in rows:
-                        # The lower three cards include any imprints that have
-                        # moved into the top row. Never count them twice.
+                        # After a sale, a lower imprint moves to the top row.
+                        # Both rows now describe distinct physical slots.
                         top, upper_floor, fee = rows['top']
                         bottom, lower_floor, _ = rows['bottom']
-                        offers = [i for i in top if i['kind'] == 'relic'] + bottom
+                        offers = top + bottom
                         floor = min(upper_floor, lower_floor)
                 if adaptive and any(i['kind'] == 'role_imprint' for i in offers):
                     from .recruitment import Roster
@@ -1308,6 +1328,7 @@ class MaaShop:
                     result = self._refresh(batch, enter_id, block_id, current, cycle) or {}
                     current = None
                     rows.clear()
+                    lower = None
                     if result.get('refresh_refused') is True:
                         refresh_unavailable = True
                         continue
@@ -1350,9 +1371,7 @@ class MaaShop:
                     clicked_purchase=batch.transaction('purchase',fields_purchase,lambda oid:self.purchase_once(quote,oid,batch=batch))
                     result=batch.observation(self.purchase_readback(batch,quote,clicked_purchase),**fields_purchase)
                 purchased.append(result)
-                # A paid card can compact the shelf. Never execute another
-                # purchase from this observation. Only the unscrolled upper
-                # relic row can still inform a comparison from below.
+                # Always replace the paid row with a fresh observation.
                 rows.pop('bottom', None)
                 if viewport != 'bottom':
                     rows.clear()
@@ -1382,6 +1401,10 @@ class MaaShop:
                 expected_balance=quote['balance']-quote['price']
                 current,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
                     reason='purchase_result_unknown')
+                lower = _remaining_imprints(lower, current) if viewport == 'top' else None
+                if lower is not None:
+                    hints = _verified_offers(lower, expected_balance, collected, seen_names, True, 'bottom')
+                    rows['bottom'] = hints, refresh_floor(lower), None
                 batch.observation(self.stamp(operation_id=clicked['operation_id'],**close_fields,page='shop',native=receipt,input_native=clicked['input_native'],source='maa'),**close_fields)
                 if selected['kind'] == 'relic':
                     seen_names.add(selected['relic'].relic_id)

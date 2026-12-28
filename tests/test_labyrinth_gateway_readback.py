@@ -198,6 +198,38 @@ def test_gateway_retries_only_readback_once(wire):
     assert wire.auth.count('ToolSdkLoginRequest') == 1
 
 
+@pytest.mark.parametrize('grant', [True, False])
+def test_first_top_uses_post_grant_stock_for_enter_and_refund(wire, grant):
+    # Login inventory predates HOME and the first visit to the labyrinth.
+    wire.client._first_visit = True
+    wire.client.passports, wire.balance = 39, 41
+    credit = [dict(id=99013, count=2, stock=41)] if grant else []
+    node = dict(block_id=1, area=1, column=1, row=1, block_type=1)
+    wire.replies = [reply(dict(enter_id=0, reward_list=credit)),
+                    reply(dict(enter_id=877, item_list=[dict(id=99013, stock=40)], map_list=[node])),
+                    reply(dict(reward_list=[dict(id=99013, count=1, stock=41)])),
+                    reply(dict(enter_id=0)), reply(dict(enter_id=0))]
+    client = wire.client
+    asyncio.run(client.top())
+    assert client.passports == 41
+    assert asyncio.run(client.enter_for_batch(5, 5))['enter_id'] == 877
+    assert client.passports == 40
+    assert asyncio.run(client.retire(877))
+    asyncio.run(client.top())
+    assert client.passports == 41 and client.refund['expected'] == 41
+    assert wire.calls == ['top', 'enter', 'retire', 'top', 'top']
+    assert wire.auth == ([] if grant else ['LoadIndexRequest'])
+
+
+def test_first_top_still_rejects_a_wrong_debit_without_replay(wire):
+    wire.client.passports = 39
+    wire.replies = [reply(dict(enter_id=0, reward_list=[dict(id=99013, count=2, stock=41)])),
+                    reply(dict(enter_id=877, item_list=[dict(id=99013, stock=38)]))]
+    asyncio.run(wire.client.top())
+    failed_enter(wire, 'passport_unverified')
+    assert wire.calls == ['top', 'enter'] and not wire.auth
+
+
 @pytest.mark.parametrize('method', ['enter', 'enter_for_batch'])
 def test_success_does_not_enter_gateway_path(wire, method):
     node = dict(block_id=1, area=1, column=1, row=1, block_type=1)

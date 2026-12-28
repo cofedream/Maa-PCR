@@ -40,7 +40,7 @@ def _nodes():
     for entry in (_OPEN, _CLOSE):
         nodes[entry] = dict(common, action='Click', target=True, max_hit=1)
     # One row, within the text column and away from each card's info button.
-    nodes[_SCROLL] = dict(common, action='Swipe', begin=[676, 502, 1, 1], end=[676, 258, 1, 1],
+    nodes[_SCROLL] = dict(common, action='Swipe', begin=[676, 502, 1, 1], end=[676, 322, 1, 1],
                           duration=450, end_hold=220, max_hit=1)
     return nodes
 

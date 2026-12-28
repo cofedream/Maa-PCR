@@ -538,11 +538,13 @@ class MaaRunActions:
         if located is None:
             second=read_stacks()
         self.map_read_nodes.add(key)
+        actual=map_relic_consensus(first,second)
         if read_assets or event_read:
             from . import score_assets
-            self.score_observation=(key,score_assets.consensus(first,second,
-                known_units=len(self.owned),known_relics=len(self.owned_relic_ids)))
-        actual=map_relic_consensus(first,second)
+            totals=score_assets.consensus(first,second,known_units=len(self.owned),known_relics=len(self.owned_relic_ids))
+            if getattr(self,'battle_planner',None) and node.block_type==5:
+                self.battle_planner.reconcile_event_relic(route,node,totals,actual)
+            self.score_observation=(key,totals)
         for mark,value in actual.items():
             # Pinned ledger: tiny MAP digits cannot roll back confirmed card,
             # purchase or acquisition facts. Conflict is retained, never a gate.
@@ -702,8 +704,12 @@ class MaaRunActions:
                 **({'with_status': True} if needs_status else {}))
             self.effective_ids, complete = scan if needs_status else (scan, True)
             if not complete:
-                planner.enemy = None
-                planner.fallback = 'effective'
+                if planner.work:
+                    self.effective_ids = ()
+                    planner.estimate = planner.estimate or 'effective'
+                else:
+                    planner.enemy = None
+                    planner.fallback = 'effective'
             self.context_basis.update(
                 effective_ids='maa_effective_filter_complete' if complete else 'maa_effective_filter_partial',
                 encounter_strategy='pinned_encounter_readback')
@@ -745,7 +751,9 @@ class MaaRunActions:
     def record_defeat(self,route,node):
         if self.team is None:raise BatchStopped('team_not_prepared')
         signature=self.team.failed_signature(route.enter_id,node.block_id)
-        self.failed_teams.setdefault(node.block_id,set()).update(self.team.failed_signatures(route.enter_id,node.block_id))
+        failed = self.team.failed_signatures(route.enter_id,node.block_id)
+        # A short reserve is never a candidate for the five-role model.
+        self.failed_teams.setdefault(node.block_id,set()).update(t for t in failed if len(t)==5 or t==signature)
         self.last_failed_team[node.block_id]=signature
         if getattr(self, 'battle_planner', None):
             # Keep earlier single-team failures excluded even when the retry
@@ -1292,6 +1300,11 @@ class AutoplayRunner:
                         self.actions.failed_teams.pop(node.block_id,None);self.actions.last_failed_team.pop(node.block_id,None)
                     if hasattr(self.actions,'retry_numbers'):self.actions.retry_numbers[node.block_id]=next_retry
                     self.battle_retries[node.block_id]=next_retry;self.owned_defeat=False
+                    planner = getattr(self.actions, 'battle_planner', None)
+                    if boss and planner and scene.kind == 'team':
+                        planner.observe_boss_retry(route, node)
+                    if switch:
+                        batch.emit_log(f'地块 {node.block_id} · 已确认单队战败，本次改用三队，优先安排满编。')
                     continue
                 if scene.kind=='map':
                     area=scene.payload.get('area')

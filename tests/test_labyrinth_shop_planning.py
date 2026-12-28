@@ -26,6 +26,21 @@ def imprint(slot, price, choice=False):
                 item_id=f'imprint{slot}', choice_imprint=choice, box=[235+slot*384, 325, 60, 25])
 
 
+@pytest.mark.parametrize('changed', ['price', 'name', 'item_id', 'currency', 'verified', 'balance'])
+def test_compacted_imprint_hint_expires_on_any_changed_quote_or_balance(changed):
+    lower = (imprint(0, 900), imprint(1, 1200))
+    moved = dict(lower[0], slot=2)
+    reading = dict(state='shop', viewport='top', balance=2000, balance_reads=[2000,2000],
+                   same_frame=True, items=[moved])
+    assert shop._remaining_imprints(lower, reading) == (dict(lower[1], slot=0),)
+    if changed == 'balance':
+        reading['balance_reads'][0] = 1999
+    else:
+        moved[changed] = {'price':1000, 'name':'other', 'item_id':'other', 'currency':'other',
+                          'verified':False}[changed]
+    assert shop._remaining_imprints(lower, reading) is None
+
+
 def scoring_shelf():
     return [dict(relic(0, 1820, '弱体', 3, 14), catalog_id=32002),
             dict(relic(1, 900, '守备'), catalog_id=13001),
@@ -84,7 +99,7 @@ def test_settings_default_keeps_old_checkpoints_and_unknown_planners_fail_closed
 
 def visit(monkeypatch, *, balance=3000, remaining=1, final=False, strategy=None, area=3,
           buy=True, refresh=False, shelf=None, mismatch=False, mode='value', owned_relic_ids=(), lower=None,
-          unknown_top=False, can_recruit=True):
+          unknown_top=False, can_recruit=True, compact=False):
     batch, stamp = harness(Strategy.parse({'shop_planning':'adaptive', **(strategy or {})}))
     batch.settings.policy = NS(mode=mode)
     adapter = shop.MaaShop.__new__(shop.MaaShop)
@@ -116,6 +131,15 @@ def visit(monkeypatch, *, balance=3000, remaining=1, final=False, strategy=None,
             value = dict(state='shop', items=items, balance=state['coins'], viewport=state['viewport'],
                          stock_state='ready' if any(i['kind'] == 'relic' for i in items) else 'exhausted',
                          refresh_allowed=True, words={'Refresh': [word(f"用{state['fee']}更新")]})
+            if compact:
+                value.update(source='maa',status='observed',same_frame=True,balance_reads=[state['coins']]*2)
+                if state['viewport']=='bottom':
+                    buttons={i:dict(sold=True,enabled=False) for i in range(3)}
+                    for item in items:
+                        item.update(shop.imprint_identity(item['name']),balance=state['coins'])
+                        item['box'][1]=500
+                        buttons[item['slot']]=dict(enabled=True,box=item['box'])
+                    value['buttons']=buttons
             if unknown_top and state['viewport'] == 'top':
                 value['stock_state'] = 'unknown'
         else:
@@ -139,6 +163,11 @@ def visit(monkeypatch, *, balance=3000, remaining=1, final=False, strategy=None,
             state['page'] = 'complete'
         elif stage == 'complete':
             visible().remove(state['item'])
+            if compact:
+                if len(shelf)<3 and lower:shelf.append(lower.pop(0))
+                for row, y in ((shelf,325),(lower,500)):
+                    for slot,item in enumerate(row):
+                        item.update(slot=slot,box=[235+384*slot,y,60,25])
             state['page'] = 'shop'
         return {'native_ok': True}
 
@@ -163,6 +192,22 @@ def visit(monkeypatch, *, balance=3000, remaining=1, final=False, strategy=None,
                            area=area, refresh_shop=refresh, buy_relics=buy, final_shop=final,
                            remaining_shops=remaining, owned_relic_ids=owned_relic_ids)
     return run, batch, state, log, plans
+
+
+def test_compacted_imprints_stay_in_budget_without_rescanning_after_each_relic(monkeypatch):
+    # Three lower imprints move up one by one as the upper relics are bought.
+    # The two identically named imprints are independent physical slots.
+    shelf = [dict(relic(i, 1350, mark), rarity=1) for i, mark in enumerate(('守备','弱体','强化'))]
+    lower = [imprint(i, 900) for i in range(3)]
+    lower[2]['item_id'] = lower[0]['item_id']
+    run, batch, state, actions, plans = visit(monkeypatch, balance=6750, mode='smart_score',
+        shelf=shelf, lower=lower, compact=True)
+    result = run()
+    assert [p['price'] for p in result['purchases']] == [1350] * 3 + [900] * 3
+    assert state['coins'] == 0 and len(result['roles']) == 18
+    assert [a for a in actions if a in ('top','bottom')] == ['bottom','top']
+    assert actions.count('confirmation') == actions.count('complete') == 6
+    assert [e['state'] for e in batch.journal.events() if e['operation']=='purchase'] == ['in_flight','settled'] * 6
 
 
 def test_each_purchase_uses_its_own_confirmed_intent_without_reserving_a_share(monkeypatch):

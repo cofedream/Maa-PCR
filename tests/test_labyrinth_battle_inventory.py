@@ -27,6 +27,16 @@ def _model():
                      relic_mark_id=relics._MARKS.index(row.mark)) for row in load_catalog().facts}}))
 
 
+def test_relic_scan_matches_the_observed_long_swipe_without_accepting_a_repeated_page():
+    # On MuMu the normalized 636px body shifted by 482px, leaving 154px in common.
+    frames = np.random.default_rng(20261228).integers(0, 256, (1118, 480), dtype=np.uint8)
+    assert relics._overlap(frames[:636], frames[482:]) == 482
+    with pytest.raises(relics.IncompleteRelics):
+        relics._overlap(frames[:636], frames[:636])
+    with pytest.raises(relics.IncompleteRelics):
+        relics._overlap(frames[:636], np.flipud(frames[482:]))
+
+
 def test_guild_coverage_checks_pack_and_model_without_granting_items(monkeypatch):
     model = _model()
     icons = load_catalog().by_id
@@ -85,7 +95,12 @@ def test_held_list_requires_independent_total_and_all_icons(size):
 
 def test_refuse_insufficient_extent_duplicate_or_conflicting_evidence():
     pages = list(_pages(_IDS[:8]))
-    for incomplete in (pages[:-1], pages[1:], pages[::2], pages[::-1], [pages[0], *pages]):
+    # The 8-card first and last frames share 150px and show all eight icons.
+    # Skipping a page of the 13-card fixture leaves an actual unobserved row.
+    assert relics.read_relic_frames(pages[::2], _model(), expected_count=8) == _IDS[:8]
+    gap = list(_pages(_IDS))[::2]
+    assert relics.read_relic_frames(gap, _model(), expected_count=len(_IDS)) is None
+    for incomplete in (pages[:-1], pages[1:], pages[::-1], [pages[0], *pages]):
         assert relics.read_relic_frames(incomplete, _model(), expected_count=8) is None
     for count_value in (0, True, None, 2, 7, 9, 33):
         assert relics.read_relic_frames(pages, _model(), expected_count=count_value) is None

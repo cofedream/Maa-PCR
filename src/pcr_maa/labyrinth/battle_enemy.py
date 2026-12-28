@@ -155,6 +155,24 @@ def _resolve(node, rows, panel, targets, difficulty=5):
     return qid, ''
 
 
+def ex_pool(rows, area, guide, targets, server):
+    """Match the observed EX layout. This is a ranking hint, not a verified panel."""
+    from .encounters import EX
+    if targets not in (1, 2, 5) or guide and (guide not in EX or guide.targets != targets):
+        return ()
+    names = {canonical_name(n) for n in (guide.name, *guide.aliases)} if guide else ()
+    candidates = []
+    for qid, quest in rows['quests'].items():
+        if (quest['area'] != area or quest['quest_type'] != 2 or quest['quest_id'] != qid
+                or server is not None and server != qid or len(quest['enemy_ids']) != targets):
+            continue
+        enemy = rows['enemies'][quest['enemy_ids'][targets // 2]]
+        if not names or canonical_name(enemy['name']) in names:
+            candidates.append((quest.get('wave_total_hp', enemy['hp']), qid))
+    ids = tuple(qid for _, qid in sorted(candidates))
+    return ids if len(ids) <= 3 else tuple(ids[len(ids)*i//6] for i in (1, 3, 5))
+
+
 def _reject(reason):
     return dict(quest_id=None, observed_enemy=None, reason=reason)
 

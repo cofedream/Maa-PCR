@@ -119,6 +119,22 @@ def test_snapshot_failure_keeps_no_partial_models(monkeypatch, reason):
     assert result.problem == reason and not result._models and result.catalog is None
 
 
+@pytest.mark.parametrize('gap,defenders', [(.01, 1), (.08, 2)])
+def test_double_defender_only_when_survival_materially_better(pair, gap, defenders):
+    ctx = context(6)
+    for u, row in pair.catalog.rows['units'].items():
+        row['role_id'] = 7 if u in (1, 2) else 1
+    def evaluate(ctx, batch):
+        results = [dict(p_win=.9 if {1,2} <= set(t) else .9-gap,
+                        p_win_epistemic_std=.1, damage_ratio=.85) for t in batch]
+        return results, deepcopy(results)
+    pair.evaluate_batch = evaluate
+    winner, detail = choose(pair, ctx)
+    assert detail['finalists'][0] == winner
+    assert len({1, 2}.intersection(winner)) == defenders
+    assert detail['candidates'] == 6
+
+
 def test_exhaustive_comparison_uses_weaker_view_and_avoids_same_losses(pair):
     win, detail = choose(pair, context(), effective=(1, 2, 3, 4, 5))
     assert win == (1, 2, 3, 4, 6)

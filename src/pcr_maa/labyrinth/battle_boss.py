@@ -181,6 +181,41 @@ def _search(models, context, rejected, deadline, limit=4096):
                        roster_covered=len(units), estimated_only=True)
 
 
+def fill_reserves(models, context, leads, rejected, deadline):
+    """Fewer than 15 roles. Keep each R3 lead and rank the full reserve on the original roster."""
+    context = {k: v.copy() if type(v) is list else v for k, v in context.items()}
+    units = set(context['owned_unit_ids'])
+    bucket = models.catalog.rows['quests'][context['quest_id']]['bucket']
+
+    def compare():
+        result = []
+        tested = 0
+        for lead in leads:
+            left = sorted(units.difference(lead))
+            lineup = [lead]
+            if len(left) >= 5:
+                candidates = [t for t in combinations(left, 5) if t not in rejected]
+                scores = {}
+                for offset in range(0, len(candidates), 64):
+                    _check_time(deadline)
+                    teams = candidates[offset:offset+64]
+                    for team, a, b in zip(teams, *models.evaluate_batch(context, teams), strict=True):
+                        scores[team] = _metrics(a, b, bucket)
+                if not scores:
+                    continue
+                tested += len(scores)
+                second = max(scores, key=scores.get)
+                lineup.append(second)
+                left = sorted(set(left).difference(second))
+            if left:
+                lineup.append(tuple(left))
+            result.append(tuple(lineup))
+        _require(result, 'no_distinct_team')
+        return tuple(result), tested
+
+    return models.run_bounded(compare, deadline)
+
+
 def search_trio(models, context, rejected, deadline):
     """Keep the native worker detached from the UI, selection state and live roster."""
     facts = {k: v.copy() if type(v) is list else v for k, v in context.items()}

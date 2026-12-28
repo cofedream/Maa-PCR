@@ -24,7 +24,7 @@ class Goal:
 
 @dataclass(frozen=True)
 class Strategy:
-    boss_mode: str = 'multi'
+    boss_mode: str = 'single'
     deployment_weights: tuple[float,...] = (1.0, .35, .2)
     scoring_overrides: object = field(default_factory=lambda:MappingProxyType({}))
     personal_scores: object = field(default_factory=lambda:MappingProxyType({}))
@@ -36,7 +36,7 @@ class Strategy:
     effective_character_system_bonus: int = 8
     prefer_pure_boss_damage_system: bool = True
     single_boss_fallback_to_multi_after_three_failures: bool = True
-    single_boss_retry_count_before_multi: int = 2
+    single_boss_retry_count_before_multi: int = 0
     reroll_after_three_battle_failures: bool = True
     baseline_last_area: int = 3
     baseline_target: int = 4
@@ -89,7 +89,7 @@ class Strategy:
     def parse(cls,value):
         allowed=set(cls.__dataclass_fields__)
         if type(value) is not dict or set(value)-allowed:raise ValueError('invalid_strategy')
-        mode=value.get('boss_mode','multi')
+        mode=value.get('boss_mode',cls.boss_mode)
         if mode not in ('multi','single'):raise ValueError('invalid_boss_mode')
         weights=value.get('deployment_weights',[1.0,.35,.2])
         def number(x,lo,hi):

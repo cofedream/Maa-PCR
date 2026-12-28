@@ -395,9 +395,9 @@ class RunStatistics:
                                        decision_ms=_number(fields.get('decision_ms'), 0, 120000))
                         if selection == 'model':
                             details['identity'] = _choice(fields.get('identity'), (
-                                'panels_only', 'protocol_and_panels', 'normal_pool', 'protocol_wave'))
+                                'panels_only', 'protocol_and_panels', 'normal_pool', 'ex_pool', 'protocol_wave', 'protocol_retry'))
                             simulation = _choice(fields.get('simulation'), (
-                                'adopted', 'no_win', 'warming', 'busy', 'timeout', 'failed', 'frontline', 'enhancements', 'unavailable'))
+                                'adopted', 'no_win', 'warming', 'busy', 'timeout', 'failed', 'frontline', 'enhancements', 'unavailable', 'partial'))
                             if simulation:
                                 details.update(simulation=simulation, precomputed=fields.get('precomputed') is True)
                                 for name in ('simulated', 'trials', 'wins', 'samples', 'coins', 'gear'):

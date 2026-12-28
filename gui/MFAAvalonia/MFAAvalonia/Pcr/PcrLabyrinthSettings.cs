@@ -338,7 +338,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private string bossFilterStatus = "";
     public bool HasBossFilterStatus => BossFilterStatus.Length>0;
     public string[] BossModes { get; } = { "多队", "单队" };
-    [ObservableProperty] private string bossMode = "多队";
+    [ObservableProperty] private string bossMode = "单队";
     [ObservableProperty] private string deploymentWeights = "1,0.35,0.2";
     [ObservableProperty] private string damageWeight = "0.5";
     [ObservableProperty] private string survivalWeight = "0.23";
@@ -352,7 +352,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty] private string effectiveCharacterSystemBonus = "8";
     [ObservableProperty] private bool preferPureBossDamageSystem = true;
     [ObservableProperty] private bool singleBossFallbackToMultiAfterThreeFailures = true;
-    [ObservableProperty] private string singleBossRetryCountBeforeMulti = "2";
+    [ObservableProperty] private string singleBossRetryCountBeforeMulti = "0";
     [ObservableProperty] private bool rerollAfterThreeBattleFailures = true;
     [ObservableProperty] private string baselineLastArea = "3";
     [ObservableProperty] private string baselineTarget = "4";
@@ -635,7 +635,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             EffectiveCharacterSystemBonus=strategy["effective_character_system_bonus"]?.ToString() ?? "8";
             PreferPureBossDamageSystem=(bool?)strategy["prefer_pure_boss_damage_system"] ?? true;
             SingleBossFallbackToMultiAfterThreeFailures=(bool?)strategy["single_boss_fallback_to_multi_after_three_failures"] ?? true;
-            SingleBossRetryCountBeforeMulti=strategy["single_boss_retry_count_before_multi"]?.ToString() ?? "2";
+            SingleBossRetryCountBeforeMulti=strategy["single_boss_retry_count_before_multi"]?.ToString() ?? "0";
             RerollAfterThreeBattleFailures=(bool?)strategy["reroll_after_three_battle_failures"] ?? true;
             BaselineLastArea=strategy["baseline_last_area"]?.ToString() ?? "3";
             BaselineTarget=strategy["baseline_target"]?.ToString() ?? "4";
@@ -652,7 +652,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             EventChainPolicy=(string?)strategy["event_chain_policy"] switch { "continue"=>EventChainPolicies[1],"stop"=>EventChainPolicies[2],_=>EventChainPolicies[0] };
             savedEventChoiceOverrides=strategy["event_choice_overrides"] is JObject overrides ? (JObject)overrides.DeepClone() : new JObject();
             if (strategy["opening_rosters"] is JObject rosters) foreach (var goal in Goals) if (rosters[goal.GuildId.ToString(CultureInfo.InvariantCulture)] is JArray slots) goal.LoadOpeningRoster(slots);
-            BossMode=(string?)strategy["boss_mode"]=="single" ? BossModes[1] : BossModes[0];
+            BossMode=(string?)strategy["boss_mode"]=="multi" ? BossModes[0] : BossModes[1];
             DeploymentWeights=strategy["deployment_weights"] is JArray weights ? string.Join(",",weights.Select(x=>x.ToString(Formatting.None))) : "1,0.35,0.2";
             var scores=strategy["scoring_overrides"];
             DamageWeight=scores?["systemDamageWeight"]?.ToString() ?? "0.5";

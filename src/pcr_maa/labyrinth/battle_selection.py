@@ -72,7 +72,7 @@ def _enemy(catalog, ctx, probe, key, combat):
     return 'panels_only' if server is None else 'protocol_and_panels'
 
 
-def _challenge(catalog, ctx, probe, key, combat, kind):
+def _challenge(catalog, ctx, probe, key, combat, kind, estimate=''):
     """Validate a protocol wave or a hidden ordinary pool, never infer panel stats."""
     qid = ctx['quest_id']
     quest = catalog.rows['quests'].get(qid)
@@ -81,9 +81,15 @@ def _challenge(catalog, ctx, probe, key, combat, kind):
     identity = probe.get('identity')
     server = probe.get('server_quest_id')
     if combat.boss:
-        _require(probe.get('challenge') == 'boss_challenge' and identity == 'protocol_wave'
+        _require((identity, probe.get('challenge')) in (('protocol_wave', 'boss_challenge'),
+                                                       ('protocol_retry', 'team'))
                  and server == qid and boss_matches(quest, ctx['difficulty'])
                  and combat.encounter == boss_quest_encounter(ctx['area'], qid), 'boss_difficulty_mismatch')
+    elif identity == 'ex_pool':
+        from .battle_enemy import ex_pool
+        _require(estimate and kind == 'EX' and probe.get('challenge') == 'ex_challenge'
+                 and qid in ex_pool(catalog.rows, ctx['area'], combat.encounter, combat.targets, server),
+                 'enemy_mismatch')
     else:
         _require(kind == 'NORMAL' and probe.get('challenge') == 'normal_challenge'
                  and quest['quest_type'] == 1
@@ -143,7 +149,10 @@ class BattleSelector:
             values = ctx[field]
             _require(type(values) is list and minimum <= len(values) <= maximum
                      and all(type(x) is int for x in values), 'invalid:' + field)
-        _require(combat.defense == ctx['mark_stacks'][4], 'defense_conflict')
+        defense = ctx['mark_stacks'][4]
+        if self.work and live.get('estimate') and type(live.get('partial_defense')) is int:
+            defense = live['partial_defense']
+        _require(combat.defense == defense, 'defense_conflict')
         roster = team.roster
         owned = set(ctx['owned_unit_ids'])
         _require(len(owned) == len(ctx['owned_unit_ids']) == len(roster)
@@ -155,12 +164,14 @@ class BattleSelector:
                  and tuple(live.get('effective_ids', effective)) == effective, 'effective_scan_conflict')
         probe = live.get('observed_enemy')
         if self.work and type(probe) is dict and probe.get('identity'):
-            identity = _challenge(self.models.catalog, ctx, probe, key, combat, team.combat_kind)
+            identity = _challenge(self.models.catalog, ctx, probe, key, combat, team.combat_kind, live.get('estimate'))
         else:
             _require(not normal, 'missing_enemy_evidence')
             identity = _enemy(self.models.catalog, ctx, probe, key, combat)
         failed = _losses(team.failed_teams, owned)
         prior = _losses(live.get('prior_losses', ()), owned)
+        if identity == 'protocol_retry':
+            _require(prior and combat.boss, 'missing_defeat')
         retry, last = team.retry_number, team.last_failed_team
         _require(type(retry) is int and 0 <= retry <= 10 and retry <= len(failed) <= retry * self._requested
                  and (not retry and not last or retry and _losses([last], owned) <= failed),
@@ -171,7 +182,7 @@ class BattleSelector:
                  'bad_retry_count')
         # Copy actual values before inference. A later update to the same mutable dict must be visible.
         binding = (identity, deepcopy(probe), roster, mode, retry, failed, prior,
-                   tuple(last or ()), live.get('enhancements'))
+                   tuple(last or ()), live.get('enhancements'), live.get('estimate'), live.get('partial_defense'))
         return deepcopy(ctx), failed | prior, binding
 
     def select(self, team, batch, enter_id, block_id, combat, *, requested=1, hold_current=False):
@@ -203,14 +214,16 @@ class BattleSelector:
                 winner, details = self.models.search(ctx, excluded, effective, 1024, deadline)
                 groups = [winner]
             members = [u for group in groups for u in group]
-            _require(len(groups) == requested and all(len(group) == 5 for group in groups)
+            size = min(5 * requested, len(ctx['owned_unit_ids'])) if self.work else 5 * requested
+            sizes = [min(5, size-i) for i in range(0, size, 5)]
+            _require([len(group) for group in groups] == sizes
                      and all(type(u) is int for u in members)
-                     and len(set(members)) == 5 * requested and set(members) <= set(ctx['owned_unit_ids'])
+                     and len(set(members)) == size and set(members) <= set(ctx['owned_unit_ids'])
                      and all(tuple(sorted(group)) not in excluded for group in groups), 'invalid_winner')
             chosen = tuple(tuple(sorted(str(u // 100) for u in group)) for group in groups)
-            lead = chosen[0]
-            if combat.boss:
-                # Existing Boss safety gate applies to the lead only. Supplements remain distinct.
+            if combat.boss and not self.work:
+                # The legacy adapter lacks the run's R3/fine comparison. Its
+                # vanguard heuristic must not veto or reorder a ranked lead.
                 eligible = [group for group in chosen if self._optimizer.eligible(
                     [self._optimizer.profiles[u] for u in group], combat)]
                 _require(eligible, 'first_frontline_unqualified')
@@ -227,10 +240,6 @@ class BattleSelector:
                               'remaining', 'deviation', 'coins', 'gear'):
                     if field in details:
                         decision[field] = details[field]
-                if lead != chosen[0] and decision.get('simulation') == 'adopted':
-                    decision['simulation'] = 'frontline'
-                    for field in ('wins', 'samples', 'remaining', 'deviation', 'coins', 'gear'):
-                        decision.pop(field)
             if requested == 3:
                 decision['portfolio_comparisons'] = details['portfolio_comparisons']
             _check_time(deadline)
