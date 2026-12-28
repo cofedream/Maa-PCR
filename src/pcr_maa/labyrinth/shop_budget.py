@@ -129,9 +129,30 @@ def plan(stops, percent, favorable=False, minimum=0):
     return _plan(stops, percent, _CHEAP if favorable else _STANDARD, minimum)
 
 
+@lru_cache(maxsize=16384)
 def shelf_points(stops, percent, minimum):
-    """Stress-test unknown shelves only. These weights are not drop rates."""
-    base = _plan(stops, percent, _STANDARD, minimum)[0]
-    scarce = _plan(stops, percent, _SCARCE, minimum)[0]
-    cheap = _plan(stops, percent, _CHEAP, minimum)[0]
-    return (scarce + 2 * base + cheap) / 4
+    """Reveal one shelf at a time. These weights are scenarios, not drop rates."""
+    here = stops[0]
+    cash, fees = here.income, here.fees
+    later = stops[1:]
+
+    def value(stock):
+        best = 0
+        for basket in _menu(here.area, percent, stock, (), 0):
+            if basket.cost > cash:
+                break
+            left = cash - basket.cost
+            extra = 0
+            if later:
+                onward = (later[0]._replace(income=later[0].income + left),) + later[1:]
+                extra = shelf_points(onward, percent, minimum)
+            if fees and left - fees[0] >= max(minimum, 12 * percent):
+                again = Stop(here.area, left - fees[0], fees[1:])
+                extra = max(extra, shelf_points((again,) + later, percent, minimum))
+            best = max(best, basket.points + extra)
+        return best
+
+    if here.area == 4:
+        return value(())
+    expensive = (28, 28, 38) if here.area == 5 else (28, 28)
+    return (value(_CHEAP) + 2 * value(_STANDARD) + 2 * value(_SCARCE) + value(expensive)) / 6

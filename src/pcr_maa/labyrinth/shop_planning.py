@@ -63,9 +63,10 @@ def closing_need(score, forecast, block_id):
     if not score or not forecast or not forecast.route:
         return 0
     report = score.report or {}
-    floor = score.policy.settlement_min_score
+    # The shop can secure the requested score even when clearing takes priority.
+    target = score.policy.settlement_min_score or score.policy.target_score
     nodes = forecast.route.nodes
-    if (not floor or forecast.offset != len(nodes) - 1 or len(nodes) < 2
+    if (not target or forecast.offset != len(nodes) - 1 or len(nodes) < 2
             or nodes[-2].block_type != SHOP or nodes[-2].block_id != block_id or nodes[-1].block_type != BOSS
             or report.get('offset') != len(nodes) - 2 or not report.get('complete')
             or not report.get('inventory_verified') or report.get('revived_battles')
@@ -73,7 +74,7 @@ def closing_need(score, forecast, block_id):
         return 0
     # The conservative projection includes the map wins and existing inventory,
     # but none of the merchandise being considered.
-    missing = max(0, floor - report['conservative_score'])
+    missing = max(0, target - report['conservative_score'])
     rate = RATES[forecast.difficulty - 1]
     return (missing * 100 + rate - 1) // rate
 

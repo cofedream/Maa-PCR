@@ -20,7 +20,7 @@ _LEGACY_ESTIMATE_MARGIN = 4200
 
 # Enable by (channel, difficulty) after a real final-boss refund and a
 # consecutive restart have both been checked. Opening refunds are independent.
-VERIFIED_FINAL_REFUNDS = frozenset()
+VERIFIED_FINAL_REFUNDS = frozenset({('cn-bilibili', 5)})
 
 
 def clear_if_won(route, difficulty, report, won):

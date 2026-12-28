@@ -16,12 +16,44 @@ def subsets(items):
 
 def test_adaptive_shelf_value_considers_scarce_and_rich_refreshes():
     from pcr_maa.labyrinth.shop_budget import shelf_points
-    # Three one-star relics cost 4050. A 1/1/2 or 1/2/2 shelf cannot match that.
-    stops = (Stop(5, 4350),)
-    assert plan(stops, 75)[0] < shelf_points(stops, 75, 0) < plan(stops, 75, True)[0]
-    # Low balance and a known last shop cannot acquire speculative stock.
+    # At 1,350 the expensive shelf only allows an imprint, not a relic.
+    assert shelf_points((Stop(5, 1350),), 75, 0) == pytest.approx((5 * 200 + 100) / 6)
+    # At 4,350 the four shelves give 600 / 500 / 500 / 400 base points.
+    assert shelf_points((Stop(5, 4350),), 75, 0) == 500
     assert shelf_points((Stop(5, 899, (300, 600)),), 75, 0) == 0
     assert shelf_points((Stop(4, 4050),), 75, 0) == 200
+
+
+def test_each_refresh_reveals_its_own_stock_after_paying():
+    from pcr_maa.labyrinth.shop_budget import shelf_points
+    # First choose a basket using only the current shelf. The cost of the
+    # second shelf is known, its contents are not.
+    stocks = ((1, 1, 1), (1, 1, 2), (1, 1, 2), (1, 2, 2), (1, 2, 2), (2, 2, 3))
+    menus = []
+    for tiers in stocks:
+        items = [((0, 1350, 2100, 2850)[t], 200) for t in tiers] + [(900, 100)] * 2
+        menus.append({(sum(c for c, _ in row), sum(p for _, p in row)) for row in subsets(items)})
+
+    def after(cash):
+        return sum(max(p for c, p in menu if c <= cash) for menu in menus) / len(menus)
+
+    for cash, reserve in product((1349, 2700, 4350, 7080, 10980), (0, 5000)):
+        def score(spent, points):
+            left = cash - spent - 600
+            return points + (after(left) if left >= max(900, reserve) else 0)
+        expected = sum(max(score(c, p) for c, p in menu if c <= cash) for menu in menus) / len(menus)
+        assert shelf_points((Stop(5, cash, (600,)),), 75, reserve) == pytest.approx(expected)
+
+
+def test_final_shop_keeps_a_useful_relic_before_an_uncertain_last_refresh():
+    # Reproduce a 7,080-coin second shelf. Both random classes have duplicates.
+    units = set(range(10))
+    roster = NS(everyone=units, owned={0, 1}, roles={}, groups={'攻击者': units, '坦克': units - {1}})
+    item = relic(0, 2100)
+    stock = [item, dict(imprint(1, 900), role_class='攻击者'), dict(imprint(2, 900), role_class='坦克')]
+    result = choose_shop(area=5, balance=7080, offers=stock, adaptive=True, roster=roster,
+                         refresh_price=600, floor=900, final_shop=True)
+    assert result.offer is item
 
 
 def test_shops_forecast_separate_pace_without_fronting_future_gold():
@@ -59,8 +91,14 @@ def test_shop_need_uses_verified_map_and_battles_only():
     report = dict(inventory_verified=True, complete=True, conservative_score=49_600,
                   offset=f.offset-1, revived_battles=0)
     wins = {n.block_id for n in route.nodes[:-2] if n.block_type in (2, 3, 8)}
-    score = NS(report=report, policy=NS(settlement_min_score=50_000), won_blocks=wins)
+    score = NS(report=report, policy=NS(settlement_min_score=50_000, target_score=50_000), won_blocks=wins)
     assert closing_need(score, f, 50301) == 200
+    # A scoring goal may guide shopping without authorizing a withdrawal.
+    score.policy.settlement_min_score = 0
+    assert closing_need(score, f, 50301) == 200
+    score.policy.target_score = 0
+    assert closing_need(score, f, 50301) == 0
+    score.policy.target_score = 50_000
     assert not closing_need(score, f, 50201)
     report['inventory_verified'] = False
     assert not closing_need(score, f, 50301)

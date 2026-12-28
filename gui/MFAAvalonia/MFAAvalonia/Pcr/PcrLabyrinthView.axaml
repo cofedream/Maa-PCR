@@ -224,7 +224,7 @@
         </Grid>
         <TextBlock Text="{Binding LabyrinthSettings.TargetScoreHint}" TextWrapping="Wrap" FontSize="13" />
         <CheckBox Name="MinSettlementToggle" IsChecked="{Binding LabyrinthSettings.CheckSettlement, Mode=TwoWay}" Content="将目标分数设为最低结算分" />
-        <TextBlock IsVisible="{Binding LabyrinthSettings.CheckSettlement}" Text="最终首领前核分。分数不足时，只有已验证返票的渠道才会自动撤退重打，其他渠道保留本局。" TextWrapping="Wrap" FontSize="13" />
+        <TextBlock IsVisible="{Binding LabyrinthSettings.CheckSettlement}" Text="最终首领前核分。分数不足时，仅 B 服难度 5 会在剩余次数内撤退重打。想优先通关，可取消勾选后再开始。" TextWrapping="Wrap" FontSize="13" />
         <TextBlock Text="每局首图不计换图次数。换图与整局重打分别计数，本批公会共用。填 0 关闭对应重试，达到上限后保留末局。" TextWrapping="Wrap" FontSize="13" />
         <TextBlock Name="ScoreMigrationNotice" IsVisible="{Binding LabyrinthSettings.ShowScoreMigrationNotice}" Text="{Binding LabyrinthSettings.ScoreMigrationNotice}" TextWrapping="Wrap" FontWeight="SemiBold" />
        </StackPanel>
