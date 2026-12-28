@@ -121,3 +121,28 @@ def test_bad_or_inconsistent_view_rejects_every_team(fault, reason):
     assert select(c, requested=3) is None
     assert c.selector.last['source'] == 'rules' and c.selector.last['reason'] == reason
     assert 'teams' not in c.selector.last
+
+
+@pytest.mark.parametrize('advantage', [False, True])
+def test_trios_spread_tanks_when_close_but_keep_a_decisive_pair(advantage):
+    c = multi(size=15)
+    tanks = set(c.long[:3])
+    for uid, row in c.rows['units'].items():
+        row['role_id'] = 7 if uid in tanks else 3
+    original = c.models.evaluate_batch
+
+    def score(ctx, teams):
+        views = original(ctx, teams)
+        for rows in views:
+            for row, team in zip(rows, teams, strict=True):
+                pair = set(c.long[:2]) <= set(team)
+                row['damage_ratio'] = .6 + ((.38 if advantage else .001) if pair else 0.)
+        return views
+
+    c.models.evaluate_batch = score
+    teams, _ = search_trio(c.models, c.ctx, (), monotonic() + 10)
+    assert len(set().union(*teams)) == 15
+    if advantage:
+        assert any(set(c.long[:2]) <= set(t) for t in teams)
+    else:
+        assert [len(tanks.intersection(team)) for team in teams] == [1, 1, 1]

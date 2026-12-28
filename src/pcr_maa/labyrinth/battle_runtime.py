@@ -408,6 +408,11 @@ class BattlePlanner:
             if stops:
                 percent = 100 - 25 * (21 in (nodes or ())) - 10 * (h.guild_id == 3 or 40003 in self.inventory)
                 shops = stops, percent, s.refresh_min_balance
+        if self.estimate == 'ex_sample':
+            # Only the detached R3 input uses the observed tier. Route, owner,
+            # current snapshot and the real challenge stay on the original map.
+            sample = self.enemy['observed_enemy']['sample_quest_id']
+            ctx = dict(ctx, quest_id=sample, area=self.models.catalog.rows['quests'][sample]['area'])
         # C(12,5)=792. Below the 1024-team budget the search is exhaustive
         # and effective-role seeding cannot change any lineup or score.
         return Match(scope, ctx, kind, h.guild_id, nodes, self.settings.policy.mode, requested, rejected,
@@ -483,9 +488,13 @@ class BattlePlanner:
             self.pool = ()
             result = ({} if event else capture_enemy(a.tasker, a.stamp, a.batch, self.route, node, scene,
                                                        self.models, timings=a.batch.timings, detail=detail))
-            # Missing details may still leave a matching EX guide or a protocol
-            # boss ID. Never override a conflicting panel or a damaged enemy.
-            if self.work and (event or result.get('reason') in (
+            if self.work and result.get('ex_sample'):
+                local, sample = result['ex_sample']
+                self.estimate = 'ex_sample'
+                result = wave(local, 'ex_pool')
+                result['observed_enemy']['sample_quest_id'] = sample
+            # Missing details may still leave a matching EX guide or a protocol boss ID.
+            elif self.work and (event or result.get('reason') in (
                     'enemy_panel_unreadable', 'enemy_detail_unverified', 'enemy_duplicate_frame',
                     'enemy_panel_layout', 'enemy_reader_unavailable', 'enemy_invalid_panel')):
                 self.estimate = self.estimate or 'enemy'
@@ -614,6 +623,8 @@ class BattlePlanner:
             source = {'normal_pool':'普通关卡按本区三组代表敌人估算', 'protocol_wave':'已核对协议波次和挑战页',
                       'protocol_retry':'战败后直接返回编队，沿用本场协议首领',
                       'ex_pool':'按本区 EX 挑战特征估算', 'panels_only':'战前画面匹配，协议无关卡编号'}.get(d['identity'], '协议与画面一致')
+            if self.estimate == 'ex_sample':
+                source = '按画面等级和满血值匹配同阵容 EX 样本'
             detail = f"R3 战斗模型选队，比较 {d['candidates']} 个候选，前台选队 {info['decision_ms']} 毫秒，{source}"
         else:
             reason = self.fallback
@@ -636,7 +647,7 @@ class BattlePlanner:
                 detail += '，采用后台预计算'
             if d['simulation'] == 'partial':
                 missing = {'inventory':'遗物、印记或金币未核全', 'enemy':'敌方详情未核全',
-                           'event':'事件战按本区敌人估算'}[self.estimate]
+                           'event':'事件战按本区敌人估算', 'ex_sample':'本区敌方数值与画面不同'}[self.estimate]
                 detail += f'，{missing}，仅用已知资料进行 R3 估算'
             elif d['simulation'] == 'adopted':
                 detail += (f"，精算首队 {d['wins']}/{d['samples']} 胜，胜场平均剩 {d['remaining']} 秒"

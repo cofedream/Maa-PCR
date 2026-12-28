@@ -86,7 +86,17 @@ def guide_core(optimizer,ids,context):
     strategy=context.encounter
     if strategy is None:return ()
     roles=[optimizer.profiles[uid] for uid in ids];core=[]
-    core.extend(p.id for p in sorted(roles,key=lambda p:p.rating or 0,reverse=True) if p.id in context.effective_ids)
+    # The effect filter is a preference. Leave a second tank available for
+    # mechanism requirements or a short roster without forcing both into battle.
+    has_tank = False
+    for p in sorted(roles, key=lambda p: p.rating or 0, reverse=True):
+        if p.id not in context.effective_ids:
+            continue
+        if p.data.get('roleClass') == '掩护者':
+            if has_tank:
+                continue
+            has_tank = True
+        core.append(p.id)
     for kinds,count,minimum in strategy.requirements:
         covers=lambda p:any((capability(p,k) or 0)>=minimum for k in kinds)
         need=max(0,count-sum(p.id in core and covers(p) for p in roles))

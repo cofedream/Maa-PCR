@@ -173,6 +173,33 @@ def ex_pool(rows, area, guide, targets, server):
     return ids if len(ids) <= 3 else tuple(ids[len(ids)*i//6] for i in (1, 3, 5))
 
 
+def _ex_sample(rows, area, panel, targets, difficulty):
+    """An unnumbered EX can show another tier's stats. Offer a ranking sample only."""
+    name = canonical_name(panel['name'])
+    local, observed = [], []
+    for qid, quest in rows['quests'].items():
+        ids = quest['enemy_ids']
+        if (quest['quest_type'] != 2 or len(ids) != targets or qid != quest['quest_id']
+                or not valid_area(difficulty, quest['area'])):
+            continue
+        enemy = rows['enemies'][ids[targets // 2]]
+        if canonical_name(enemy['name']) != name:
+            continue
+        if quest['area'] == area:
+            local.append(qid)
+        elif (enemy['level'], enemy['hp']) == (panel['level'], panel['hp']):
+            observed.append(qid)
+    if len(local) != 1 or len(observed) != 1:
+        return None
+
+    def lineup(qid):
+        return [rows['enemies'][uid].get('unit_id') for uid in rows['quests'][qid]['enemy_ids']]
+
+    units = lineup(local[0])
+    if all(units) and units == lineup(observed[0]):
+        return local[0], observed[0]
+
+
 def _reject(reason):
     return dict(quest_id=None, observed_enemy=None, reason=reason)
 
@@ -282,7 +309,12 @@ def capture_enemy(tasker, stamp, batch, route, node, scene, models, *, timings=N
         return _reject('enemy_wrong_context')
     qid, reason = _resolve(node, models.catalog.rows, first, targets, difficulty)
     if reason:
-        return _reject(reason)
+        rejected = _reject(reason)
+        if reason == 'enemy_stats_mismatch' and node.block_type == 3 and node.quest_id is None:
+            sample = _ex_sample(models.catalog.rows, node.area, first, targets, difficulty)
+            if sample:
+                rejected['ex_sample'] = sample
+        return rejected
     enemy = dict(enter_id=route.enter_id, block_id=node.block_id, server_quest_id=node.quest_id,
                  **{k: first[k] for k in ('name', 'level', 'hp', 'hp_current', 'source_sha256')})
     batch.observation(stamp(source='maa', enter_id=route.enter_id, block_id=node.block_id,

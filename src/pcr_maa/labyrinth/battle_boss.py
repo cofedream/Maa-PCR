@@ -8,7 +8,7 @@ import math
 import random
 
 from .battle_difficulty import boss_matches, valid_area
-from .battle_search import _check_time, _require, _round_robin, _seeds
+from .battle_search import _check_time, _require, _round_robin, _seeds, extra_tanks
 
 _VALUES = ('damage_ratio', 'p_win', 'p_wipe', 'p_timeout', 'p_win_epistemic_std')
 
@@ -74,7 +74,7 @@ def _search(models, context, rejected, deadline, limit=4096):
         return sorted(units, key=lambda u: (-sum(x[u][i] for x in affinity), u))
 
     order, speed = rank(0), rank(1)
-    scores, outputs = {}, {}
+    scores, outputs, crowding = {}, {}, {}
     seen = set(rejected)
 
     def collect(source, count):
@@ -96,10 +96,14 @@ def _search(models, context, rejected, deadline, limit=4096):
             views = models.evaluate_batch(context, batch)
             for team, a, b in zip(batch, *views, strict=True):
                 scores[team] = _metrics(a, b, quest['bucket'])
+                crowding[team] = .02 * extra_tanks(team, rows['units'])
                 outputs[team] = tuple(row[k] for row in (a, b) for k in _VALUES)
 
     def ranked():
-        return sorted(scores, key=lambda t: (tuple(-x for x in scores[t]), t))
+        return sorted(scores, key=lambda t: (crowding[t] - scores[t][0], -scores[t][1], -scores[t][2], t))
+
+    def lead_rank(team):
+        return scores[team][2] - crowding[team], scores[team][1]
 
     best = None
     leads = {}
@@ -130,11 +134,12 @@ def _search(models, context, rejected, deadline, limit=4096):
                     metrics = [scores[t] for t in trio]
                     damage = [s[1] for s in metrics]
                     value = (.58 * sum(damage) / 3 + .18 * min(damage)
-                             + .20 * max(s[2] for s in metrics) + .04 * min(s[3] for s in metrics))
+                             + .20 * max(s[2] for s in metrics) + .04 * min(s[3] for s in metrics)
+                             - sum(crowding[t] for t in trio) / 3)
                     tested += 1
                     if best is None or value > best[0]:
                         best = value, trio
-                    lead = max(trio, key=lambda t: (scores[t][2], scores[t][1]))
+                    lead = max(trio, key=lead_rank)
                     if lead not in leads or value > leads[lead][0]:
                         leads[lead] = value, (lead, *(t for t in trio if t != lead))
         _require(best is not None, 'no_disjoint_trio')
@@ -161,10 +166,10 @@ def _search(models, context, rejected, deadline, limit=4096):
         if set(previous) == set(trio) or len(scores) >= limit:
             break
     _check_time(deadline)
-    final = sorted(trio, key=lambda t: (-scores[t][2], -scores[t][1], t))
+    final = sorted(trio, key=lead_rank, reverse=True)
     # A first-team kill pays extra only before the last area. Keep two
     # disjoint reserves even if the lead looks strong.
-    ordered = sorted(leads, key=lambda t: (scores[t][2], leads[t][0]), reverse=True)
+    ordered = sorted(leads, key=lambda t: (lead_rank(t)[0], leads[t][0]), reverse=True)
     if quest['area'] == 3 and context['difficulty'] > 1 and scores[ordered[0]][2] >= .8:
         final = list(leads[ordered[0]][1])
     alternatives = [tuple(final)] + [leads[t][1] for t in ordered if t != final[0]][:2]

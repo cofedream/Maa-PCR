@@ -325,3 +325,16 @@ def test_effective_empty_notice_covers_battle_boss_and_rejects_other_messages():
     for text in ('未搜索到该角色，加载中','未搜索到该角色技能。','请选择角色','网络连接错误','！！未搜索到该角色。'):
         assert not re.fullmatch(node['expected'],text)
     assert node['threshold']==.8 and node['timeout']==1000 and node['action']=='DoNothing'
+
+
+def test_effective_filter_does_not_lock_two_tanks_into_ex():
+    roles = [profile('first', 130, rating=100, tank=True), profile('second', 190, rating=90, tank=True)]
+    roles += [profile(str(i), 420+i, rating=70-i) for i in range(4)]
+    opt = Optimizer({p.id:p for p in roles}, dict(load_optimizer().config))
+    ctx = Context(encounter=BY_ID['multi_ruka_shadow'], targets=5, defense=2,
+                  effective_ids=('first', 'second', '0', '1'))
+    ids = tuple(opt.profiles)
+    assert guide_core(opt, ids, ctx) == ('first', '0', '1')
+    assert set(opt.best(ids, ctx, battle=True).members) == {'first', '0', '1', '2', '3'}
+    # The second tank is still available when the roster has no substitute.
+    assert set(opt.best(ids[:5], ctx, battle=True).members) == set(ids[:5])

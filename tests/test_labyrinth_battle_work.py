@@ -402,3 +402,27 @@ def test_cache_owned_by_clan_uses_r3_without_waiting_or_probing(case):
         assert report['simulation'] == 'busy' and not calc.calls
     finally:
         worker.close()
+
+
+def test_ex_variant_uses_observed_strength_for_r3_but_keeps_the_real_block(case, worker, monkeypatch):
+    from pcr_maa.labyrinth import battle_enemy
+    c = case
+    c.planner.work = worker
+    c.batch.port.battle_enhancements = lambda enter_id: (11, 21, 31)
+    local, sample = c.ctx['quest_id'], 770420101
+    c.rows['quests'][sample] = dict(c.rows['quests'][local], area=4, quest_id=sample)
+    monkeypatch.setattr(battle_enemy, 'capture_enemy', lambda *a, **kw: dict(
+        reason='enemy_stats_mismatch', quest_id=None, observed_enemy=None, ex_sample=(local, sample)))
+    assert not stage(c)
+    c.runner.cursor = autoplay.RunCursor(index=1)
+    c.runner.confirmed_nodes.append(c.node.block_id)
+    c.actions.observe_encounter(Scene('ex_challenge', {}, {}), c.node)
+    assert c.planner.enemy and c.planner.enemy['quest_id'] == local
+    c.chars.tabs[1] = list(c.roster[-5:])
+    c.actions.prepare_team(c.route, c.node)
+    assert c.planner.summary['selection'] == 'model' and c.planner.summary['simulation'] == 'partial'
+    assert not worker.calculator.calls and not c.rules.calls
+    assert c.calls[-1][0] == dict(c.ctx, area=4, quest_id=sample)
+    assert c.planner._current()['context'] == c.ctx
+    assert c.planner.enemy['observed_enemy']['block_id'] == c.node.block_id
+    assert '同阵容' in c.notes[-1] and 'R3' in c.notes[-1]
