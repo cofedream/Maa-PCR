@@ -157,6 +157,16 @@ def test_relative_screening_is_local_and_cannot_stack_optimistic_cases():
     assert score_reason(settings(opening_min_score=49000).policy, row) == 'smart_low'
 
 
+def test_high_floor_compares_more_openings_only_with_room_to_reroll():
+    from pcr_maa.labyrinth.score_screening import competitive_floor
+    peers = [47_400, 48_400, 47_800, 48_300]
+    assert competitive_floor(50_000, peers, selective=True) == 49_800
+    assert competitive_floor(50_000, peers) == 48_300
+    peers.extend([48_685, 48_709, 47_800, 48_400])
+    assert competitive_floor(50_000, peers, selective=True) == 48_685
+    assert competitive_floor(50_000, peers + [50_200, 50_800], selective=True) == 49_800
+
+
 def test_only_known_d5_economy_with_spare_draws_uses_a_local_comparison():
     score = runner(settings())
     assert 'opening_peers' not in score.opening_economy(5)

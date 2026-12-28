@@ -243,7 +243,7 @@ def battle_payout(seconds, guild, enhancements, *, fixed=0):
 
 def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_owned,
               *, faster=False, better_events=False, first_normal_seconds=None,
-              visit_shop=_visit, draw_event=_event, no_events=False, verified_event_gold=None):
+              visit_shop=_visit, draw_event=_event, no_events=False, verified_event_gold=None, shop_pace=None):
     # Invitations and guild effects are part of the initial totals. A snapshot
     # replaces those totals, including the guild 9 grant, even when it reads 0.
     if enhancements is None:
@@ -275,6 +275,11 @@ def _scenario(past, future, known, policy, guild, enhancements, favorable, jun_o
             units = known[0] if known[0] is not None else units
             relics = known[1] if known[1] is not None else relics
             gold = known[2] if known[2] is not None else gold
+        # A live pace only changes projected income after this observation.
+        # Do not apply it to the opening, the recorded wallet or a boss bonus.
+        if not completed and shop_pace and policy.adaptive and not (favorable or faster):
+            normal = battle_payout(shop_pace.get(NORMAL, seconds), guild, enhancements)
+            extreme = battle_payout(shop_pace.get(EX, seconds), guild, enhancements, fixed=300)
         start_units, start_relics, start_gold = units, relics, gold
         shops = []
         schedule = []
@@ -633,7 +638,8 @@ def project_score(route: Route, difficulty: int, offset: int, state: dict | None
         def scenario(favorable=False, **flags):
             return _scenario(past if favorable else baseline, future, known, policy, guild, enhancements,
                              favorable, state.get('jun_owned') is True,
-                             verified_event_gold=verified_event_gold, **flags)
+                             verified_event_gold=verified_event_gold,
+                             shop_pace=state.get('shop_pace') if offset else None, **flags)
     central, positive = scenario(), scenario(True)
     if collection(positive['final_units'], positive['final_relics']) < collection(
             central['final_units'], central['final_relics']):

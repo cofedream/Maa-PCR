@@ -13,14 +13,14 @@ def opening_floor(target):
     return max(0, target - OPENING_MARGIN)
 
 
-def competitive_floor(target, peers):
-    """Prefer a one-relic gap, then compare to strong draws for this exact setup."""
+def competitive_floor(target, peers, *, selective=False):
+    """Use more draws for a high required settlement when retries are plentiful."""
     if peers is None:
         return opening_floor(target)
-    close = max(0, target - 400)
-    if len(peers) < 4:
+    close = max(0, target - (200 if selective else 400))
+    if len(peers) < (8 if selective else 4):
         return close
-    # The runner holds at most eight confirmed discards. A single unusually
+    # Use actual refunded openings from this acquisition. A single unusually
     # lucky roll should not make the rest of the batch impossible to start.
     return min(close, sorted(peers)[-2])
 

@@ -56,7 +56,29 @@ def refresh_floor(items):
     return max(floors, default=1200)
 
 
-def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_shop=False,
+def closing_need(score, forecast, block_id):
+    """Base points still needed at the last shop. Never a clearance decision."""
+    from .route_planning import BOSS, RATES, SHOP, WIN_POINTS
+
+    if not score or not forecast or not forecast.route:
+        return 0
+    report = score.report or {}
+    floor = score.policy.settlement_min_score
+    nodes = forecast.route.nodes
+    if (not floor or forecast.offset != len(nodes) - 1 or len(nodes) < 2
+            or nodes[-2].block_type != SHOP or nodes[-2].block_id != block_id or nodes[-1].block_type != BOSS
+            or report.get('offset') != len(nodes) - 2 or not report.get('complete')
+            or not report.get('inventory_verified') or report.get('revived_battles')
+            or score.won_blocks != {n.block_id for n in nodes[:-2] if n.block_type in WIN_POINTS}):
+        return 0
+    # The conservative projection includes the map wins and existing inventory,
+    # but none of the merchandise being considered.
+    missing = max(0, floor - report['conservative_score'])
+    rate = RATES[forecast.difficulty - 1]
+    return (missing * 100 + rate - 1) // rate
+
+
+def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_shop=False, need=0,
                 adaptive=False, future=(), minimum=0, later_fees=(), roster=None, mode='smart_score', focus=None):
     """Choose among verified visible items. A roster cap never stops recruitment.
 
@@ -89,7 +111,7 @@ def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_
     if adaptive and len(ranked) <= 6:
         fee = refresh_price if can_refresh and type(refresh_price) is int and refresh_price > 0 else None
         return _compare_stock(ranked, area, balance, fee, floor or refresh_floor(offers), future,
-                              minimum, later_fees, roster, mode, focus)
+                              minimum, later_fees, roster, mode, focus, need if final_shop else 0)
     best = min(ranked, key=lambda row: row[:2], default=None)
     if best is None or best[0] == 4:
         if floor is None:
@@ -104,7 +126,7 @@ def choose_shop(*, area, balance, offers, refresh_price=None, floor=None, final_
     return ShopDecision('buy', reason, item, ROLE_POINTS if rank == 3 else RELIC_POINTS)
 
 
-def future_stops(forecast):
+def future_stops(forecast, *, projection=None):
     """Turn a confirmed suffix into future income. Today's wallet is always excluded."""
     from .score_economy import project_score
     from .shop_budget import FEES, Stop
@@ -117,8 +139,8 @@ def future_stops(forecast):
     limit = strategy_value(strategy, 'shop_refresh_limit', 0) or len(FEES)
     gains = [0] * len(forecast.shops)
     if forecast.route is not None and forecast.offset is not None:
-        report = project_score(forecast.route, forecast.difficulty, forecast.offset,
-                               dict(state, gold=0, gold_verified=True, pending_rewards=True))
+        report = projection or project_score(forecast.route, forecast.difficulty, forecast.offset,
+                                             dict(state, gold=0, gold_verified=True, pending_rewards=True))
         change = 0
         for index, visit in enumerate(report['economy']['shops']):
             gains[index] = visit['initial'] - change
@@ -147,11 +169,11 @@ def _recruit_gain(cards, roster):
     return unknown + sum(1 - chance for chance in chances.values()), len(missing)
 
 
-def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, roster, mode, focus):
+def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, roster, mode, focus, need):
     """At most six visible cards. Enumerate once, optimize projected suffixes by DP."""
     from itertools import combinations
     from .decision import Decision, DecisionPolicy
-    from .shop_budget import Stop, plan
+    from .shop_budget import Stop, plan, shelf_points
     from .relic_planning import mark_gain
 
     percent = floor // 12
@@ -159,6 +181,7 @@ def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, 
     # starts from fresh quotes, never from an earlier position or drawing.
     stock = [row[2] for row in sorted(ranked, key=lambda row: row[:2])]
     rows = []
+    secured = []
     for count in range(len(stock) + 1):
         for items in combinations(stock, count):
             spent = sum(item['price'] for item in items)
@@ -194,6 +217,8 @@ def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, 
                 projected, change, visits = plan(suffix, percent, False, minimum) if suffix else (0, balance, ())
                 if refresh and not visits[0].prices:
                     continue
+                if suffix and mode == 'smart_score':
+                    projected = shelf_points(suffix, percent, minimum)
                 total = now + projected
                 if mode == 'fast' and total == 0:
                     continue
@@ -201,9 +226,14 @@ def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, 
                 # Break exact ties by avoiding a speculative refresh and keeping
                 # more change. The units below are actions, not simulator timings.
                 action = items[0] if items else 'refresh' if refresh else 'leave'
-                rows.append((refresh, -change, -now, Decision(
+                # Only the visible, distinct relics can cover a shortfall with
+                # certainty. A random imprint or an unseen refresh cannot.
+                secure = mode == 'smart_score' and 0 < need <= len(relics) * RELIC_POINTS
+                options = secured if secure else rows
+                options.append((refresh, -change, -now, Decision(
                     action, points=total, fit=fit, cost=cash - balance, seconds=effort,
                     reason=f'本店和后续商店合计预计 {total:.0f} 基础分')))
+    rows = secured or rows
     rows.sort(key=lambda row: row[:3])
     best = DecisionPolicy.decide(mode, (row[3] for row in rows), 'shop', cash)
     if best is None:
@@ -220,4 +250,5 @@ def _compare_stock(ranked, area, cash, fee, floor, future, minimum, later_fees, 
     else:
         description = '随机角色印记'
         points = round(ROLE_POINTS * _recruit_gain([item], roster)[0])
-    return ShopDecision('buy', f'购买{description}，' + best.reason, item, points)
+    why = '现货可补足结算分差，' if secured else ''
+    return ShopDecision('buy', f'购买{description}，' + why + best.reason, item, points)

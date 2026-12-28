@@ -1,4 +1,4 @@
-"""Isolate fight payouts and use only ordinary wins for next-shop pace.
+"""Estimate shop income from isolated wins, keeping normal and EX payouts separate.
 
 A correct enemy prediction does not establish the eventual fight timer. Only
 an isolated, confirmed win between two verified map balances is evidence.
@@ -60,7 +60,7 @@ class NormalReturns:
     def __init__(self, batch):
         self.batch = batch
         self._session = self._enhancements = self._before = self._won = None
-        self._count = self._total = self._offset = 0
+        self._count = self._total = self._ex_count = self._ex_total = self._offset = 0
 
     def _owner(self, route):
         batch = self.batch
@@ -76,6 +76,19 @@ class NormalReturns:
         # Caller has already verified the live game owner at the map boundary.
         return (handle.run_id, handle.binding, route.enter_id, handle.guild_id, handle.creation_operation_id,
                 handle.protocol_map_sha256, handle.accepted_frame, getattr(batch.stopped, 'paused_seconds', 0.))
+
+    @staticmethod
+    def _pace(count, total):
+        # Two reference fights damp unusually quick first wins.
+        return max(15, min(75, (total + 2 * 45) // (count + 2)))
+
+    def shop_pace(self, route, offset):
+        """Only the last observed prefix can inform this shop or event."""
+        if (self._before is None or self._owner(route) != self._session
+                or self._offset != offset or self._before.prefix != route.nodes[:offset]):
+            return {}
+        samples = ((NORMAL, self._count, self._total), (EX, self._ex_count, self._ex_total))
+        return {kind: self._pace(n, total) for kind, n, total in samples if n >= 2}
 
     def record(self, route, node, result):
         """Called for every accepted battle result, including defeat and revival."""
@@ -105,7 +118,7 @@ class NormalReturns:
         enhancements = frozenset(state['enhance_node_ids'])
         if self._session != owner or self._enhancements != enhancements:
             self._session, self._enhancements = owner, enhancements
-            self._count = self._total = self._offset = 0
+            self._count = self._total = self._ex_count = self._ex_total = self._offset = 0
             pending = None
         if offset <= self._offset:
             return {}
@@ -129,11 +142,12 @@ class NormalReturns:
                     if kind == NORMAL:
                         self._count += 1
                         self._total += earned['inferred_seconds']
+                    elif kind == EX:
+                        self._ex_count += 1
+                        self._ex_total += earned['inferred_seconds']
         if self._count < 2:
             return {}
-        # Two reference clears damp the effect of early, unusually fast fights.
-        estimate = (self._total + 2 * 45) // (self._count + 2)
-        return dict(normal_samples=self._count, normal_remaining_seconds=max(15, min(75, estimate)))
+        return dict(normal_samples=self._count, normal_remaining_seconds=self._pace(self._count, self._total))
 
 
 def preview(route, difficulty, offset, state):

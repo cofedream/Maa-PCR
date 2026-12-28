@@ -50,6 +50,22 @@ class Replay:
         return self.observe(index+1, gold=self.state['gold'] + delta, units=self.state['units'] + 1)
 
 
+def test_shop_income_tracks_real_ex_and_normal_wins_separately():
+    replay = Replay(path('122337', '16', '18', '16', '18'))
+    replay.win(1, 820)
+    replay.win(2, 770)
+    replay.result(3)
+    replay.observe(4, units=7, relics=4, gold=4570)
+    assert replay.returns.shop_pace(replay.route, 4) == {2: 62}
+    replay.result(4)
+    replay.observe(5, units=8, relics=5, gold=5490)
+    # 980 and 920 represent 68 and 62 seconds after removing the EX bonus.
+    assert replay.returns.shop_pace(replay.route, 5) == {2: 62, 3: 55}
+    assert not replay.returns.shop_pace(replay.route, 4)
+    replay.batch.run_id = 'other'
+    assert not replay.returns.shop_pace(replay.route, 5)
+
+
 def test_verified_gold_on_both_sides_and_only_before_the_next_eligible_shop(monkeypatch):
     # Same business node types and balances as a D5 replay. The arena paid
     # 970, but neither its bonus nor its fight belongs in a normal sample.

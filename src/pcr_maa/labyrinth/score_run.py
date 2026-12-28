@@ -266,6 +266,8 @@ class ScoreRun:
                 and not self.policy.opening_min_score and self.budget.automatic
                 and self.policy.score_max_rerolls - self.budget.rerolls >= 8):
             state['opening_peers'] = []
+            state['selective_opening'] = (self.policy.settlement_min_score >= 50_000
+                                          and self.policy.score_max_rerolls - self.budget.rerolls >= 32)
         return OpeningProjections(dict(state, smart_scenarios=self.policy.score_screening == 'smart'))
 
     def _state(self, guild_id):
@@ -552,7 +554,8 @@ class ScoreRun:
         if reason == 'smart_low' and self._projections is not None and 'opening_peers' in self._projections:
             peers = self._projections['opening_peers']
             peers.append(self.report['map_expected_score'])
-            del peers[:-8]
+            window = 16 if self._projections.get('selective_opening') else 8
+            del peers[:-window]
         if self.policy.split_budget:
             batch.emit_log(f'已确认撤退 · 开局换图 {self.budget.rerolls}/{self.policy.score_max_rerolls} 次，'
                            f'整局重打 {self.budget.restarts}/{self.policy.restart_limit} 次。')

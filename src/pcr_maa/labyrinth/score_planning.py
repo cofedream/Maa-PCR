@@ -352,7 +352,8 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
         if (not minimum_expected and not offset and policy.mode == SMART_MODE and smart
                 and policy.score_action in ('opening', 'continuous') and policy.score_max_rerolls > 0
                 and state.get('allow_opening_reroll', True) is True):
-            minimum_expected = competitive_floor(target, state.get('opening_peers'))
+            minimum_expected = competitive_floor(target, state.get('opening_peers'),
+                                                 selective=state.get('selective_opening', False))
         best, forecast, bounds = _compare(forecasts(old), difficulty, policy, active,
                                           minimum_expected=minimum_expected)
     except _BudgetExceeded:

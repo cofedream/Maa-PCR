@@ -20,7 +20,8 @@ from .scene import (MaaSceneRuntime, OBSERVATION_TIMEOUT_SECONDS, _primitive,
                     _box, _complete_ocr_miss, runtime_resource, _RULES)
 from .strategies import Relic, MARKS
 from .shop_budget import FEES
-from .shop_planning import area_shop_options, choose_shop, future_stops, offer_tier, refresh_floor
+from .shop_planning import area_shop_options, choose_shop, closing_need, future_stops, offer_tier, refresh_floor
+from .route_planning import RELIC_POINTS, ROLE_POINTS
 from .relics import Word,_attribute,RelicIconCapture,THRESHOLD,relic_catalog
 from .timing import Timings
 from .shop_viewport import shop_scroll_position, lower_row_offsets, lower_sold_slots, top_sold_slots
@@ -1220,6 +1221,8 @@ class MaaShop:
         adaptive = strategy_value(strategy, 'shop_planning') == 'adaptive'
         mode = strategy_value(getattr(batch.settings, 'policy', None), 'mode', 'smart_score')
         future = future_stops(forecast) if adaptive and buy_relics else ()
+        need = (closing_need(getattr(batch, 'score', None), forecast, block_id)
+                if adaptive and final_shop and buy_relics and mode == 'smart_score' else 0)
         rows = {}
         lower = None
         roster = None
@@ -1291,7 +1294,7 @@ class MaaShop:
                 plan = choose_shop(area=area, balance=balance, offers=offers, final_shop=final_shop,
                                    refresh_price=fee, floor=floor, adaptive=adaptive, future=future,
                                    later_fees=FEES[cycle+1:refresh_limit or len(FEES)], minimum=minimum_balance,
-                                   roster=roster, mode=mode, focus=locked_focus)
+                                   roster=roster, mode=mode, focus=locked_focus, need=need)
                 if plan.offer is not None and not any(plan.offer is item for item in items):
                     target = 'top' if viewport == 'bottom' else 'bottom'
                     current, receipt = self._change_row(batch, enter_id, block_id, current, target)
@@ -1397,7 +1400,11 @@ class MaaShop:
                             relic_ids=relics if all(type(r) is int and r > 0 for r in relics) else None))
                     joined=self._imprint_following(batch,enter_id,identifier,roles,characters,selected,
                                                    picker_forecast if reward_forecast else None)
+                    before_count = len(roles)
                     roles.extend(role for role in joined if role not in roles)
+                    need = max(0, need - (len(roles) - before_count) * ROLE_POINTS)
+                elif result.get('inventory_added'):
+                    need = max(0, need - RELIC_POINTS)
                 expected_balance=quote['balance']-quote['price']
                 current,receipt=self._wait_state(batch,'shop',accept=lambda value:value['balance']==expected_balance,
                     reason='purchase_result_unknown')

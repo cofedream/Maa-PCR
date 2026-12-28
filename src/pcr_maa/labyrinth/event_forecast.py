@@ -74,7 +74,19 @@ class Continuation:
             # route. The current event is behind the offset, never drawn again.
             state = dict(f.state, gold=wallet, gold_verified=wallet is not None,
                          jun_owned=jun, smart_scenarios=False, pending_rewards=True)
-            result = project_score(f.route, f.difficulty, f.offset, state)['expected_score']
+            report = project_score(f.route, f.difficulty, f.offset, state)
+            result = report['expected_score']
+            if wallet is not None and self.shops and state.get('route_mode') == 'smart_score':
+                from .roles import strategy_value
+                strategy = state.get('shop_strategy')
+                if strategy_value(strategy, 'shop_planning') == 'adaptive':
+                    from .shop_budget import shelf_points
+                    from .shop_planning import future_stops
+                    stops = future_stops(f, projection=report)
+                    percent = 100 - report['economy']['discount_percent']
+                    minimum = strategy_value(strategy, 'refresh_min_balance', 0)
+                    # Replace, never add to, the reference basket already in the score.
+                    result += round(shelf_points(stops, percent, minimum) * self.rate / 100) - report['shop_score']
         elif self.shops and wallet is not None:
             result = self._known_shops(wallet)
         else:

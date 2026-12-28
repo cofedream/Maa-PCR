@@ -107,6 +107,9 @@ def protocol_boundary(actions, route, node, *, event_start=False):
     state['enhance_node_ids'] = (getattr(score, 'enhancements', None) if score is not None else
                                  read(route.enter_id) if callable(read) else None)
     state['revived_blocks'] = frozenset(getattr(score, 'revived_blocks', ()))
+    returns = getattr(score, 'returns', None)
+    if returns is not None and not state['revived_blocks'] and state['route_mode'] == 'smart_score':
+        state['shop_pace'] = returns.shop_pace(route, index)
     state['owned_relic_ids'] = tuple(sorted(getattr(actions, 'owned_relic_ids', ())))
     shops = tuple(n.area for n in route.nodes[index + 1:] if n.block_type == 7)
     return replace(forecast, state=state, route=route, offset=index + 1, future_shop_areas=shops)

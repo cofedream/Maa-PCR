@@ -26,10 +26,9 @@ class Basket(NamedTuple):
 _EMPTY = Basket(0, 0, 0, (), 0, 0)
 
 
-def _one_shelf(area, percent, favorable):
-    # Observed CN prices. Unknown stock uses 1/1/2, two random imprints and
-    # one ineligible choice. Relics in area four are never purchasable here.
-    relics = () if area == 4 else (18, 18, 18 if favorable else 28)
+def _one_shelf(area, percent, stock):
+    # Area four has special relics and only the two eligible random imprints.
+    relics = () if area == 4 else stock
     for count in range(len(relics), -1, -1):
         for units in (2, 1, 0):
             prices = tuple(p * percent for p in relics[:count] + (12,) * units)
@@ -37,9 +36,9 @@ def _one_shelf(area, percent, favorable):
 
 
 @lru_cache(maxsize=256)
-def _menu(area, percent, favorable, fees, minimum):
+def _menu(area, percent, stock, fees, minimum):
     """Keep only baskets that improve the score or lower its cost at a given wallet."""
-    shelf = tuple(_one_shelf(area, percent, favorable))
+    shelf = tuple(_one_shelf(area, percent, stock))
     options, previous = [], [_EMPTY]
     for cycle, fee in enumerate((0,) + fees):
         best = {}
@@ -68,14 +67,14 @@ def _menu(area, percent, favorable, fees, minimum):
 
 
 @lru_cache(maxsize=8192)
-def _prefix(stops, percent, favorable, minimum):
+def _prefix(stops, percent, stock, minimum):
     """For each attainable score carry forward the largest remaining wallet."""
     if not stops:
         return ((0, 0, ()),)
     last = stops[-1]
-    menu = _menu(last.area, percent, favorable, last.fees, minimum)
+    menu = _menu(last.area, percent, stock, last.fees, minimum)
     by_score = {}
-    for points, wallet, visits in _prefix(stops[:-1], percent, favorable, minimum):
+    for points, wallet, visits in _prefix(stops[:-1], percent, stock, minimum):
         cash = wallet + last.income
         for basket in menu:
             if basket.needed > cash:
@@ -95,9 +94,9 @@ def _prefix(stops, percent, favorable, minimum):
 
 
 @lru_cache(maxsize=256)
-def _last(area, percent, favorable, fees, minimum):
+def _last(area, percent, stock, fees, minimum):
     thresholds, picks = [], []
-    for item in _menu(area, percent, favorable, fees, minimum):
+    for item in _menu(area, percent, stock, fees, minimum):
         if not picks or (item.points, -item.cost) > (picks[-1].points, -picks[-1].cost):
             thresholds.append(item.needed)
             picks.append(item)
@@ -105,12 +104,12 @@ def _last(area, percent, favorable, fees, minimum):
 
 
 @lru_cache(maxsize=16384)
-def plan(stops, percent, favorable=False, minimum=0):
+def _plan(stops, percent, stock, minimum):
     """Maximize estimated base points, then unspent coins. No future borrowing."""
     last = stops[-1]
-    costs, picks = _last(last.area, percent, favorable, last.fees, minimum)
+    costs, picks = _last(last.area, percent, stock, last.fees, minimum)
     best = (-1, 0, ())
-    for points, wallet, visits in _prefix(stops[:-1], percent, favorable, minimum):
+    for points, wallet, visits in _prefix(stops[:-1], percent, stock, minimum):
         cash = wallet + last.income
         basket = picks[bisect_right(costs, cash) - 1]
         total = points + basket.points
@@ -118,3 +117,21 @@ def plan(stops, percent, favorable=False, minimum=0):
         if total > best[0] or total == best[0] and left > best[1]:
             best = total, left, visits + (basket,)
     return best
+
+
+_STANDARD = (18, 18, 28)
+_CHEAP = (18, 18, 18)
+_SCARCE = (18, 28, 28)
+
+
+def plan(stops, percent, favorable=False, minimum=0):
+    """Reference and favorable scenarios keep their own explicit assumptions."""
+    return _plan(stops, percent, _CHEAP if favorable else _STANDARD, minimum)
+
+
+def shelf_points(stops, percent, minimum):
+    """Stress-test unknown shelves only. These weights are not drop rates."""
+    base = _plan(stops, percent, _STANDARD, minimum)[0]
+    scarce = _plan(stops, percent, _SCARCE, minimum)[0]
+    cheap = _plan(stops, percent, _CHEAP, minimum)[0]
+    return (scarce + 2 * base + cheap) / 4

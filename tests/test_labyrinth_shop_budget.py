@@ -14,6 +14,61 @@ def subsets(items):
         yield from combinations(items, n)
 
 
+def test_adaptive_shelf_value_considers_scarce_and_rich_refreshes():
+    from pcr_maa.labyrinth.shop_budget import shelf_points
+    # Three one-star relics cost 4050. A 1/1/2 or 1/2/2 shelf cannot match that.
+    stops = (Stop(5, 4350),)
+    assert plan(stops, 75)[0] < shelf_points(stops, 75, 0) < plan(stops, 75, True)[0]
+    # Low balance and a known last shop cannot acquire speculative stock.
+    assert shelf_points((Stop(5, 899, (300, 600)),), 75, 0) == 0
+    assert shelf_points((Stop(4, 4050),), 75, 0) == 200
+
+
+def test_shops_forecast_separate_pace_without_fronting_future_gold():
+    from pcr_maa.labyrinth.event_forecast import EventForecast
+    from test_labyrinth_score_economy import path
+    route = path('12', '1237', '18', '16', '1378')
+    state = dict(guild_id=5, enhance_node_ids=(11, 21, 31, 41), shop_strategy=dict(shop_planning='adaptive', boss_mode='single'),
+                 route_mode='smart_score', shop_pace={2: 62, 3: 55}, gold=99_999, gold_verified=True)
+    f = EventForecast(route=route, offset=3, state=state)
+    stops = future_stops(f)
+    # Earn 930 for a normal win, 1275 for an EX and 4125 for a first-team boss.
+    assert [s.income for s in stops] == [2205, 4125 + 1275]
+    assert choose_shop(area=2, balance=899, offers=[imprint(0, 900)], adaptive=True,
+                       future=stops, floor=900).action == 'leave'
+
+
+def test_final_shop_keeps_an_affordable_relic_that_secures_the_target():
+    # Unknown stock after a refresh might have two cheaper relics. It can
+    # also lack them, so secure the last 400 D5 points while they are visible.
+    card = dict(relic(0, 2850), rarity=3)
+    kwargs = dict(area=5, balance=3000, offers=[card], refresh_price=300,
+                  adaptive=True, final_shop=True, floor=900)
+    assert choose_shop(**kwargs).action == 'refresh'
+    assert choose_shop(**kwargs, need=200).offer is card
+    assert choose_shop(**kwargs, need=400).action == 'refresh'
+    assert choose_shop(**dict(kwargs, balance=2800), need=200).offer is not card
+
+
+def test_shop_need_uses_verified_map_and_battles_only():
+    from pcr_maa.labyrinth.event_forecast import EventForecast
+    from pcr_maa.labyrinth.shop_planning import closing_need
+    from test_labyrinth_score_economy import path
+    route = path('12', '13', '18', '13', '1378')
+    f = EventForecast(route=route, offset=len(route.nodes)-1, difficulty=5)
+    report = dict(inventory_verified=True, complete=True, conservative_score=49_600,
+                  offset=f.offset-1, revived_battles=0)
+    wins = {n.block_id for n in route.nodes[:-2] if n.block_type in (2, 3, 8)}
+    score = NS(report=report, policy=NS(settlement_min_score=50_000), won_blocks=wins)
+    assert closing_need(score, f, 50301) == 200
+    assert not closing_need(score, f, 50201)
+    report['inventory_verified'] = False
+    assert not closing_need(score, f, 50301)
+    report['inventory_verified'] = True
+    wins.pop()
+    assert not closing_need(score, f, 50301)
+
+
 def test_all_small_wallets_match_exhaustive_two_shop_search():
     # A real 25% discount, a three-card relic row, two random cards and a
     # choice imprint (excluded). Area four has only the two random cards.
