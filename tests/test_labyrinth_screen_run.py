@@ -7,7 +7,7 @@ import json
 import pytest
 
 from pcr_maa.labyrinth.batch import BatchStopped
-from pcr_maa.labyrinth.config import Goal, Settings
+from pcr_maa.labyrinth.config import Goal, Settings, Strategy
 from pcr_maa.labyrinth.owned_runtime import ConfigurationError, parse_request
 from pcr_maa.labyrinth.routes import Policy
 from pcr_maa.labyrinth.screen_run_store import ScreenRunStore
@@ -15,7 +15,8 @@ from pcr_maa.preset_execution import Journal
 
 
 def ordinary_settings():
-    return Settings((Goal(1, 1),), policy=Policy(area3_bosses=(), area5_bosses=()), reroll=False)
+    return Settings((Goal(1, 1),), policy=Policy(area3_bosses=(), area5_bosses=()), reroll=False,
+                    strategy=Strategy(boss_mode='multi', single_boss_retry_count_before_multi=2))
 
 
 def request_body(tmp_path):
