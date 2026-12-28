@@ -67,7 +67,7 @@ internal static class ClanUiFlowChecks
             typeof(PcrClanGuideView).GetMethod("UpdateCalibrationSummary", flags)!.Invoke(reopened, null);
         }
         ShowCapabilities("simulation", "formal", "carryover");
-        Check(reopened.StartHint.Contains("另行确认普通挑战和补偿") && reopened.ExecutionSummaryText.Contains(reopened.StartHint),
+        Check(reopened.StartHint.Contains("一次确认普通挑战，可选自动使用原队补偿") && reopened.ExecutionSummaryText.Contains(reopened.StartHint),
             "formal_and_carryover_still_require_consent");
         ShowCapabilities("simulation", "formal");
         Check(reopened.StartHint.Contains("另行确认普通挑战") && reopened.ExecutionSummaryText.Contains("补偿刀请自行操作"),

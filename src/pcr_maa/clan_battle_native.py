@@ -211,6 +211,17 @@ def _target_rows(calibration, capability):
 
 def _require_target_scope(calibration, plan, capability):
     reviewed = _target_rows(calibration, capability)
+    if 'layout_period' in calibration:
+        from .clan_battle_calibration_data import valid_period
+        period, boss, phase = plan.get('period'), plan.get('boss'), plan.get('phase')
+        if valid_period(period) and period >= calibration['layout_period'] and type(boss) is int and 1 <= boss <= 5:
+            levels = calibration['pages']['boss_detail']['nameplate_levels']
+            phases = (calibration['actions']['select_difficulty']['choices'] if capability == 'simulation'
+                      else calibration['phase_labels'].values())
+            for candidate in ('B', 'C') if phase == 'BC' else (phase,):
+                if candidate in phases and candidate in levels:
+                    return candidate
+        raise RuntimeError('clan_battle_' + capability + '_target_uncalibrated')
     if reviewed is None:
         return None
     if type(plan.get('boss')) is not int:
@@ -228,7 +239,7 @@ def _difficulty_phase(calibration, plan):
             or any(type(row) is not dict or set(row) != {'label', 'selected'} for row in choices.values())):
         raise ValueError('clan_battle_calibration_difficulty_invalid')
     allowed = ('B', 'C') if plan['phase'] == 'BC' else (plan['phase'],)
-    if 'simulation_targets' in calibration:
+    if 'simulation_targets' in calibration or 'layout_period' in calibration:
         return _require_target_scope(calibration, plan, 'simulation')
     phase = next((phase for phase in allowed if phase in choices), None)
     if phase is None:
@@ -351,9 +362,10 @@ def require_battle_speed(calibration, plan, battle_speed):
         raise ValueError('clan_battle_speed_invalid')
     if battle_speed != 1 and (plan.get('switches') or battle_speed not in calibration.get('auto_battle', {}).get('speeds', [])):
         raise RuntimeError('clan_battle_auto_speed_uncalibrated')
-    if 'simulation_targets' in calibration:
+    if 'simulation_targets' in calibration or 'layout_period' in calibration:
         phase = _difficulty_phase(calibration, plan)
-        speeds = _target_rows(calibration, 'simulation')[(plan['period'], phase, plan['boss'])]
+        rows = _target_rows(calibration, 'simulation') or {}
+        speeds = rows.get((plan['period'], phase, plan['boss']), (2,))
         if speeds is not None and battle_speed not in speeds:
             raise RuntimeError('clan_battle_auto_speed_uncalibrated')
 
@@ -600,7 +612,7 @@ def calibration_pipeline(calibration, plan, *, capability='simulation'):
         for mode in ('simulation', 'formal', 'carryover'):
             if mode + '_targets' in calibration:
                 raise ValueError('clan_battle_' + mode + '_targets_invalid')
-    if capability in ('formal', 'carryover'):
+    if capability in ('formal', 'carryover') or 'layout_period' in calibration:
         _require_target_scope(calibration, plan, capability)
     support_scope = calibration.get('support_modes')
     if 'support_modes' in calibration and (not modern or support_scope != ['none']):
@@ -879,8 +891,8 @@ class ClanPageFields:
 class ClanBattlePage(ClanPageFields, CustomRecognition):
     def __init__(self, plan, calibration, support_unit_id=None):
         super().__init__()
-        if 'simulation_targets' in calibration:
-            # Every inherited identity, including a resumed formation, must use the reviewed stage.
+        if 'simulation_targets' in calibration or 'layout_period' in calibration:
+            # Keep resumed formations bound to the same selected stage.
             plan = dict(plan, phase=_difficulty_phase(calibration, plan))
         self.plan, self.calibration, self.support_unit_id = plan, calibration, support_unit_id
         self.modern = calibration.get('version') == 2
@@ -1772,7 +1784,7 @@ class NativeClanBattle(NativeGuideTrial):
                 if detail['boss'] != plan['boss'] or detail['simulation'] is not True:
                     raise RuntimeError('clan_battle_simulation_navigation_changed')
                 detail, _ = self.read_page('boss_detail')
-                if 'simulation_targets' in self.calibration:
+                if 'simulation_targets' in self.calibration or 'layout_period' in self.calibration:
                     phases = (_difficulty_phase(self.calibration, plan),)
                 else:
                     phases = ('B', 'C') if plan['phase'] == 'BC' else (plan['phase'],)

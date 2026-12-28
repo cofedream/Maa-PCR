@@ -1131,17 +1131,36 @@ def test_formal_return_handles_reward_that_appears_after_result_capture(executab
     authority = dict(reserved_intent_id='a'*64,
         preview=dict(kind='regular', **fingerprint),
         authorization_generation=fingerprint['authorization_generation'])
-    pending = dict(intent_id='a'*64, action={'kind': 'regular'},
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 28, 15, tzinfo=timezone.utc)
+    plan = dict(plan, confirmed_for='c'*64)
+    action = dict(kind='regular', start_seconds=90, phase='D', boss=plan['boss'], round=24, instance_id='d1')
+    pending = dict(intent_id='a'*64, action=action, game_day='2026-12-28',
+        observed_at=(now - timedelta(minutes=7)).isoformat(), slot_confirmed_for=plan['confirmed_for'],
         ready={'evidence': {'consumption_authorization': authority}})
-    port = NS(opening_binding=lambda **_: pending, battle_start='sent',
+    port = NS(pending=pending, action=deepcopy(action), started=True, battle_start='sent',
+        now=lambda: now, plan=plan, calibration=value, unsettled_step='return_after_result',
         consumption_binding=lambda: fingerprint)
-    page = daily.ClanBattleDailyExecutionPage(value, plan, port)
+    port.opening_binding = daily.NativeClanDailyAdapter.opening_binding.__get__(port)
+    page = port.page = daily.ClanBattleDailyExecutionPage(value, plan, port)
+    page.bound = dict(action, formal=True, period=plan['period'])
     reader = daily._DailyTeamReader(plan, value, page)
     argv = NS(image=image, custom_recognition_param=json.dumps(nodes[late_reward]['custom_recognition_param']))
 
     page.current = 'battle'
     assert reader.analyze(context, argv) is None
     page.current = 'result'
+    with pytest.raises(RuntimeError, match='opening_binding_changed'):
+        port.opening_binding()
+    port.unsettled_step = 'waiting_for_result'
+    assert reader.analyze(context, argv) is None
+    port.unsettled_step = 'return_after_result'
+    page.bound['round'] += 1
+    assert reader.analyze(context, argv) is None
+    page.bound['round'] -= 1
+    port.battle_start = 'unknown'
+    assert reader.analyze(context, argv) is None
+    port.battle_start = 'sent'
     hits.clear()
     assert reader.analyze(context, argv) is None
     hits.update(f'CBDailyDialog_result_reward_{index}' for index in range(2))

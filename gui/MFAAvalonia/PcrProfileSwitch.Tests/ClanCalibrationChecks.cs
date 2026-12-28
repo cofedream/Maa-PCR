@@ -1034,8 +1034,17 @@ internal static class ClanCalibrationChecks
                 count++;
             }
             var targetError = $"clan_battle_{mode}_target_uncalibrated";
-            Reject(() => december.Require(DecemberPlan(4), mode, 2), $"december_{mode}_C4", targetError);
-            Reject(() => december.Require(DecemberPlan(1, "D"), mode, 2), $"december_{mode}_phase", targetError);
+            foreach (var stage in new[] { "C", "D" })
+                foreach (var boss in Enumerable.Range(1, 5))
+                {
+                    var job = DecemberPlan(boss, stage);
+                    december.Require(job, mode, 2);
+                    count++;
+                    foreach (var speed in new[] { 1, 4 })
+                        Reject(() => december.Require(job, mode, speed), $"december_{stage}{boss}_{speed}x", "daily_speed_invalid");
+                }
+            foreach (var stage in new[] { "A", "B", "E" })
+                Reject(() => december.Require(DecemberPlan(4, stage), mode, 2), $"unsupported_{stage}_{mode}", targetError);
             Reject(() => december.Require(DecemberPlan(1, period: "2026-11"), mode, 2), $"december_{mode}_period", targetError);
             foreach (var speed in new[] { 1, 4 })
                 Reject(() => december.Require(DecemberPlan(1), mode, speed), $"december_{mode}_{speed}x", "daily_speed_invalid");
@@ -1053,10 +1062,31 @@ internal static class ClanCalibrationChecks
                 "december_two_speed_" + boss);
             Check(december.CheckTarget("simulation", "2026-12", "C", boss, 1).Error != null
                 && december.CheckTarget("simulation", "2026-12", "C", boss, 4).Error != null
-                && december.CheckTarget("simulation", "2026-12", "D", boss, 2).Error != null
+                && december.CheckTarget("simulation", "2026-12", "D", boss, 2).Error == null
+                && december.CheckTarget("simulation", "2026-12", "D", boss, 1).Error != null
+                && december.CheckTarget("simulation", "2026-12", "D", boss, 4).Error != null
                 && december.CheckTarget("simulation", "2026-11", "C", boss, 2).Error != null,
                 "december_speed_and_phase_guard_" + boss);
         }
+        var reviewPlans = new JObject { ["slot_plans"] = new JObject {
+            ["1"] = DecemberPlan(1), ["2"] = DecemberPlan(4, "D"), ["3"] = DecemberPlan(3, "D") } };
+        var reviewNote = PcrClanDailyExecution.RequireCapabilities(reviewPlans, sourceRoot);
+        Check(reviewNote.Contains("D4") && reviewNote.Contains("D3") && !reviewNote.Contains("C1")
+            && reviewNote.Contains("建议先免费模拟"), "formal_preview_unrecorded_is_advisory");
+        var future = PcrClanCalibration.Read(sourceRoot, "202701141415");
+        Check(future.LayoutVersion == decemberVersion && future.Error == null, "future_layout_uses_latest_verified_profile");
+        foreach (var mode in new[] { "simulation", "formal", "carryover" })
+        {
+            foreach (var phase in new[] { "C", "D", "BC" })
+                foreach (int boss in Enumerable.Range(1, 5))
+                    Check(future.CheckTarget(mode, "2027-01", phase, boss, 2).Error == null, $"future_{mode}_{phase}{boss}");
+            foreach (var period in new[] { "2027-00", "2027-13", "", "2026-11" })
+                Check(future.CheckTarget(mode, period, "D", 3, 2).Error != null, "future_bad_period_" + mode);
+            foreach (var boss in new[] { 0, 6 })
+                Check(future.CheckTarget(mode, "2027-01", "C", boss, 2).Error != null, "future_bad_boss_" + mode);
+        }
+        foreach (var invalid in new[] { "202701141415X", "202611141415", "99999999999" })
+            Unavailable(PcrClanCalibration.Read(sourceRoot, invalid), "invalid_or_retired_layout_" + invalid);
         var local = Path.Combine(root, "speed-choice");
         var speedView = new PcrClanGuideView(sourceRoot, Path.Combine(local, "guide.json"), local);
         Field("displayCalibration").SetValue(speedView, december);
@@ -1072,8 +1102,14 @@ internal static class ClanCalibrationChecks
         Check(speedButton.IsVisible && speedButton.IsEnabled && !File.Exists(speedFile) && speedView.BattleSpeed == 1,
             "suggest_only_does_not_persist");
         speedFields["phase"].Text = "D";
-        Check(!speedButton.IsVisible && !File.Exists(speedFile), "no_speed_offer_for_invalid_pair");
+        Check(speedButton.IsVisible && !File.Exists(speedFile), "december_d2_speed_offer_only");
+        speedFields["boss"].Text = "4";
+        Check(speedButton.IsVisible && !File.Exists(speedFile) && summary.Text?.Contains("尚无随包实测记录") == true,
+            "unlisted_boss_can_choose_safe_speed_without_consent");
+        speedFields["phase"].Text = "E";
+        Check(!speedButton.IsVisible && !File.Exists(speedFile), "no_speed_offer_for_unknown_layout");
         speedFields["phase"].Text = "C";
+        speedFields["boss"].Text = "2";
         speedButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Check(!speedButton.IsVisible && speedView.BattleSpeed == 2 && PcrClanDailyExecution.Read(speedFile, out _).BattleSpeed == 2
             && speedView.ExecutionConfirmationForStart == null, "calibrated_speed_click_persists_mode_without_consent");

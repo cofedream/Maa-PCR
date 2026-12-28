@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "layout_period": "2026-12",
   "frame_size": [
     1280,
     720
@@ -1537,6 +1538,30 @@
     {
       "period": "2026-12",
       "phase": "C",
+      "boss": 5,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "D",
+      "boss": 1,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "D",
+      "boss": 2,
+      "speeds": [
+        2
+      ]
+    },
+    {
+      "period": "2026-12",
+      "phase": "D",
       "boss": 5,
       "speeds": [
         2
@@ -3618,6 +3643,21 @@
     {
       "period": "2026-12",
       "phase": "C",
+      "boss": 5
+    },
+    {
+      "period": "2026-12",
+      "phase": "D",
+      "boss": 1
+    },
+    {
+      "period": "2026-12",
+      "phase": "D",
+      "boss": 2
+    },
+    {
+      "period": "2026-12",
+      "phase": "D",
       "boss": 5
     }
   ],

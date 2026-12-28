@@ -55,8 +55,11 @@ internal sealed record PcrClanCodeBinding(string Source, string Calibration, str
         if (names.Count == 0) throw new InvalidDataException("clan_consent_source_missing");
         return FilesHash(root, names);
     }
-    internal static string CalibrationHash(string root, JObject plans)
+    internal bool SupportsCarry { get; init; }
+    internal static string CalibrationHash(string root, JObject plans) => ReadCalibration(root, plans, out _);
+    private static string ReadCalibration(string root, JObject plans, out bool supportsCarry)
     {
+        supportsCarry = true;
         var names = new HashSet<string>(StringComparer.Ordinal) { PcrClanCalibration.IndexPath };
         var index = PcrClanGuide.ReadJson(Local(root, PcrClanCalibration.IndexPath));
         if (PcrClanGuide.Stamp(Local(root, PcrClanCalibration.IndexPath)) != PcrClanCalibration.IndexSha256)
@@ -65,7 +68,8 @@ internal sealed record PcrClanCodeBinding(string Source, string Calibration, str
         {
             var checkedProfile = PcrClanCalibration.Read(root, version);
             if (checkedProfile.Error != null) throw new InvalidDataException(checkedProfile.Error);
-            var entry = ((JArray)index["entries"]!).OfType<JObject>().Single(e => (string?)e["content_version"] == version);
+            supportsCarry &= checkedProfile.Supports("carryover");
+            var entry = ((JArray)index["entries"]!).OfType<JObject>().Single(e => (string?)e["content_version"] == checkedProfile.LayoutVersion);
             void Add(string name, string expected)
             {
                 if (PcrClanGuide.Stamp(Local(root, name)) != expected) throw new InvalidDataException("clan_consent_calibration_changed");
@@ -88,7 +92,8 @@ internal sealed record PcrClanCodeBinding(string Source, string Calibration, str
     }
     internal static string CoreHash() => PcrClanGuide.Hash(File.ReadAllBytes(typeof(PcrAlphaOwner).Assembly.Location));
     internal static PcrClanCodeBinding Capture(string root, JObject config) => new(SourceHash(root),
-        CalibrationHash(root, (JObject)config["clan_battle_daily"]!["slot_plans"]!), CoreHash());
+        ReadCalibration(root, (JObject)config["clan_battle_daily"]!["slot_plans"]!, out var supportsCarry), CoreHash())
+        { SupportsCarry = supportsCarry };
 }
 
 internal static class PcrClanConsumptionConsent
@@ -97,6 +102,8 @@ internal static class PcrClanConsumptionConsent
     internal sealed record Preview(string Kind, int Count, string Text, DateTimeOffset Deadline)
     {
         internal int? SelectedSlot { get; set; }
+        internal bool IncludeCarry { get; set; }
+        internal List<string> CarryKeys { get; init; } = new();
     }
     private static bool Keys(JObject row, params string[] keys) => row.Properties().Select(p => p.Name).ToHashSet(StringComparer.Ordinal).SetEquals(keys);
     private static bool Integer(JToken? token, long low, long high) => token?.Type == JTokenType.Integer
@@ -162,8 +169,9 @@ internal static class PcrClanConsumptionConsent
         text.Append(review ? "上次首刀已开战，等待结算超时。Maa 刚刚读到普通剩余 3 次、补偿 0 次。\n"
                 + "请确认已重启游戏，并在个人记录的实战页核实今天没有出刀记录。若仍在战斗或无法确定，请取消。\n"
             : external ? "请选择今天已在程序外使用的一支队伍。仅登记已用队伍，不授权消费。\n"
-            : kind == "regular" ? $"本次只授权以下 {actions.Count} 次普通挑战；补偿另行确认。\n" : "本次只授权以下 1 次补偿；不新增普通挑战许可。\n");
+            : kind == "regular" ? $"确认后自动执行以下 {actions.Count} 次普通挑战。普通刀目标变化时重新核对。默认补偿另行确认。\n" : "本次只授权以下 1 次补偿；不新增普通挑战许可。\n");
         var slots = new HashSet<int>();
+        var carryKeys = new List<string>();
         foreach (var token in actions)
         {
             if (token is not JObject action || !Keys(action, "kind", "slot", "stock_index", "boss", "round", "phase", "instance_id", "start_seconds", "source_intent_id", "source_instance_id", "using_unit", "support_unit", "support_owner_viewer_id")
@@ -189,26 +197,47 @@ internal static class PcrClanConsumptionConsent
                 : !Integer(action["stock_index"], 0, 1000000) || !Digest(action["source_intent_id"]) || action["source_instance_id"]!.Type != JTokenType.String
                     || Text(action["source_instance_id"]) == instance)
                 throw new InvalidDataException("clan_consent_consumption_mode_mismatch");
-            if (review)
+            if (review || kind == "regular")
             {
                 var original = new JObject(new[] { "kind", "slot", "stock_index", "boss", "round", "phase", "instance_id", "start_seconds" }
                     .Select(k => new JProperty(k, action[k]!.DeepClone())));
                 binding["batch_id"] = preview["batch_id"]!.DeepClone();
                 var tokenId = PcrClanGuide.Fingerprint(new JObject { ["binding"] = binding, ["action"] = original });
-                if (tokenId != (string?)action["source_intent_id"]) throw new InvalidDataException("clan_interruption_start_mismatch");
+                if (review && tokenId != (string?)action["source_intent_id"]) throw new InvalidDataException("clan_interruption_start_mismatch");
+                if (!review && code.SupportsCarry)
+                {
+                    // Predict only the next instance of this exact stage and slot.
+                    var nextRound = (int)action["round"]! + 1;
+                    var next = PcrClanGuide.Fingerprint(new JObject { ["period"] = preview["period"], ["phase"] = phase,
+                        ["boss"] = action["boss"], ["round"] = nextRound });
+                    carryKeys.Add(CarryKey(tokenId, instance, nextRound, next));
+                }
             }
+            else if (kind == "carryover")
+                carryKeys.Add(CarryKey((string)action["source_intent_id"]!, (string)action["source_instance_id"]!,
+                    (int)action["round"]!, instance));
+
+            string CarryKey(string source, string from, int round, string to) =>
+                PcrClanGuide.Fingerprint(new JObject {
+                    ["invocation"] = request["invocation_id"], ["controller"] = request["controller_uuid"],
+                    ["root"] = request["root_task_id"], ["batch"] = preview["batch_id"],
+                    ["source"] = source, ["from"] = from, ["slot"] = action["slot"], ["phase"] = phase,
+                    ["boss"] = action["boss"], ["round"] = round, ["to"] = to,
+                    ["team"] = new JArray(units.Values<int>().Order()) });
             text.Append($"\n第 {action["slot"]} 刀 · {phase} 阶段 · BOSS {action["boss"]} · 第 {action["round"]} 轮\n具体实例：{instance}\n队伍：{string.Join(" / ", units.Values<int>())}\n");
             if (kind == "carryover") text.Append($"补偿库存 {action["stock_index"]} · {action["start_seconds"]} 秒\n来源主刀：{action["source_intent_id"]}\n来源实例：{action["source_instance_id"]}\n");
         }
         text.Append(review ? "\n本次只核对中断，不授权出刀。确认后会再次核对次数和库存，保留原开战记录，战果未知，不计伤害。\n"
                 + "本次任务到此结束。若要继续，请重新开始任务并核对新的挑战确认单。\n"
             : external ? "\n仅登记今天程序外已用队伍，不记为程序结算，不授权任何新挑战或补偿。后续普通挑战仍需单独确认。\n"
-            : "\n只对上述实例和次数有效。目标、账号、连接、程序或校准变化即失效；未确认结果不会重发。\n");
+            : "\n普通挑战只打清单中的目标。目标变化需重新核对，未确认结果不会重发。\n");
         text.Append("等待确认最长 120 秒。账号、连接、程序或校准变化即失效；停止任务会结束本次运行。");
-        return new(kind, review ? 0 : external ? 1 : actions.Count, text.ToString(), observed.AddSeconds(120));
+        return new(kind, review ? 0 : external ? 1 : actions.Count, text.ToString(), observed.AddSeconds(120))
+            { CarryKeys = carryKeys };
     }
     internal static async Task<JObject> AuthorizeAsync(JObject request, JObject config, PcrClanCodeBinding code,
-        Func<bool> sourceCurrent, Func<Preview, CancellationToken, Task<bool>> confirm, CancellationToken cancellation)
+        Func<bool> sourceCurrent, Func<Preview, CancellationToken, Task<bool>> confirm, CancellationToken cancellation,
+        HashSet<string> carryPermissions)
     {
         var frozen = (JObject)request.DeepClone(); var reply = (JObject)frozen.DeepClone(); reply["ok"] = false;
         try
@@ -218,8 +247,17 @@ internal static class PcrClanConsumptionConsent
             var preview = Describe(frozen, config, code, DateTimeOffset.UtcNow);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(preview.Deadline - DateTimeOffset.UtcNow);
-            if (!await confirm(preview, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false) || timeout.IsCancellationRequested
-                || DateTimeOffset.UtcNow >= preview.Deadline || !sourceCurrent()) return reply;
+            // No new ordinary budget. A grant is single-use even if the session stops during the final check.
+            var included = false;
+            lock (carryPermissions)
+            {
+                if (preview.Kind == "regular") carryPermissions.Clear();
+                if (preview.Kind == "carryover") included = carryPermissions.Remove(preview.CarryKeys.Single());
+            }
+            if ((!included && !await confirm(preview, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false))
+                || timeout.IsCancellationRequested || DateTimeOffset.UtcNow >= preview.Deadline || !sourceCurrent()) return reply;
+            if (preview.Kind == "regular" && preview.IncludeCarry)
+                lock (carryPermissions) carryPermissions.UnionWith(preview.CarryKeys);
             if (preview.Kind == "external_regular_baseline")
             {
                 if (preview.SelectedSlot is not (>= 1 and <= 3)) return reply;
@@ -234,7 +272,7 @@ internal static class PcrClanConsumptionConsent
     {
         var external = preview.Kind == "external_regular_baseline";
         var review = preview.Kind == "interrupted_regular_review";
-        var yes = new Button { Content = review ? "已重启并确认今日无实战记录" : preview.Kind == "regular" ? $"仅授权上述 {preview.Count} 次普通挑战" : "仅授权这 1 次补偿", IsDefault = false };
+        var yes = new Button { Content = review ? "已重启并确认今日无实战记录" : preview.Kind == "regular" ? $"确认并自动打 {preview.Count} 刀" : "仅授权这 1 次补偿", IsDefault = false };
         var no = new Button { Content = review ? "取消核对" : external ? "取消登记" : "取消本次消费", IsCancel = true };
         var stopButton = new Button { Content = "停止任务" };
         yes.Click += (_, _) => finish(true); no.Click += (_, _) => finish(false);
@@ -252,6 +290,15 @@ internal static class PcrClanConsumptionConsent
         else panel.Children.Add(yes);
         return panel;
     }
+    internal static CheckBox? CarryOption(Preview preview)
+    {
+        if (preview.Kind != "regular" || preview.CarryKeys.Count == 0) return null;
+        var carry = new CheckBox { IsChecked = false, Margin = new Thickness(0, 8, 0, 16),
+            Content = new TextBlock { TextWrapping = TextWrapping.Wrap,
+                Text = "本次自动使用原队补偿。只用本次普通刀实际获得的延长时间，限同阶段、同一首领的下一轮，每队最多一次。" } };
+        carry.IsCheckedChanged += (_, _) => preview.IncludeCarry = carry.IsChecked == true;
+        return carry;
+    }
     internal static async Task<bool> ShowAsync(Preview preview, CancellationToken cancellation, Action stop)
     {
         return await Dispatcher.UIThread.InvokeAsync(async () =>
@@ -267,6 +314,10 @@ internal static class PcrClanConsumptionConsent
             var buttons = Buttons(preview, value => window.Close(value && !cancellation.IsCancellationRequested), stop);
             var panel = new DockPanel { Margin = new Thickness(20), LastChildFill = true };
             DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons);
+            if (CarryOption(preview) is { } carry)
+            {
+                DockPanel.SetDock(carry, Dock.Bottom); panel.Children.Add(carry);
+            }
             panel.Children.Add(new ScrollViewer { Content = body, Margin = new Thickness(0, 0, 0, 16) }); window.Content = panel;
             using var registration = cancellation.Register(() => Dispatcher.UIThread.Post(() => { if (window.IsVisible) window.Close(false); }));
             return await window.ShowDialog<bool>(desktop.MainWindow);
@@ -307,6 +358,6 @@ public static partial class PcrAlphaOwner
             {
                 Revoke(session.Processor);
                 session.Processor.ViewModel?.StopTask();
-            }), session.Cancel.Token).ConfigureAwait(false);
+            }), session.Cancel.Token, session.ClanCarryPermissions).ConfigureAwait(false);
     }
 }
