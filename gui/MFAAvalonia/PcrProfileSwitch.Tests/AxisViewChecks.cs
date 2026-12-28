@@ -588,8 +588,9 @@ internal static class AxisViewChecks
             Dispatcher.UIThread.RunJobs();
             Check(PcrAxisLibrarySession.Load(configDirectory).BattleSeconds == 90
                 && battleSecondsBox.Text == "130" && battleSecondsBox.IsVisible
-                && !battlePreviewNote.IsVisible,
-                "simulation_ordinary_90_saved_without_preview");
+                && battlePreviewNote.IsVisible
+                && battlePreviewNote.Text == "返时 1:30 → 整体前移 0 秒，可执行 2/2 步",
+                "simulation_explicit_130_saved_as_return_mode_with_preview");
             Check(startPageSelector.SelectedItem?.ToString() == "队伍编组页面"
                 && startSceneSelector.SelectedItem?.ToString() == "公会战模拟战"
                 && PcrAxisLibrarySession.Load(configDirectory).StartPage == PcrAxisRunner.StartPageFormation
@@ -1162,11 +1163,11 @@ internal static class AxisViewChecks
             "simulation_without_battle_seconds_is_allowed_and_defaults_to_90");
         settingsWriter.SetBattleSeconds(90);
         reload.Invoke(guardView, null);
+        RejectGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
+            "simulation_explicit_130_boss_detail_rejected");
+        settingsWriter.ClearBattleSeconds();
+        reload.Invoke(guardView, null);
         var reviewed = Guard();
-        Check((int?)reviewed.Request["battle_seconds"] == 90
-            && (string?)reviewed.Request["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
-            && (string?)reviewed.Request["start_page"] == PcrAxisRunner.StartPageBossDetail,
-            "simulation_ordinary_90_boss_detail_reviewed");
         settingsWriter.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal);
         RejectGuard("设置已变化", "refuses_external_scene_change");
         settingsWriter.ClearBattleSeconds();
@@ -1180,11 +1181,15 @@ internal static class AxisViewChecks
             "formal_without_battle_seconds_is_allowed_and_defaults_to_90");
         settingsWriter.SetBattleSeconds(90);
         reload.Invoke(guardView, null);
-        Check((string?)Guard().Request["start_scene"] == PcrAxisRunner.StartSceneClanFormal,
-            "reloaded_scene_matches_reviewed_choice");
+        RejectGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
+            "formal_explicit_130_boss_detail_rejected");
+        settingsWriter.ClearBattleSeconds();
+        reload.Invoke(guardView, null);
         Check((int?)Guard().Request["battle_seconds"] == 90
-            && (string?)Guard().Request["start_page"] == PcrAxisRunner.StartPageBossDetail,
-            "formal_ordinary_knife_allows_boss_detail_with_90");
+            && (bool?)Guard().Request["return_mode"] == false
+            && (string?)Guard().Request["start_page"] == PcrAxisRunner.StartPageBossDetail
+            && (string?)Guard().Request["start_scene"] == PcrAxisRunner.StartSceneClanFormal,
+            "formal_ordinary_unfilled_knife_allows_boss_detail_with_90");
         settingsWriter.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
         RejectGuard("设置已变化", "refuses_external_start_page_change");
         reload.Invoke(guardView, null);
@@ -1459,16 +1464,20 @@ internal static class AxisViewChecks
         }
         Check(ReturnRowPreview(3).Text == "本次 0:30" && ReturnRowPreview(5).Text == "本场不执行",
             "row_preview_uses_clock_text_for_actual_targets");
-        // 90 seconds (130) is the ordinary knife: no preview, no row markers.
+        // Explicit 130/90 is a return-time run with zero offset: preview is shown
+        // and every saved row is executable at its original target.
         SetReturnText("90");
         Check(returnBox.Text == "130" && LibraryOf(returnView)!.BattleSeconds == 90
-            && !returnPreview.IsVisible && returnRows.Cast<object>().All(row =>
-                !((TextBlock)row.GetType().GetProperty("Preview")!.GetValue(row)!).IsVisible
-                && ((Button)row.GetType().GetProperty("Trigger")!.GetValue(row)!).Opacity == 1),
-            "ordinary_knife_90_hides_preview_and_restores_rows");
+            && returnPreview.IsVisible
+            && returnPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 8/8 步"
+            && ReturnRowPreview(0).IsVisible && ReturnRowPreview(0).Text == "本次 1:25"
+            && ReturnRowPreview(7).Text == "本次 0:00" && ReturnRowTriggerOpacity(7) == 1,
+            "explicit_130_90_shows_zero_offset_return_preview");
         SetReturnText("130");
-        Check(returnBox.Text == "130" && LibraryOf(returnView)!.BattleSeconds == 90,
-            "clock_130_saves_standard_90");
+        Check(returnBox.Text == "130" && LibraryOf(returnView)!.BattleSeconds == 90
+            && returnPreview.IsVisible
+            && returnPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 8/8 步",
+            "clock_130_saves_return_mode_90");
         // Invalid inputs are rejected and fall back to the last valid value 70; they
         // are never clamped to 90. The index is not rewritten by an invalid commit.
         SetReturnText("110");
@@ -1668,15 +1677,23 @@ internal static class AxisViewChecks
         Check(returnBox.IsVisible && returnBox.IsEnabled && returnBox.Text == "110"
             && returnPreview.IsVisible && returnPreview.Text == "返时 1:10 → 整体前移 20 秒，可执行 5/8 步",
             "returning_to_formal_restores_value_and_preview");
-        // Ordinary knife (T=90) still starts from 魔物详情页面 without any new block.
+        // Explicit 130 (T=90) is return mode and cannot start from 魔物详情页面.
         SetReturnText("130");
         returnPage.SelectedIndex = 1;
         Dispatcher.UIThread.RunJobs();
+        Check(returnPreview.IsVisible
+            && returnPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 8/8 步",
+            "explicit_130_preview_zero_offset_before_guard");
+        RejectReturnGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
+            "explicit_130_return_mode_rejects_boss_detail");
+        // The ordinary knife is the unfilled field: 90 seconds with no preview.
+        SetReturnText("");
         var ordinaryGuard = ReturnGuard();
         Check(!returnPreview.IsVisible && (int?)ordinaryGuard.Request["battle_seconds"] == 90
+            && (bool?)ordinaryGuard.Request["return_mode"] == false
             && (string?)ordinaryGuard.Request["start_page"] == PcrAxisRunner.StartPageBossDetail
             && (string?)ordinaryGuard.Request["confirmed_for"] == returnConfirmed,
-            "ordinary_knife_90_without_preview_start_allowed_from_boss_detail");
+            "ordinary_unfilled_90_without_preview_start_allowed_from_boss_detail");
         WithAxisRepository(() =>
         {
             PcrAxisRunner.RequireStartAllowed(returnConfig);
@@ -1784,22 +1801,38 @@ internal static class AxisViewChecks
             RejectReturnStart(() => PcrAxisRunner.CreateStartRequest(zeroConfig),
                 PcrAxisRunner.NoExecutableSteps, "zero_executable_requires_create_start_request");
         });
-        // Changing only T can make the same axis executable; ordinary knife stays
-        // unchanged and can start from 魔物详情页面.
+        // Explicit 130 (T=90) makes the same axis executable as return mode with
+        // zero offset; the ordinary unfilled field still starts from 魔物详情页面.
         zeroBox.Text = "130";
         Dispatcher.UIThread.RunJobs();
         commitReturn.Invoke(zeroView, null);
         Dispatcher.UIThread.RunJobs();
-        Check(zeroBox.Text == "130" && LibraryOf(zeroView)!.BattleSeconds == 90 && !zeroPreview.IsVisible,
-            "zero_steps_become_executable_at_90");
+        Check(zeroBox.Text == "130" && LibraryOf(zeroView)!.BattleSeconds == 90
+            && zeroPreview.IsVisible
+            && zeroPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 2/2 步",
+            "zero_steps_become_executable_at_explicit_130");
         zeroPage.SelectedIndex = 1;
         Dispatcher.UIThread.RunJobs();
-        Check((int?)zeroViewTypeGuard()["battle_seconds"] == 90
-            && (string?)zeroViewTypeGuard()["start_page"] == PcrAxisRunner.StartPageBossDetail,
-            "zero_axis_ordinary_knife_allowed_from_boss_detail");
+        RejectZeroGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
+            "zero_axis_explicit_130_boss_detail_rejected");
         JObject zeroViewTypeGuard() => (JObject)((PcrAxisStartGuard)(requireGuard.Invoke(zeroView, null)
             ?? throw new InvalidOperationException("axis_view_return_zero_guard_missing"))).Request;
         zeroPage.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
+        zeroBox.Text = "";
+        Dispatcher.UIThread.RunJobs();
+        commitReturn.Invoke(zeroView, null);
+        Dispatcher.UIThread.RunJobs();
+        Check(zeroBox.Text == "" && LibraryOf(zeroView)!.BattleSeconds == null && !zeroPreview.IsVisible,
+            "zero_axis_unfilled_field_hides_preview");
+        zeroPage.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        Check((int?)zeroViewTypeGuard()["battle_seconds"] == 90
+            && (bool?)zeroViewTypeGuard()["return_mode"] == false
+            && (string?)zeroViewTypeGuard()["start_page"] == PcrAxisRunner.StartPageBossDetail,
+            "zero_axis_ordinary_unfilled_90_allowed_from_boss_detail");
+        zeroPage.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
         zeroBox.Text = "70";
         Dispatcher.UIThread.RunJobs();
         commitReturn.Invoke(zeroView, null);
@@ -1844,21 +1877,35 @@ internal static class AxisViewChecks
         Dispatcher.UIThread.RunJobs();
         RejectZeroGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
             "simulation_zero_return_boss_detail_page_rejected");
-        // T=90 simulation from boss_detail is the ordinary automatic simulation:
-        // no preview, request 90, old page rule still allowed.
+        // Explicit 130 simulation is return mode: it shows the zero-offset
+        // preview and is refused from boss_detail; the unfilled field is the
+        // ordinary simulation and still allows boss_detail.
         zeroBox.Text = "130";
         Dispatcher.UIThread.RunJobs();
         commitReturn.Invoke(zeroView, null);
         Dispatcher.UIThread.RunJobs();
-        Check(zeroBox.Text == "130" && LibraryOf(zeroView)!.BattleSeconds == 90 && !zeroPreview.IsVisible
+        Check(zeroBox.Text == "130" && LibraryOf(zeroView)!.BattleSeconds == 90
+            && zeroPreview.IsVisible
+            && zeroPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 2/2 步"
             && LibraryOf(zeroView)!.StartPage == PcrAxisRunner.StartPageBossDetail
             && LibraryOf(zeroView)!.StartScene == PcrAxisRunner.StartSceneClanSimulation,
-            "simulation_zero_steps_ordinary_90_hides_preview");
+            "simulation_explicit_130_shows_zero_offset_preview");
+        RejectZeroGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
+            "simulation_explicit_130_boss_detail_rejected");
+        zeroBox.Text = "";
+        Dispatcher.UIThread.RunJobs();
+        commitReturn.Invoke(zeroView, null);
+        Dispatcher.UIThread.RunJobs();
+        Check(zeroBox.Text == "" && LibraryOf(zeroView)!.BattleSeconds == null && !zeroPreview.IsVisible
+            && LibraryOf(zeroView)!.StartPage == PcrAxisRunner.StartPageBossDetail
+            && LibraryOf(zeroView)!.StartScene == PcrAxisRunner.StartSceneClanSimulation,
+            "simulation_ordinary_unfilled_hides_preview");
         var zeroSimOrdinaryGuard = zeroViewTypeGuard();
         Check((int?)zeroSimOrdinaryGuard["battle_seconds"] == 90
+            && (bool?)zeroSimOrdinaryGuard["return_mode"] == false
             && (string?)zeroSimOrdinaryGuard["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
             && (string?)zeroSimOrdinaryGuard["start_page"] == PcrAxisRunner.StartPageBossDetail,
-            "simulation_zero_steps_ordinary_90_boss_detail_allowed");
+            "simulation_ordinary_unfilled_90_boss_detail_allowed");
         WithAxisRepository(() =>
         {
             PcrAxisRunner.RequireStartAllowed(zeroConfig);
@@ -2009,7 +2056,7 @@ internal static class AxisViewChecks
             && SimRowPreview(7).Text == "本场不执行" && SimRowSeconds(7).Text == "0",
             "simulation_row_preview_shows_actual_target_and_gray_skips");
         RejectSimGuard("使用延长时间", "simulation_return_mode_rejects_boss_detail");
-        RejectSimGuard("返时刀（小于 1:30）需从队伍编组页开始", "simulation_boss_detail_message_explains_formation");
+        RejectSimGuard("返时刀需从队伍编组页开始", "simulation_boss_detail_message_explains_formation");
         RejectSimGuard("队伍编组页面", "simulation_boss_detail_message_names_formation");
         RejectSimGuard(PcrAxisRunner.BattleSecondsStartPageInvalid, "simulation_boss_detail_rejection_code");
         WithAxisRepository(() =>
@@ -2044,11 +2091,12 @@ internal static class AxisViewChecks
         Dispatcher.UIThread.RunJobs();
         commitReturn.Invoke(simView, null);
         Dispatcher.UIThread.RunJobs();
-        Check(simBox.Text == "130" && LibraryOf(simView)!.BattleSeconds == 90 && !simPreview.IsVisible
-            && simRows.Cast<object>().All(row =>
-                !((TextBlock)row.GetType().GetProperty("Preview")!.GetValue(row)!).IsVisible
-                && ((Button)row.GetType().GetProperty("Trigger")!.GetValue(row)!).Opacity == 1),
-            "simulation_ordinary_90_hides_preview_and_restores_rows");
+        Check(simBox.Text == "130" && LibraryOf(simView)!.BattleSeconds == 90
+            && simPreview.IsVisible
+            && simPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 8/8 步"
+            && SimRowPreview(0).IsVisible && SimRowPreview(0).Text == "本次 1:25"
+            && SimRowPreview(7).Text == "本次 0:00" && SimRowTriggerOpacity(7) == 1,
+            "simulation_explicit_130_shows_zero_offset_preview");
         simBox.Text = "70";
         Dispatcher.UIThread.RunJobs();
         commitReturn.Invoke(simView, null);
@@ -2077,19 +2125,30 @@ internal static class AxisViewChecks
         Check((bool)viewType.GetProperty("HasConfirmedPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(simView)!,
             "simulation_edit_cycle_can_be_reconfirmed_for_start");
-        // T=90 simulation keeps the old automatic flow from 魔物详情页面, no preview.
+        // Explicit 130 simulation is return mode and is refused from 魔物详情页面;
+        // the unfilled field is the ordinary simulation and still allows it.
         simBox.Text = "130";
         Dispatcher.UIThread.RunJobs();
         commitReturn.Invoke(simView, null);
         Dispatcher.UIThread.RunJobs();
         simPage.SelectedIndex = 1;
         Dispatcher.UIThread.RunJobs();
+        Check(simPreview.IsVisible
+            && simPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 8/8 步",
+            "simulation_explicit_130_preview_zero_offset");
+        RejectSimGuard(PcrAxisRunner.BattleSecondsStartPageInvalid,
+            "simulation_explicit_130_boss_detail_rejected");
+        simBox.Text = "";
+        Dispatcher.UIThread.RunJobs();
+        commitReturn.Invoke(simView, null);
+        Dispatcher.UIThread.RunJobs();
         var simOrdinaryGuard = SimGuard();
         Check(!simPreview.IsVisible && (int?)simOrdinaryGuard.Request["battle_seconds"] == 90
+            && (bool?)simOrdinaryGuard.Request["return_mode"] == false
             && (string?)simOrdinaryGuard.Request["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
             && (string?)simOrdinaryGuard.Request["start_page"] == PcrAxisRunner.StartPageBossDetail
             && (string?)simOrdinaryGuard.Request["confirmed_for"] == simConfirmed,
-            "simulation_ordinary_90_boss_detail_guard_allowed_without_preview");
+            "simulation_ordinary_unfilled_90_boss_detail_guard_allowed_without_preview");
         WithAxisRepository(() =>
         {
             PcrAxisRunner.RequireStartAllowed(simConfig);
@@ -2100,7 +2159,7 @@ internal static class AxisViewChecks
         // Training ground ignores the stored value and sends the fixed 90.
         simScene.SelectedIndex = 3;
         Dispatcher.UIThread.RunJobs();
-        Check(LibraryOf(simView)!.BattleSeconds == 90 && !simBox.IsVisible && !simBox.IsEnabled
+        Check(LibraryOf(simView)!.BattleSeconds == null && !simBox.IsVisible && !simBox.IsEnabled
             && simBox.Text == "" && !simPreview.IsVisible,
             "simulation_to_training_ground_hides_field_and_keeps_value");
         var simTrainingGuard = SimGuard();
@@ -2244,15 +2303,18 @@ internal static class AxisViewChecks
                 && (string?)startupGuard.Request["start_scene"] == PcrAxisRunner.StartSceneClanFormal
                 && (string?)startupGuard.Request["start_page"] == PcrAxisRunner.StartPageFormation,
                 "guard_still_passes_after_startup_intermediate_false");
-            // The same sequence with ordinary knife T=90 must also let Start proceed.
+            // The same sequence with explicit 130 (return mode at T=90) must also let Start proceed.
             PcrAxisLibrarySession.Load(hookConfig).SetBattleSeconds(90);
             reloadHook.Invoke(hookView, null);
-            Check(hookBox.Text == "130" && !hookPreview.IsVisible, "ordinary_knife_loaded_before_startup_check");
+            Check(hookBox.Text == "130" && hookPreview.IsVisible
+                && hookPreview.Text == "返时 1:30 → 整体前移 0 秒，可执行 1/1 步",
+                "explicit_130_return_mode_loaded_before_startup_check");
             hookModel.IsRunning = true;
             hookModel.IsRunning = false;
             Check(PcrAxisLibrarySession.Load(hookConfig).BattleSeconds == 90 && hookNotified == 0
-                && hookBox.Text == "130" && (int?)HookGuard().Request["battle_seconds"] == 90,
-                "ordinary_knife_90_survives_startup_intermediate_false");
+                && hookBox.Text == "130" && (int?)HookGuard().Request["battle_seconds"] == 90
+                && (bool?)HookGuard().Request["return_mode"] == true,
+                "explicit_130_return_mode_survives_startup_intermediate_false");
             // Training scene: an intermediate false keeps the stored page value too
             // (the request itself remains fixed to 90).
             PcrAxisLibrarySession.Load(hookConfig).SetStartSettings(

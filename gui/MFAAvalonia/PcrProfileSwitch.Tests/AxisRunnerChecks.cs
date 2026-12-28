@@ -670,6 +670,7 @@ internal static class AxisRunnerChecks
         var returnRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
             PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 70);
         Check((int?)returnRequest["battle_seconds"] == 70
+            && (bool?)returnRequest["return_mode"] == true
             && (string?)returnRequest["start_page"] == PcrAxisRunner.StartPageFormation
             && (string?)returnRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
             && (string?)returnRequest["confirmed_for"] == requestDocument.ConfirmedFor
@@ -682,6 +683,7 @@ internal static class AxisRunnerChecks
         var simulationReturnRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
             PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation, 70);
         Check((int?)simulationReturnRequest["battle_seconds"] == 70
+            && (bool?)simulationReturnRequest["return_mode"] == true
             && (string?)simulationReturnRequest["start_page"] == PcrAxisRunner.StartPageFormation
             && (string?)simulationReturnRequest["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
             && (string?)simulationReturnRequest["confirmed_for"] == requestDocument.ConfirmedFor
@@ -695,7 +697,7 @@ internal static class AxisRunnerChecks
             {
                 var ordinary = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
                     page, clanScene, 90);
-                Check((int?)ordinary["battle_seconds"] == 90,
+                Check((int?)ordinary["battle_seconds"] == 90 && (bool?)ordinary["return_mode"] == false,
                     "clan_scene_ordinary_90_allows_" + clanScene + "_" + page);
                 if (page == PcrAxisRunner.StartPageBossDetail)
                 {
@@ -704,6 +706,28 @@ internal static class AxisRunnerChecks
                 }
             }
         }
+        // Explicit 130 (T=90) is return mode: formation-page start, round-trips,
+        // and the immediate build rejects a boss-detail start while blank 90 stays ordinary.
+        var explicit130Request = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 90, true);
+        Check((int?)explicit130Request["battle_seconds"] == 90
+            && (bool?)explicit130Request["return_mode"] == true,
+            "explicit_130_formal_request_is_return_mode");
+        var explicit130Simulation = PcrAxisRunner.CreateRequest(requestDocument, catalog,
+            PcrAxisRunner.EndModeFull, PcrAxisRunner.StartPageFormation,
+            PcrAxisRunner.StartSceneClanSimulation, 90, true);
+        Check((int?)explicit130Simulation["battle_seconds"] == 90
+            && (bool?)explicit130Simulation["return_mode"] == true,
+            "explicit_130_simulation_request_is_return_mode");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal, 90, true),
+            "explicit_130_rejects_boss_detail_formal");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanSimulation, 90, true),
+            "explicit_130_rejects_boss_detail_simulation");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 70, false),
+            "ordinary_mode_requires_standard_90");
         foreach (var scene in PcrAxisRunner.StartScenes.Where(scene => !PcrAxisRunner.SupportsBattleSeconds(scene)))
         {
             foreach (var page in PcrAxisRunner.StartPages)
@@ -736,7 +760,7 @@ internal static class AxisRunnerChecks
         }
         catch (InvalidDataException ex) { simulationBossDetailMessage = ex.Message; }
         Check(simulationBossDetailMessage != null
-            && simulationBossDetailMessage.Contains("返时刀（小于 1:30）需从队伍编组页开始", StringComparison.Ordinal)
+            && simulationBossDetailMessage.Contains("返时刀需从队伍编组页开始", StringComparison.Ordinal)
             && simulationBossDetailMessage.Contains("使用延长时间", StringComparison.Ordinal)
             && simulationBossDetailMessage.Contains("队伍编组页面", StringComparison.Ordinal)
             && simulationBossDetailMessage.EndsWith(PcrAxisRunner.BattleSecondsStartPageInvalid, StringComparison.Ordinal),
@@ -784,6 +808,18 @@ internal static class AxisRunnerChecks
             "simulation_contract_allows_return_mode_with_no_executable_row");
         WithCheckoutRepository(() =>
         {
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)explicit130Request.DeepClone()),
+                    explicit130Request), "explicit_130_formal_return_mode_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)explicit130Simulation.DeepClone()),
+                    explicit130Simulation), "explicit_130_simulation_return_mode_request_round_trips");
+            var mismatchedMode = (JObject)returnRequest.DeepClone();
+            mismatchedMode["return_mode"] = false;
+            Reject(() => PcrAxisRunner.RequireRequest(mismatchedMode),
+                "return_seconds_70_requires_return_mode_true");
+            var nonBooleanMode = (JObject)explicit130Request.DeepClone();
+            nonBooleanMode["return_mode"] = "true";
+            Reject(() => PcrAxisRunner.RequireRequest(nonBooleanMode),
+                "return_mode_must_be_boolean");
             Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)returnRequest.DeepClone()), returnRequest),
                 "return_request_round_trips");
             Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)minimumRequest.DeepClone()), minimumRequest),

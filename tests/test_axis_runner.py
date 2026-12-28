@@ -39,7 +39,9 @@ def document():
 
 
 def request_from_document(doc, *, end_mode='full', start_page='boss_detail',
-        start_scene='training', battle_seconds=90):
+        start_scene='training', battle_seconds=90, return_mode=None):
+    if return_mode is None:
+        return_mode = type(battle_seconds) is int and battle_seconds < 90
     names = {str(unit): '角色' + str(unit) for unit in doc['units']}
     request = dict(version=1, kind='axis_runner',
         units=[dict(unit_id=unit, name=names[str(unit)]) for unit in doc['units']],
@@ -53,7 +55,7 @@ def request_from_document(doc, *, end_mode='full', start_page='boss_detail',
               for step in doc['axis']],
         confirmed_for=axis_contract.fingerprint(doc), adapter='axis_runner_v1',
         execution_available=True, end_mode=end_mode, start_page=start_page,
-        start_scene=start_scene, battle_seconds=battle_seconds)
+        start_scene=start_scene, battle_seconds=battle_seconds, return_mode=return_mode)
     return axis_contract.validate_request(request)
 
 
@@ -2903,7 +2905,8 @@ def row(seconds, unit_id, *, auto=None, set_by_unit=None, delay_ms=None):
 
 
 def axis_request_for(rows, *, speed=1, auto=False, sets=None, end_mode='full',
-        battle_seconds=90, start_page='boss_detail', start_scene='training'):
+        battle_seconds=90, start_page='boss_detail', start_scene='training',
+        return_mode=None):
     doc = document()
     doc['battle_speed'] = speed
     doc['auto'] = auto
@@ -2912,7 +2915,7 @@ def axis_request_for(rows, *, speed=1, auto=False, sets=None, end_mode='full',
         doc['set_by_unit'][str(unit)] = value
     doc['axis'] = rows
     return request_from_document(doc, end_mode=end_mode, start_page=start_page,
-        start_scene=start_scene, battle_seconds=battle_seconds)
+        start_scene=start_scene, battle_seconds=battle_seconds, return_mode=return_mode)
 
 
 def resumed_for(request):
@@ -5286,6 +5289,27 @@ def test_request_fixture_carries_standard_battle_seconds():
     assert formal['confirmed_for'] == axis_contract.fingerprint(document())
 
 
+def test_explicit_130_is_a_return_time_run_and_confirms_the_formal_carry_dialog(
+        calibration, tmp_path, monkeypatch):
+    """显式填 130（T=90）仍是返时刀：战前必须编队页，正式战自动确认返还时间。"""
+    messages = []
+    monkeypatch.setattr(module.player_log, 'text', messages.append)
+    request = request_from_document(document(), start_page='formation',
+        start_scene='clan_formal', battle_seconds=90, return_mode=True)
+    assert request['battle_seconds'] == 90 and request['return_mode'] is True
+    runner, events, _ = start_script_runner(calibration, request, tmp_path,
+        pages=['AXPage_formation', 'AXPage_carry_confirm', 'AXPage_battle', 'AXPage_paused'],
+        choose=scene_choose(AXTrainingStart='AXTrainingStart'))
+    runner.read_clock = lambda: 90
+    result = runner.run_startup()
+    assert result['outcome'] == 'complete' and result.get('error') is None
+    assert result['battle_seconds'] == 90 and result['offset'] == 0
+    assert result['return_mode'] is True
+    assert events == ['configure', 'AXStartBattle', 'AXCarryConfirm', 'AXOpenMenu']
+    assert module.FORMAL_RETURN_WARNING.format(seconds=90, offset=0) in messages
+    assert module.FORMAL_START_WARNING not in messages
+
+
 def test_request_summary_records_battle_seconds_and_step_counts(axis_request):
     from pcr_maa.axis_runner import request_summary
     standard = request_summary(axis_request)
@@ -5484,6 +5508,7 @@ def test_return_mode_start_page_fallback_is_refused_with_zero_input(calibration,
     else:
         raw = deepcopy(request_from_document(document()))
     raw['battle_seconds'] = 70
+    raw['return_mode'] = True
     runner = runner_for(calibration, raw, tmp_path)
     events = []
     runner.configure = lambda: events.append('configure')
@@ -5806,6 +5831,7 @@ def test_simulation_return_mode_training_scene_stays_refused_before_any_input(ca
     raw = deepcopy(request_from_document(document(), start_page='formation',
         start_scene='clan_simulation'))
     raw['battle_seconds'] = 70
+    raw['return_mode'] = True
     # A training scene is still only valid at T=90; the fallback below reaches
     # the runner only because the request was edited after validation.
     raw['start_scene'] = 'training'

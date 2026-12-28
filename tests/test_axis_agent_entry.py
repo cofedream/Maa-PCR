@@ -747,6 +747,21 @@ def test_axis_return_mode_success_summary_shows_original_and_actual_counts():
         '打轴器：战斗内已按轴执行 2/3 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。')
 
 
+def test_explicit_130_return_mode_summary_uses_return_wording():
+    report = return_axis_result(battle_seconds=90, offset=0, source_total=3,
+        skipped_steps=0, return_mode=True,
+        axis=dict(battle_seconds=90, offset=0, source_total=3, skipped_steps=0,
+            return_mode=True, total=3,
+            executed=[dict(index=0), dict(index=1), dict(index=2)], ticks=12,
+            skipped=[]))
+    text = gui_contract.result_text(report)
+    lines = text.split('\n')
+    assert len(lines) == 2
+    assert lines[0] == ('打轴器：返时刀本次战斗 90 秒（整体前移 0 秒）：战斗内已按轴执行 3/3 步'
+        '（原轴 3 步，本场跳过 0 步；含 UB 释放确认、AUTO／SET 切换与跳秒行）。')
+    assert '已停止' not in text
+
+
 @pytest.mark.parametrize('reason,fragment', [
     ('axis_runner_battle_seconds_start_page_invalid:boss_detail', '必须从队伍编组页开始'),
     ('axis_runner_battle_seconds_invalid:70', '只有公会战正式战与模拟战可以填写'),

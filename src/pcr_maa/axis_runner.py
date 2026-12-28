@@ -32,6 +32,7 @@ def request_summary(request):
         end_mode=request['end_mode'], start_page=request['start_page'],
         start_scene=request['start_scene'],
         battle_seconds=request.get('battle_seconds', 90), offset=offset,
+        return_mode=request.get('return_mode', False),
         executable_steps=len(executable), skipped_steps=len(skipped))
 
 

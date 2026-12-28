@@ -63,7 +63,8 @@ def _executed_text(result):
     axis = result.get('axis') or {}
     executed = axis.get('executed') or []
     seconds = axis.get('battle_seconds', result.get('battle_seconds', 90))
-    if type(seconds) is int and seconds < 90:
+    return_mode = axis.get('return_mode', result.get('return_mode')) is True
+    if return_mode or (type(seconds) is int and seconds < 90):
         offset = axis.get('offset', result.get('offset', 90 - seconds))
         source_total = axis.get('source_total', result.get('source_total', 0))
         skipped = axis.get('skipped_steps', result.get('skipped_steps', 0))
@@ -232,7 +233,8 @@ def summary(report, *, player=False):
     if isinstance(axis, dict) and axis.get('total'):
         stopped = f"战斗内已按轴执行 {len(axis.get('executed') or [])}/{axis['total']} 步后停止。"
         seconds = axis.get('battle_seconds', result.get('battle_seconds'))
-        if type(seconds) is int and seconds < 90:
+        return_mode = axis.get('return_mode', result.get('return_mode')) is True
+        if return_mode or (type(seconds) is int and seconds < 90):
             stopped += (f"（返时刀本次战斗 {seconds} 秒，整体前移 "
                 f"{axis.get('offset', result.get('offset', 90 - seconds))} 秒；原轴 "
                 f"{axis.get('source_total', result.get('source_total', 0))} 步，本场跳过 "

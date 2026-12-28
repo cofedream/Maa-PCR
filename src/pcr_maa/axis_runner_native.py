@@ -1362,16 +1362,17 @@ class NativeAxisRunner:
         # 开始设置 for this run only: the starting page and the scene to verify.
         self.start_page = request['start_page']
         self.start_scene = request['start_scene']
-        # 返时刀 for this run only: battle_seconds (T) and the uniform shift
-        # offset = 90 - T. T=90 is the unchanged ordinary run (offset 0).
+        # 返时刀 for this run only: return_mode records whether the 返时 field
+        # was explicitly filled (including 130/1:30, T=90). An unfilled field is
+        # the ordinary run. The uniform shift is offset = 90 - T; an explicit
+        # 130 is return mode with offset 0 and no skipped rows.
         self.battle_seconds = request.get('battle_seconds', 90)
         if (type(self.battle_seconds) is int
                 and MIN_BATTLE_SECONDS <= self.battle_seconds <= MAX_BATTLE_SECONDS):
             self.offset = 90 - self.battle_seconds
         else:
             self.offset = 0
-        self.return_mode = (type(self.battle_seconds) is int
-            and MIN_BATTLE_SECONDS <= self.battle_seconds < 90)
+        self.return_mode = request.get('return_mode') is True
         self._training_detail_verified = False
         self.characters = None
         # TP bar thresholds: "a bar reads empty" identifies a release/dim frame,
@@ -1807,9 +1808,9 @@ class NativeAxisRunner:
             if formal_auto:
                 targets.append('AXPage_formal_confirm')
             if formal_auto:
-                # Formal auto-confirm carry; T=90 formal still watches for an
-                # unexpected carry dialog to stop safely. Simulation never
-                # shows this dialog, so it is not a wait target there.
+                # Formal auto-confirm carry; ordinary formal (返时栏留空) still
+                # watches for an unexpected carry dialog to stop safely.
+                # Simulation never shows this dialog, so it is not a wait target.
                 targets.append('AXPage_carry_confirm')
         while True:
             remaining = deadline - time.monotonic()
@@ -1925,7 +1926,7 @@ class NativeAxisRunner:
                 self.start_scene]
 
     def _formal_start_warning(self):
-        """The formal-battle warning: ordinary wording at T=90, return words below."""
+        """The formal-battle warning: return words for an explicit 返时 value."""
         if self.return_mode:
             return FORMAL_RETURN_WARNING.format(seconds=self.battle_seconds,
                 offset=self.offset)
@@ -2935,9 +2936,10 @@ class NativeAxisRunner:
         order = units_of(self.request)
         auto = self.request['auto']
         sets = {int(unit): bool(value) for unit, value in self.request['set_by_unit'].items()}
-        # Return mode shifts every target by 90 - T; rows whose actual target is
-        # zero or below are skipped for this run (always a tail of the saved
-        # order). T=90 keeps the saved rows and targets exactly.
+        # Return time shorter than 90 shifts every target by 90 - T; rows whose
+        # actual target is zero or below are skipped for this run (always a tail
+        # of the saved order). T=90 (ordinary or explicit 130 return mode) keeps
+        # the saved rows and targets exactly.
         _, executable, _ = battle_plan(self.request)
         actual = {entry['index']: entry['remaining_seconds'] for entry in executable}
         rows = []
@@ -2964,6 +2966,7 @@ class NativeAxisRunner:
         _, _, skipped = battle_plan(self.request)
         return dict(executed=list(executed), total=total, early_end=early, ticks=len(times),
             battle_seconds=self.battle_seconds, offset=self.offset,
+            return_mode=self.return_mode,
             source_total=len(self.request['axis']), skipped_steps=len(skipped),
             skipped=list(skipped),
             max_tick_ms=round(max(times), 1) if times else None,
@@ -3658,15 +3661,17 @@ class NativeAxisRunner:
             paused_for_user=False, start_page=None, start_scene=self.start_scene,
             start_variant=None, return_page=None, end_mode=self.end_mode,
             battle_seconds=self.battle_seconds, offset=self.offset,
+            return_mode=self.return_mode,
             source_total=len(self.request['axis']), skipped_steps=0)
         clan = False
         try:
             seconds = self.battle_seconds
             if (type(seconds) is not int
                     or not MIN_BATTLE_SECONDS <= seconds <= MAX_BATTLE_SECONDS
-                    or (seconds != 90 and self.start_scene not in RETURN_TIME_SCENES)):
+                    or (self.return_mode and self.start_scene not in RETURN_TIME_SCENES)
+                    or (not self.return_mode and seconds != 90)):
                 raise RuntimeError('axis_runner_battle_seconds_invalid:' + str(seconds))
-            if seconds < 90 and self.start_page != START_PAGE_FORMATION:
+            if self.return_mode and self.start_page != START_PAGE_FORMATION:
                 raise RuntimeError('axis_runner_battle_seconds_start_page_invalid:'
                     + str(self.start_page))
             speed = self.request['battle_speed']
@@ -3685,9 +3690,9 @@ class NativeAxisRunner:
                     + str(len(self.request['axis'])) + ' 步，本场可执行 '
                     + str(len(executable)) + ' 步，跳过 ' + str(len(skipped))
                     + ' 步（跳过的步骤不触发、不改轴）。')
-            # Zero executable steps is refused for return mode only: T=90 keeps
-            # the old behaviour, where an empty axis simply runs its startup and
-            # ends without battle-time steps.
+            # Zero executable steps is refused for return mode only (including
+            # explicit 130): an ordinary unfilled 90-second run keeps the old
+            # behaviour, where an empty axis simply runs its startup and ends.
             if self.return_mode and not executable:
                 raise RuntimeError('axis_runner_no_executable_steps:' + str(seconds))
             self.configure()

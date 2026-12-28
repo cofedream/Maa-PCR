@@ -900,11 +900,13 @@ public static class PcrAxisRunner
     // The opening pause/resume leaves about 85 seconds before the battle ends, so
     // a confirmed step above this can never be reached. The saved range stays 0..89.
     public const int MaxExecutableSeconds = 85;
-    // 返时刀: the run's total battle time T is page-level request data. T=90 is the
-    // unchanged ordinary run; 6..89 enter return mode and shift every target by
-    // 90-T, skipping rows whose actual target would be <=0. Both clan_formal and
-    // clan_simulation may set it; training and training_ground always run with the
-    // standard 90 seconds.
+    // 返时刀: the run's total battle time T is page-level request data. Filling
+    // 返时 (including 130/1:30, T=90) sends return_mode=true and runs the
+    // return-time flow: formation-page start, formal carry confirm, and for
+    // T<90 a shift of every target by 90-T with unreachable rows skipped.
+    // Leaving 返时 blank is the ordinary run (T=90, return_mode=false).
+    // Both clan_formal and clan_simulation accept 返时; training and
+    // training_ground always run the ordinary 90 seconds.
     public const int BattleSecondsStandard = 90;
     public const int MinBattleSeconds = 6;
     public const int MaxBattleSeconds = 90;
@@ -912,13 +914,16 @@ public static class PcrAxisRunner
     public const string BattleSecondsStartPageInvalid = "[axis_runner_battle_seconds_start_page_invalid]";
     public const string NoExecutableSteps = "[axis_runner_no_executable_steps]";
     private const string ReturnStartPageMessage =
-        "返时刀（小于 1:30）需从队伍编组页开始：请先在游戏内选好“使用延长时间”并停在编队页，把开始页面改为“队伍编组页面”后重试。"
+        "返时刀需从队伍编组页开始：请先在游戏内选好“使用延长时间”并停在编队页，把开始页面改为“队伍编组页面”后重试。"
         + BattleSecondsStartPageInvalid;
     private const string NonFormalBattleMessage =
         "只有公会战正式战与模拟战可填返时；训练模式和大家的训练场固定按 90 秒执行。"
         + BattleSecondsInvalid;
     private const string BattleSecondsRangeMessage =
         "无效：可填 6～90 或 101～130，不要带冒号。" + BattleSecondsInvalid;
+    private const string BattleSecondsModeMessage =
+        "无效：返时栏留空时按 90 秒普通刀执行；填写返时（含 130）才是返时刀。"
+        + BattleSecondsInvalid;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
@@ -926,7 +931,7 @@ public static class PcrAxisRunner
     private static readonly HashSet<string> LegacyStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
     private static readonly HashSet<string> RequestKeys = new(StringComparer.Ordinal)
-        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available", "end_mode", "start_page", "start_scene", "battle_seconds" };
+        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available", "end_mode", "start_page", "start_scene", "battle_seconds", "return_mode" };
     private static readonly HashSet<string> RequestUnitKeys = new(StringComparer.Ordinal) { "unit_id", "name" };
     private static readonly HashSet<string> RequestStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit", "delay_ms" };
@@ -1092,9 +1097,10 @@ public static class PcrAxisRunner
             ? "本次 " + FormatBattleClock(target) : "本场不执行";
     }
 
-    // clan_formal and clan_simulation use the 返时栏 (T=90 is the ordinary/standard
-    // run); training and training_ground are fixed to 90 and ignore any stored
-    // value. An unfilled clan value (null) is treated as the standard 90 seconds.
+    // clan_formal and clan_simulation use the 返时栏: an unfilled value (null) is
+    // the ordinary 90-second run, while any explicit value (including 90/130) is
+    // return mode. Training and training_ground are fixed to ordinary 90 seconds
+    // and ignore any stored value.
     public static bool SupportsBattleSeconds(string? startScene)
         => startScene is StartSceneClanFormal or StartSceneClanSimulation;
 
@@ -1104,6 +1110,11 @@ public static class PcrAxisRunner
             return storedBattleSeconds ?? BattleSecondsStandard;
         return BattleSecondsStandard;
     }
+
+    // Explicit 返时 (including 130/1:30) is return mode; only an unfilled field
+    // on a clan scene is the ordinary run.
+    public static bool IsReturnMode(string? startScene, int? storedBattleSeconds)
+        => SupportsBattleSeconds(startScene) && storedBattleSeconds is not null;
 
     public static string StatePath(string configDirectory) => Path.Combine(configDirectory, "axis-runner.json");
     public static string DefaultStatePath => StatePath(AppPaths.ConfigDirectory);
@@ -1343,13 +1354,18 @@ public static class PcrAxisRunner
     // direct callers that pass no scene use an explicit training scene, never auto.
     public static JObject CreateRequest(PcrAxisDocument document, PcrAxisCatalog catalog,
         string endMode = EndModeFull, string startPage = DefaultStartPage, string startScene = StartSceneTraining,
-        int battleSeconds = BattleSecondsStandard)
+        int battleSeconds = BattleSecondsStandard, bool? returnMode = null)
     {
         Validate(document, catalog);
         var ending = RequireEndMode(endMode);
         var startingPage = RequireStartPage(startPage);
         var startingScene = RequireStartScene(startScene);
-        RequireRequestBattle(battleSeconds, startingScene, startingPage);
+        // Direct callers that only pass battle_seconds keep the old inference:
+        // below 90 is return mode, 90 is ordinary. The Start path and
+        // RequireRequest always pass the explicit return mode, so explicit
+        // 130/90 is never confused with an unfilled ordinary run.
+        var useReturnMode = returnMode ?? battleSeconds != BattleSecondsStandard;
+        RequireRequestBattle(battleSeconds, startingScene, startingPage, useReturnMode);
         if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
             throw new InvalidOperationException("打轴器配置尚未核对保存。" + ConfigRequired);
         var units = new JArray(document.Units.Select(id => new JObject
@@ -1372,38 +1388,43 @@ public static class PcrAxisRunner
             ["axis"] = axis, ["confirmed_for"] = document.ConfirmedFor,
             ["adapter"] = Adapter, ["execution_available"] = true, ["end_mode"] = ending,
             ["start_page"] = startingPage, ["start_scene"] = startingScene,
-            ["battle_seconds"] = battleSeconds
+            ["battle_seconds"] = battleSeconds, ["return_mode"] = useReturnMode
         };
     }
 
     // Request contract for T in all four scenes: clan_formal and clan_simulation
-    // allow 6..90; training and training_ground must stay 90. Return mode (T<90)
-    // in either clan scene only starts from the formation page. The same rules
-    // exist in the Python contract and are enforced again there.
-    private static void RequireRequestBattle(int battleSeconds, string startScene, string startPage)
+    // allow 6..90; training and training_ground must stay ordinary 90. Return
+    // mode is explicit (including T=90/130) and only exists in the two clan
+    // scenes, where it always starts from the formation page. An ordinary run
+    // is unfilled 返时 and must stay at 90. The same rules exist in the Python
+    // contract and are enforced again there.
+    private static void RequireRequestBattle(int battleSeconds, string startScene, string startPage,
+        bool returnMode)
     {
         _ = RequireBattleSecondsValue(battleSeconds, "打轴器返时设置");
-        if (!SupportsBattleSeconds(startScene) && battleSeconds != BattleSecondsStandard)
+        if (!returnMode && battleSeconds != BattleSecondsStandard)
+            throw new InvalidDataException(BattleSecondsModeMessage);
+        if (!SupportsBattleSeconds(startScene) && (returnMode || battleSeconds != BattleSecondsStandard))
             throw new InvalidDataException(NonFormalBattleMessage);
-        if (SupportsBattleSeconds(startScene) && battleSeconds < BattleSecondsStandard
-            && startPage != StartPageFormation)
+        if (returnMode && startPage != StartPageFormation)
             throw new InvalidDataException(ReturnStartPageMessage);
     }
 
     // Builds the request for an explicit Start from the confirmed document of the
     // active library config (or the legacy single file while the library does not
     // exist yet) together with the page-level ending and starting settings stored in
-    // the index, including the optional 返时 total. An unfilled 返时 is treated as
-    // the standard 90 seconds; every failure stays fail-closed with the existing
-    // codes, and a return run (T<90) with no executable row is refused before any
-    // request can be sent.
+    // the index, including the optional 返时 total. An unfilled 返时 is the ordinary
+    // 90-second run; an explicit value (including 90/130) sets return_mode. Every
+    // failure stays fail-closed with the existing codes, and a return run with
+    // no executable row is refused before any request can be sent.
     public static JObject CreateStartRequest(string configDirectory)
     {
         var (document, catalog, endMode, startPage, startScene, storedBattleSeconds) =
             ConfirmedLibraryDocument(configDirectory, ResolveRepository());
         RequireExecutable(document, startScene, startPage, storedBattleSeconds);
         var battleSeconds = ResolveBattleSeconds(startScene, storedBattleSeconds);
-        return CreateRequest(document, catalog, endMode, startPage, startScene, battleSeconds);
+        var returnMode = IsReturnMode(startScene, storedBattleSeconds);
+        return CreateRequest(document, catalog, endMode, startPage, startScene, battleSeconds, returnMode);
     }
 
     // Validates a request that came back through the pipeline parameter. Only the
@@ -1431,7 +1452,10 @@ public static class PcrAxisRunner
             throw new InvalidDataException("打轴器执行请求开始场景无效。");
         var startScene = RequireStartScene((string)value["start_scene"]!, "打轴器执行请求开始场景");
         var battleSeconds = Int(value["battle_seconds"], "执行请求返时秒数", MinBattleSeconds, MaxBattleSeconds);
-        try { RequireRequestBattle(battleSeconds, startScene, startPage); }
+        if (value["return_mode"]?.Type != JTokenType.Boolean)
+            throw new InvalidDataException("打轴器执行请求返时模式无效。");
+        var returnMode = (bool)value["return_mode"]!;
+        try { RequireRequestBattle(battleSeconds, startScene, startPage, returnMode); }
         catch (InvalidDataException ex) { throw new InvalidDataException("打轴器执行请求返时设置无效：" + ex.Message, ex); }
         if (value["units"] is not JArray units || units.Count != 5)
             throw new InvalidDataException("打轴器执行请求五人数目无效。");
@@ -1484,7 +1508,7 @@ public static class PcrAxisRunner
         Validate(document, catalog);
         if (document.ConfirmedFor != Fingerprint(document))
             throw new InvalidDataException("打轴器执行请求确认摘要与内容不符。");
-        var rebuilt = CreateRequest(document, catalog, endMode, startPage, startScene, battleSeconds);
+        var rebuilt = CreateRequest(document, catalog, endMode, startPage, startScene, battleSeconds, returnMode);
         if (!JToken.DeepEquals(rebuilt, value))
             throw new InvalidDataException("打轴器执行请求与已保存的轴不一致。");
         return rebuilt;
@@ -1597,9 +1621,9 @@ public static class PcrAxisRunner
     // Shared zero-input start checks for the view guard, the request builders and
     // the start prechecks. The old 4x / >85 refusals keep their exact order and
     // codes; a direct document path (startScene null) has no page-level 返时 and
-    // keeps the standard 90-second behavior. An unfilled clan 返时 (null) is also
-    // treated as the standard 90-second flow; only an explicit T<90 requires formation and at
-    // least one executable row.
+    // keeps the standard 90-second behavior. An unfilled clan 返时 (null) is the
+    // ordinary 90-second flow; any explicit clan value (including 130/90) is
+    // return mode and requires the formation page and at least one axis row.
     internal static void RequireExecutable(PcrAxisDocument document, string? startScene, string? startPage,
         int? storedBattleSeconds)
     {
@@ -1615,8 +1639,8 @@ public static class PcrAxisRunner
                 "轴步骤的剩余秒数最多只能到 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。"
                 + StepSecondsUnsupported);
         if (!SupportsBattleSeconds(startScene)) return;
-        var battle = RequireBattleSecondsValue(storedBattleSeconds ?? BattleSecondsStandard, "打轴器返时设置");
-        if (battle == BattleSecondsStandard) return;
+        if (storedBattleSeconds is null) return;
+        var battle = RequireBattleSecondsValue(storedBattleSeconds.Value, "打轴器返时设置");
         if (startPage != StartPageFormation)
             throw new InvalidOperationException(ReturnStartPageMessage);
         var steps = document.Axis ?? new List<PcrAxisStep>();

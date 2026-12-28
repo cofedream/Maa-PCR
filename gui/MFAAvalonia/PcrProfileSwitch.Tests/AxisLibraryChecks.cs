@@ -305,6 +305,7 @@ internal static class AxisLibraryChecks
                 "formal_new_library_has_no_battle_seconds_field");
             var defaultFormationRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
             Check((int?)defaultFormationRequest["battle_seconds"] == 90
+                && (bool?)defaultFormationRequest["return_mode"] == false
                 && (string?)defaultFormationRequest["start_page"] == PcrAxisRunner.StartPageFormation
                 && (string?)defaultFormationRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
                 && (string?)defaultFormationRequest["confirmed_for"] == (string?)resultRequest["confirmed_for"]
@@ -326,9 +327,17 @@ internal static class AxisLibraryChecks
             count++;
             startSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
             startSession.SetBattleSeconds(90);
-            Check((int?)PcrAxisRunner.CreateStartRequest(startDirectory)["battle_seconds"] == 90
+            var explicit130Request = PcrAxisRunner.CreateStartRequest(startDirectory);
+            Check((int?)explicit130Request["battle_seconds"] == 90
+                && (bool?)explicit130Request["return_mode"] == true
                 && startSession.BattleSeconds == 90,
-                "formal_explicit_90_keeps_standard_flow");
+                "formal_explicit_130_marks_return_mode");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest(explicit130Request), explicit130Request),
+                "formal_explicit_130_return_mode_round_trips");
+            startSession.SetStartSettings(PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal);
+            RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
+                "formal_explicit_130_boss_detail_request", PcrAxisRunner.BattleSecondsStartPageInvalid);
+            startSession.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
             var startSettingsRequest = PcrAxisRunner.CreateStartRequest(startDirectory);
             Check((string?)startSettingsRequest["start_page"] == PcrAxisRunner.StartPageFormation
                 && (string?)startSettingsRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
@@ -372,10 +381,15 @@ internal static class AxisLibraryChecks
                 "simulation_return_mode_boss_detail_request", PcrAxisRunner.BattleSecondsStartPageInvalid);
             RejectStart(() => PcrAxisRunner.RequireStartAllowed(startDirectory),
                 "simulation_return_mode_boss_detail_start", PcrAxisRunner.BattleSecondsStartPageInvalid);
-            // T=90 simulation from boss_detail is the old automatic flow.
+            // Explicit 130/90 simulation from boss_detail is return mode now, so it
+            // is refused; the ordinary simulation is the unfilled field.
             startSession.SetBattleSeconds(90);
+            RejectStart(() => PcrAxisRunner.CreateStartRequest(startDirectory),
+                "simulation_explicit_130_boss_detail_request", PcrAxisRunner.BattleSecondsStartPageInvalid);
+            startSession.ClearBattleSeconds();
             var simulationOrdinary = PcrAxisRunner.CreateStartRequest(startDirectory);
             Check((int?)simulationOrdinary["battle_seconds"] == 90
+                && (bool?)simulationOrdinary["return_mode"] == false
                 && (string?)simulationOrdinary["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
                 && (string?)simulationOrdinary["start_page"] == PcrAxisRunner.StartPageBossDetail
                 && (string?)simulationOrdinary["confirmed_for"] == (string?)resultRequest["confirmed_for"],
@@ -520,8 +534,14 @@ internal static class AxisLibraryChecks
                 "simulation_zero_executable_start", PcrAxisRunner.NoExecutableSteps);
             zeroSimulation.SetBattleSeconds(90);
             var zeroSimulationOrdinary = PcrAxisRunner.CreateStartRequest(zeroSimulationDirectory);
-            Check((int?)zeroSimulationOrdinary["battle_seconds"] == 90,
-                "simulation_zero_executable_90_request_allowed");
+            Check((int?)zeroSimulationOrdinary["battle_seconds"] == 90
+                && (bool?)zeroSimulationOrdinary["return_mode"] == true,
+                "simulation_explicit_130_return_mode_request_allowed");
+            zeroSimulation.ClearBattleSeconds();
+            var zeroSimulationUnfilled = PcrAxisRunner.CreateStartRequest(zeroSimulationDirectory);
+            Check((int?)zeroSimulationUnfilled["battle_seconds"] == 90
+                && (bool?)zeroSimulationUnfilled["return_mode"] == false,
+                "simulation_zero_executable_unfilled_90_request_allowed");
             PcrAxisRunner.RequireStartAllowed(zeroSimulationDirectory);
             count++;
             // An index that explicitly stores battle_seconds: null reads as unfilled

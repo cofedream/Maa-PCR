@@ -298,14 +298,16 @@ public sealed partial class PcrAxisView : UserControl
                 "打轴器配置“" + name + "”已在其他窗口修改，页面还是旧内容，因此拒绝开始。"
                 + "请在打轴器页点“还原”重新载入并核对后再开始任务。");
         // 返时 rules are checked here before the request exists (zero input): an
-        // unfilled clan 返时 (null) is treated as the standard 90 seconds; an explicit
-        // return mode (T<90) only starts from the formation page and needs at
-        // least one executable row. The shared check also keeps the old 4x / >85
-        // refusals at this entry.
+        // unfilled clan 返时 (null) is the ordinary 90 seconds; any explicit clan
+        // value (including 130/90) is return mode and only starts from the
+        // formation page with at least one axis row. The shared check also keeps
+        // the old 4x / >85 refusals at this entry.
         PcrAxisRunner.RequireExecutable(document, current.StartScene, current.StartPage, current.BattleSeconds);
         var battleSeconds = PcrAxisRunner.ResolveBattleSeconds(current.StartScene, current.BattleSeconds);
+        var returnMode = PcrAxisRunner.IsReturnMode(current.StartScene, current.BattleSeconds);
         return new PcrAxisStartGuard(activeId, name, PcrAxisRunner.CreateRequest(
-            document, catalog, current.EndMode, current.StartPage, current.StartScene, battleSeconds));
+            document, catalog, current.EndMode, current.StartPage, current.StartScene, battleSeconds,
+            returnMode));
     }
 
     public PcrAxisView() : this(null) { }
@@ -659,8 +661,9 @@ public sealed partial class PcrAxisView : UserControl
         endModeSelector.SelectionChanged += (_, _) => { if (!endModeBusy) OnEndModeSelectionChanged(); };
         line.Children.Add(endModeSelector);
         panel.Children.Add(line);
-        // Read-only preview header next to the start settings: only for
-        // clan_formal with a saved T<90. Never written to the document.
+        // Read-only preview header next to the start settings: only for the clan
+        // scenes with an explicit saved 返时 (including 130/90). Never written to
+        // the document.
         battlePreviewNote = Note("");
         battlePreviewNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
         battlePreviewNote.IsVisible = false;
@@ -875,15 +878,15 @@ public sealed partial class PcrAxisView : UserControl
     }
 
     // Read-only preview driven only by the saved page-level value: active when
-    // the scene is 公会战正式战 or 公会战模拟战 and saved T<90. The editor keeps
-    // showing and editing the original 90-second axis; rows whose actual target
+    // the scene is 公会战正式战 or 公会战模拟战 and 返时 is filled (including 130).
+    // The editor keeps showing and editing the original 90-second axis; rows whose actual target
     // would be <=0 are dimmed and marked 本场不执行. Nothing here changes the
     // document.
     private void RefreshBattlePreview()
     {
         if (battlePreviewNote == null) return;
         var active = library != null && PcrAxisRunner.SupportsBattleSeconds(library.StartScene)
-            && library.BattleSeconds is { } saved && saved < PcrAxisRunner.BattleSecondsStandard;
+            && library.BattleSeconds is not null;
         if (!active)
         {
             battlePreviewNote.IsVisible = false;
