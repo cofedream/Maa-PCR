@@ -2,20 +2,20 @@
   "schema_version": 1,
   "status": "passed",
   "expected_version": "v0.4.1",
-  "verified_at_utc": "2026-12-28T18:36:17.180277+00:00",
+  "verified_at_utc": "2026-12-29T05:41:12.992384+00:00",
   "base_release_manifest_sha256": "00a5909fa9c58ab2da6a1d02125ab00f4e0ea566169e37c673b9882509a70f17",
-  "accepted_owned_payload_sha256": "aefc9aed8ff52bd72202a331da85e72e593b16943b6126f644714d84429ccc55",
-  "accepted_staging_manifest_sha256": "81387e620c129acef94fe0082017106ea41cc32b900e8e2f1f4282c0d5ca2c65",
+  "accepted_owned_payload_sha256": "ca5de774a66530bbad8e48109d8ea505250a66f7a5776452ce928fc3bee4ae0d",
+  "accepted_staging_manifest_sha256": "281199329bd965b842c97e8224d67e114e3b7d35ba07a05aff1bc1b798008f84",
   "accepted_ci_artifact": {
     "repository": "shiwandehongbai/Maa-PCR",
-    "run_id": 52351151494,
+    "run_id": 52447146183,
     "run_attempt": 1,
-    "artifact_id": 18077205182,
-    "source_commit": "7ad7a877798d52c0d1ca29984da287955919d0e8",
+    "artifact_id": 18116306454,
+    "source_commit": "bbdd73bfaace5fa7715c36f0fe6be6725b592e63",
     "runtime_archive": {
       "name": "Maa-PCR-v0.4.1-win-x64.zip",
-      "size": 330736407,
-      "sha256": "ed18da39e46c3c1ca6a70e4f2a13eba509df5132f541e69d3942156118c4fd7d"
+      "size": 330738099,
+      "sha256": "d7ad8e7e330484e4b41df191ed0a8dbe4e4371bddf5c9c4c94e862ac5c958807"
     }
   },
   "offline_tests_passed": true,
@@ -24,7 +24,7 @@
   "gui_verified": true,
   "clean_build_verified": true,
   "public_tests": {
-    "passed": 15553,
+    "passed": 15564,
     "skipped": 488,
     "failed": 0,
     "errors": 0
@@ -40,6 +40,8 @@
       141,
       144
     ],
+    "refresh_of": "09a465b608f5365b083ab787ea308cc437afd43b",
+    "maintenance_fix": "Windows manifest replacement and explicit v0.4.1 repair tool",
     "base_upgrade": "v0.4.0",
     "upgrade_routes": [
       "delta",
@@ -54,7 +56,7 @@
       "formal",
       "carryover"
     ],
-    "artifact_digest": "sha256:e784935154aad272a89ada2ab598135f5ece624c0bf04e13220400b63e359db0"
+    "artifact_digest": "sha256:4e8ea180200c9365b8fc99e0a30d63228ab8fd10eb2b1a703295b851f463137f"
   },
   "limits": [
     "Two synthetic Windows installations exercised full and delta upgrades and rollback. The settings diagnostic ran in isolation. Normal restart was intercepted.",
@@ -64,26 +66,26 @@
     "Daily sweep and animation permission optimizations were not tested with live spending during release acceptance."
   ],
   "receipts_sha256": {
-    "run.json": "8ca350ab1411ae1bba44729c21887ef46933df83f709f9f1758098d0cc71f42d",
-    "artifact.json": "25e939071d793a2906d127b3bf79ca7ef2ced59ea0b645cc6aa8750c834c065c",
-    "qa-review.json": "ebe97190470e64a988e15f498f5c0bf5d58f9eb4151558e804f61cca95187eb6",
-    "ci/public-tests.xml": "509950e8df6fea3cdb5f495b30a0b432816fe0d568a9088ee46691174dd53223",
-    "ci/bundled-runtime.xml": "cd761d2305a66c726bba2c22b1fae31651d1f6dcd3d0cab9c2ad0a0b8432e16b",
-    "ci/build/BUILD_RECEIPT.json": "990c7d3dcfe55e37fa65196f421df3eb592c9ae2fc2514c6894f4df5ca0d856f",
-    "ci/build/SOURCE_ALIGNMENT.json": "1173d15624ddacf7e4c090cac4ae9d1987f4a31328faff66c1a6bd59bff4d8de",
-    "delta/private-before.json": "40551d197da1d1d023dc7f3e4bc22bd3d874c9c68188d9e8de413411d086b927",
-    "delta/rollback.json": "0faf04c17a27903f8b345a8ffc9c5b6a1895e529e6832a34d95705319eea557f",
-    "delta/upgrade.json": "d5eff3897c112b18e2a51b02519371335b79f71f6ff67a601eb8804bef14d421",
-    "delta/gui.json": "c35433e8573903853169e40a7a4a1a9a684a88fe021371adb0497b7d5bdac401",
+    "run.json": "5b972ef5867091793e554394c2c7157bfef30f1c36e1120d13d492b6e60ff932",
+    "artifact.json": "df9c6c3040108c40ac88659645c7bbd13b0caa609fd7f1e5bdf41356e1f9a4a7",
+    "qa-review.json": "9fa1c9c61284049b76f9e737c593e74b388854c9a24603073d0967c09593f0ae",
+    "ci/public-tests.xml": "b01bbbaccb95d9724e6c1712792060e480c157c75167daac18ee4262e44cb6b7",
+    "ci/bundled-runtime.xml": "eb2f2b81b3650ffb3138920f35c23423653f59cc214996290dcc2f5480a469a3",
+    "ci/build/BUILD_RECEIPT.json": "d2a173df9ce0880eb0b9fd98ef9a07a59ad5f2296b45b30398f5acbbf7396db7",
+    "ci/build/SOURCE_ALIGNMENT.json": "0358ed65096a08e892449d502ccd435102be37e45f28120bad314f3819777bb0",
+    "delta/private-before.json": "342506e989e99dfea2b7dfd16ebac133a9c9fd0c53b2d445f7118230d73226f0",
+    "delta/rollback.json": "1464e117ad5eab55c3a7dc03944dda1d3651705ed167c937f48297aafa9464e2",
+    "delta/upgrade.json": "6f2f9c3127b5c91cb9c0182ff6bc7ad20e68fc8691e96c24a7782ea6f08050a5",
+    "delta/gui.json": "e5deb2e159798a345c37bc60f7d34b0fedda6d1f3199d318c25af212ac649ee8",
     "delta/legacy-restore.json": "387b5a663f85fb91bdc1e8a61f25c0b905c9f9509326513af495a4271f8aeef9",
     "delta/model.json": "ed12d367469847a1206f4c102e7c9de2908db756ba2e336e6216e64df6705d45",
-    "delta/installed.json": "3366df218c2e62dfaf7c1cdd960c8be3289feb3efd0f6b53189d4d4051240926",
-    "full/private-before.json": "1e1d2abbc101a768357668ae3386fcc12e2ceb51f2abda9da7cbb0af091b5b0a",
-    "full/rollback.json": "0faf04c17a27903f8b345a8ffc9c5b6a1895e529e6832a34d95705319eea557f",
-    "full/upgrade.json": "cf3f92407b8a2abfa79c14f4879eba0e2847315b064a035cf4855c0dee66a20e",
-    "full/gui.json": "e47c649251c1a41c964831b55a27a3bfb056c043f464837d629ce0e3c595b618",
+    "delta/installed.json": "0c007b6be70678b2edaac167833fc57a579735c9e4bbb95f3034af2bcdba009a",
+    "full/private-before.json": "b96d1fb1f975d77523ecb09a761b96ebaea894485942366a03b31356b46d2e42",
+    "full/rollback.json": "1464e117ad5eab55c3a7dc03944dda1d3651705ed167c937f48297aafa9464e2",
+    "full/upgrade.json": "618d85d7509eb6d76f72de6b7329c665c617da94e706a02d8d86f88be0d1e028",
+    "full/gui.json": "f3b01c15d554de98bd27832cce69b497dca05de6443a3ac262ece1575aec909f",
     "full/legacy-restore.json": "387b5a663f85fb91bdc1e8a61f25c0b905c9f9509326513af495a4271f8aeef9",
     "full/model.json": "ed12d367469847a1206f4c102e7c9de2908db756ba2e336e6216e64df6705d45",
-    "full/installed.json": "960cfbe61b99db359b787e59d80a81d764133ba4b04563272f72a6e1aa5062c4"
+    "full/installed.json": "9091081a0a749c92f0558c92b584bd91cee8a490d282c89ab9ab70614955616c"
   }
 }
