@@ -2,6 +2,7 @@
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import zipfile
 
@@ -219,6 +220,31 @@ def test_delta_running_before_validation_or_before_commit_cannot_write_program(d
     assert len(calls) == (2 if reopened else 1)
     assert_original(delta_case)
     assert not (delta_case['player'] / '.runtime/player-maintenance/update-in-progress.json').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file sharing')
+@pytest.mark.parametrize('owner', ['reader', 'writer', 'no_delete_share'])
+def test_delta_manifest_in_use(delta_case, owner):
+    import _winapi
+
+    case = delta_case
+    _, target_bytes, _ = write_delta(case)
+    path = case['player'] / maintenance.MANIFEST
+    access = _winapi.GENERIC_WRITE if owner == 'writer' else _winapi.GENERIC_READ
+    share = 0x3 if owner == 'no_delete_share' else 0x7  # read/write, optionally delete
+    handle = _winapi.CreateFile(str(path), access, share, 0, _winapi.OPEN_EXISTING, 0, 0)
+    try:
+        if owner == 'reader':
+            result = maintenance.apply_update(case['player'], case['packet'], process_probe=lambda _: [])
+            assert_updated(case, result, target_bytes)
+            assert _winapi.ReadFile(handle, len(case['old_bytes']))[0] == case['old_bytes']
+        else:
+            with pytest.raises(RuntimeError, match='update_failed_rolled_back'):
+                maintenance.apply_update(case['player'], case['packet'], process_probe=lambda _: [])
+            assert_original(case)
+    finally:
+        _winapi.CloseHandle(handle)
+    assert not (case['player'] / '.runtime/player-maintenance/update-in-progress.json').exists()
 
 
 def test_delta_mid_write_failure_rolls_back_program_and_exact_old_manifest(delta_case, monkeypatch):

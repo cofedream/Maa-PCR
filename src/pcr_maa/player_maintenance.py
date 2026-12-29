@@ -321,6 +321,30 @@ def _same_revision_candidate(candidate_replacement, old, old_bytes, new, new_byt
     return True
 
 
+# The first v0.4.1 archive remains identifiable after its assets are refreshed.
+FIRST_041_MANIFEST = '48059d3a56ab8e5d9234a7a49edaf10288aaa2d4737f16893ff3b9dffe6d48f1'
+
+
+def _explicit_transition(old, old_bytes, new, new_bytes, candidate, r54, repair_041):
+    _require(sum(v is not None for v in (candidate, r54, repair_041)) <= 1,
+             'conflicting_candidate_transitions')
+    if repair_041 is not None:
+        # Only the offline repair tool supplies the sealed target hash. Neither
+        # ordinary import nor online update permits a same-version reinstall.
+        path = 'src/pcr_maa/player_maintenance.py'
+        updater = _rows(new).get(path, {})
+        _require(hashlib.sha256(old_bytes).hexdigest() == FIRST_041_MANIFEST
+            and repair_041 == hashlib.sha256(new_bytes).hexdigest() != FIRST_041_MANIFEST
+            and _version(old) == _version(new) and new['update']['version'] == 'v0.4.1'
+            and new.get('status') == 'player_test_release' and new.get('distribution_ready') is True
+            and new.get('blockers') == [] and new.get('release_checks')
+            and updater.get('sha256') == _sha(Path(__file__))
+            and _rows(old).get(path) != updater, 'invalid_v041_repair')
+        return True
+    return (_r54_to_r52(r54, old, old_bytes, new, new_bytes)
+            or _same_revision_candidate(candidate, old, old_bytes, new, new_bytes))
+
+
 def _sha(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -413,7 +437,37 @@ ConvertTo-Json -InputObject $items -Compress
 
 
 def _replace(source, destination):
-    os.replace(source, destination)
+    try:
+        os.replace(source, destination)
+    except PermissionError as error:
+        if os.name != 'nt' or getattr(error, 'winerror', None) != 5 or destination.name != MANIFEST:
+            raise
+        _replace_open_manifest(source, destination)
+
+
+def _replace_open_manifest(source, destination):
+    """Keep existing Windows readers on the old manifest while publishing the new one."""
+    import _winapi
+    from contextlib import ExitStack
+    import ctypes
+    import struct
+
+    # Require delete sharing, exclude writers, and keep both files open until the rename.
+    delete_access = 0x10000
+    share_read_delete = 0x1 | 0x4
+    with ExitStack() as handles:
+        target = _winapi.CreateFile(str(destination), delete_access, share_read_delete, 0,
+                                    _winapi.OPEN_EXISTING, 0, 0)
+        handles.callback(_winapi.CloseHandle, target)
+        staged = _winapi.CreateFile(str(source), delete_access, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        handles.callback(_winapi.CloseHandle, staged)
+        name = str(destination).encode('utf-16-le')
+        # FILE_RENAME_INFO: REPLACE_IF_EXISTS | POSIX_SEMANTICS, root, byte length, UTF-16 name.
+        info = struct.pack('@IPI', 0x1 | 0x2, 0, len(name)) + name
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        file_rename_info_ex = 22
+        if not kernel.SetFileInformationByHandle(ctypes.c_void_p(staged), file_rename_info_ex, info, len(info)):
+            raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _sync_file(path):
@@ -435,7 +489,7 @@ def _restore(source, destination):
 
 
 def apply_update(player, archive, *, process_probe=None, candidate_replacement=None,
-        r54_release_transition=None):
+        r54_release_transition=None, repair_041=None):
     """Verify a full or base-bound delta ZIP; update owned files transactionally."""
     player = _root(player)
     archive = Path(archive).absolute()
@@ -475,12 +529,9 @@ def apply_update(player, archive, *, process_probe=None, candidate_replacement=N
         new = _json(new_bytes)
         new_rows = _rows(new)
         new_version = _version(new)
-        _require(candidate_replacement is None or r54_release_transition is None,
-            'conflicting_candidate_transitions')
-        transition = _r54_to_r52(r54_release_transition, old, old_bytes, new, new_bytes)
-        candidate = _same_revision_candidate(candidate_replacement, old, old_bytes, new, new_bytes)
-        _require(transition or (candidate and new_version['revision'] == old_version['revision'])
-            or (not candidate and new_version['revision'] > old_version['revision'])
+        transition = _explicit_transition(old, old_bytes, new, new_bytes,
+            candidate_replacement, r54_release_transition, repair_041)
+        _require(transition or new_version['revision'] > old_version['revision']
             or (PATCH not in names and _preview_to_release(old, new)),
             'update_not_newer')
         _require(new['layout'] == old['layout'], 'update_layout_mismatch')
@@ -645,7 +696,7 @@ def _recovery_material(player):
 
 
 def recover_update(player, *, process_probe=None, candidate_replacement=None,
-        r54_release_transition=None):
+        r54_release_transition=None, repair_041=None):
     """Roll back an interrupted update only when every owned byte has a known hash."""
     player = _root(player)
     probe = process_probe or _processes
@@ -656,13 +707,10 @@ def recover_update(player, *, process_probe=None, candidate_replacement=None,
     marker, intent, work, backup, old_bytes, new_bytes, old, new = material
     old_rows, new_rows = _rows(old), _rows(new)
     old_version, new_version = _version(old, legacy=True), _version(new)
-    _require(candidate_replacement is None or r54_release_transition is None,
-        'conflicting_candidate_transitions')
-    transition = _r54_to_r52(r54_release_transition, old, old_bytes, new, new_bytes)
-    candidate = _same_revision_candidate(candidate_replacement, old, old_bytes, new, new_bytes)
+    transition = _explicit_transition(old, old_bytes, new, new_bytes,
+        candidate_replacement, r54_release_transition, repair_041)
     _require(old['layout'] == new['layout']
-        and (transition or (candidate and new_version['revision'] == old_version['revision'])
-        or (not candidate and new_version['revision'] > old_version['revision'])
+        and (transition or new_version['revision'] > old_version['revision']
         or _preview_to_release(old, new)),
         'invalid_recovery_versions')
     changed = sorted(name for name in new_rows if old_rows.get(name) != new_rows[name])

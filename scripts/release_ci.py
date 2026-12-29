@@ -20,6 +20,8 @@ def main():
     parser.add_argument('--acceptance', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--tag', required=True, help='release tag bound by the reviewed acceptance record')
+    parser.add_argument('--v041-original-manifest', type=Path,
+                        help='first v0.4.1 manifest for the offline update repair')
     parser.add_argument('--v027-bridge-patch', type=Path,
                         help='official R95 to R96 patch for the v0.2.9 offline companion')
     baseline = parser.add_mutually_exclusive_group()
@@ -38,6 +40,8 @@ def main():
         args.base_manifest = check_release_baseline(revision=revision, version=args.tag)
     baseline_path = args.base / 'package-manifest.json' if args.base else args.base_manifest
     require_patch_base(revision, baseline_path)
+    if args.v041_original_manifest is not None and args.tag != 'v0.4.1':
+        parser.error('--v041-original-manifest is only valid for v0.4.1')
     if (args.tag == 'v0.2.9') != (args.v027_bridge_patch is not None):
         parser.error('--v027-bridge-patch is required for v0.2.9 and only accepted for that release')
     args.output.mkdir(parents=True, exist_ok=False)
@@ -58,7 +62,8 @@ def main():
     save(args.output / 'SOURCE_ALIGNMENT.json', source_alignment)
     package_outputs(args.player, args.output, args.base, args.base_manifest)
     version = manifest['update']['version']
-    build_hotfix_repair(args.player, args.output / ('Maa-PCR-' + version + '-update-repair.zip'))
+    build_hotfix_repair(args.player, args.output / ('Maa-PCR-' + version + '-update-repair.zip'),
+                        original_041=args.v041_original_manifest)
     pack(prepared, args.output / ('Maa-PCR-' + version + '-source.zip'), inventory_sha)
     save(args.output / 'RELEASE_RECEIPT.json', dict(result, source_inventory_sha256=inventory_sha))
     checksums = '\n'.join(digest(path) + '  ' + path.name for path in sorted(args.output.iterdir()) if path.is_file()) + '\n'
