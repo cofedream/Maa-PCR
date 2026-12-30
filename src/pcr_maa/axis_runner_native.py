@@ -21,6 +21,7 @@ from .axis_contract import (DELAY_UNIT_ID, END_MODE_FULL, END_MODE_PAUSE_01, END
     START_SCENE_CLAN_SIMULATION, START_SCENE_TRAINING, START_SCENE_TRAINING_GROUND,
     readback_words, slots_of, units_of)
 from .frame_recognition import same_frame_context
+from .i18n import t
 from .labyrinth.character_recognition import load_character_pack, scrollbar
 
 HUD = (720, 1280, 3)
@@ -1171,30 +1172,30 @@ class AxisCharacters(CustomRecognition):
 def _stop_notice(reason, readback=None):
     """Short player-facing notice for a battle that was left paused."""
     if reason == 'axis_runner_carry_time_unverified':
-        return '仅支持 90 秒普通刀。检测到返还时间确认框，程序已停止，未确认使用返还时间。'
+        return t('仅支持 90 秒普通刀。检测到返还时间确认框，程序已停止，未确认使用返还时间。')
     if reason == 'axis_runner_manual_start_timeout':
-        return '等待手动开战超时，请核对游戏画面和剩余次数。程序不会重试。'
+        return t('等待手动开战超时，请核对游戏画面和剩余次数。程序不会重试。')
     if reason == 'axis_runner_training_formal_dialog':
-        return '训练模式出现正式挑战确认框，已停止。请取消该次挑战。'
+        return t('训练模式出现正式挑战确认框，已停止。请取消该次挑战。')
     if reason.startswith('axis_runner_team_recognition_failed'):
-        return '编队选人时无法识别角色，已停止，请手动核对游戏画面后处理。'
+        return t('编队选人时无法识别角色，已停止，请手动核对游戏画面后处理。')
     if reason.startswith('axis_runner_miss:ub_release:'):
         parts = reason.split(':')
-        return ('未确认第 ' + (parts[2] if len(parts) > 2 else '?')
-            + ' 秒的 UB 发动，请检查 AUTO／SET 与 TP 状态后手动处理。')
+        return t('未确认第 {0} 秒的 UB 发动，请检查 AUTO／SET 与 TP 状态后手动处理。',
+            parts[2] if len(parts) > 2 else '?')
     if reason.startswith('axis_runner_miss:passed_second'):
-        return '错过了目标秒，请核对轴后手动处理。'
+        return t('错过了目标秒，请核对轴后手动处理。')
     if reason.startswith('axis_runner_opening_readback_mismatch'):
         words = readback_words(readback)
-        return ('读取暂停菜单后与预期不一致'
-            + ('（' + words + '）' if words else '') + '，请手动核对并处理。')
+        return t('读取暂停菜单后与预期不一致{0}，请手动核对并处理。',
+            ('（' + words + '）') if words else '')
     if reason.startswith('axis_runner_battle_speed_unsupported'):
-        return '战斗内倍速超出了可逐秒执行的范围，请手动核对后处理。'
+        return t('战斗内倍速超出了可逐秒执行的范围，请手动核对后处理。')
     if reason.startswith('axis_runner_pause_unverified'):
-        return '未能及时确认暂停，请核对当前画面，必要时手动暂停。'
+        return t('未能及时确认暂停，请核对当前画面，必要时手动暂停。')
     if reason.startswith('axis_runner_tick_'):
-        return '战斗画面读取不明，请手动暂停并核对画面。'
-    return '执行过程中停止，请手动核对并处理。'
+        return t('战斗画面读取不明，请手动暂停并核对画面。')
+    return t('执行过程中停止，请手动核对并处理。')
 
 
 def _readback_mismatch(expected, actual):
@@ -3487,8 +3488,8 @@ class NativeAxisRunner:
                 result['pause'] = self.pause_for_user()
                 result['paused_for_user'] = bool(result['pause'].get('paused'))
                 if result['paused_for_user']:
-                    player_log.notice('打轴器已暂停战斗：'
-                        + _stop_notice(result['error'], self.readback_failure))
+                    player_log.notice(t('打轴器已暂停战斗：{0}',
+                        _stop_notice(result['error'], self.readback_failure)))
             if not result['paused_for_user']:
                 player_log.text('打轴器：' + _stop_notice(result['error'], self.readback_failure))
         result['inputs'] = list(self.inputs)

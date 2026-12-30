@@ -12,6 +12,8 @@ import hashlib
 import json
 import re
 
+from .i18n import t
+
 KIND = 'axis_runner'
 ADAPTER = 'axis_runner_v1'
 UB = 'ub'
@@ -215,17 +217,17 @@ def clone(value):
 
 
 # ---- player-facing readback words (display only, never decisions) ----------
-READBACK_LABELS = dict(unit_ids='站位', sets='SET', auto='AUTO', battle_speed='倍速')
+READBACK_LABELS = dict(unit_ids=t('站位'), sets='SET', auto='AUTO', battle_speed=t('倍速'))
 
 
 def readback_value_words(value):
     """One paused-control value in player words; unreadable stays explicit."""
     if type(value) is bool:
-        return '开' if value else '关'
+        return t('开') if value else t('关')
     if type(value) is list:
         return '[' + ','.join(readback_value_words(row) for row in value) + ']'
     if value is None:
-        return '读不到'
+        return t('读不到')
     return str(value)
 
 
@@ -238,7 +240,8 @@ def readback_words(readback):
     for key, value in fields.items():
         if type(value) is not dict:
             continue
-        rows.append(READBACK_LABELS.get(key, str(key)) + '（期望 '
-            + readback_value_words(value.get('expected')) + '，实际 '
-            + readback_value_words(value.get('actual')) + '）')
+        rows.append(t('{0}（期望 {1}，实际 {2}）',
+            READBACK_LABELS.get(key, str(key)),
+            readback_value_words(value.get('expected')),
+            readback_value_words(value.get('actual'))))
     return '、'.join(rows)

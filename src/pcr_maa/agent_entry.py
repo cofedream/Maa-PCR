@@ -15,6 +15,7 @@ from uuid import uuid4
 from maa.custom_action import CustomAction
 from . import gui_contract, supported_daily
 from .daily import load_config
+from .i18n import t
 
 ACTION = 'PCRAlphaExecuteSupported'
 ENTRY = 'PCRAlphaEntry'
@@ -353,7 +354,7 @@ class AlphaEntry(CustomAction):
                                 for step in report['steps'])):
                     failed_summary = gui_contract.result_text(report)
                     if isinstance(failed_summary, str) and failed_summary.strip():
-                        result['summary'] = failed_summary + '\n执行边界异常：' + result['error']
+                        result['summary'] = failed_summary + '\n' + t('执行边界异常：{0}', result['error'])
             except BaseException:
                 # Malformed display data must not replace the original failure.
                 pass
