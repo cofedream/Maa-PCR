@@ -544,7 +544,7 @@ async def initialize_pack(root=None, *, data_dir=None, update=False, force=False
         except ImportError as error:
             raise CharacterDataError('character_data_dependency_missing', str(error)) from error
         try:
-            service = DataService(DataSettings.load(data_dir))
+            service = DataService(DataSettings.load(data_dir, region='cn'))
         except Exception as error:
             raise CharacterDataError('character_data_download_failed', str(error)) from error
     try:

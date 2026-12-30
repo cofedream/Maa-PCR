@@ -13,6 +13,7 @@ from pcr_maa.database import (
     UPDATE_LOCK_FILE,
     UPDATE_STAGE_OWNER,
     current_snapshot,
+    database_write_lock,
     read_facts,
     update_database_sync,
     verified_database,
@@ -101,6 +102,16 @@ def test_verified_database_returns_info_only_for_a_verified_file(tmp_path):
     assert info.path == data_dir / 'db' / '202610141448.db'
 
 
+def test_shared_cn_cache_ignores_region_environment(tmp_path, monkeypatch):
+    data_dir = installed(tmp_path)
+    monkeypatch.setenv('PCR_DATA_REGION', 'tw')
+    assert str(verified_database(data_dir).version) == '202610141448'
+    assert current_snapshot(data_dir).version == '202610141448'
+    with database_write_lock(data_dir) as settings:
+        assert settings.region == 'cn'
+        assert settings.db_dir == data_dir / 'db'
+
+
 def test_read_facts_rejects_unknown_database(tmp_path):
     with pytest.raises(PcrDatabaseError):
         read_facts(tmp_path / 'missing.db')
@@ -172,7 +183,7 @@ def test_successful_checks_preserve_unowned_directories_and_the_lock(tmp_path, o
 
 @pytest.mark.parametrize('extra', [
     'none', 'file', 'link', 'renamed', 'wrong-version', 'pointer', 'wrong-pointer',
-    'journal', 'wal', 'shm', 'foreign-journal',
+    'journal', 'wal', 'shm', 'foreign-journal', 'asset-file', 'ub-file',
 ])
 def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra):
     directory = tmp_path / 'pcr-data'
@@ -192,6 +203,8 @@ def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra
     sidecar = None
     if extra == 'file':
         (stale / 'manifest' / 'notes.txt').write_text('keep')
+    elif extra in ('asset-file', 'ub-file'):
+        (stale / extra.split('-')[0] / 'notes.txt').write_text('keep')
     elif extra == 'link':
         (tmp_path / 'linked').hardlink_to(partial)
     elif extra == 'wrong-version':
@@ -212,6 +225,8 @@ def test_reclaim_only_recognized_interrupted_downloads(tmp_path, official, extra
         assert partial.read_bytes() == b'partial'
         if extra == 'file':
             assert (stale / 'manifest' / 'notes.txt').read_text() == 'keep'
+        if extra in ('asset-file', 'ub-file'):
+            assert (stale / extra.split('-')[0] / 'notes.txt').read_text() == 'keep'
         if sidecar is not None:
             assert sidecar.read_bytes() == b'foreign sqlite sidecar'
 

@@ -77,7 +77,7 @@ public static class PcrRuntimePaths
         // Old updaters remove the files but leave empty dist-info directories.
         // Python can discover those before the new package and report no version.
         RemoveEmptyMetadata(root, sitePackages, "maafw", "5.16.1");
-        RemoveEmptyMetadata(root, sitePackages, "pcr_data", "0.4.0");
+        RemoveEmptyMetadata(root, sitePackages, "pcr_data", "0.7.1");
     }
 
     private static void RemoveEmptyMetadata(string root, string sitePackages, string package, string currentVersion)
