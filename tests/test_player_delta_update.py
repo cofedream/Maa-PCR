@@ -247,6 +247,27 @@ def test_delta_manifest_in_use(delta_case, owner):
     assert not (case['player'] / '.runtime/player-maintenance/update-in-progress.json').exists()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file sharing')
+def test_open_manifest_rename_preserves_exact_name(tmp_path):
+    import _winapi
+
+    for width in range(16):
+        folder = tmp_path / ('更新' + 'x' * width)
+        folder.mkdir()
+        source, target = folder / 'new', folder / maintenance.MANIFEST
+        source.write_bytes(b'new')
+        target.write_bytes(b'old')
+        reader = _winapi.CreateFile(str(target), _winapi.GENERIC_READ, 0x7, 0,
+                                    _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            maintenance._replace_open_manifest(source, target)
+            assert list(folder.iterdir()) == [target]
+            assert target.read_bytes() == b'new'
+            assert _winapi.ReadFile(reader, 3)[0] == b'old'
+        finally:
+            _winapi.CloseHandle(reader)
+
+
 def test_delta_mid_write_failure_rolls_back_program_and_exact_old_manifest(delta_case, monkeypatch):
     original_replace = maintenance._replace
     calls = 0

@@ -981,8 +981,31 @@ class MaaShop:
             return self.stamp(operation_id=oid, **fields, native=sent, input_native=sent,
                               input_action_verified=True, source='maa')
         clicked = batch.transaction('shop_scroll', fields, send)
-        after, receipt = self._wait_state(batch, 'shop',
-            accept=lambda obs: obs.get('viewport') == target and obs['balance'] == current['balance'],
+        # The scrollbar can reach bottom a frame before the cards stop bouncing.
+        # Confirm the same shelf twice before a new proposal can be journaled.
+        previous = None
+        def arrived(obs):
+            nonlocal previous
+            if obs.get('viewport') != target or obs.get('balance') != current['balance']:
+                previous = None
+                return False
+            if target != 'bottom':
+                return True
+            cards = _bottom_imprint_row(obs)
+            if not cards:
+                if previous is not None:
+                    return False
+                return True
+            prior, previous = previous, cards
+            if prior is None:
+                return False
+            if (prior.keys() != cards.keys() or
+                    any(dict(row, box=None) != dict(cards[i], box=None) for i, row in prior.items())):
+                raise BatchStopped('shop_scroll_readback_unknown')
+            return all(abs(a-b) <= 5 for i, row in prior.items()
+                       for a, b in zip(row['box'], cards[i]['box']))
+
+        after, receipt = self._wait_state(batch, 'shop', accept=arrived,
             reason='shop_scroll_readback_unknown')
         batch.observation(self.stamp(operation_id=clicked['operation_id'], **fields, native=receipt,
             input_native=clicked['input_native'], source='maa'), **fields)

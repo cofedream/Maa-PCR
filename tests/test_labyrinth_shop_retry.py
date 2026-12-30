@@ -258,3 +258,35 @@ def test_recovered_proposal_does_not_retry_a_payment_miss(visit):
     payments = [e for e in visit.batch.journal.events() if e['operation'] == 'purchase']
     assert [e['state'] for e in payments] == ['in_flight', 'settled']
     assert payments[-1]['result']['input_execution'] == 'not_sent'
+
+
+def test_bottom_bounce_waits_for_two_matching_frames_before_proposing(visit, monkeypatch):
+    frames = iter([shelf(y) for y in (506, 522, 522)])
+    monkeypatch.setattr('pcr_maa.labyrinth.autoplay._poll_pause', lambda *args: None)
+    adapter = visit.adapter
+    adapter._scroll = lambda *_: {'native_ok': True}
+    reads = []
+
+    def capture():
+        value = next(frames)
+        reads.append(value)
+        return value, reading(value, len(reads))
+
+    adapter._capture = capture
+    observed, receipt = adapter._change_row(visit.batch, 1, 40801, dict(balance=7820), 'bottom')
+    assert receipt['task_id'] == len(reads) == 3
+    assert observed['items'][1]['box'][1] == 522
+    assert [row['operation'] for row in visit.batch.journal.events()] == ['shop_scroll'] * 2
+    assert not visit.inputs
+
+
+def test_bottom_scroll_does_not_accept_a_different_card(visit, monkeypatch):
+    before, changed = shelf(506), shelf(522)
+    changed['items'][1]['item_id'] += '-other'
+    frames = iter((before, changed))
+    monkeypatch.setattr('pcr_maa.labyrinth.autoplay._poll_pause', lambda *args: None)
+    visit.adapter._scroll = lambda *_: {'native_ok': True}
+    visit.adapter._capture = lambda: (next(frames), {'native_ok': True})
+    with pytest.raises(BatchStopped, match='^shop_scroll_readback_unknown$'):
+        visit.adapter._change_row(visit.batch, 1, 40801, dict(balance=7820), 'bottom')
+    assert not visit.inputs

@@ -184,9 +184,41 @@ def _anchors():
     if type(value) is not dict or not value:raise BatchStopped('scene_resources_unavailable')
     return value
 
+_UPDATE_WORDS = {
+    'Title': ('^数据下载$', [555, 168, 170, 55]),
+    'Body': (r'^检测到新数据[。.]?$', [535, 295, 210, 55]),
+    'Return': ('^返回标题$', [540, 455, 200, 72]),
+}
+
+
+def _data_update_kind(context, image):
+    # Skip OCR outside the blue title bar / white dialog layout.
+    if getattr(image, 'shape', None) != (720, 1280, 3):
+        return None
+    bar = image[178:212:4, 355:490:4]
+    if (bar[:, :, 0] > bar[:, :, 2].astype('int16') + 45).mean() < .85:
+        return None
+    white = image[238:287:4, 450:830:4].mean()
+    if white < 105:
+        return None
+    matches = 0
+    for key, (pattern, roi) in _UPDATE_WORDS.items():
+        word = _primitive(context.run_recognition('LabyDataUpdate' + key, image), key)
+        if (word and word['score'] >= .8 and _inside(word['box'], roi)
+                and re.fullmatch(pattern, word.get('text') or '')):
+            matches += 1
+    if matches == len(_UPDATE_WORDS) and white >= 235:
+        return 'game_data_update_required'
+    # Incomplete or dimmed evidence must not expose the map behind the dialog.
+    return 'unknown' if matches >= 2 else None
+
+
 def scene_pipeline():
     from .event_observation import event_pipeline
     nodes=event_pipeline()
+    for key, (pattern, roi) in _UPDATE_WORDS.items():
+        nodes['LabyDataUpdate' + key] = dict(recognition='OCR', expected=pattern, roi=roi,
+            threshold=.8, action='DoNothing', next=[], pre_delay=0, post_delay=0)
     for key,spec in _anchors().items():
         for i,roi in enumerate(spec['rois']):
             nodes[f'LabySceneTemplate_{key}_{i}']=dict(recognition='TemplateMatch',template=spec['template'],roi=roi,method=5,threshold=spec['threshold'],count=1,action='DoNothing',next=[],pre_delay=0,post_delay=0)
@@ -218,6 +250,29 @@ def _primitive(detail,key):
     word=words[0];box=word.get('box');score=word.get('score')
     if not _box(box) or not _score(score):return None
     return dict(anchor=key,box=list(box),score=score,text=word.get('text'),native=raw,reco_id=detail.reco_id)
+
+def compact_challenge(context, image):
+    """12.6.1 moved the map control beside Skip. Never target the old rectangle."""
+    if getattr(image, 'shape', None) != (720, 1280, 3):
+        return None
+    # Only probe a lit blue challenge button. A dimmed dialog can retain all labels.
+    patch = image[590:623, 1040:1075]
+    if ((patch[:, :, 0] > 205) & (patch[:, :, 2] < 165)).mean() < .5:
+        return None
+    footer = context.run_recognition('LabyCompactChallengeFooter', image)
+    if footer is None or footer.hit is not True:
+        return None
+    button = _primitive(context.run_recognition('LabyCompactChallengeText', image), 'BATTLE_CHALLENGE_BUTTON')
+    icon = _primitive(context.run_recognition('LabyCompactChallengeMap', image), 'BATTLE_CHALLENGE_VIEW_MAP_BUTTON')
+    if not button or not icon:
+        return None
+    return {v['anchor']: dict(v, compact=True) for v in (button, icon)}
+
+
+def challenge_visible(context, image):
+    button = context.run_recognition('LabySceneTemplate_BATTLE_CHALLENGE_BUTTON_0', image)
+    return (button is not None and button.hit is True) or compact_challenge(context, image) is not None
+
 
 _MOVE_KINDS={'普通':2,'极限':3,'极难':3,'EX':3,'BOSS':8,'首领':8,'首领战':8,
              '事件':5,'商店':7,'连结印记':4,'连接印记':4,'迷宫遗物':6,'遗物':6}
@@ -545,8 +600,15 @@ class SceneRecognition(CustomRecognition):
         if type(guard) is not dict:guard={}
         scope=_probe_scope(guard.get('probe_kinds'))
         full_probe=scope is not None and set(scope)==set(_RULES)
-        passive_observation = guard.keys() <= {
-            'probe_kinds', 'expect_joined', 'expect_idle_home', 'expect_shop_modal', 'expect_item_reward'}
+        observation_keys = {'probe_kinds', 'expect_joined', 'expect_idle_home', 'expect_shop_modal', 'expect_item_reward'}
+        passive_observation = guard.keys() <= observation_keys
+        update_kind = _data_update_kind(context, argv.image)
+        if update_kind is not None:
+            # A forced update invalidates the current operation. Never click through it.
+            box = [0, 0, 1, 1] if guard.keys() <= observation_keys | {'expect_link_entrance'} else None
+            payload = dict(anchors={}, controls={}, source='maa', same_frame=True,
+                           frame_pixel_sha256=frame_pixel_sha256(argv.image))
+            return self.AnalyzeResult(box, dict(kind=update_kind, payload=payload))
         reuse_labels = (full_probe and passive_observation and argv.image.shape == (720, 1280, 3)
                         and getattr(argv.image, 'dtype', None) == 'uint8')
         anchors={};scanned=set();battle_words_absent=False
@@ -558,6 +620,11 @@ class SceneRecognition(CustomRecognition):
                 matches=[_primitive(context.run_recognition(f'LabySceneTemplate_{key}_{i}',argv.image),key) for i in range(len(spec['rois']))]
                 matches=[v for v in matches if v is not None]
                 if matches:anchors[key]=max(matches,key=lambda v:v['score'])
+                elif key == 'BATTLE_CHALLENGE_BUTTON':
+                    compact = compact_challenge(context, argv.image)
+                    if compact:
+                        anchors.update(compact)
+                        scanned.update(compact)
             if key in _OCR and not (battle_words_absent and key in _BATTLE_WORDS):
                 pixels = None
                 if reuse_labels and key in _PASSIVE_LABELS:
@@ -711,6 +778,8 @@ class SceneRecognition(CustomRecognition):
         if guard.get('control_logical') is not None:
             actual=payload['controls'].get(guard['control_logical'])
             if type(actual) is not dict:return self.AnalyzeResult(None,detail)
+            if 'compact' in guard and guard['compact'] != actual.get('compact', False):
+                return self.AnalyzeResult(None,detail)
         if (guard.get('character_advance') and guard.get('expect_link_entrance')
                 and link_entrance is None):
             return self.AnalyzeResult(None,detail)
@@ -746,6 +815,9 @@ def scene_readback(receipt):
     raw=_detail(raw)
     if type(raw) is not dict or type(raw.get('kind')) is not str or type(raw.get('payload')) is not dict:raise BatchStopped('scene_unknown')
     kind=raw['kind'];payload=raw['payload']
+    if kind == 'game_data_update_required':
+        player_log.text('黎明界检测到游戏数据更新，已停止操作。请手动返回标题下载数据，再核对本局进度。')
+        raise BatchStopped(kind)
     if kind not in _RULES and kind not in ('unknown','connecting','date_changed','disconnected'):raise BatchStopped('scene_unknown')
     return Scene(kind,receipt,payload)
 
@@ -823,6 +895,10 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
         # Reuse the existing native text control; the template includes chrome
         # outside the clickable button and must not supply its random target.
         nodes['LabySceneActionControl']=dict(tasker.resource.get_node_data('LabyNormalChallengeButton'))
+    elif action=='back_to_map' and control.get('compact'):
+        nodes['LabySceneActionControl']=dict(tasker.resource.get_node_data('LabyCompactChallengeMap'))
+        # The OCR crop covers the caption on the rim. Click inside the round icon above it.
+        click_offset=[15,-25,-30,-12]
     elif scene.kind=='chest' and key in ('RUN_CLEAR_CHEST_CONFIRM_BUTTON','CONFIRM'):
         # The template extends beyond the hitbox. Click the fresh text inside the bottom button.
         nodes['LabySceneActionControl']=dict(recognition='OCR',expected=_OCR['CONFIRM'][0],roi=[505,606,268,66],threshold=.8,action='DoNothing',next=[])
@@ -844,6 +920,7 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
             action='DoNothing',next=[])
         click_offset=_click_target_offset(spec['template'])
     guard=dict(kind=guard_kind,control_logical=_ACTIONS[action][1],control_anchor=key)
+    if action in ('challenge','back_to_map'):guard['compact']=control.get('compact', False)
     if action=='advance_revived_battle':guard['battle_failure_layout']='two_button'
     if action=='retry_owned_boss':guard['ordinary_retry_verified']=True
     if scene.payload.get('probe_kinds') is not None:guard['probe_kinds']=scene.payload['probe_kinds']
@@ -853,8 +930,8 @@ def perform_scene_action(tasker,scene,action,*,stopped=None,timings=None,target=
             and scene.kind!='clear_reward_animation' else [640,645,1,1] if action=='advance_final_animation' else True)
     nodes['LabySceneActionOnce']=dict(recognition='And',all_of=['LabySceneActionControl','LabySceneActionGuard'],action='Click',target=target,
         max_hit=1,next=[],timeout=3000,pre_delay=0,post_delay=0)
-    # Only the template control supplies its own random target; a page text
-    # control and a pinned animation target already sit inside the control.
+    # The current recognition supplies the target. Clear any inset left by an earlier override.
+    if action in ('challenge','back_to_map') and click_offset is None:click_offset=[0,0,0,0]
     if target is True and click_offset is not None:nodes['LabySceneActionOnce']['target_offset']=click_offset
     if not tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='scene_action_install_failed'))
     timings=timings or Timings()
