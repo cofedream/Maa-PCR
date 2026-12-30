@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -11,6 +12,8 @@ using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using MFAAvalonia.Extensions.MaaFW;
+using MFAAvalonia.Helper.ValueType;
 using MFAAvalonia.Pcr;
 using MFAAvalonia.ViewModels.Pages;
 using Newtonsoft.Json.Linq;
@@ -2245,27 +2248,90 @@ internal static class AxisViewChecks
                 return model;
             }
             var hookModel = HookModel(PcrAxisRunner.ProfileId);
-            var axisSummary = hookModel.PcrSelectionSummary;
-            Check(axisSummary.StartsWith("本次：打轴器", StringComparison.Ordinal)
-                && axisSummary.Contains("正式战自动开战", StringComparison.Ordinal)
-                && axisSummary.Contains("模拟战自动点“模拟战开始”", StringComparison.Ordinal)
-                && axisSummary.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始", StringComparison.Ordinal)
-                && axisSummary.Contains("编队页", StringComparison.Ordinal)
-                && axisSummary.Contains("正式战返时刀的返还确认由程序自动点“战斗”", StringComparison.Ordinal)
-                && axisSummary.Contains("返时模拟战自动点“模拟战开始”后直接进入战斗", StringComparison.Ordinal)
-                && !axisSummary.Contains("返还确认由你手动点“战斗”", StringComparison.Ordinal)
-                && axisSummary.Contains("支援可能消耗玛那", StringComparison.Ordinal)
-                && !axisSummary.Contains("默认", StringComparison.Ordinal)
-                && !axisSummary.Contains("留空", StringComparison.Ordinal)
-                && !axisSummary.Contains("程序内按", StringComparison.Ordinal)
-                && !axisSummary.Contains("90 秒", StringComparison.Ordinal)
-                && !axisSummary.Contains("1:30", StringComparison.Ordinal)
-                && !axisSummary.Contains("须在返时栏填写", StringComparison.Ordinal)
-                && !axisSummary.Contains("必须填写", StringComparison.Ordinal)
-                && !axisSummary.Contains("只接 90 秒普通刀", StringComparison.Ordinal)
-                && axisSummary.Length < 130,
-                "axis_selection_summary_matches_return_time_support");
             var reloadHook = viewType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            string SummaryOf(object target) => (string)viewType.GetProperty("SelectionSummary",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+            Check(hookModel.PcrSelectionSummary == "本次：正在读取轴配置",
+                "run_bar_subtitle_waits_for_axis_page");
+            // The subtitle is now the page's own run description: active config
+            // name, battle speed, start scene and ending; no repeated help text.
+            var summaryRoot = Path.Combine(Path.GetFullPath(directory), "axis-view-summary", Guid.NewGuid().ToString("N"));
+            var summaryConfig = Path.Combine(summaryRoot, "config");
+            var summarySeed = PcrAxisLibrarySession.Load(summaryConfig);
+            var summaryEntry = summarySeed.Create("测试轴", new PcrAxisDocument(), catalog);
+            var summaryDoc = ValidDoc();
+            summaryDoc.BattleSpeed = 2;
+            summarySeed.SaveActive(summaryDoc, summaryEntry.Stamp, true, catalog);
+            summarySeed.SetStartSettings(PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal);
+            summarySeed.SetEndMode(PcrAxisRunner.EndModePause01);
+            var summaryView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(summaryConfig), summaryConfig });
+            Check(SummaryOf(summaryView) == "本次：测试轴 · 2 倍速 · 公会战正式战 · 01暂停",
+                "run_bar_subtitle_shows_config_speed_scene_and_ending");
+            var summaryChanges = 0;
+            viewType.GetEvent("SelectionSummaryChanged")!.AddEventHandler(summaryView, new EventHandler((_, _) => summaryChanges++));
+            typeof(TaskQueueViewModel).GetProperty("PcrAxisSelectionSummary", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(hookModel, new Func<string?>(() => SummaryOf(summaryView)));
+            hookModel.NotifyPcrSelectionChanged();
+            Check(hookModel.PcrSelectionSummary == "本次：测试轴 · 2 倍速 · 公会战正式战 · 01暂停",
+                "run_bar_subtitle_reads_axis_page_summary");
+            var summaryEndMode = (ComboBox)viewType
+                .GetField("endModeSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(summaryView)!;
+            summaryEndMode.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            Check(SummaryOf(summaryView) == "本次：测试轴 · 2 倍速 · 公会战正式战 · 结算页"
+                && hookModel.PcrSelectionSummary == "本次：测试轴 · 2 倍速 · 公会战正式战 · 结算页"
+                && summaryChanges > 0,
+                "run_bar_subtitle_follows_end_mode");
+            var summaryScene = (ComboBox)viewType
+                .GetField("startSceneSelector", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(summaryView)!;
+            summaryScene.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Check(SummaryOf(summaryView) == "本次：测试轴 · 2 倍速 · 训练模式 · 结算页",
+                "run_bar_subtitle_follows_start_scene");
+            var summarySpeed = (ComboBox)viewType
+                .GetField("battleSpeed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(summaryView)!;
+            summarySpeed.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Check(SummaryOf(summaryView) == "本次：测试轴 · 1 倍速 · 训练模式 · 结算页",
+                "run_bar_subtitle_follows_battle_speed");
+            viewType.GetMethod("RenameConfig", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(summaryView, new object?[] { "改名轴" });
+            Check(SummaryOf(summaryView) == "本次：改名轴 · 1 倍速 · 训练模式 · 结算页",
+                "run_bar_subtitle_follows_config_rename");
+            PcrAxisLibrarySession.Load(summaryConfig).SetStartSettings(
+                PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneUnset);
+            reloadHook.Invoke(summaryView, null);
+            Check(SummaryOf(summaryView) == "本次：改名轴 · 2 倍速 · 未选场景 · 结算页",
+                "run_bar_subtitle_shows_unset_scene_and_reverts_unsaved_speed");
+            var emptyConfig = Path.Combine(summaryRoot, "empty-config");
+            var emptyView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(emptyConfig), emptyConfig });
+            Check(SummaryOf(emptyView) == "本次：尚无轴配置" && SummaryOf(emptyView).Length < 20,
+                "run_bar_subtitle_without_config_stays_short");
+            // The idle title is now a run status, never the same text as the subtitle.
+            var items = new ObservableCollection<DragItemViewModel>();
+            typeof(TaskQueueViewModel).GetField("_taskItemViewModels", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(hookModel, items);
+            Check(hookModel.PcrRunStatus == "尚未开始" && hookModel.PcrRunStatus != hookModel.PcrSelectionSummary,
+                "run_bar_title_starts_not_started");
+            hookModel.IsRunning = true;
+            Check(hookModel.PcrRunStatus == "准备中…", "run_bar_title_preparing");
+            hookModel.IsRunning = false;
+            var task = (DragItemViewModel)RuntimeHelpers.GetUninitializedObject(typeof(DragItemViewModel));
+            typeof(DragItemViewModel).GetField("_interfaceItem", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(task, new MaaInterface.MaaInterfaceTask { Entry = "PCRAlphaEntry" });
+            items.Add(task);
+            task.RunState = TaskRunState.Running;
+            Check(hookModel.PcrRunStatus == "进行中", "run_bar_title_running");
+            task.RunState = TaskRunState.Succeeded;
+            Check(hookModel.PcrRunStatus == "已完成", "run_bar_title_succeeded");
+            task.RunState = TaskRunState.Failed;
+            Check(hookModel.PcrRunStatus == "未完成", "run_bar_title_failed");
+            task.RunState = TaskRunState.Stopped;
+            Check(hookModel.PcrRunStatus == "已停止", "run_bar_title_stopped");
+            task.RunState = TaskRunState.Skipped;
+            Check(hookModel.PcrRunStatus == "已跳过", "run_bar_title_skipped");
+            task.RunState = TaskRunState.None;
+            Check(hookModel.PcrRunStatus == "尚未开始", "run_bar_title_idle_again");
             var hookView = constructor.Invoke(new object?[] { repository, PcrAxisRunner.StatePath(hookConfig), hookConfig });
             var hookBox = (TextBox)viewType
                 .GetField("battleSecondsBox", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(hookView)!;

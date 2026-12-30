@@ -228,6 +228,27 @@ public sealed partial class PcrAxisView : UserControl
     public string StatusText => status.Text ?? "";
     internal PcrAxisCatalog? Catalog => catalog;
     internal PcrAxisLibrarySession? Library => library;
+    // Raised whenever anything in the run-bar summary changes (active config,
+    // battle speed, start scene or ending). The task queue listens so its
+    // "本次：…" line never shows stale settings.
+    public event EventHandler? SelectionSummaryChanged;
+    // What Start will use from the page's point of view: the active config name,
+    // the battle speed currently selected in the editor, and the immediately saved
+    // start scene and ending. Full step/team details stay on the axis page.
+    internal string SelectionSummary
+    {
+        get
+        {
+            if (library == null) return "本次：轴配置未载入";
+            if (library.ActiveName is not { Length: > 0 } name) return "本次：尚无轴配置";
+            var scene = PcrAxisRunner.IsStartScene(library.StartScene)
+                ? PcrAxisRunner.StartSceneLabel(library.StartScene)
+                : "未选场景";
+            var endMode = PcrAxisRunner.IsEndMode(library.EndMode) ? library.EndMode : PcrAxisRunner.EndModeFull;
+            return "本次：" + name + " · " + ReadBattleSpeed() + " 倍速 · " + scene + " · "
+                + PcrAxisRunner.EndModeLabel(endMode);
+        }
+    }
     private bool HasVisibleTeam => catalog != null && document.Units is { Count: 5 }
         && unitCards.Reverse().Select(card => card.Selected?.UnitId ?? 0).SequenceEqual(document.Units);
 
@@ -1038,6 +1059,7 @@ public sealed partial class PcrAxisView : UserControl
         RefreshEndModeSelector();
         RefreshSummary();
         RefreshBattlePreview();
+        SelectionSummaryChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnConfigSelectionChanged()
@@ -1988,6 +2010,7 @@ public sealed partial class PcrAxisView : UserControl
         RefreshSummary();
         status.Text = "内容已修改，请重新核对保存。";
         RefreshBattlePreview();
+        SelectionSummaryChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void RefreshSummary()

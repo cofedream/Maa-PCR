@@ -1537,6 +1537,9 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     // refresh the axis page after the finalizer has cleared the stored 返时.
     internal Action? PcrAxisRunEnded { get; set; }
     internal void NotifyPcrAxisRunEnded() => PcrAxisRunEnded?.Invoke();
+    // The axis page supplies the "what will run" line (config name, speed, scene
+    // and end mode). The fallback only appears before that page is created.
+    internal Func<string?>? PcrAxisSelectionSummary { get; set; }
     private PcrLabyrinthSettings? _labyrinthSettings;
     public PcrLabyrinthSettings LabyrinthSettings => _labyrinthSettings ??= new(this);
     internal void HideLabyrinthCredentials() => _labyrinthSettings?.HideCredentials();
@@ -1645,7 +1648,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.UsesLegacyAttemptTarget ? "尝试" : "通关")} {g.Clears} 次"));
             if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? "正在读取会战执行模式";
-            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 正式战自动开战，模拟战自动点“模拟战开始”；返时刀填游戏内“使用延长时间”的总时长并从编队页开始，正式战返时刀的返还确认由程序自动点“战斗”，返时模拟战自动点“模拟战开始”后直接进入战斗；支援可能消耗玛那。";
+            if (IsAxisProfile) return PcrAxisSelectionSummary?.Invoke() ?? "本次：正在读取轴配置";
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;
@@ -1663,15 +1666,16 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             if (!IsRunning && IsClanManualMatch) return "手动配刀 · 不会启动游戏任务";
             if (PcrHasStartError) return PcrStartError;
             if (IsLabyrinthProfile) return LabyrinthSettings.Progress;
+            var axis = IsAxisProfile;
             var task = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry");
-            if (task?.RunState == TaskRunState.Running) return "正在执行所选模块";
-            if (task?.RunState == TaskRunState.Queued || IsRunning) return "正在准备任务";
+            if (task?.RunState == TaskRunState.Running) return axis ? "进行中" : "正在执行所选模块";
+            if (task?.RunState == TaskRunState.Queued || IsRunning) return axis ? "准备中…" : "正在准备任务";
             return task?.RunState switch {
-                TaskRunState.Succeeded => "最近执行已结束 · 详情见日志",
-                TaskRunState.Failed => "最近执行未完成 · 请展开运行日志",
-                TaskRunState.Stopped => "最近执行已停止 · 可查看运行日志",
-                TaskRunState.Skipped => "最近执行已跳过 · 请查看运行日志",
-                _ => IsAxisProfile ? PcrSelectionSummary : "等待开始" };
+                TaskRunState.Succeeded => axis ? "已完成" : "最近执行已结束 · 详情见日志",
+                TaskRunState.Failed => axis ? "未完成" : "最近执行未完成 · 请展开运行日志",
+                TaskRunState.Stopped => axis ? "已停止" : "最近执行已停止 · 可查看运行日志",
+                TaskRunState.Skipped => axis ? "已跳过" : "最近执行已跳过 · 请查看运行日志",
+                _ => axis ? "尚未开始" : "等待开始" };
         }
     }
 
