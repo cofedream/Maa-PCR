@@ -1,11 +1,12 @@
-"""Simplified-Chinese source text translated through ``assets/i18n`` dictionaries.
+"""User-visible text translated through keyed ``assets/i18n`` dictionaries.
 
-Callers pass the exact Simplified-Chinese text the GUI shows (for example
-``t('每日任务')``).  The dictionary is a flat ``{"简体原文": "繁體译文"}`` map shipped
-with the resources; the language comes from the GUI's ``PI_CLIENT_LANGUAGE``
-environment variable.  Translation is presentation only: a missing key, a
-missing file or broken JSON keeps the source text and records the key instead
-of raising, so a translation gap can never stop a run.
+Callers pass a stable messageKey (for example ``t('pcr.daily.supported.detail')``).
+The dictionaries are flat ``{"messageKey": "text"}`` maps: ``zh-CN.json`` is the
+Base Simplified-Chinese text and the other files (currently ``zh-Hant.json``)
+carry translations.  The language comes from the GUI's ``PI_CLIENT_LANGUAGE``
+environment variable.  Translation is presentation only: a missing translation
+falls back to the Simplified-Chinese base text, then to the key, and records the
+missing key instead of raising, so a translation gap can never stop a run.
 """
 from pathlib import Path
 import json
@@ -20,9 +21,9 @@ _DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 _STATE_LOCK = threading.RLock()
 _dictionary_root = _DEFAULT_ROOT
 _language_override = None
-_dictionaries = {}   # language -> {source: translation}
+_dictionaries = {}   # language -> {messageKey: text}
 _load_failures = {}  # language -> 'missing_file' | 'read_error' | 'invalid_json' | 'invalid_dictionary'
-_missing_keys = {}   # language -> set(source)
+_missing_keys = {}   # language -> set(messageKey)
 _load_count = {}
 
 
@@ -86,7 +87,7 @@ def dictionary_path(language=None):
 
 
 def missing_keys(language=None):
-    """Sorted source keys that had no translation in ``language`` (recorded, not raised)."""
+    """Sorted messageKeys with no translation in ``language`` (recorded, not raised)."""
     language = current_language() if language is None else _normalize(language)
     with _STATE_LOCK:
         return sorted(_missing_keys.get(language, ()))
@@ -137,28 +138,37 @@ def _dictionary(language):
         return entries
 
 
-def t(source, *args):
-    """Translate ``source`` and fill ``{0}`` placeholders with ``args``.
+def _lookup(language, key):
+    template = _dictionary(language).get(key)
+    return template if isinstance(template, str) and template else None
 
-    Simplified Chinese (the authored language), missing translations and any
-    formatting failure return the source text unchanged.
+
+def t(key, *args):
+    """Translate messageKey and fill ``{0}`` placeholders with ``args``.
+
+    Missing translations fall back to ``zh-CN`` then to the key; formatting
+    failures fall back to the base text so the key is never shown as UI copy.
     """
-    if not isinstance(source, str):
+    if not isinstance(key, str):
         return ''
-    if not source:
-        return source
+    if not key:
+        return key
     language = current_language()
-    if language == SIMPLIFIED:
-        template = source
-    else:
-        template = _dictionary(language).get(source)
-        if not isinstance(template, str) or not template:
-            with _STATE_LOCK:
-                _missing_keys.setdefault(language, set()).add(source)
-            template = source
+    template = _lookup(language, key)
+    if template is None:
+        with _STATE_LOCK:
+            _missing_keys.setdefault(language, set()).add(key)
+        if language != SIMPLIFIED:
+            template = _lookup(SIMPLIFIED, key)
+        if template is None:
+            template = key
     if not args:
         return template
     try:
         return template.format(*args)
     except Exception:
-        return source
+        fallback = _lookup(SIMPLIFIED, key) or template
+        try:
+            return fallback.format(*args)
+        except Exception:
+            return fallback

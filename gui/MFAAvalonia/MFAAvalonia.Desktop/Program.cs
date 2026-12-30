@@ -209,7 +209,7 @@ sealed class Program
             }
 
             // 使用 App类的统一错误处理方法（确保只显示一次）
-            App.ShowStartupErrorAndExit(e, MFAAvalonia.Pcr.PcrText.T("程序启动"));
+            App.ShowStartupErrorAndExit(e, MFAAvalonia.Pcr.PcrText.T("pcr.app.program.main"));
         }
     }
 
@@ -299,8 +299,8 @@ sealed class Program
                 if (OperatingSystem.IsWindows())
                 {
                     MessageBox(IntPtr.Zero,
-                        MFAAvalonia.Pcr.PcrText.T("启动检测失败：无法加载 SkiaSharp 图形库组件。\n通常是因为缺少 Visual C++ 运行库或文件缺失。\n\n详细错误: {0}\n{1}", e.Message, e.InnerException?.Message),
-                        MFAAvalonia.Pcr.PcrText.T("MFA - 严重错误"),
+                        MFAAvalonia.Pcr.PcrText.T("pcr.app.program.check_skia_availability", e.Message, e.InnerException?.Message),
+                        MFAAvalonia.Pcr.PcrText.T("pcr.app.program.check_skia_availability_2"),
                         0x10); // MB_ICONERROR
                 }
                 else

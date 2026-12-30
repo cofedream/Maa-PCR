@@ -20,9 +20,9 @@
                 VerticalAlignment="Center">
             <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10" Margin="18,16,18,14">
                 <StackPanel Spacing="3">
-                    <TextBlock Text="{pcr:T '人工安全验证'}" FontSize="20" FontWeight="SemiBold"
+                    <TextBlock Text="{pcr:T 'pcr.captcha.overlay.text_block_text'}" FontSize="20" FontWeight="SemiBold"
                                Foreground="{DynamicResource SukiText}" />
-                    <TextBlock Text="{pcr:T '请在下方完成官方极验验证；登录账号和密码不会传入此页面。'}"
+                    <TextBlock Text="{pcr:T 'pcr.captcha.overlay.text_block_text_2'}"
                                FontSize="12" TextWrapping="Wrap"
                                Foreground="{DynamicResource SukiLowText}" />
                 </StackPanel>
@@ -33,17 +33,17 @@
                 <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                     <TextBlock x:Name="StatusText" VerticalAlignment="Center" FontSize="12"
                                TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
-                    <Button x:Name="BrowserButton" Grid.Column="1" Content="{pcr:T '在浏览器中打开'}"
+                    <Button x:Name="BrowserButton" Grid.Column="1" Content="{pcr:T 'pcr.captcha.overlay.button_content'}"
                             Classes="Basic" Click="OpenInBrowser"
-                            AutomationProperties.Name="{pcr:T '在浏览器中打开验证页面'}" />
+                            AutomationProperties.Name="{pcr:T 'pcr.captcha.overlay.button_name'}" />
                     <!-- Copy is player-initiated only: never write the one-use URL to
                          the clipboard from a background fallback. -->
-                    <Button x:Name="CopyButton" Grid.Column="2" Content="{pcr:T '复制验证链接'}"
+                    <Button x:Name="CopyButton" Grid.Column="2" Content="{pcr:T 'pcr.captcha.overlay.button_content_2'}"
                             Classes="Basic" Click="CopyLink"
-                            AutomationProperties.Name="{pcr:T '复制验证链接'}" />
-                    <Button x:Name="CancelButton" Grid.Column="3" Content="{pcr:T '取消本次验证'}"
+                            AutomationProperties.Name="{pcr:T 'pcr.captcha.overlay.button_content_2'}" />
+                    <Button x:Name="CancelButton" Grid.Column="3" Content="{pcr:T 'pcr.captcha.overlay.button_content_3'}"
                             Classes="Basic" Click="CancelVerification"
-                            AutomationProperties.Name="{pcr:T '取消本次人工验证'}" />
+                            AutomationProperties.Name="{pcr:T 'pcr.captcha.overlay.button_name_2'}" />
                 </Grid>
             </Grid>
         </Border>

@@ -31,10 +31,10 @@ public sealed partial class PcrClanDailyPlanView : UserControl
     private readonly TextBlock[] slots = Enumerable.Range(1, 3).Select(_ => Note("")).ToArray();
     private readonly TextBlock warnings = Note("");
     private readonly TextBlock status = Note("");
-    private static readonly string ThreeReviewed = PcrText.T("三队原件、账号与期次引用已核对，未发现主刀自有角色重复。实际出刀数与补偿仍未知。");
+    private static readonly string ThreeReviewed = PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view");
     private readonly TextBlock candidateSummary = Note("");
     private readonly ContentControl trialActions = new();
-    private readonly ComboBox lockSlot = new() { ItemsSource = new[] { PcrText.T("不锁定"), PcrText.T("锁定第 1 刀"), PcrText.T("锁定第 2 刀"), PcrText.T("锁定第 3 刀") }, SelectedIndex = 0 };
+    private readonly ComboBox lockSlot = new() { ItemsSource = new[] { PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_2"), PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_3"), PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_4"), PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_5") }, SelectedIndex = 0 };
     private readonly Button recommend, saveCandidate;
     private CancellationTokenSource? previewCancellation;
     private int recommendationSaveVersion = -1;
@@ -55,11 +55,11 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         panel.Children.Add(CreateManualSearch());
         var presetsStart = panel.Children.Count;
         var recommendations = new WrapPanel();
-        Avalonia.Automation.AutomationProperties.SetName(lockSlot, PcrText.T("配队时保留已有刀位"));
+        Avalonia.Automation.AutomationProperties.SetName(lockSlot, PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_6"));
         recommendations.Children.Add(lockSlot);
-        recommend = Button(PcrText.T("仅看实测达标方案"), () => _ = PreviewRecommendationAsync(lockSlot.SelectedIndex > 0 ? lockSlot.SelectedIndex : null));
+        recommend = Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_7"), () => _ = PreviewRecommendationAsync(lockSlot.SelectedIndex > 0 ? lockSlot.SelectedIndex : null));
         recommendations.Children.Add(recommend);
-        saveCandidate = Button(PcrText.T("保存推荐草案"), () => _ = SaveRecommendationAsync());
+        saveCandidate = Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_8"), () => _ = SaveRecommendationAsync());
         saveCandidate.IsEnabled = false;
         recommendations.Children.Add(saveCandidate);
         panel.Children.Add(recommendations);
@@ -73,12 +73,12 @@ public sealed partial class PcrClanDailyPlanView : UserControl
             slots[n - 1].FontWeight = FontWeight.SemiBold;
             row.Children.Add(slots[n - 1]);
             var controls = new WrapPanel();
-            controls.Children.Add(Button(PcrText.T("当前已核对队伍设为第 {0} 刀", n), () => _ = AssignCurrentAsync(slot)));
-            controls.Children.Add(Button(PcrText.T("载入第 {0} 刀到当前模拟队", n), () => _ = LoadSlotAsync(slot)));
-            controls.Children.Add(Button(PcrText.T("清除第 {0} 刀", n), () => _ = ClearSlotAsync(slot))); row.Children.Add(controls); panel.Children.Add(row);
+            controls.Children.Add(Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_9", n), () => _ = AssignCurrentAsync(slot)));
+            controls.Children.Add(Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_10", n), () => _ = LoadSlotAsync(slot)));
+            controls.Children.Add(Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_11", n), () => _ = ClearSlotAsync(slot))); row.Children.Add(controls); panel.Children.Add(row);
         }
         panel.Children.Add(warnings);
-        var requirements = new Expander { Header = PcrText.T("当前作业的达标线与关键装备") };
+        var requirements = new Expander { Header = PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_12") };
         requirements.PropertyChanged += (_, e) =>
         {
             if (e.Property != Expander.IsExpandedProperty || !requirements.IsExpanded) return;
@@ -87,7 +87,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
             _ = editor.ReloadAsync();
         };
         panel.Children.Add(requirements);
-        var calculator = new Expander { Header = PcrText.T("待试队伍的本地计算器") };
+        var calculator = new Expander { Header = PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_13") };
         calculator.PropertyChanged += (_, e) =>
         {
             if (e.Property == Expander.IsExpandedProperty && calculator.IsExpanded)
@@ -95,11 +95,11 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         };
         panel.Children.Add(calculator);
         lockSlot.SelectionChanged += (_, _) => CancelPendingLoad();
-        var actions = new WrapPanel(); actions.Children.Add(Button(PcrText.T("核对完整三刀预设"), () => _ = ReviewThreeAsync())); actions.Children.Add(Button(PcrText.T("重读三刀预设"), () => _ = ReloadAsync())); panel.Children.Add(actions);
+        var actions = new WrapPanel(); actions.Children.Add(Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_14"), () => _ = ReviewThreeAsync())); actions.Children.Add(Button(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_15"), () => _ = ReloadAsync())); panel.Children.Add(actions);
         panel.Children.Add(new Expander
         {
-            Header = PcrText.T("补偿刀的处理方式"),
-            Content = Note(PcrText.T("正式预设只在游戏确认有补偿、同号 BOSS 已刷新时考虑继续挑战，否则保留补偿。手动配队可按返还时间查看原队挑战下一只 BOSS 的建议，需在游戏内自行确认。击杀不代表已获得补偿。"))
+            Header = PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_16"),
+            Content = Note(PcrText.T("pcr.clan.daily.plan.view.pcr_clan_daily_plan_view_17"))
         });
         presetControls = panel.Children.Skip(presetsStart).ToArray();
         Content = panel;
@@ -107,7 +107,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
     internal Control CreateSimulationSelector()
     {
         var list = new StackPanel { Spacing = 6 };
-        list.Children.Add(Note(PcrText.T("从三刀预设载入后会替换并保存当前队伍，请先核对是否还要保留当前草稿。")));
+        list.Children.Add(Note(PcrText.T("pcr.clan.daily.plan.view.create_simulation_selector")));
         for (var index = 0; index < slots.Length; index++)
         {
             var slot = index + 1;
@@ -115,7 +115,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
             var label = Note("");
             label.VerticalAlignment = VerticalAlignment.Center;
             label.Bind(TextBlock.TextProperty, source.GetObservable(TextBlock.TextProperty));
-            var load = Button(PcrText.T("载入第 {0} 刀", slot), () => _ = LoadSlotAsync(slot));
+            var load = Button(PcrText.T("pcr.clan.daily.plan.view.create_simulation_selector_2", slot), () => _ = LoadSlotAsync(slot));
             load.IsEnabled = document.Slots.Any(entry => entry.Slot == slot);
             source.PropertyChanged += (_, change) =>
             {
@@ -138,7 +138,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
     {
         var button = new Button { Content = label, Margin = new Thickness(0, 0, 8, 3) };
         Avalonia.Automation.AutomationProperties.SetName(button, label);
-        button.Click += (_, _) => { try { action(); } catch (Exception ex) { status.Text = PcrText.T("未完成：{0}", ex.Message); } }; return button;
+        button.Click += (_, _) => { try { action(); } catch (Exception ex) { status.Text = PcrText.T("pcr.axis.view.button", ex.Message); } }; return button;
     }
     private PcrClanDailyPlanDocument Copy() => JsonConvert.DeserializeObject<PcrClanDailyPlanDocument>(JsonConvert.SerializeObject(document))!;
     private void Refresh()
@@ -157,10 +157,10 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         CancelPendingLoad();
         if (!hasCurrentConfirmation()) throw new InvalidOperationException("请先核对并保存当前五人和操作，再设定目标。");
         var value = Copy(); PcrClanDailyPlan.Assign(value, slot, capture(), guideStatePath, configDirectory, repository, DateTimeOffset.Now);
-        Persist(value); status.Text = PcrText.T("已保存第 {0} 刀目标引用。未改变当前队伍与开始任务行为。", slot);
+        Persist(value); status.Text = PcrText.T("pcr.clan.daily.plan.view.assign_current", slot);
     }
     public void ClearSlot(int slot)
-    { CancelPendingLoad(); var value = Copy(); PcrClanDailyPlan.Clear(value, slot); Persist(value); status.Text = PcrText.T("已清除第 {0} 刀预设，原队伍作业保留。", slot); }
+    { CancelPendingLoad(); var value = Copy(); PcrClanDailyPlan.Clear(value, slot); Persist(value); status.Text = PcrText.T("pcr.clan.daily.plan.view.clear_slot", slot); }
     public void LoadSlot(int slot)
     {
         CancelPendingLoad();
@@ -169,7 +169,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         var value = PcrClanDailyPlan.Load(document, slot, guideStatePath, configDirectory, repository, DateTimeOffset.Now, out var guideHash);
         if (PcrClanGuide.Stamp(statePath) != loadedHash) throw new IOException("三刀预设在载入时发生变化；当前队伍未改变。");
         loadCurrent(value, guideHash);
-        status.Text = PcrText.T("已载入第 {0} 刀，并保存为当前队伍。", slot);
+        status.Text = PcrText.T("pcr.clan.daily.plan.view.load_slot", slot);
     }
     public void ReviewThree()
     {
@@ -184,15 +184,15 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         try
         {
             document = PcrClanDailyPlan.Read(statePath, out loadedHash); Refresh(); loaded = true;
-            status.Text = PcrText.T("已读取 {0}/3 个目标。可先保存部分预设，凑齐后核对完整三刀。", document.Slots.Count);
+            status.Text = PcrText.T("pcr.clan.daily.plan.view.reload", document.Slots.Count);
         }
-        catch (Exception ex) { status.Text = PcrText.T("载入失败，原文件未改：{0}", ex.Message); }
+        catch (Exception ex) { status.Text = PcrText.T("pcr.axis.view.load_saved_state_2", ex.Message); }
     }
     public Task LoadSlotAsync(int slot) => LoadTeamAsync(slot, null);
 
     private Task LoadTeamAsync(int slot, PcrClanTrialChoice? trial)
     {
-        var version = BeginOperation(); status.Text = PcrText.T("正在载入本刀…");
+        var version = BeginOperation(); status.Text = PcrText.T("pcr.clan.daily.plan.view.load_team_async");
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -221,28 +221,28 @@ public sealed partial class PcrClanDailyPlanView : UserControl
                 await Dispatcher.UIThread.InvokeAsync(() => apply(result.value, result.guideHash, () => version == Volatile.Read(ref loadVersion)));
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    if (version == loadVersion) status.Text = trial == null ? PcrText.T("已载入第 {0} 刀，并保存为当前队伍。", slot)
-                        : PcrText.T("已载入{0}。点击开始将按 {1} 倍速进行一次免费模拟。", trial.Label, PcrClanDailyPlan.TrialBattleSpeed);
+                    if (version == loadVersion) status.Text = trial == null ? PcrText.T("pcr.clan.daily.plan.view.load_slot", slot)
+                        : PcrText.T("pcr.clan.daily.plan.view.complete", trial.Label, PcrClanDailyPlan.TrialBattleSpeed);
                 });
             }
-            catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = PcrText.T("未完成：{0}", ex.Message); }); }
+            catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = PcrText.T("pcr.axis.view.button", ex.Message); }); }
             finally { loadGate.Release(); }
         }
     }
     public Task AssignCurrentAsync(int slot)
     {
         var guide = capture();
-        if (guide.ConfirmedFor == null) { status.Text = PcrText.T("请先核对并保存当前五人和操作，再设定目标。"); return Task.CompletedTask; }
-        return ChangeAsync(value => PcrClanDailyPlan.Assign(value, slot, guide, guideStatePath, configDirectory, repository, DateTimeOffset.Now), PcrText.T("已保存第 {0} 刀目标引用。未改变当前队伍与开始任务行为。", slot));
+        if (guide.ConfirmedFor == null) { status.Text = PcrText.T("pcr.clan.daily.plan.view.assign_current_async"); return Task.CompletedTask; }
+        return ChangeAsync(value => PcrClanDailyPlan.Assign(value, slot, guide, guideStatePath, configDirectory, repository, DateTimeOffset.Now), PcrText.T("pcr.clan.daily.plan.view.assign_current", slot));
     }
-    public Task ClearSlotAsync(int slot) => ChangeAsync(value => PcrClanDailyPlan.Clear(value, slot), PcrText.T("已清除第 {0} 刀预设，原队伍作业保留。", slot));
+    public Task ClearSlotAsync(int slot) => ChangeAsync(value => PcrClanDailyPlan.Clear(value, slot), PcrText.T("pcr.clan.daily.plan.view.clear_slot", slot));
     private Task ChangeAsync(Action<PcrClanDailyPlanDocument> change, string message)
         => CommitChangeAsync(change, message, false);
 
     private Task CommitChangeAsync(Action<PcrClanDailyPlanDocument> change, string message, bool savingRecommendation)
     {
-        if (!loaded) { status.Text = PcrText.T("原预设尚未成功载入，禁止覆盖。请保留原文件并重读。"); return Task.CompletedTask; }
-        var version = BeginOperation(); status.Text = PcrText.T("正在核对并保存三刀预设…");
+        if (!loaded) { status.Text = PcrText.T("pcr.clan.daily.plan.view.commit_change_async"); return Task.CompletedTask; }
+        var version = BeginOperation(); status.Text = PcrText.T("pcr.clan.daily.plan.view.commit_change_async_2");
         if (savingRecommendation) recommendationSaveVersion = version;
         return pendingLoad = Complete();
         async Task Complete()
@@ -286,7 +286,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (committed != null) { loadedHash = committed; document = committedDocument!; loaded = false; }
-                    if (version == loadVersion) status.Text = committed != null ? PcrText.T("三刀预设已保存，但写后核对未完成，请重读：{0}", ex.Message) : PcrText.T("未完成：{0}", ex.Message);
+                    if (version == loadVersion) status.Text = committed != null ? PcrText.T("pcr.clan.daily.plan.view.complete_2", ex.Message) : PcrText.T("pcr.axis.view.button", ex.Message);
                 });
             }
             finally { loadGate.Release(); }
@@ -308,25 +308,25 @@ public sealed partial class PcrClanDailyPlanView : UserControl
     {
         var hadRecommendation = !recommend.IsEnabled || !string.IsNullOrEmpty(candidateSummary.Text) || (recommendationSaveVersion == loadVersion && IsLoading);
         BeginOperation();
-        if (hadRecommendation) status.Text = PcrText.T("配队条件已改变，请重新点击“仅看实测达标方案”。");
+        if (hadRecommendation) status.Text = PcrText.T("pcr.clan.daily.plan.view.cancel_pending_load");
     }
     public Task PreviewRecommendationAsync(int? lockedSlot)
     {
         if (!recommend.IsEnabled) return pendingLoad;
-        if (!loaded) { status.Text = PcrText.T("请先点击“重读三刀预设”，再配队。"); return Task.CompletedTask; }
+        if (!loaded) { status.Text = PcrText.T("pcr.clan.daily.plan.view.preview_recommendation_async"); return Task.CompletedTask; }
         var guide = recommendationContext();
         return ReadReviewAsync(true, false, guide, lockedSlot);
     }
     public Task SaveRecommendationAsync()
     {
         var proposed = candidate;
-        if (proposed == null) { status.Text = PcrText.T("请先点击“仅看实测达标方案”预览候选。"); return Task.CompletedTask; }
+        if (proposed == null) { status.Text = PcrText.T("pcr.clan.daily.plan.view.save_recommendation_async"); return Task.CompletedTask; }
         var selectedGuide = recommendationContext();
         return CommitChangeAsync(value =>
         {
             PcrClanDailyPlan.ReviewRecommendation(proposed, selectedGuide, guideStatePath, configDirectory, repository, DateTimeOffset.Now, ProofReader);
             value.Slots = proposed.Slots;
-        }, PcrText.T("已保存三刀推荐草案。正式挑战仍需单独核对和授权。"), true);
+        }, PcrText.T("pcr.clan.daily.plan.view.save_recommendation_async_2"), true);
     }
     public Task ReloadAsync() => ReadReviewAsync(false, true);
     public Task ReviewThreeAsync() => ReadReviewAsync(true, false);
@@ -336,7 +336,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
         var cancellation = guide == null ? null : new CancellationTokenSource();
         previewCancellation = cancellation;
         recommend.IsEnabled = guide == null;
-        status.Text = guide == null ? PcrText.T("正在核对三刀预设…") : PcrText.T("正在从本期已核对的作业中配队…");
+        status.Text = guide == null ? PcrText.T("pcr.clan.daily.plan.view.read_review_async_2") : PcrText.T("pcr.clan.daily.plan.view.read_review_async");
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -370,26 +370,26 @@ public sealed partial class PcrClanDailyPlanView : UserControl
                         recommend.IsEnabled = true;
                         candidate = result.review.Complete ? result.value : null;
                         saveCandidate.IsEnabled = candidate != null;
-                        candidateSummary.Text = (candidate == null ? "" : PcrText.T("推荐草案（待保存）") + Environment.NewLine) + result.preview.Details;
+                        candidateSummary.Text = (candidate == null ? "" : PcrText.T("pcr.clan.daily.plan.view.complete_3") + Environment.NewLine) + result.preview.Details;
                         if (LoadTrial != null && result.preview.Trials.Count > 0)
                         {
                             var choices = new ComboBox { ItemsSource = result.preview.Trials, SelectedIndex = 0, MaxWidth = 560 };
-                            Avalonia.Automation.AutomationProperties.SetName(choices, PcrText.T("待试作业"));
+                            Avalonia.Automation.AutomationProperties.SetName(choices, PcrText.T("pcr.clan.daily.plan.view.complete_4"));
                             var actions = new WrapPanel();
                             actions.Children.Add(choices);
-                            actions.Children.Add(Button(PcrText.T("载入待试队伍"), () =>
+                            actions.Children.Add(Button(PcrText.T("pcr.clan.daily.plan.view.complete_5"), () =>
                             {
                                 if (choices.SelectedItem is PcrClanTrialChoice choice) _ = LoadTeamAsync(1, choice);
                             }));
                             trialActions.Content = actions;
                         }
-                        status.Text = result.preview.Summary + (candidate == null ? "" : PcrText.T("请核对后点“保存推荐草案”。出刀前会检查目标 BOSS 是否可挑战。"));
+                        status.Text = result.preview.Summary + (candidate == null ? "" : PcrText.T("pcr.clan.daily.plan.view.complete_6"));
                         return;
                     }
                     document = result.value; loadedHash = expected; loaded = true;
                     for (var index = 0; index < 3; index++) slots[index].Text = result.review.Slots[index];
                     warnings.Text = string.Join(Environment.NewLine, result.review.Warnings);
-                    status.Text = requireThree ? ThreeReviewed : PcrText.T("已读取 {0}/3 个目标。可先保存部分预设，凑齐后核对完整三刀。", document.Slots.Count);
+                    status.Text = requireThree ? ThreeReviewed : PcrText.T("pcr.clan.daily.plan.view.reload", document.Slots.Count);
                 });
             }
             catch (Exception ex)
@@ -399,7 +399,7 @@ public sealed partial class PcrClanDailyPlanView : UserControl
                     if (version != loadVersion) return;
                     if (readFile) loaded = false;
                     recommend.IsEnabled = true;
-                    status.Text = guide == null ? PcrText.T("载入失败，原文件未改：{0}", ex.Message) : PcrText.T("配队未完成：{0}", ex.Message);
+                    status.Text = guide == null ? PcrText.T("pcr.axis.view.load_saved_state_2", ex.Message) : PcrText.T("pcr.clan.daily.plan.view.complete_7", ex.Message);
                 });
             }
             finally

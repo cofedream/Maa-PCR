@@ -10,7 +10,7 @@
         <Setter Property="Template">
             <ControlTemplate TargetType="controls:SchedulePicker">
                 <Button
-                    Content="{Binding DisplayText, RelativeSource={RelativeSource TemplatedParent}, FallbackValue={pcr:T '每天'}}"
+                    Content="{Binding DisplayText, RelativeSource={RelativeSource TemplatedParent}, FallbackValue={pcr:T 'pcr.schedule_picker.part_button'}}"
                     HorizontalContentAlignment="Center"
                     Name="PART_Button"
                     ToolTip.Tip="{markup:I18n {x:Static helper:LangKeys.SchedulePickerTip}}"

@@ -35,6 +35,7 @@
     "README.md",
     "THIRD_PARTY_NOTICES.md",
     "assets/interface.json",
+    "assets/i18n/zh-CN.json",
     "assets/i18n/zh-Hant.json",
     "assets/resource/clan-battle-calibrations/cn-bilibili-202610141448/profile.json",
     "assets/resource/clan-battle-calibrations/cn-bilibili-202611131613/profile.json",

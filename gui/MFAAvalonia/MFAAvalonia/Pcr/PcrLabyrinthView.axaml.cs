@@ -14,7 +14,7 @@ public partial class PcrLabyrinthView : UserControl {
     private async void PauseClick(object? sender,RoutedEventArgs e) {
         if (DataContext is not TaskQueueViewModel vm) return;
         try { await PcrLabyrinthOwner.TogglePauseAsync(vm); }
-        catch (Exception) { vm.LabyrinthSettings.Progress=PcrText.T("暂停状态未确认，请查看实时日志或停止本次任务。"); }
+        catch (Exception) { vm.LabyrinthSettings.Progress=PcrText.T("pcr.labyrinth.view.text.pause_click"); }
     }
     private async void ImportCalculatorClick(object? sender, RoutedEventArgs e) {
         if (DataContext is not TaskQueueViewModel vm || !vm.CanEditPcrTarget) return;
@@ -22,24 +22,24 @@ public partial class PcrLabyrinthView : UserControl {
         try {
             var storage = TopLevel.GetTopLevel(this)!.StorageProvider;
             var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions {
-                Title = PcrText.T("导入 PCRCalculator-2.11.0-win-x64.zip"),
+                Title = PcrText.T("pcr.labyrinth.view.text.import_calculator_click"),
                 AllowMultiple = false,
-                FileTypeFilter = [new FilePickerFileType(PcrText.T("Windows 压缩包")) { Patterns = ["*.zip"] }]
+                FileTypeFilter = [new FilePickerFileType(PcrText.T("pcr.labyrinth.view.text.import_calculator_click_2")) { Patterns = ["*.zip"] }]
             });
             if (files.Count == 0) return;
             if (files[0].TryGetLocalPath() is not { } path) {
-                setup.CalculatorStatus = PcrText.T("请选择本机的完整压缩包。");
+                setup.CalculatorStatus = PcrText.T("pcr.labyrinth.view.text.import_calculator_click_3");
                 return;
             }
             await setup.PrepareCalculatorAsync("import", path);
         }
-        catch (Exception) { setup.CalculatorStatus = PcrText.T("无法导入，请检查文件是否可读。"); }
+        catch (Exception) { setup.CalculatorStatus = PcrText.T("pcr.labyrinth.view.text.import_calculator_click_4"); }
     }
 
     private async void RatingsClick(object? sender,RoutedEventArgs e) {
         if (DataContext is not TaskQueueViewModel vm || !vm.CanEditPcrTarget || TopLevel.GetTopLevel(this) is not Window window) return;
         try { await new PcrLabyrinthRatingsView(vm.LabyrinthSettings.GetPersonalScores(),vm.LabyrinthSettings.ApplyPersonalScores).ShowDialog(window); }
-        catch (Exception ex) { vm.LabyrinthSettings.Status=PcrText.T("个人评分编辑器无法打开：{0}", ex.Message); }
+        catch (Exception ex) { vm.LabyrinthSettings.Status=PcrText.T("pcr.labyrinth.view.text.ratings_click", ex.Message); }
     }
 
     private void GoalGridSizeChanged(object? sender, SizeChangedEventArgs e) {

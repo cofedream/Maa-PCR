@@ -26,14 +26,14 @@ def _equipment(db_path, unit, uid, rank, gaps):
         if count is not None and sum(level != -1 for level in levels) != count:
             raise ValueError(f'{uid} 的装备槽与穿戴件数不符')
         if None in levels:
-            gaps.add(t('未知装备强化按 0 级'))
+            gaps.add(t('pcr.clan.calculator.inputs.equipment'))
         return [0 if level is None else _number(level, -1, 5, f'{uid} 的装备强化') for level in levels]
     if count == 0:
         return [-1] * 6
     if count == sum(available):
-        gaps.add(t('未知装备强化按 0 级'))
+        gaps.add(t('pcr.clan.calculator.inputs.equipment'))
         return [0 if slot else -1 for slot in available]
-    gaps.add(t('穿戴槽位未知的角色未计入本阶装备'))
+    gaps.add(t('pcr.clan.calculator.inputs.equipment_2'))
     return [-1] * 6
 
 
@@ -47,11 +47,11 @@ def _unique_levels(unit, uid, gaps):
         seen.add(slot)
         if row['is_equipped']:
             if row.get('level') is None:
-                gaps.add(t('未知专武未计入'))
+                gaps.add(t('pcr.clan.calculator.inputs.unique_levels'))
             else:
                 result[slot - 1] = _number(row['level'], 0, 100_000, f'{uid} 的专武等级')
     if len(seen) < 2:
-        gaps.add(t('未知专武未计入'))
+        gaps.add(t('pcr.clan.calculator.inputs.unique_levels'))
     return result
 
 
@@ -78,7 +78,7 @@ def _clan_ex(unit, db_path, uid, gaps):
             # On this engine an absent substatus array can zero the entire unit's stats.
             raise ValueError(f'{uid} 的公会战 EX 装备需要随机附加词条，请先用游戏内模拟核对')
         if row.get('enhancement_pt') is None or row.get('rank') is None:
-            gaps.add(t('未知公会战 EX 强化按 0 级'))
+            gaps.add(t('pcr.clan.calculator.inputs.clan_ex'))
             continue
         points = _number(row['enhancement_pt'], 0, 100_000_000, '公会战 EX 强化点数')
         rank = _number(row['rank'], 0, 100, '公会战 EX 突破等级')
@@ -94,7 +94,7 @@ def _clan_ex(unit, db_path, uid, gaps):
                     raise ValueError('公会战 EX 突破等级与强化点数不符')
                 levels[slot - 1] = level_row.enhance_level
     if len(slots) < 3:
-        gaps.add(t('未知公会战 EX 槽位未计入'))
+        gaps.add(t('pcr.clan.calculator.inputs.clan_ex_2'))
     return items, levels
 
 
@@ -150,7 +150,7 @@ def battle_request(db_path, snapshot, job, enemy_id):
         key=lambda fact: (fact.search_area_width, fact.unit_id))
     if len(position) != 5:
         raise ValueError('本期主库缺少角色站位，无法核对 SET 对应角色')
-    gaps = {t('未计入好感与连结强化')}
+    gaps = {t('pcr.clan.calculator.inputs.battle_request.gaps')}
     players = {uid: _player(db_path, owned[uid], uid, star, gaps) for uid, star in zip(members, stars)}
     toggles = [sets[str(row.unit_id)] for row in position]
     training, training_gaps = team_training(db_path, snapshot.get('account') or {})

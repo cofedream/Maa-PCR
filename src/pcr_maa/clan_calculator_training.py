@@ -67,7 +67,7 @@ def _levels(db_path, account, progress, notes):
             raise ValueError('国服主库中没有此属性等级')
         values[talent] = level
     if len(values) != 5:
-        notes.append(t('缺少的属性等级按 0 计算'))
+        notes.append(t('pcr.clan.calculator.training.levels'))
     return {str(i): values.get(i, 0) for i in range(1, 6)}
 
 
@@ -100,7 +100,7 @@ def _nodes(db_path, account, progress, notes):
     talent_nodes = {}
     page = None
     if attributes is None:
-        notes.append(t('属性技能节点未知，按未强化计算'))
+        notes.append(t('pcr.clan.calculator.training.nodes'))
     else:
         for key, value in attributes.items():
             node = _numeric_key(key)
@@ -112,13 +112,13 @@ def _nodes(db_path, account, progress, notes):
             page = row.page_num
             talent_nodes[key] = value
         if page and page > 1 and not any(talent_nodes.values()):
-            notes.append(t('当前属性页没有已强化节点，未计前页强化'))
+            notes.append(t('pcr.clan.calculator.training.nodes_2'))
 
     latest = progress.get('master_node')
     summary = account.get('master_skill') or {}
     master_nodes = {}
     if latest is None and summary.get('node') is None:
-        notes.append(t('大师技能节点未知，按未强化计算'))
+        notes.append(t('pcr.clan.calculator.training.nodes_3'))
     else:
         node = _number(latest['id'] if latest is not None else summary['node'])
         if node:
@@ -194,7 +194,7 @@ def _roles(db_path, account, progress, notes):
                 raise ValueError('职能强化等级与国服主库不符')
             result[str(mastery)] = [level, enhancement]
     if len(result) != 32:
-        notes.append(t('缺少的职能强化按未强化计算'))
+        notes.append(t('pcr.clan.calculator.training.roles'))
     return result
 
 

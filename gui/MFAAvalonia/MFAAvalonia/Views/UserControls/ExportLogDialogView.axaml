@@ -81,11 +81,11 @@
                                 IsChecked="{Binding IncludeCustomLog}" />
                             <StackPanel Spacing="10" IsVisible="{Binding IsLabyrinthProfile}">
                                 <CheckBox
-                                    Content="{pcr:T '黎明界运行日志'}"
+                                    Content="{pcr:T 'pcr.export_log_dialog_view.export_log_dialog_view_model'}"
                                     IsChecked="{Binding IncludeLabyrinthLog}" />
                                 <TextBlock Classes="export-section-caption" Text="{Binding LabyrinthLogDescription}" />
                                 <ComboBox
-                                    AutomationProperties.Name="{pcr:T '黎明界原生日志时间范围'}"
+                                    AutomationProperties.Name="{pcr:T 'pcr.export_log_dialog_view.export_log_dialog_view_model_2'}"
                                     HorizontalAlignment="Stretch"
                                     IsEnabled="{Binding IncludeLabyrinthLog}"
                                     ItemsSource="{Binding ImageTimeRangeOptions}"

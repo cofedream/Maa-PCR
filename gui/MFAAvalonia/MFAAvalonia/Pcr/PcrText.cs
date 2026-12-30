@@ -11,9 +11,10 @@ using MFAAvalonia.Helper;
 namespace MFAAvalonia.Pcr;
 
 /// <summary>
-/// 界面文案翻译：原文是简体中文，其它语言查 <c>assets/i18n/&lt;language&gt;.json</c>
-/// （扁平 <c>{"简体原文":"繁體译文"}</c>）。翻译只是展示层：缺键、缺文件、坏 JSON
-/// 都回退原文并记录诊断，<see cref="T"/> 绝不抛异常。
+/// 界面文案翻译：调用方传入稳定 messageKey，词表是 <c>assets/i18n/zh-CN.json</c>
+/// （基准简体文案）与 <c>assets/i18n/zh-Hant.json</c>（繁體译文），扁平
+/// <c>{"messageKey":"文案"}</c>。翻译只是展示层：缺译回退基准文案，再缺则回退 key
+/// 并记录诊断，<see cref="T"/> 绝不抛异常。
 /// </summary>
 public static class PcrText
 {
@@ -33,7 +34,7 @@ public static class PcrText
     /// <summary>当前生效的语言（规范化后）；未初始化、缺失或未知值按简体中文。</summary>
     public static string CurrentLanguage => NormalizeLanguage(RawLanguage());
 
-    /// <summary>每种语言下没有译文的原文键（记录用，可读快照）。</summary>
+    /// <summary>每种语言下没有译文的 messageKey（记录用，可读快照）。</summary>
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> MissingKeysByLanguage
     {
         get
@@ -44,7 +45,7 @@ public static class PcrText
         }
     }
 
-    /// <summary>当前进程记录到的全部缺失原文键（去重、排序）。</summary>
+    /// <summary>当前进程记录到的全部缺失 messageKey（去重、排序）。</summary>
     public static IReadOnlyList<string> MissingKeys =>
         MissingKeysByLanguage.Values.SelectMany(keys => keys)
             .Distinct(StringComparer.Ordinal)
@@ -68,16 +69,25 @@ public static class PcrText
         Path.Combine(Repository(), "assets", "i18n", NormalizeLanguage(language) + ".json");
 
     /// <summary>
-    /// 翻译原文并填入 <c>{0}</c> 占位符。简体中文直接返回原文；其它语言查词表，
-    /// 缺键／缺文件／坏 JSON 回退原文并记录；格式化失败回退模板原样。
+    /// 翻译 messageKey 并填入 <c>{0}</c> 占位符。当前语言缺译时回退
+    /// <c>zh-CN</c> 基准文案，再缺则回退 key；格式化失败回退基准文案并记录。
     /// </summary>
-    public static string T(string source, params object?[] args)
+    public static string T(string key, params object?[] args)
     {
-        if (string.IsNullOrEmpty(source)) return source ?? string.Empty;
+        if (string.IsNullOrEmpty(key)) return key ?? string.Empty;
         string template;
-        try { template = Translate(source); }
-        catch { template = source; }
-        return Format(template, args);
+        string fallback;
+        try
+        {
+            template = Translate(key);
+            fallback = BaseText(key);
+        }
+        catch
+        {
+            template = key;
+            fallback = key;
+        }
+        return Format(template, args, fallback);
     }
 
     /// <summary>把语言代码规范化为词表使用的写法；未知值按简体中文。</summary>
@@ -124,15 +134,35 @@ public static class PcrText
         Loaded.Clear();
     }
 
-    private static string Translate(string source)
+    private static string Translate(string key)
     {
         var language = CurrentLanguage;
-        if (language == SimplifiedChinese) return source;
         var entries = Entries(language);
-        if (entries.TryGetValue(source, out var translated) && !string.IsNullOrEmpty(translated))
+        if (entries.TryGetValue(key, out var translated) && !string.IsNullOrEmpty(translated))
             return translated;
-        RecordMissing(language, source);
-        return source;
+        RecordMissing(language, key);
+        if (language != SimplifiedChinese)
+        {
+            var baseEntries = Entries(SimplifiedChinese);
+            if (baseEntries.TryGetValue(key, out var baseText) && !string.IsNullOrEmpty(baseText))
+                return baseText;
+        }
+        return key;
+    }
+
+    /// <summary>messageKey 对应的基准简体文案；不读取当前语言，用于数据侧稳定文本。</summary>
+    public static string BaseText(string key) =>
+        Entries(SimplifiedChinese).TryGetValue(key, out var value) && !string.IsNullOrEmpty(value) ? value : key;
+
+    private static string Format(string template, object?[]? args, string fallback)
+    {
+        if (args is not { Length: > 0 }) return template;
+        try { return string.Format(CultureInfo.CurrentCulture, template, args); }
+        catch
+        {
+            try { return string.Format(CultureInfo.CurrentCulture, fallback, args); }
+            catch { return fallback; }
+        }
     }
 
     private static IReadOnlyDictionary<string, string> Entries(string language)
@@ -211,17 +241,10 @@ public static class PcrText
         catch { return string.Empty; }
     }
 
-    private static string Format(string template, object?[]? args)
-    {
-        if (args is not { Length: > 0 }) return template;
-        try { return string.Format(CultureInfo.CurrentCulture, template, args); }
-        catch { return template; }
-    }
-
-    private static void RecordMissing(string language, string source)
+    private static void RecordMissing(string language, string key)
     {
         var keys = Missing.GetOrAdd(language, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
-        keys.TryAdd(source, 0);
+        keys.TryAdd(key, 0);
     }
 
     private static IReadOnlyList<string> SortedKeys(ConcurrentDictionary<string, byte> keys) =>

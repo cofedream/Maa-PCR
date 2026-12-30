@@ -31,10 +31,10 @@ public sealed partial class ExportLogDialogViewModel : ViewModelBase
     private bool _includeLabyrinthLog;
 
     [ObservableProperty] private ExportLogTimeRangeOption _selectedLabyrinthLogTimeRange;
-    [ObservableProperty] private string _storageUsage = PcrText.T("正在统计日志占用…");
+    [ObservableProperty] private string _storageUsage = PcrText.T("pcr.export_log_dialog_view_model.export_log_dialog_view_model");
 
-    public string LogRetentionDescription => PcrText.T("界面日志按天分文件，单份达到 64 MiB 时轮换，最多保留两份。底层日志沿用 16 MiB 轮换及 7 天过期规则，其诊断截图也保留 7 天。业务账本、检查点和独立运行记录保留。");
-    public string LabyrinthLogDescription => PcrText.T("运行记录、账本和检查点完整附带；勾选“失败现场截图”时附带完整失败画面。下方时间范围仅筛选原生日志。图片和记录可能含玩家 ID、设备标识及游戏信息，请按需分享。");
+    public string LogRetentionDescription => PcrText.T("pcr.export_log_dialog_view_model.log_retention_description");
+    public string LabyrinthLogDescription => PcrText.T("pcr.export_log_dialog_view_model.labyrinth_log_description");
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(StartExportCommand))]
@@ -59,7 +59,7 @@ public sealed partial class ExportLogDialogViewModel : ViewModelBase
     public string MaaLogLabel => "maa.log";
     public string GuiLogLabel => "gui.log";
     public string CustomLogLabel => "custom.log";
-    public string OnErrorFolderLabel => IsLabyrinthProfile ? PcrText.T("失败现场截图") : "on_error";
+    public string OnErrorFolderLabel => IsLabyrinthProfile ? PcrText.T("pcr.export_log_dialog_view_model.on_error_folder_label") : "on_error";
     public string VisionFolderLabel => "vision";
     public string StartExportLabel => IsExporting
         ? LangKeys.ExportLogInProgress.ToLocalization()
@@ -97,11 +97,11 @@ public sealed partial class ExportLogDialogViewModel : ViewModelBase
                 PcrRuntimePaths.ResolveDataRepository(AppPaths.InstallRoot)));
             var ordinary = (usage.Ordinary / 1048576d).ToString("F1");
             var labyrinth = (usage.Labyrinth / 1048576d).ToString("F1");
-            StorageUsage = PcrText.T("普通日志和诊断截图：{0} MiB", ordinary)
-                + (IsLabyrinthProfile ? PcrText.T("；黎明界独立记录：{0} MiB", labyrinth) : "")
-                + PcrText.T("（压缩前）。");
+            StorageUsage = PcrText.T("pcr.export_log_dialog_view_model.refresh_storage_usage", ordinary)
+                + (IsLabyrinthProfile ? PcrText.T("pcr.export_log_dialog_view_model.refresh_storage_usage_2", labyrinth) : "")
+                + PcrText.T("pcr.export_log_dialog_view_model.refresh_storage_usage_3");
         }
-        catch { StorageUsage = PcrText.T("日志占用统计未完成，部分文件无法访问。"); }
+        catch { StorageUsage = PcrText.T("pcr.export_log_dialog_view_model.refresh_storage_usage_4"); }
     }
 
     partial void OnIsExportingChanged(bool value) => OnPropertyChanged(nameof(StartExportLabel));

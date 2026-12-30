@@ -109,7 +109,7 @@ public partial class AnnouncementViewModel : ViewModelBase
             LoggerHelper.Error($"加载公告内容失败: {item.FilePath}, 错误: {ex.Message}");
             await DispatcherHelper.RunOnMainThreadAsync(() =>
             {
-                AnnouncementContent = $"### {PcrText.T("加载失败")}\n{ex.Message}";
+                AnnouncementContent = $"### {PcrText.T("pcr.announcement_view_model.load_content_async")}\n{ex.Message}";
             });
         }
     }

@@ -125,31 +125,42 @@ internal static class LanguageOptionChecks
             currentField.SetValue(null, startup);
             PcrText.ResetForTests();
 
-            // Non-$ display names are looked up by the source text itself; a
-            // missing translation keeps the source instead of the fallback name.
+            // Translatable display names use $messageKey; non-$ names (channel
+            // names, user-saved profile names) are shown exactly as stored.
             var langs = (IDictionary)Field(helper, "Langs").GetValue(null)!;
             var previous = langs["zh-Hant"];
+            var previousBase = langs["zh-CN"];
             try
             {
                 langs["zh-Hant"] = new Dictionary<string, string>
                 {
-                    ["本次任务（可多选）"] = "本次任務（可多選）",
-                    ["配置"] = "設定",
+                    ["pcr.interface.option.alpha_modules.label"] = "本次任務（可多選）",
+                    ["pcr.test.config"] = "設定",
+                };
+                langs["zh-CN"] = new Dictionary<string, string>
+                {
+                    ["pcr.interface.option.alpha_modules.label"] = "本次任务（可多选）",
+                    ["pcr.test.config"] = "配置",
                 };
                 currentField.SetValue(null, "zh-Hant");
-                Require(LanguageHelper.GetLocalizedDisplayName("本次任务（可多选）", "fallback")
+                Require(LanguageHelper.GetLocalizedDisplayName("$pcr.interface.option.alpha_modules.label", "fallback")
                     == "本次任務（可多選）", "display_name_source_key_zh_hant");
-                Require(LanguageHelper.GetLocalizedDisplayName("不存在的原文", "fallback")
-                    == "不存在的原文", "display_name_missing_keeps_source");
-                Require(LanguageHelper.GetLocalizedDisplayName("$配置", "fallback") == "設定", "display_name_dollar_key");
+                Require(LanguageHelper.GetLocalizedDisplayName("渠道服名称", "fallback")
+                    == "渠道服名称", "display_name_without_dollar_key_is_kept");
+                Require(LanguageHelper.GetLocalizedDisplayName("$pcr.test.config", "fallback") == "設定",
+                    "display_name_dollar_key");
+                Require(LanguageHelper.GetLocalizedDisplayName("$pcr.test.missing", "fallback") == "fallback",
+                    "display_name_missing_dollar_key_uses_fallback");
                 currentField.SetValue(null, "zh-CN");
-                Require(LanguageHelper.GetLocalizedDisplayName("本次任务（可多选）", "fallback")
-                    == "本次任务（可多选）", "display_name_simplified_source");
+                Require(LanguageHelper.GetLocalizedDisplayName("$pcr.interface.option.alpha_modules.label", "fallback")
+                    == "本次任务（可多选）", "display_name_simplified_base_copy");
             }
             finally
             {
                 if (previous is null) langs.Remove("zh-Hant");
                 else langs["zh-Hant"] = previous;
+                if (previousBase is null) langs.Remove("zh-CN");
+                else langs["zh-CN"] = previousBase;
             }
         }
         finally

@@ -66,9 +66,9 @@ public sealed class PcrGuideAccountStore(string directory)
     }
     public string Describe(PcrGuideInput input, DateTimeOffset now)
     {
-        if (input.Snapshot is not { } snapshot) return PcrText.T("缺项：尚无账号快照。");
-        var coverage = PcrText.T("部分资料");
-        var progress = PcrText.T("属性等级与职能明细：需复用匹配的本机快照。");
+        if (input.Snapshot is not { } snapshot) return PcrText.T("pcr.guide.account.store.describe");
+        var coverage = PcrText.T("pcr.guide.account.store.describe_2");
+        var progress = PcrText.T("pcr.guide.account.store.describe_3");
         if (input.Catalog != null)
         {
             var path = PathFor(input.Catalog, snapshot.AccountId);
@@ -78,8 +78,8 @@ public sealed class PcrGuideAccountStore(string directory)
                 if (Convert.ToHexString(SHA256.HashData(bytes)) == snapshot.Sha256)
                 {
                     var root = PcrGuideData.AccountSnapshot(bytes, input.Catalog, snapshot.AccountId, now);
-                    coverage = PcrText.T("{0}（{1} 人）",
-                        root["ownership_complete"]?.Value<bool>() == true ? PcrText.T("完整持有名单") : PcrText.T("部分资料"),
+                    coverage = PcrText.T("pcr.guide.account.store.describe_4",
+                        root["ownership_complete"]?.Value<bool>() == true ? PcrText.T("pcr.clan.guide.view.loading.prepare_display") : PcrText.T("pcr.guide.account.store.describe_2"),
                         root["units"]!.Count());
                     progress = PcrGuideData.DescribeProgress(root);
                 }
@@ -87,8 +87,8 @@ public sealed class PcrGuideAccountStore(string directory)
         }
         var stale = now - PcrGuideData.Observation(snapshot.ObservedAt) > TimeSpan.FromHours(24);
         var missing = input.Facts.Count(f => !f.Confirmed || string.IsNullOrEmpty(f.Value));
-        return PcrText.T("{0} · {1} · 本队缺项 {2}\n账号 {3}；采集于 {4}；内容版本 {5}。\n{6}",
-            stale ? PcrText.T("过期，需空闲时刷新") : PcrText.T("可复用"), coverage, missing,
+        return PcrText.T("pcr.guide.account.store.describe_5",
+            stale ? PcrText.T("pcr.guide.account.store.describe_7") : PcrText.T("pcr.guide.account.store.describe_6"), coverage, missing,
             snapshot.AccountId, snapshot.ObservedAt, snapshot.ContentVersion, progress);
     }
 }

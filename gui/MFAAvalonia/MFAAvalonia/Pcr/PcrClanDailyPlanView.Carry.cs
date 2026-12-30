@@ -15,8 +15,8 @@ public sealed partial class PcrClanDailyPlanView
     {
         var context = new PcrClanCarry((string?)manualPhase.SelectedItem ?? "", boss, team,
             result.Period, DateTimeOffset.Now, result.ExpiresAt);
-        var source = round.HasValue ? PcrText.T("第 {0} 周目 · ", round) : "";
-        var panel = new Expander { Header = PcrText.T("第 {0} 刀 · 原队补偿建议", index + 1) };
+        var source = round.HasValue ? PcrText.T("pcr.clan.daily.plan.view.carry.carry_panel", round) : "";
+        var panel = new Expander { Header = PcrText.T("pcr.clan.daily.plan.view.carry.carry_panel_2", index + 1) };
         panel.PropertyChanged += (_, e) =>
         {
             if (e.Property == Expander.IsExpandedProperty && panel.IsExpanded)
@@ -29,26 +29,26 @@ public sealed partial class PcrClanDailyPlanView
     {
         var editor = new StackPanel { Spacing = 6 };
         var line = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-        line.Children.Add(new TextBlock { Text = PcrText.T("{0}主刀 {1}{2}", source, context.Phase, context.SourceBoss),
+        line.Children.Add(new TextBlock { Text = PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor", source, context.Phase, context.SourceBoss),
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
         var clock = new StackPanel { Orientation = Orientation.Horizontal };
-        clock.Children.Add(new TextBlock { Text = PcrText.T("返时"), VerticalAlignment = VerticalAlignment.Center });
-        var returned = new TextBox { Width = 116, Watermark = PcrText.T("67 或 1:07"), Margin = new Thickness(6, 0) };
-        AutomationProperties.SetName(returned, PcrText.T("游戏实际返还时间"));
+        clock.Children.Add(new TextBlock { Text = PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_2"), VerticalAlignment = VerticalAlignment.Center });
+        var returned = new TextBox { Width = 116, Watermark = PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_3"), Margin = new Thickness(6, 0) };
+        AutomationProperties.SetName(returned, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_4"));
         clock.Children.Add(returned);
         line.Children.Add(clock);
-        var clear = new Button { Content = PcrText.T("清空") };
-        AutomationProperties.SetName(clear, PcrText.T("清空补偿读数"));
+        var clear = new Button { Content = PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_5") };
+        AutomationProperties.SetName(clear, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_6"));
         line.Children.Add(clear);
         editor.Children.Add(line);
-        var stock = new CheckBox { Content = Note(PcrText.T("我已核对“使用延长时间”中的返时和原队五人")) };
-        AutomationProperties.SetName(stock, PcrText.T("核对延长时间和原队五人"));
+        var stock = new CheckBox { Content = Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_7")) };
+        AutomationProperties.SetName(stock, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_8"));
         editor.Children.Add(stock);
-        editor.Children.Add(Note(PcrText.T("只勾当前 {0} 面可挑战的目标，跳过锁定、已击败或有人出刀的目标。", context.Phase)));
+        editor.Children.Add(Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_9", context.Phase)));
         var choices = new WrapPanel();
         editor.Children.Add(choices);
         var details = new StackPanel { Spacing = 4 };
-        details.Children.Add(Note(PcrText.T("下表可留空。填整数或整万，如 80000000、8,000万。")));
+        details.Children.Add(Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_10")));
         var table = new Grid { ColumnDefinitions = new ColumnDefinitions("40,*,*"),
             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto"),
             MaxWidth = 430, HorizontalAlignment = HorizontalAlignment.Left, ColumnSpacing = 6 };
@@ -61,14 +61,14 @@ public sealed partial class PcrClanDailyPlanView
                 table.Children.Add(child);
             }
         }
-        AddRow(0, Note(PcrText.T("目标")), Note(PcrText.T("剩余血量")), Note(PcrText.T("同秒数补偿实测伤害")));
+        AddRow(0, Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_13")), Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_11")), Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_12")));
         details.Children.Add(table);
-        var same = new CheckBox { Content = Note(PcrText.T("实测来自本号本期，目标、阶段、五人练度、操作和补偿时长均与当前一致")) };
-        AutomationProperties.SetName(same, PcrText.T("核对同条件补偿实测"));
+        var same = new CheckBox { Content = Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_14")) };
+        AutomationProperties.SetName(same, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_15"));
         var inputs = new List<(int Boss, CheckBox Available, TextBox Hp, TextBox Damage)>();
         var advice = Note("");
         advice.FontWeight = FontWeight.SemiBold;
-        AutomationProperties.SetName(advice, PcrText.T("原队补偿推荐结果"));
+        AutomationProperties.SetName(advice, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_16"));
 
         void Refresh()
         {
@@ -87,15 +87,15 @@ public sealed partial class PcrClanDailyPlanView
         {
             var boss = (context.SourceBoss + offset - 1) % 5 + 1;
             var name = context.Phase + boss;
-            var label = boss == context.SourceBoss ? PcrText.T("{0} 已刷新", name) : name;
+            var label = boss == context.SourceBoss ? PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_17", name) : name;
             var available = new CheckBox { Content = label, Margin = new Thickness(0, 0, 14, 0) };
-            AutomationProperties.SetName(available, PcrText.T("{0} 可挑战", label));
+            AutomationProperties.SetName(available, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_18", label));
             choices.Children.Add(available);
             var target = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
-            var hp = new TextBox { MinWidth = 124, Watermark = PcrText.T("可留空"), IsVisible = false };
-            var damage = new TextBox { MinWidth = 124, Watermark = PcrText.T("可留空"), IsVisible = false };
-            AutomationProperties.SetName(hp, PcrText.T("{0} 剩余血量", name));
-            AutomationProperties.SetName(damage, PcrText.T("{0} 补偿实测伤害", name));
+            var hp = new TextBox { MinWidth = 124, Watermark = PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_19"), IsVisible = false };
+            var damage = new TextBox { MinWidth = 124, Watermark = PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_19"), IsVisible = false };
+            AutomationProperties.SetName(hp, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_20", name));
+            AutomationProperties.SetName(damage, PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_21", name));
             AddRow(offset, target, hp, damage);
             inputs.Add((boss, available, hp, damage));
             available.IsCheckedChanged += (_, _) =>
@@ -116,8 +116,8 @@ public sealed partial class PcrClanDailyPlanView
         editor.Children.Add(details);
         editor.Children.Add(advice);
         if (context.Team.Operations.Contains('\n'))
-            editor.Children.Add(Note(PcrText.T("原作业含战中操作，短补偿请单独核对时间轴。")));
-        editor.Children.Add(Note(PcrText.T("仅供手动出刀。请在游戏中选择对应的“使用延长时间”，不要点普通挑战。")));
+            editor.Children.Add(Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_22")));
+        editor.Children.Add(Note(PcrText.T("pcr.clan.daily.plan.view.carry.carry_editor_23")));
         returned.PropertyChanged += (_, e) =>
         {
             if (e.Property != TextBox.TextProperty) return;

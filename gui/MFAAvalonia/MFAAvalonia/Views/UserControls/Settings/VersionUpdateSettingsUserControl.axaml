@@ -13,57 +13,57 @@
         <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="12">
             <TextBlock Text="Maa-PCR" FontSize="16" FontWeight="SemiBold" />
             <TextBlock Grid.Column="1" Text="{Binding MfaVersion}" PointerPressed="CopyVersion"
-                       Cursor="Hand" ToolTip.Tip="{pcr:T '复制版本'}" TextWrapping="Wrap" MaxWidth="360" />
+                       Cursor="Hand" ToolTip.Tip="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model'}" TextWrapping="Wrap" MaxWidth="360" />
             <TextBlock Grid.Row="1" Text="MaaFramework" />
             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding MaaFwVersion}" />
         </Grid>
         <Separator />
         <DockPanel>
             <ToggleSwitch DockPanel.Dock="Right" Classes="Switch" IsChecked="{Binding PcrCheckStableUpdates}" />
-            <TextBlock Text="{pcr:T '启动时检查稳定版'}" VerticalAlignment="Center" />
+            <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_2'}" VerticalAlignment="Center" />
         </DockPanel>
         <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="12">
-            <TextBlock Text="{pcr:T 'GitHub 稳定版更新'}" VerticalAlignment="Center" />
+            <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_3'}" VerticalAlignment="Center" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                 <Button Command="{Binding CheckPcrUpdateCommand}" IsEnabled="{Binding PcrCanCheck}"
-                        Content="{pcr:T '检查更新'}"
-                        Height="40" ToolTip.Tip="{pcr:T '检查 Maa-PCR 更新'}" />
+                        Content="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_5'}"
+                        Height="40" ToolTip.Tip="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_4'}" />
                 <Button Command="{Binding InstallPcrUpdateCommand}" IsEnabled="{Binding PcrCanInstallOnline}"
-                        Content="{pcr:T '下载并安装'}"
-                        Height="40" ToolTip.Tip="{pcr:T '从 GitHub 下载并安装稳定版'}" />
+                        Content="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_6'}"
+                        Height="40" ToolTip.Tip="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_7'}" />
             </StackPanel>
             <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding PcrUpdateStatus}" TextWrapping="Wrap" />
             <Grid Grid.Row="2" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" IsVisible="{Binding PcrUpdateDownloading}">
                 <ProgressBar Value="{Binding PcrUpdateProgress}" Maximum="100" Height="10" VerticalAlignment="Center" />
                 <Button Grid.Column="1" Command="{Binding CancelPcrDownloadCommand}" Margin="8,0,0,0"
                         Content="{fluent:FluentIcon Icon=Dismiss, IconSize=Size16}"
-                        Width="40" Height="40" Padding="0" ToolTip.Tip="{pcr:T '取消下载'}" />
+                        Width="40" Height="40" Padding="0" ToolTip.Tip="{pcr:T 'pcr.update.progress.view.version_update_settings_user_control_model_3'}" />
             </Grid>
         </Grid>
         <DockPanel>
             <Button DockPanel.Dock="Right" Command="{Binding UpdateResourceFromLocalPackageCommand}"
                     IsEnabled="{Binding PcrCanInstall}" Height="40"
-                    Content="{pcr:T '导入更新包'}" ToolTip.Tip="{pcr:T '选择 Maa-PCR 完整运行包或补丁 ZIP'}" />
-            <TextBlock Text="{pcr:T '离线更新包'}" VerticalAlignment="Center" />
+                    Content="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_8'}" ToolTip.Tip="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_9'}" />
+            <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_10'}" VerticalAlignment="Center" />
         </DockPanel>
-        <TextBlock Text="{pcr:T '支持完整运行包或匹配当前版本的补丁 ZIP，也可拖入主窗口。请勿解压覆盖安装目录。'}"
+        <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_11'}"
                    TextWrapping="Wrap" FontSize="12" />
         <DockPanel IsVisible="{Binding PcrRecoveryRequired}">
             <Button DockPanel.Dock="Right" Command="{Binding RecoverPcrUpdateCommand}"
                     IsEnabled="{Binding PcrCanInstall}" Width="40" Height="40" Padding="0"
-                    Content="{fluent:FluentIcon Icon=ArrowUndo, IconSize=Size16}" ToolTip.Tip="{pcr:T '恢复上次中断的更新'}" />
-            <TextBlock Text="{pcr:T '恢复中断更新'}" VerticalAlignment="Center" />
+                    Content="{fluent:FluentIcon Icon=ArrowUndo, IconSize=Size16}" ToolTip.Tip="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_12'}" />
+            <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_13'}" VerticalAlignment="Center" />
         </DockPanel>
         <Separator />
         <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="12" ColumnSpacing="20">
-            <TextBlock Text="{pcr:T '更新代理'}" VerticalAlignment="Center" />
+            <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_14'}" VerticalAlignment="Center" />
             <ComboBox Grid.Column="1" ItemsSource="{Binding ProxyModeList}" DisplayMemberBinding="{Binding Name}"
                       SelectedValueBinding="{Binding Other}" SelectedValue="{Binding ProxyMode}"
                       IsEnabled="{Binding PcrCanCheck}" HorizontalAlignment="Stretch" />
             <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding UpdateProxyAddress}" Watermark="&lt;IP&gt;:&lt;Port&gt;"
                      IsEnabled="{Binding IsCustomProxy}" HorizontalAlignment="Stretch" />
         </Grid>
-        <TextBlock Text="{pcr:T '仅影响在线更新检查与下载；本地校验、安装和恢复不联网。'}"
+        <TextBlock Text="{pcr:T 'pcr.version_update_settings_user_control.version_update_settings_user_control_model_15'}"
                    TextWrapping="Wrap" FontSize="12" />
     </StackPanel>
 </UserControl>

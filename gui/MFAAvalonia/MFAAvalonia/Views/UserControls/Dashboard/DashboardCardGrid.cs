@@ -1681,7 +1681,7 @@ public sealed class DashboardCardGrid : Panel
                         card.IsVisible = false;
                         ToastHelper.Warn(
                             LangKeys.Warning.ToLocalization(),
-                            MFAAvalonia.Pcr.PcrText.T("实时画面已开启，但当前布局没有可用空间，请调整主页面卡片布局。"));
+                            MFAAvalonia.Pcr.PcrText.T("pcr.dashboard_card_grid.on_card_visibility_changed"));
                         return;
                     }
                 }

@@ -217,17 +217,17 @@ def clone(value):
 
 
 # ---- player-facing readback words (display only, never decisions) ----------
-READBACK_LABELS = dict(unit_ids=t('站位'), sets='SET', auto='AUTO', battle_speed=t('倍速'))
+READBACK_LABELS = dict(unit_ids=t('pcr.axis.contract.readback_labels_2'), sets='SET', auto='AUTO', battle_speed=t('pcr.axis.contract.readback_labels'))
 
 
 def readback_value_words(value):
     """One paused-control value in player words; unreadable stays explicit."""
     if type(value) is bool:
-        return t('开') if value else t('关')
+        return t('pcr.axis.view.apply_auto_button_2') if value else t('pcr.axis.view.apply_auto_button')
     if type(value) is list:
         return '[' + ','.join(readback_value_words(row) for row in value) + ']'
     if value is None:
-        return t('读不到')
+        return t('pcr.axis.contract.readback_value_words')
     return str(value)
 
 
@@ -240,7 +240,7 @@ def readback_words(readback):
     for key, value in fields.items():
         if type(value) is not dict:
             continue
-        rows.append(t('{0}（期望 {1}，实际 {2}）',
+        rows.append(t('pcr.axis.contract.readback_words',
             READBACK_LABELS.get(key, str(key)),
             readback_value_words(value.get('expected')),
             readback_value_words(value.get('actual'))))

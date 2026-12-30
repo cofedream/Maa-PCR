@@ -19,7 +19,7 @@ public sealed partial class PcrClanGuideView
         internal JObject? Bundle, Snapshot;
         internal Choice[] Accounts = Array.Empty<Choice>();
         internal string AccountNote = "", StateStamp = "";
-        internal PcrClanCalibration Calibration = new(0, new System.Collections.Generic.HashSet<string>(), PcrText.T("请先选用有效账号资料"));
+        internal PcrClanCalibration Calibration = new(0, new System.Collections.Generic.HashSet<string>(), PcrText.T("pcr.clan.guide.view.loading.display_data"));
         internal bool Confirmed;
         internal Bitmap? Image, Preview;
         internal PcrClanDailyExecutionDocument? Execution;
@@ -30,7 +30,7 @@ public sealed partial class PcrClanGuideView
     private bool loading, replacingJob;
     private Task pendingLoad = Task.CompletedTask, pendingImages = Task.CompletedTask;
     private JObject? displaySnapshot;
-    private PcrClanCalibration displayCalibration = new(0, new System.Collections.Generic.HashSet<string>(), PcrText.T("请先选用有效账号资料"));
+    private PcrClanCalibration displayCalibration = new(0, new System.Collections.Generic.HashSet<string>(), PcrText.T("pcr.clan.guide.view.loading.display_data"));
     public Task PendingLoad => Task.WhenAll(pendingLoad, pendingImages, dailyPlan.PendingLoad);
     private static PcrClanGuideDocument Clone(PcrClanGuideDocument value) => JsonConvert.DeserializeObject<PcrClanGuideDocument>(JsonConvert.SerializeObject(value))!;
     private static string AccountTime(JToken? observedAt)
@@ -39,10 +39,10 @@ public sealed partial class PcrClanGuideView
         return DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None, out var instant)
             ? instant.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-            : PcrText.T("时间待核对");
+            : PcrText.T("pcr.clan.guide.view.loading.account_time");
     }
     private static Choice AccountChoice(string path, JObject row) =>
-        new(path, PcrText.T("账号 {0} · {1} · {2}", row["account_id"], AccountTime(row["observed_at"]), row["content_version"]));
+        new(path, PcrText.T("pcr.clan.guide.view.loading.account_choice", row["account_id"], AccountTime(row["observed_at"]), row["content_version"]));
     private DisplayData PrepareDisplay(PcrClanGuideDocument value, bool showImages, PcrClanGuide.PlanInputs? inputs = null)
     {
         inputs ??= new();
@@ -58,15 +58,15 @@ public sealed partial class PcrClanGuideView
             {
                 data.Snapshot = PcrClanGuide.Snapshot(value, configDirectory, repository, DateTimeOffset.Now, inputs, out var verifiedCatalog);
                 data.Catalog = verifiedCatalog;
-                var list = (bool?)data.Snapshot["ownership_complete"] == true ? PcrText.T("完整持有名单") : PcrText.T("部分持有资料");
-                data.AccountNote = PcrText.T("账号资料可用 · {0} {1} 人 · {2} 更新（有效期 24 小时） · 内容版本 {3}",
+                var list = (bool?)data.Snapshot["ownership_complete"] == true ? PcrText.T("pcr.clan.guide.view.loading.prepare_display") : PcrText.T("pcr.clan.guide.view.loading.prepare_display_2");
+                data.AccountNote = PcrText.T("pcr.clan.guide.view.loading.prepare_display_3",
                     list, data.Snapshot["units"]?.Count(), AccountTime(data.Snapshot["observed_at"]), data.Snapshot["content_version"]);
             }
             catch (Exception ex)
             {
                 data.AccountNote = string.IsNullOrEmpty(value.SnapshotPath)
-                    ? PcrText.T("与黎明界共用 B 服账号。首次使用请点「管理账号」，再到「账号资料与刷新」读取角色。")
-                    : PcrText.T("账号资料不可用：{0} 请在“账号资料与刷新”里读取并使用新资料。", ex.Message);
+                    ? PcrText.T("pcr.clan.guide.view.loading.prepare_display_4")
+                    : PcrText.T("pcr.clan.guide.view.loading.prepare_display_5", ex.Message);
             }
             try
             {
@@ -94,7 +94,7 @@ public sealed partial class PcrClanGuideView
             catch (Exception ex)
             {
                 data.Catalog = null;
-                data.AccountNote += ex is IOException ? PcrText.T(" 角色目录尚未就绪，请检查角色数据下载状态。") : PcrText.T(" 角色目录暂不可用：{0}", ex.Message);
+                data.AccountNote += ex is IOException ? PcrText.T("pcr.clan.guide.view.loading.prepare_display_6") : PcrText.T("pcr.clan.guide.view.loading.prepare_display_7", ex.Message);
             }
             data.Accounts = PcrClanGuide.SnapshotPaths(configDirectory).Select(path =>
             {
@@ -149,12 +149,12 @@ public sealed partial class PcrClanGuideView
         useLatest.IsVisible = accounts.SelectedItem != null;
         accountNote.Text = data.AccountNote;
         ToolTip.SetTip(accountNote, data.Snapshot is { } selected
-            ? PcrText.T("玩家 ID {0} · 采集时间 {1} · 内容版本 {2}", selected["account_id"], selected["observed_at"], selected["content_version"])
+            ? PcrText.T("pcr.clan.guide.view.loading.apply_account", selected["account_id"], selected["observed_at"], selected["content_version"])
             : null);
         if (accounts.IsVisible && accounts.SelectedItem == null)
             accountNote.Text = string.IsNullOrEmpty(document.SnapshotPath)
-                ? PcrText.T("请选择本机已有的角色资料。刷新时会登录与黎明界共用的账号。")
-                : PcrText.T("当前作业使用的账号资料未在本机找到，请重新选择角色资料。");
+                ? PcrText.T("pcr.clan.guide.view.loading.apply_account_2")
+                : PcrText.T("pcr.clan.guide.view.loading.apply_account_3");
         RefreshSaveChoice();
         UpdateCalibrationSummary();
         UpdateWorkspace();
@@ -200,7 +200,7 @@ public sealed partial class PcrClanGuideView
                 {
                     if (version != loadVersion) return;
                     document.ConfirmedFor = null; execution.ConfirmedFor = null;
-                    SetVideoStatus(PcrText.T("作业不可用，尚未确认：{0}", ex.Message));
+                    SetVideoStatus(PcrText.T("pcr.clan.guide.view.guard", ex.Message));
                     dailyPlan.ShowManualInputError(ex.Message);
                 });
             }
@@ -218,9 +218,9 @@ public sealed partial class PcrClanGuideView
         {
             ApplyDisplay(data); workSelection.IsExpanded = expanded; bundle = data.Bundle; SynchronizeSelection();
             if (!string.IsNullOrEmpty(cacheNotice.Text)) { document.ConfirmedFor = null; data.Confirmed = false; }
-            status.Text = data.Confirmed ? PcrText.T("已恢复本队保存的核对，账号和原件保持一致。") : PcrText.T("已载入作业。未知字段请对照原图明确填写，完成后一次确认保存。");
+            status.Text = data.Confirmed ? PcrText.T("pcr.clan.guide.view.select_job") : PcrText.T("pcr.clan.guide.view.select_job_2");
             videoStatus.Text = status.Text;
-        }, PcrText.T("正在载入所选队伍…"), changeJob: true);
+        }, PcrText.T("pcr.clan.guide.view.loading.select_job_async"), changeJob: true);
     }
     public Task LoadBundleAsync(string path) => LoadBundleAsync(path, null);
     private Task LoadBundleAsync(string path, int? preferredPage)
@@ -252,7 +252,7 @@ public sealed partial class PcrClanGuideView
             }
             workSelection.IsExpanded = true;
             ShowBundleStatus();
-        }, PcrText.T("正在读取作业包…"), changeJob: true);
+        }, PcrText.T("pcr.clan.guide.view.loading.load_bundle_async"), changeJob: true);
     }
     public Task ReloadAsync()
     {
@@ -264,10 +264,10 @@ public sealed partial class PcrClanGuideView
         }, data =>
         {
             loadedHash = data.StateStamp.Length == 0 ? null : data.StateStamp; bundle = data.Bundle; ApplyDisplay(data); SynchronizeSelection(); loaded = true;
-            status.Text = data.Confirmed ? PcrText.T("已载入本队保存的核对。") : PcrText.T("已载入草稿；请选作业、核对五人和操作后一次保存。");
+            status.Text = data.Confirmed ? PcrText.T("pcr.clan.guide.view.reload") : PcrText.T("pcr.clan.guide.view.reload_2");
             execution = data.Execution!; executionHash = data.ExecutionStamp; executionLoaded = true; SetExecutionDisplay();
             _ = dailyPlan.ReloadAsync(); ExecutionModeChanged?.Invoke(this, EventArgs.Empty);
-        }, PcrText.T("正在载入公会战资料…"), changeJob: true);
+        }, PcrText.T("pcr.clan.guide.view.loading.reload_async"), changeJob: true);
     }
     private Task RestoreImagesAsync()
     {
@@ -287,7 +287,7 @@ public sealed partial class PcrClanGuideView
                 });
             }
             catch (Exception ex)
-            { await Dispatcher.UIThread.InvokeAsync(() => { if (version == imageVersion) { document.ConfirmedFor = null; status.Text = PcrText.T("图片恢复失败，旧确认已取消；编辑内容保留：{0}", ex.Message); } }); }
+            { await Dispatcher.UIThread.InvokeAsync(() => { if (version == imageVersion) { document.ConfirmedFor = null; status.Text = PcrText.T("pcr.clan.guide.view.loading.complete", ex.Message); } }); }
             finally { original?.Dispose(); crop?.Dispose(); }
         }
     }
@@ -296,7 +296,7 @@ public sealed partial class PcrClanGuideView
         if (accounts.SelectedItem is not Choice choice)
         {
             dailyPlan.CancelPendingLoad();
-            status.Text = PcrText.T("请先选择账号资料。");
+            status.Text = PcrText.T("pcr.clan.guide.view.use_latest_account");
             dailyPlan.ShowManualInputError(status.Text);
             return Task.CompletedTask;
         }
@@ -310,8 +310,8 @@ public sealed partial class PcrClanGuideView
             var changed = document.SnapshotPath != data.Document.SnapshotPath || document.SnapshotSha256 != data.Document.SnapshotSha256;
             document.SnapshotPath = data.Document.SnapshotPath; document.SnapshotSha256 = data.Document.SnapshotSha256; ApplyAccount(data);
             if (changed) { document.ConfirmedFor = null; execution.ConfirmedFor = null; ExecutionModeChanged?.Invoke(this, EventArgs.Empty); }
-            status.Text = changed ? PcrText.T("已选用账号资料，编辑内容保留；请重新核对五人和操作并保存。") : PcrText.T("账号资料保持不变。");
-        }, PcrText.T("正在核对账号资料…"));
+            status.Text = changed ? PcrText.T("pcr.clan.guide.view.loading.use_selected_account_async") : PcrText.T("pcr.clan.guide.view.loading.use_selected_account_async_2");
+        }, PcrText.T("pcr.clan.guide.view.loading.use_selected_account_async_3"));
     }
     public async Task<bool> UseAccountSnapshotAsync(PcrGuideSnapshot snapshot)
     {
@@ -330,20 +330,20 @@ public sealed partial class PcrClanGuideView
             var changed = document.SnapshotPath != data.Document.SnapshotPath || document.SnapshotSha256 != data.Document.SnapshotSha256;
             document.SnapshotPath = data.Document.SnapshotPath; document.SnapshotSha256 = data.Document.SnapshotSha256; ApplyAccount(data); applied = true;
             if (changed) { document.ConfirmedFor = null; execution.ConfirmedFor = null; ExecutionModeChanged?.Invoke(this, EventArgs.Empty); }
-            status.Text = changed ? PcrText.T("已使用账号资料，编辑内容保留；请重新核对作业和三刀。") : PcrText.T("账号资料保持不变。");
-        }, PcrText.T("正在核对所选账号资料…"));
+            status.Text = changed ? PcrText.T("pcr.clan.guide.view.use_account_snapshot") : PcrText.T("pcr.clan.guide.view.loading.use_selected_account_async_2");
+        }, PcrText.T("pcr.clan.guide.view.loading.use_account_snapshot_async"));
         return applied;
     }
     public Task RefreshAccountsAsync()
     {
         var value = Clone(document);
-        return QueueDisplay(() => PrepareDisplay(value, false), data => { ApplyAccount(data); status.Text = PcrText.T("账号资料列表已刷新；当前选择和编辑内容保留。"); }, PcrText.T("正在读取账号资料列表…"));
+        return QueueDisplay(() => PrepareDisplay(value, false), data => { ApplyAccount(data); status.Text = PcrText.T("pcr.clan.guide.view.loading.refresh_accounts_async_2"); }, PcrText.T("pcr.clan.guide.view.loading.refresh_accounts_async"));
     }
     private Task PersistAsync(bool confirm)
     {
-        if (!loaded || loading || dailyPlan.IsLoading) { status.Text = PcrText.T("资料尚未载入完成，请稍候再保存。"); return Task.CompletedTask; }
+        if (!loaded || loading || dailyPlan.IsLoading) { status.Text = PcrText.T("pcr.clan.guide.view.loading.persist_async"); return Task.CompletedTask; }
         var value = Capture(); var replace = TakeReplacementChoice(value);
-        var expected = loadedHash; var version = ++loadVersion; SetLoading(true); status.Text = PcrText.T("正在核对并保存…");
+        var expected = loadedHash; var version = ++loadVersion; SetLoading(true); status.Text = PcrText.T("pcr.clan.guide.view.loading.persist_async_2");
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -366,7 +366,7 @@ public sealed partial class PcrClanGuideView
                     FinishSave(value, reviewedCapture, confirm, currentOnly, warning);
                 });
             }
-            catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = PcrText.T("未完成：{0}", ex.Message); }); }
+            catch (Exception ex) { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) status.Text = PcrText.T("pcr.axis.view.button", ex.Message); }); }
             finally { await Dispatcher.UIThread.InvokeAsync(() => { if (version == loadVersion) SetLoading(false); }); }
         }
     }
@@ -393,7 +393,7 @@ public sealed partial class PcrClanGuideView
             if (!isCurrent()) return;
             if (PcrClanGuide.Stamp(path) != stamp || document.SelectedJobId != value.SelectedJobId || document.ConfirmedFor != value.ConfirmedFor)
                 throw new IOException("待试队伍、操作或模拟设置已改变，请重新打开核对。");
-            status.Text = PcrText.T("已载入待试队伍。点击开始将按 {0} 倍速进行一次免费模拟。", desired.BattleSpeed);
+            status.Text = PcrText.T("pcr.clan.guide.view.loading.load_trial_reviewed_async", desired.BattleSpeed);
         }
         catch
         {
@@ -407,7 +407,7 @@ public sealed partial class PcrClanGuideView
     private Task LoadReviewedAsync(PcrClanGuideDocument value, string? expectedHash, Func<bool> isCurrent)
     {
         if (!loaded || loadedHash != expectedHash) throw new IOException("原作业已被其他窗口修改，请重开后载入；当前队伍未改变。");
-        var version = ++loadVersion; var showImages = sourceDetails.IsExpanded; SetLoading(true, changeJob: true); status.Text = PcrText.T("正在载入并核对本刀…");
+        var version = ++loadVersion; var showImages = sourceDetails.IsExpanded; SetLoading(true, changeJob: true); status.Text = PcrText.T("pcr.clan.guide.view.loading.load_reviewed_async");
         return pendingLoad = Complete();
         async Task Complete()
         {
@@ -431,7 +431,7 @@ public sealed partial class PcrClanGuideView
                     if (savedHash != null) loadedHash = savedHash;
                     if (data == null || !isCurrent() || version != loadVersion) return;
                     bundle = data.Bundle; cacheNotice.Text = ""; ApplyDisplay(data); SynchronizeSelection(); loaded = true;
-                    status.Text = PcrText.T("已载入本刀并保存为当前编辑队伍。");
+                    status.Text = PcrText.T("pcr.clan.guide.view.load_reviewed_2");
                 });
             }
             catch (Exception ex)
@@ -439,7 +439,7 @@ public sealed partial class PcrClanGuideView
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (savedHash != null) { loadedHash = savedHash; loaded = false; }
-                    if (version == loadVersion) { document.ConfirmedFor = null; status.Text = PcrText.T("当前模拟队载入失败，请重新打开核对：{0}", ex.Message); }
+                    if (version == loadVersion) { document.ConfirmedFor = null; status.Text = PcrText.T("pcr.clan.guide.view.loading.complete_2", ex.Message); }
                 });
                 throw;
             }

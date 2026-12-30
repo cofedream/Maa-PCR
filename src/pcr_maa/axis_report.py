@@ -10,31 +10,31 @@ from .i18n import t
 
 
 def _page_label(page):
-    return {'AXPage_boss_detail': t('魔物详情页'), 'AXPage_formation': t('编队页'),
-        'AXPage_battle': t('战斗页'), 'AXPage_paused': t('暂停菜单'),
-        'AXPage_abandon': t('放弃确认页'), 'AXPage_training_list': t('训练场列表'),
-        'AXPage_training_mode': t('训练模式弹窗'),
-        'AXPage_clan_lobby': t('会战页面'), 'AXPage_result': t('战斗结果页')}.get(
-        page, str(page) if page else t('未知页面'))
+    return {'AXPage_boss_detail': t('pcr.axis.report.page_label_2'), 'AXPage_formation': t('pcr.axis.report.page_label'),
+        'AXPage_battle': t('pcr.axis.report.page_label_3'), 'AXPage_paused': t('pcr.axis.report.page_label_4'),
+        'AXPage_abandon': t('pcr.axis.report.page_label_5'), 'AXPage_training_list': t('pcr.axis.report.page_label_6'),
+        'AXPage_training_mode': t('pcr.axis.report.page_label_7'),
+        'AXPage_clan_lobby': t('pcr.axis.report.page_label_8'), 'AXPage_result': t('pcr.axis.report.page_label_9')}.get(
+        page, str(page) if page else t('pcr.axis.report.page_label_10'))
 
 
 def _return_text(result):
     """Player words for the page confirmed after 下一步."""
     page = result.get('return_page')
     if result.get('returned_to_list') is True or page == 'AXPage_training_list':
-        return t('已点击“下一步”并确认返回训练场列表。')
+        return t('pcr.axis.report.return_text')
     if page == 'AXPage_clan_lobby':
-        return t('已点击“下一步”并确认返回会战页面。')
+        return t('pcr.axis.report.return_text_2')
     if page == 'AXPage_boss_detail':
-        return t('已点击“下一步”并确认返回魔物详情页。')
+        return t('pcr.axis.report.return_text_3')
     if page == 'AXPage_training_mode':
-        return t('已点击“下一步”并确认返回训练模式弹窗（本场景的全流程终点）。')
-    return t('未能确认收到“下一步”的返回列表画面，请核对当前画面。')
+        return t('pcr.axis.report.return_text_4')
+    return t('pcr.axis.report.return_text_5')
 
 
 def _unconfirmed_label(key):
-    return {'title': t('胜负'), 'damage': t('伤害合计'), 'score': t('获得分数'),
-        'ratio': t('伤害比例')}.get(key, str(key))
+    return {'title': t('pcr.axis.report.unconfirmed_label_2'), 'damage': t('pcr.axis.report.unconfirmed_label'), 'score': t('pcr.axis.report.unconfirmed_label_3'),
+        'ratio': t('pcr.axis.report.unconfirmed_label_4')}.get(key, str(key))
 
 
 END_MODE_LABELS = {'full': '全流程', 'result': '结算页', 'pause_01': '01暂停'}
@@ -52,10 +52,10 @@ def _pause_text(result):
     if type(pause) is not dict or pause.get('paused') is not True:
         return None
     seconds = pause.get('remaining_seconds')
-    moment = t('倒计时 {0} 秒', seconds) if type(seconds) is int else t('倒计时 01 秒')
+    moment = t('pcr.axis.report.pause_text.moment_2', seconds) if type(seconds) is int else t('pcr.axis.report.pause_text.moment')
     damage = pause.get('damage')
-    read = t('伤害合计 {0}', damage) if type(damage) is int else t('伤害合计读不到')
-    return t('已按结束设置“01暂停”结束：{0}时读到{1}，已点击“菜单”暂停战斗，战斗仍停在暂停菜单。',
+    read = t('pcr.axis.report.pause_text.read', damage) if type(damage) is int else t('pcr.axis.report.pause_text.read_2')
+    return t('pcr.axis.report.pause_text',
         moment, read)
 
 
@@ -63,7 +63,7 @@ def _executed_text(result):
     """The first console line: how many axis steps ran."""
     axis = result.get('axis') or {}
     executed = axis.get('executed') or []
-    return t('打轴器：战斗内已按轴执行 {0}/{1} 步（含 UB 释放确认、AUTO／SET 切换与跳秒行）。',
+    return t('pcr.axis.report.executed_text',
         len(executed), axis.get('total', 0))
 
 
@@ -73,116 +73,110 @@ def _ending_text(result):
     early = isinstance(result.get('early_end'), dict) and bool(result['early_end'].get('reason'))
     if early:
         if mode == 'pause_01':
-            return t('打轴器：战斗在轴走完前结束，未等到 01 秒；已读取结果页并停留在结果页'
-                '（未点击“下一步”），无需人工处理。')
+            return t('pcr.axis.report.ending_text')
         if mode == 'result':
-            return t('打轴器：战斗在轴走完前结束；已读取结果页并停留在结果页'
-                '（未点击“下一步”），无需人工处理。')
-        return t('打轴器：战斗在轴走完前结束；{0}无需人工处理。', _return_text(result))
+            return t('pcr.axis.report.ending_text_2')
+        return t('pcr.axis.report.ending_text_3', _return_text(result))
     if mode == 'pause_01':
         text = _pause_text(result)
         if text is not None:
-            return t('打轴器：{0}', text)
-        return t('打轴器：已按结束设置“01暂停”结束：战斗没有等到 01 秒，'
-            '已读取结果页并停留在结果页（未点击“下一步”）。')
+            return t('pcr.axis.report.ending_text_4', text)
+        return t('pcr.axis.report.ending_text_5')
     if mode == 'result':
-        return t('打轴器：已按结束设置“结算页”结束：{0}；未点击“下一步”，任务停留在结果页。',
+        return t('pcr.axis.report.ending_text_6',
             _result_text(result.get('result_page')))
-    return t('打轴器：已按结束设置“全流程”结束：{0}；{1}',
+    return t('pcr.axis.report.ending_text_7',
         _result_text(result.get('result_page')), _return_text(result))
 
 
 def _result_text(page):
     """Player words for the calibrated result page; unknown fields stay unconfirmed."""
     if not isinstance(page, dict):
-        return t('未读取战斗结果页')
+        return t('pcr.axis.report.result_text')
     if page.get('victory') is True:
-        parts = [t('胜利')]
+        parts = [t('pcr.axis.report.result_text.parts')]
     elif page.get('victory') is False:
-        parts = [t('失败')]
+        parts = [t('pcr.axis.report.result_text.parts_2')]
     elif page.get('title'):
-        parts = [t('战斗结束（未显示胜利）')]
+        parts = [t('pcr.axis.report.result_text.parts_3')]
     else:
-        parts = [t('战斗结束（胜负未确认）')]
+        parts = [t('pcr.axis.report.result_text.parts_4')]
     if page.get('damage') is not None:
-        parts.append(t('伤害合计 {0}', page['damage']))
+        parts.append(t('pcr.axis.report.pause_text.read', page['damage']))
     if page.get('score') is not None:
-        parts.append(t('获得分数 {0}', page['score']))
+        parts.append(t('pcr.axis.report.result_text_2', page['score']))
     if page.get('ratio'):
-        parts.append(t('伤害比例 {0}', page['ratio']))
+        parts.append(t('pcr.axis.report.result_text_3', page['ratio']))
     unconfirmed = page.get('unconfirmed') or []
     if unconfirmed:
-        parts.append(t('未确认：{0}', '、'.join(_unconfirmed_label(key) for key in unconfirmed)))
+        parts.append(t('pcr.axis.report.result_text_4', '、'.join(_unconfirmed_label(key) for key in unconfirmed)))
     return '，'.join(parts)
 
 
 def _reason(reason, readback=None):
     """Short player words for the axis-runner error codes; unknown stays raw."""
     if reason.startswith('axis_calibration_'):
-        return t('轴校准缺失或损坏，当前不可执行；请先完成校准。')
+        return t('pcr.axis.report.reason')
     if reason.startswith('axis_runner_opening_readback_mismatch'):
         words = readback_words(readback)
-        return t('暂停菜单读回不一致{0}，已停止且未继续操作。',
+        return t('pcr.axis.report.reason_2',
             ('（' + words + '）') if words else '')
     if reason.startswith('axis_runner_team_recognition_failed'):
-        return t('编队选人时无法识别角色，已停止且未继续操作；请确认游戏停在队伍编组页、'
-            '角色列表完整可见后重新开始。')
+        return t('pcr.axis.report.reason_3')
     if reason.startswith('axis_runner_miss:ub_release'):
         # Whether the battle was actually left paused is reported from the pause
         # readback (result.paused_for_user), never assumed here.
-        return t('记录秒没有确认到该角色的 UB 发动；继续执行会让后面的轴整体错位，'
-            '需要暂停战斗等待手动处理（不补点、不重试）。')
+        return t('pcr.axis.report.reason_4')
     if reason.startswith('axis_runner_state_apply_failed'):
-        return t('暂停菜单里没能确认应用该步的 SET／AUTO；继续执行会让后面的轴整体错位，'
-            '需要暂停战斗等待手动处理（不补点、不重试）。')
+        return t('pcr.axis.report.reason_5')
     for prefix, message in (
-            ('axis_runner_speed_unsupported', t('战斗内打轴只支持 1 倍速或 2 倍速；请把战斗倍速改为 1 或 2 并重新核对保存。')),
-            ('axis_runner_battle_speed_unsupported', t('战斗内倍速变成了 4 倍速；打轴无法逐秒确认，已停止且不补点。')),
-            ('axis_runner_step_seconds_unsupported', t('轴里有步骤的剩余秒数超过 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。')),
-            ('axis_runner_manual_start_timeout', t('等待手动开战超时。请核对游戏画面和剩余次数。')),
-            ('axis_runner_manual_start_required', t('请核对当前编队和开始场景，在游戏内手动开战。')),
-            ('axis_runner_carry_time_unverified', t('打轴器只接手标准 90 秒普通刀。已停在返还时间确认框，程序未确认使用返还时间。')),
-            ('axis_runner_training_formal_dialog', t('训练模式出现正式挑战确认框，请在游戏内取消。')),
-            ('axis_runner_start_dialog_unexpected', t('开战弹窗顺序异常。已停止，请核对游戏画面。')),
-            ('axis_runner_start_page_invalid', t('请按打轴器页的“开始设置”把游戏停在对应页面（魔物详情页或队伍编组页），再重新开始。')),
-            ('axis_runner_start_scene_mismatch', t('起始页与打轴器页“开始设置”里的场景不一致；本次未发出任何输入，请把游戏停在对应页面后重试。')),
-            ('axis_runner_start_scene_unverified', t('未能确认编队页上的“战斗开始”按钮。请检查当前编队、游戏弹窗和开始设置。')),
-            ('axis_runner_training_formation_unverified', t('未读到训练编队的“战斗开始”按钮。本次未修改编队或开战，请核对编队页和开始设置。')),
-            ('axis_runner_formal_start_unverified', t('未能识别公会战正式战的开始按钮；本次未发出开战输入，请手动核对编队页。')),
-            ('axis_runner_clan_battle_not_simulation', t('未能确认公会战模拟战编队（编队页未见“设定为模拟战”或“模拟战开始”）；本次未发出开战，请确认在模拟战编队后重试。')),
-            ('axis_runner_team_mismatch', t('编队无法核对：当前队伍与本轴不一致，已停止且未继续操作。')),
-            ('axis_runner_character_not_found', t('编队无法核对：未找到本轴角色，已停止且未继续操作。')),
-            ('axis_runner_formation_', t('编队无法核对，已停止且未继续操作。')),
-            ('axis_runner_edit_readback_unknown', t('编队修改后人数读回不符，已停止且未继续操作。')),
-            ('axis_runner_add_readback_unknown', t('加入角色后站位读回不符，已停止且未继续操作。')),
-            ('axis_runner_team_not_cleared', t('未能清空原有编队，已停止且未继续操作。')),
-            ('axis_runner_list_unchanged_no_retry', t('角色列表滚动后没有位移，已停止且未继续操作。')),
-            ('axis_runner_list_position_unknown', t('读不到角色列表的滚动位置，已停止且未继续操作。')),
-            ('axis_runner_list_top_not_verified', t('无法确认角色列表已回到顶部，已停止且未继续操作。')),
-            ('axis_runner_frame_unknown', t('读取不到编队画面，已停止且未继续操作。')),
-            ('axis_runner_candidate_ambiguous', t('角色头像识别异常，已停止且未继续操作。')),
-            ('axis_runner_candidate_clipped', t('角色头像被列表边缘截断，已停止且未继续操作。')),
-            ('axis_runner_page_unknown', t('页面识别不明，已停止且未继续操作。')),
-            ('axis_runner_opening_window_missed', t('错过了开局暂停窗口，已停止且不补点。')),
-            ('axis_runner_miss:ub_release', t('目标角色到记录秒数时仍未释放 UB（AUTO／SET 或 TP 状态不符）；已暂停战斗，等待手动处理。')),
-            ('axis_runner_miss:passed_second', t('错过了目标秒，需要暂停战斗，等待手动处理。')),
-            ('axis_runner_miss:', t('执行过程中错过或未确认某一步，已停止且不补点。')),
-            ('axis_runner_battle_finished_early', t('战斗在轴走完前结束，已停止且不补点。')),
-            ('axis_runner_axis_stalled', t('战斗读秒长时间没有变化（疑似卡住或掉线），已停止且不补点。')),
-            ('axis_runner_axis_timeout', t('战斗内执行超时，已停止且不补点。')),
-            ('axis_runner_battle_auto_unknown', t('无法确认战斗内 AUTO 状态，已停止且不补点。')),
-            ('axis_runner_auto_readback_unknown', t('AUTO 读回不一致，已停止且不补点。')),
-            ('axis_runner_tick_', t('战斗 HUD 读取不明，已停止且不补点。')),
-            ('axis_runner_pause_unverified', t('暂停菜单页面识别超时，已停止且不补点。')),
-            ('axis_runner_page_timeout', t('页面识别超时，已停止且不补点。')),
-            ('axis_runner_switch_readback_unknown', t('开局设置读回不一致，已停止且未继续操作。')),
-            ('axis_runner_speed_readback_unknown', t('战斗倍速读回与保存不一致，已停止且不补点。')),
-            ('axis_runner_resume_unverified', t('恢复战斗后读回不一致，已停止且未继续操作。')),
-            ('axis_runner_result_unverified', t('未能确认战斗结果页，已停止；请手动核对当前画面。')),
-            ('axis_runner_result_reward_unverified', t('确认“获得挑战报酬”弹窗后仍未露出战斗结果页，已停止；请手动核对当前画面。')),
-            ('axis_runner_result_', t('战斗结果页读取失败，已停止；请手动核对当前画面。')),
-            ('axis_runner_return_unverified', t('未能确认“下一步”后的返回页面，已停止；请手动核对当前画面。')),
-            ('axis_runner_disconnected_6002', t('游戏已断线（6002），已停止；请手动重连并核对战斗结果。'))):
+            ('axis_runner_speed_unsupported', t('pcr.axis.report.reason_6')),
+            ('axis_runner_battle_speed_unsupported', t('pcr.axis.report.reason_7')),
+            ('axis_runner_step_seconds_unsupported', t('pcr.axis.report.reason_8')),
+            ('axis_runner_manual_start_timeout', t('pcr.axis.report.reason_9')),
+            ('axis_runner_manual_start_required', t('pcr.axis.report.reason_10')),
+            ('axis_runner_carry_time_unverified', t('pcr.axis.report.reason_11')),
+            ('axis_runner_training_formal_dialog', t('pcr.axis.report.reason_12')),
+            ('axis_runner_start_dialog_unexpected', t('pcr.axis.report.reason_13')),
+            ('axis_runner_start_page_invalid', t('pcr.axis.report.reason_14')),
+            ('axis_runner_start_scene_mismatch', t('pcr.axis.report.reason_15')),
+            ('axis_runner_start_scene_unverified', t('pcr.axis.report.reason_16')),
+            ('axis_runner_training_formation_unverified', t('pcr.axis.report.reason_17')),
+            ('axis_runner_formal_start_unverified', t('pcr.axis.report.reason_18')),
+            ('axis_runner_clan_battle_not_simulation', t('pcr.axis.report.reason_19')),
+            ('axis_runner_team_mismatch', t('pcr.axis.report.reason_20')),
+            ('axis_runner_character_not_found', t('pcr.axis.report.reason_21')),
+            ('axis_runner_formation_', t('pcr.axis.report.reason_22')),
+            ('axis_runner_edit_readback_unknown', t('pcr.axis.report.reason_23')),
+            ('axis_runner_add_readback_unknown', t('pcr.axis.report.reason_24')),
+            ('axis_runner_team_not_cleared', t('pcr.axis.report.reason_25')),
+            ('axis_runner_list_unchanged_no_retry', t('pcr.axis.report.reason_26')),
+            ('axis_runner_list_position_unknown', t('pcr.axis.report.reason_27')),
+            ('axis_runner_list_top_not_verified', t('pcr.axis.report.reason_28')),
+            ('axis_runner_frame_unknown', t('pcr.axis.report.reason_29')),
+            ('axis_runner_candidate_ambiguous', t('pcr.axis.report.reason_30')),
+            ('axis_runner_candidate_clipped', t('pcr.axis.report.reason_31')),
+            ('axis_runner_page_unknown', t('pcr.axis.report.reason_32')),
+            ('axis_runner_opening_window_missed', t('pcr.axis.report.reason_33')),
+            ('axis_runner_miss:ub_release', t('pcr.axis.report.reason_34')),
+            ('axis_runner_miss:passed_second', t('pcr.axis.report.reason_35')),
+            ('axis_runner_miss:', t('pcr.axis.report.reason_36')),
+            ('axis_runner_battle_finished_early', t('pcr.axis.report.reason_37')),
+            ('axis_runner_axis_stalled', t('pcr.axis.report.reason_38')),
+            ('axis_runner_axis_timeout', t('pcr.axis.report.reason_39')),
+            ('axis_runner_battle_auto_unknown', t('pcr.axis.report.reason_40')),
+            ('axis_runner_auto_readback_unknown', t('pcr.axis.report.reason_41')),
+            ('axis_runner_tick_', t('pcr.axis.report.reason_42')),
+            ('axis_runner_pause_unverified', t('pcr.axis.report.reason_43')),
+            ('axis_runner_page_timeout', t('pcr.axis.report.reason_44')),
+            ('axis_runner_switch_readback_unknown', t('pcr.axis.report.reason_45')),
+            ('axis_runner_speed_readback_unknown', t('pcr.axis.report.reason_46')),
+            ('axis_runner_resume_unverified', t('pcr.axis.report.reason_47')),
+            ('axis_runner_result_unverified', t('pcr.axis.report.reason_48')),
+            ('axis_runner_result_reward_unverified', t('pcr.axis.report.reason_49')),
+            ('axis_runner_result_', t('pcr.axis.report.reason_50')),
+            ('axis_runner_return_unverified', t('pcr.axis.report.reason_51')),
+            ('axis_runner_disconnected_6002', t('pcr.axis.report.reason_52'))):
         if reason == prefix or reason.startswith(prefix + ':') or (
                 prefix.endswith('_') and reason.startswith(prefix)):
             return message
@@ -207,32 +201,32 @@ def summary(report, *, player=False):
     detail = []
     axis = result.get('axis')
     if isinstance(axis, dict) and axis.get('total'):
-        detail.append(t('战斗内已按轴执行 {0}/{1} 步后停止。', len(axis.get('executed') or []), axis['total']))
+        detail.append(t('pcr.axis.report.summary', len(axis.get('executed') or []), axis['total']))
     if result.get('paused_for_user'):
-        detail.append(t('已暂停战斗并发送弹窗通知，等待手动处理；程序不会补点或重试。'))
+        detail.append(t('pcr.axis.report.summary_2'))
     elif result.get('battle_start') == 'player_observed':
-        detail.append(t('已识别到手动开战，战斗可能仍在运行，请核对游戏画面。'))
+        detail.append(t('pcr.axis.report.summary_3'))
     elif result.get('battle_start') == 'awaiting_player':
-        detail.append(t('程序未点击开战或确认消耗次数，不会自动重试。'))
+        detail.append(t('pcr.axis.report.summary_4'))
     elif result.get('battle_start') == 'sent':
-        detail.append(t('本次已发出开战，战斗可能仍在运行；程序不会补点或重试。'))
+        detail.append(t('pcr.axis.report.summary_5'))
     elif result.get('battle_start') == 'unknown':
-        detail.append(t('本次开战是否发出无法确认，请核对游戏当前画面。'))
+        detail.append(t('pcr.axis.report.summary_6'))
     elif result.get('battle_start') == 'not_sent':
-        detail.append(t('本次未发出开战。'))
+        detail.append(t('pcr.axis.report.summary_7'))
     if isinstance(result.get('result_page'), dict):
-        detail.append(t('已读取战斗结果页：{0}。', _result_text(result['result_page'])))
+        detail.append(t('pcr.axis.report.summary_8', _result_text(result['result_page'])))
     cleanup = result.get('cleanup')
     if isinstance(cleanup, dict):
         page = cleanup.get('page')
         if page == 'AXPage_training_list':
-            detail.append(t('已确认游戏返回训练场列表。'))
+            detail.append(t('pcr.axis.report.summary_9'))
         elif type(page) is str and page:
-            detail.append(t('未能返回训练场列表，游戏仍停留在{0}，请手动核对当前画面。', _page_label(page)))
+            detail.append(t('pcr.axis.report.summary_10', _page_label(page)))
         else:
-            detail.append(t('未能确认游戏是否已返回训练场列表，请手动核对当前画面。'))
+            detail.append(t('pcr.axis.report.summary_11'))
     if message is None:
-        message = t('执行过程中停止，结果未确认；请保留日志交维护端核查，不要直接重跑。')
+        message = t('pcr.axis.report.summary.message')
         if reason:
-            message += '\n' + t('诊断信息：{0}', reason)
-    return '\n'.join([t('打轴器：已停止。'), t('原因：{0}', message), *detail])
+            message += '\n' + t('pcr.axis.report.summary_12', reason)
+    return '\n'.join([t('pcr.axis.report.summary_14'), t('pcr.axis.report.summary_13', message), *detail])

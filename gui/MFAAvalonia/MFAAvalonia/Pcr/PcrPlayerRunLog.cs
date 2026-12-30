@@ -426,13 +426,13 @@ internal sealed class PcrPlayerRunLog
     {
         var role = (string?)image["role"] switch
         {
-            "prior_miss" => localize ? PcrText.T("先前识别失败原帧") : "先前识别失败原帧",
-            "after" => localize ? PcrText.T("操作后首次可用原帧") : "操作后首次可用原帧",
-            "last" => localize ? PcrText.T("操作后最后可用原帧") : "操作后最后可用原帧",
-            "failure" => localize ? PcrText.T("失败原帧") : "失败原帧",
-            "before" => localize ? PcrText.T("操作前原帧") : "操作前原帧",
-            "reference" => localize ? PcrText.T("参考画面") : "参考画面",
-            _ => localize ? PcrText.T("来源未记录") : "来源未记录"
+            "prior_miss" => localize ? PcrText.T("pcr.player.run.log.image_label") : "先前识别失败原帧",
+            "after" => localize ? PcrText.T("pcr.player.run.log.image_label_2") : "操作后首次可用原帧",
+            "last" => localize ? PcrText.T("pcr.player.run.log.image_label_3") : "操作后最后可用原帧",
+            "failure" => localize ? PcrText.T("pcr.player.run.log.image_label_4") : "失败原帧",
+            "before" => localize ? PcrText.T("pcr.player.run.log.image_label_5") : "操作前原帧",
+            "reference" => localize ? PcrText.T("pcr.player.run.log.image_label_6") : "参考画面",
+            _ => localize ? PcrText.T("pcr.player.run.log.image_label_7") : "来源未记录"
         };
         var time = (long?)image["at_ms"] is long ms && ms is >= 0 and <= 253402300799999
             ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("HH:mm:ss.fff zzz") + "　" : "";
@@ -446,7 +446,7 @@ internal sealed class PcrPlayerRunLog
             var name = Path.GetFileName(path);
             if (IsReviewFilename(name))
             {
-                var label = imageEvidence[name] is { } metadata ? ImageLabel(metadata, localize) : localize ? PcrText.T("参考画面") : "参考画面";
+                var label = imageEvidence[name] is { } metadata ? ImageLabel(metadata, localize) : localize ? PcrText.T("pcr.player.run.log.image_label_6") : "参考画面";
                 return $"{label}　…{name[^12..^4]}";
             }
             return name.Length >= 14 && imageEvidence[name] is { } image ? $"{ImageLabel(image, localize)}　{name[..14]}…" : name;

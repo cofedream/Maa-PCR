@@ -1,5 +1,6 @@
 """Independent regressions: a proven unsent close preserves final progress."""
 from types import SimpleNamespace as NS
+import json
 import pytest
 from pcr_maa import native
 from pcr_maa.labyrinth import autoplay as a, scene as s
@@ -103,10 +104,14 @@ def test_attempt_completion_is_not_displayed_as_confirmed_clears(tmp_path):
     text = (Path(__file__).resolve().parents[1] / 'gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthOwner.cs').read_text(encoding='utf-8')
     assert '（已确认通关 {done}/{total} 次）' not in text
     assert '目标通关次数已全部完成。' not in text
-    # The player-facing count is translated at display time; the source text is
-    # the Simplified key with {0}/{1} argument slots.
-    assert 'PcrText.T("（目标已完成 {0}/{1} 次）", done, total)' in text
-    assert '目标次数已全部完成。' in text
+    # The player-facing count is translated at display time through a messageKey;
+    # the Simplified copy with {0}/{1} argument slots lives in the base catalog.
+    assert 'PcrText.T("pcr.labyrinth.owner.progress_count", done, total)' in text
+    base_catalog = json.loads((Path(__file__).resolve().parents[1] / 'assets/i18n/zh-CN.json').read_text(encoding='utf-8'))
+    assert base_catalog['pcr.labyrinth.owner.progress_count'] == '（目标已完成 {0}/{1} 次）'
+    assert '目标次数已全部完成。' not in text
+    assert 'PcrText.T("pcr.labyrinth.owner.request_start_async_26")' in text
+    assert base_catalog['pcr.labyrinth.owner.request_start_async_26'] == '目标次数已全部完成。'
 
 
 @pytest.mark.parametrize('source,page', [

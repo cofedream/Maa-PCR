@@ -104,7 +104,7 @@ internal static class PcrCharacterDataOwner
             var script = Path.Combine(root, Script);
             if (!File.Exists(script))
             {
-                if (!ready) await ShowErrorAsync(owner, PcrText.T("角色数据初始化组件缺失，请重新解压完整程序包。"));
+                if (!ready) await ShowErrorAsync(owner, PcrText.T("pcr.character.data.owner.ensure_at_startup_async"));
                 return;
             }
             await RunAsync(root, script, owner, ready);
@@ -139,7 +139,7 @@ internal static class PcrCharacterDataOwner
         if (!ready)
         {
             await Dispatcher.UIThread.InvokeAsync(() => OpenDialog(
-                PcrText.T("初始化角色数据"), PcrText.T("正在初始化角色数据"), PcrText.T("首次使用需要联网下载官方角色图鉴与头像…")));
+                PcrText.T("pcr.character.data.owner.run_async"), PcrText.T("pcr.character.data.owner.run_async_2"), PcrText.T("pcr.character.data.owner.run_async_3")));
         }
         var child = new PcrWindowsChild();
         try
@@ -151,7 +151,7 @@ internal static class PcrCharacterDataOwner
             }
             catch (Exception error)
             {
-                var message = PcrText.T("无法启动角色数据初始化：{0}", error.Message);
+                var message = PcrText.T("pcr.character.data.owner.run_async_4", error.Message);
                 if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
                 else await ShowErrorAsync(owner, message);
                 return;
@@ -176,7 +176,7 @@ internal static class PcrCharacterDataOwner
                     if (stage == "start" && ready && dialog == null)
                     {
                         await Dispatcher.UIThread.InvokeAsync(() => OpenDialog(
-                            PcrText.T("更新角色数据"), PcrText.T("发现新的官方角色数据"), PcrText.T("正在更新角色图鉴与头像…")));
+                            PcrText.T("pcr.character.data.owner.run_async_6"), PcrText.T("pcr.character.data.owner.run_async_5"), PcrText.T("pcr.character.data.owner.run_async_7")));
                     }
                     if (dialog != null)
                     {
@@ -191,7 +191,7 @@ internal static class PcrCharacterDataOwner
                     {
                         var version = (string?)row["databaseVersion"] ?? "";
                         await Dispatcher.UIThread.InvokeAsync(() =>
-                            dialog.Update(PcrText.T("角色数据已更新（数据库版本 {0}）。", version), 1, 1));
+                            dialog.Update(PcrText.T("pcr.character.data.owner.run_async_8", version), 1, 1));
                     }
                 }
                 else if (kind == "error")
@@ -223,13 +223,13 @@ internal static class PcrCharacterDataOwner
                 }
                 return;
             }
-            var unexpected = PcrText.T("角色数据初始化进程异常退出（退出码 {0}）。", child.ExitCode?.ToString() ?? PcrText.T("未知"));
+            var unexpected = PcrText.T("pcr.character.data.owner.run_async_10", child.ExitCode?.ToString() ?? PcrText.T("pcr.character.data.owner.run_async_9"));
             if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(unexpected));
             else await ShowErrorAsync(owner, unexpected);
         }
         catch (Exception error)
         {
-            var message = PcrText.T("角色数据初始化异常：{0}", error.Message);
+            var message = PcrText.T("pcr.character.data.owner.run_async_11", error.Message);
             if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
             else await ShowErrorAsync(owner, message);
             MFAAvalonia.Helper.LoggerHelper.Error(message, error);
@@ -242,31 +242,31 @@ internal static class PcrCharacterDataOwner
 
     private static string Describe(string stage, int done, int total) => stage switch
     {
-        "start" => PcrText.T("正在准备角色数据…"),
-        "icons" => total > 0 ? PcrText.T("正在下载并整理角色头像 {0}/{1}…", done, total) : PcrText.T("正在下载并整理角色头像…"),
-        "database" => PcrText.T("正在更新官方角色数据库…"),
-        _ => PcrText.T("正在初始化角色数据…")
+        "start" => PcrText.T("pcr.character.data.owner.describe"),
+        "icons" => total > 0 ? PcrText.T("pcr.character.data.owner.describe_2", done, total) : PcrText.T("pcr.character.data.owner.describe_3"),
+        "database" => PcrText.T("pcr.character.data.owner.describe_4"),
+        _ => PcrText.T("pcr.character.data.owner.describe_5")
     };
 
     private static string DescribeError(string? reason, string? detail) => reason switch
     {
-        "character_data_dependency_missing" => PcrText.T("缺少 pcr-data 依赖，请使用完整程序包，或先安装 pcr-data 后重试。"),
-        "character_data_download_failed" => PcrText.T("无法从官方服务器获取角色数据，请检查网络后重试。"),
-        "character_data_database_invalid" or "character_data_database_missing" => PcrText.T("官方角色数据库校验失败，请稍后重试。"),
-        "character_data_icons_unavailable" => PcrText.T("官方角色头像资源不可用，请稍后重试。"),
-        "character_data_overrides_invalid" => PcrText.T("本地角色覆盖表损坏，请重新解压完整程序包。"),
-        "character_data_cancelled" => PcrText.T("角色数据初始化已取消。"),
-        "character_data_busy" => PcrText.T("另一个程序正在初始化角色数据，请稍后重试。"),
-        "character_data_lock_failed" => PcrText.T("无法创建角色数据更新锁，请检查程序目录是否可写。"),
-        "character_data_unexpected" => PcrText.T("角色数据初始化发生异常，请重试或导出日志。"),
-        _ => PcrText.T("角色数据初始化失败（{0}）。", reason ?? PcrText.T("未知原因"))
+        "character_data_dependency_missing" => PcrText.T("pcr.character.data.owner.describe_error"),
+        "character_data_download_failed" => PcrText.T("pcr.character.data.owner.describe_error_2"),
+        "character_data_database_invalid" or "character_data_database_missing" => PcrText.T("pcr.character.data.owner.describe_error_3"),
+        "character_data_icons_unavailable" => PcrText.T("pcr.character.data.owner.describe_error_4"),
+        "character_data_overrides_invalid" => PcrText.T("pcr.character.data.owner.describe_error_5"),
+        "character_data_cancelled" => PcrText.T("pcr.character.data.owner.describe_error_6"),
+        "character_data_busy" => PcrText.T("pcr.character.data.owner.describe_error_7"),
+        "character_data_lock_failed" => PcrText.T("pcr.character.data.owner.describe_error_8"),
+        "character_data_unexpected" => PcrText.T("pcr.character.data.owner.describe_error_9"),
+        _ => PcrText.T("pcr.character.data.owner.describe_error_11", reason ?? PcrText.T("pcr.character.data.owner.describe_error_10"))
     };
 
     private static async Task ShowErrorAsync(Window owner, string message)
     {
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var dialog = new ProgressDialog(PcrText.T("角色数据不可用"), PcrText.T("角色数据初始化失败"));
+            var dialog = new ProgressDialog(PcrText.T("pcr.character.data.owner.show_error_async"), PcrText.T("pcr.character.data.owner.show_error_async_2"));
             dialog.Fail(message);
             _ = dialog.ShowDialog(owner);
         });
@@ -293,13 +293,13 @@ internal static class PcrCharacterDataOwner
             {
                 Text = heading, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
             });
-            status = new TextBlock { Text = PcrText.T("正在检查官方角色数据…"), TextWrapping = TextWrapping.Wrap };
+            status = new TextBlock { Text = PcrText.T("pcr.character.data.owner.progress_dialog"), TextWrapping = TextWrapping.Wrap };
             panel.Children.Add(status);
             bar = new ProgressBar { IsIndeterminate = true, Height = 6 };
             panel.Children.Add(bar);
             close = new Button
             {
-                Content = PcrText.T("关闭"), HorizontalAlignment = HorizontalAlignment.Right, IsVisible = false
+                Content = PcrText.T("pcr.interface.option.alpha_rewards_final.no.label"), HorizontalAlignment = HorizontalAlignment.Right, IsVisible = false
             };
             close.Click += (_, _) => { closable = true; Close(); };
             panel.Children.Add(close);

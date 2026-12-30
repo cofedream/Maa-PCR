@@ -96,16 +96,16 @@ internal static class PcrLabyrinthNetworkCheck
     internal static string Describe(Report report)
     {
         var parts = report.Probes.Select(probe => {
-            var label = probe.Target == "game" ? PcrText.T("游戏服") : PcrText.T("登录服");
-            if (!probe.Ok) return PcrText.T("{0}无法连接（{1}）", label, Reason(probe.Error));
+            var label = probe.Target == "game" ? PcrText.T("pcr.labyrinth.network.check.describe") : PcrText.T("pcr.labyrinth.network.check.describe_2");
+            if (!probe.Ok) return PcrText.T("pcr.labyrinth.network.check.describe_3", label, Reason(probe.Error));
             var milliseconds = (probe.TcpMs ?? 0) + (probe.TlsMs ?? 0);
-            return PcrText.T("{0}握手 {1} 秒", label, (milliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture));
+            return PcrText.T("pcr.labyrinth.network.check.describe_4", label, (milliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture));
         });
         var details = string.Join("，", parts) + "。";
         return report.Summary switch {
-            "ok" => PcrText.T("网络自检：连接正常。{0}", details),
-            "slow" => PcrText.T("网络自检：连接偏慢。{0}若登录或撤退仍超时，请更换网络后重试。", details),
-            _ => PcrText.T("网络自检：存在无法连接的目标。{0}请检查代理、防火墙或网络环境后重试。", details) };
+            "ok" => PcrText.T("pcr.labyrinth.network.check.describe_5", details),
+            "slow" => PcrText.T("pcr.labyrinth.network.check.describe_6", details),
+            _ => PcrText.T("pcr.labyrinth.network.check.describe_7", details) };
     }
 
     // A report belongs only to the selection it was started from.
@@ -114,9 +114,9 @@ internal static class PcrLabyrinthNetworkCheck
         startedServer==currentServer && ReferenceEquals(startedAccount,currentAccount);
 
     private static string Reason(string? code) => code switch {
-        "dns_failed" => PcrText.T("域名解析失败"), "tcp_refused" => PcrText.T("端口拒绝"),
-        "tcp_timeout" => PcrText.T("连接超时"), "tls_timeout" => PcrText.T("握手超时"), "deadline_exceeded" => PcrText.T("达到自检总时限"),
-        "tls_failed" => PcrText.T("证书或 TLS 校验失败"), _ => PcrText.T("网络不可达") };
+        "dns_failed" => PcrText.T("pcr.labyrinth.network.check.reason"), "tcp_refused" => PcrText.T("pcr.labyrinth.network.check.reason_2"),
+        "tcp_timeout" => PcrText.T("pcr.labyrinth.network.check.reason_5"), "tls_timeout" => PcrText.T("pcr.labyrinth.network.check.reason_3"), "deadline_exceeded" => PcrText.T("pcr.labyrinth.network.check.reason_4"),
+        "tls_failed" => PcrText.T("pcr.labyrinth.network.check.reason_7"), _ => PcrText.T("pcr.labyrinth.network.check.reason_6") };
 
     private static bool HostMatches(string target, string host) => target switch {
         "game" => host is "l1-prod-uo-gs-gzlj.bilibiligame.net" or "l3-prod-all-gs-gzlj.bilibiligame.net",

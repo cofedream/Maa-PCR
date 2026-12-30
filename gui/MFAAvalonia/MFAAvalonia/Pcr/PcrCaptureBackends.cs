@@ -40,11 +40,11 @@ internal static class PcrCaptureBackends
     // Settings dropdown label for one backend.
     internal static string UiLabel(string backend) => backend switch
     {
-        EmulatorExtras => PcrText.T("emulator-extras（MuMu 直连）"),
-        MinicapStream => PcrText.T("minicap-stream（有损，仅默认屏）"),
-        RawNetcat => PcrText.T("raw-netcat（旧设置，仅默认屏）"),
+        EmulatorExtras => PcrText.T("pcr.capture.backends.ui_label"),
+        MinicapStream => PcrText.T("pcr.capture.backends.ui_label_2"),
+        RawNetcat => PcrText.T("pcr.capture.backends.ui_label_3"),
         Encode => "encode（ADB PNG）",
-        _ => PcrText.T("raw-gzip（默认，无损）")
+        _ => PcrText.T("pcr.capture.backends.text")
     };
 
     internal static AdbScreencapMethods Methods(string backend) => backend switch
@@ -79,13 +79,13 @@ internal static class PcrCaptureBackends
     internal static string PerformanceNote(string backend) => backend switch
     {
         EmulatorExtras =>
-            PcrText.T("仅支持本机 MuMu 12。按所选设备核对实例、游戏和显示屏，截图走原生接口，操作仍走 ADB。切换游戏或实例后需重新开始。"),
+            PcrText.T("pcr.capture.backends.performance_note"),
         MinicapStream =>
-            PcrText.T("仅支持默认屏。JPEG 有损压缩可能影响识别，静止画面可能返回旧帧。"),
+            PcrText.T("pcr.capture.backends.performance_note_2"),
         RawNetcat =>
-            PcrText.T("已保留旧设置，仅支持默认屏。连接不稳定时建议改用 raw-gzip。"),
+            PcrText.T("pcr.capture.backends.performance_note_3"),
         Encode =>
-            PcrText.T("使用 ADB PNG 无损截图。其他方式连接失败时可选用，通常耗时较长。"),
-        _ => PcrText.T("优先使用 ADB gzip 无损截图。若在性能设置里开启 MuMu 加速，将先核对独立游戏屏，条件不符时使用 ADB。")
+            PcrText.T("pcr.capture.backends.performance_note_4"),
+        _ => PcrText.T("pcr.capture.backends.performance_note_5")
     };
 }

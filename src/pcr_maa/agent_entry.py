@@ -354,7 +354,7 @@ class AlphaEntry(CustomAction):
                                 for step in report['steps'])):
                     failed_summary = gui_contract.result_text(report)
                     if isinstance(failed_summary, str) and failed_summary.strip():
-                        result['summary'] = failed_summary + '\n' + t('执行边界异常：{0}', result['error'])
+                        result['summary'] = failed_summary + '\n' + t('pcr.daily.agent.run', result['error'])
             except BaseException:
                 # Malformed display data must not replace the original failure.
                 pass

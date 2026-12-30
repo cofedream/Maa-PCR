@@ -170,25 +170,25 @@ public static partial class PcrClanDailyPlan
             var reference = row.Reference;
             reference.Slot = number;
             proposed.Slots.Add(reference);
-            details.Add(PcrText.T("第 {0} 刀 · {1}：{2}", number, row.Label, observations[row.Key]));
+            details.Add(PcrText.T("pcr.clan.daily.plan.recommendation.evaluate_recommendation", number, row.Label, observations[row.Key]));
         }
-        var summary = PcrText.T("本号实测达标且角色互不占用：{0}/3 队，候选 {1} 队。", chosen.Length, candidates.Count);
+        var summary = PcrText.T("pcr.clan.daily.plan.recommendation.evaluate_recommendation_2", chosen.Length, candidates.Count);
         if (chosen.Length < 3)
         {
-            summary += PcrText.T("还缺 {0} 支互不占用角色的达标队。", 3 - chosen.Length);
+            summary += PcrText.T("pcr.clan.daily.plan.recommendation.evaluate_recommendation_3", 3 - chosen.Length);
             if (conflict != null) reasons.Add(conflict);
-            if (candidates.Count == 0) reasons.Add(PcrText.T("请在本期作业中逐队点“核对五人和操作并保存”。"));
+            if (candidates.Count == 0) reasons.Add(PcrText.T("pcr.clan.daily.plan.recommendation.evaluate_recommendation_4"));
         }
         if (trial.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var estimates = estimate ? PcrClanTrialCalculator.Estimate(repository, configDirectory, snapshot,
                 trial.ToDictionary(c => c.Key, c => c.Job), cancellationToken) : new Dictionary<string, (long? Damage, string Reason)>();
-            details.Add(PcrText.T("待试队伍（本地估算仅用于安排试刀顺序）"));
+            details.Add(PcrText.T("pcr.clan.daily.plan.recommendation.evaluate_recommendation_5"));
             foreach (var row in trial.OrderByDescending(c => estimates.GetValueOrDefault(c.Key).Damage))
             {
                 var score = estimates.GetValueOrDefault(row.Key);
-                var hint = score.Damage.HasValue ? PcrText.T(" 计算器估算 {0}。", score.Damage.Value.ToString("N0")) : "";
+                var hint = score.Damage.HasValue ? PcrText.T("pcr.clan.daily.plan.recommendation.evaluate_recommendation_6", score.Damage.Value.ToString("N0")) : "";
                 if (!string.IsNullOrWhiteSpace(score.Reason)) hint += " " + score.Reason;
                 var label = $"【{trialStatus[row.Key]}】{row.Label}";
                 details.Add(label + "：" + observations[row.Key] + hint);
@@ -207,26 +207,26 @@ public static partial class PcrClanDailyPlan
     {
         long? threshold = row.AuthorDamage is long author ? (long)decimal.Ceiling(author * 0.70m) : row.Note.MinimumDamage;
         var details = new List<string>();
-        if (threshold is null) details.Add(PcrText.T("作业没有参考伤害，请在本作业填写最低达标伤害。"));
+        if (threshold is null) details.Add(PcrText.T("pcr.clan.daily.plan.recommendation.static"));
         else details.Add(row.AuthorDamage.HasValue
-            ? PcrText.T("作者参考 {0}，70% 达标线 {1}。", row.AuthorDamage.Value.ToString("N0"), threshold.Value.ToString("N0"))
-            : PcrText.T("本号最低达标伤害 {0}。", threshold.Value.ToString("N0")));
-        var status = PcrText.T("待首次模拟");
-        if (proof == null) details.Add(PcrText.T("缺少本号同条件的游戏内模拟或正式结算记录。"));
+            ? PcrText.T("pcr.clan.daily.plan.recommendation.static_2", row.AuthorDamage.Value.ToString("N0"), threshold.Value.ToString("N0"))
+            : PcrText.T("pcr.clan.daily.plan.recommendation.static_3", threshold.Value.ToString("N0")));
+        var status = PcrText.T("pcr.clan.daily.plan.recommendation.static_4");
+        if (proof == null) details.Add(PcrText.T("pcr.clan.daily.plan.recommendation.static_5"));
         else
         {
-            status = threshold.HasValue ? PcrText.T("已实测达标") : PcrText.T("已实测，待填最低线");
-            var kind = proof.Kind == "formal" ? PcrText.T("正式") : PcrText.T("模拟");
+            status = threshold.HasValue ? PcrText.T("pcr.clan.daily.plan.recommendation.static_6") : PcrText.T("pcr.clan.daily.plan.recommendation.static_7");
+            var kind = proof.Kind == "formal" ? PcrText.T("pcr.clan.calibration.target_title_2") : PcrText.T("pcr.clan.calibration.target_title");
             var ratio = row.AuthorDamage is long reference ? $"（{proof.Damage * 100m / reference:F1}%）" : "";
-            details.Add(PcrText.T("本号{0} {1}{2}。", kind, proof.Damage.ToString("N0"), ratio));
+            details.Add(PcrText.T("pcr.clan.daily.plan.recommendation.static_8", kind, proof.Damage.ToString("N0"), ratio));
             if (threshold.HasValue && proof.Damage < threshold)
             {
                 var capped = proof.FullHpLimit is long cap && proof.Damage >= cap && cap < threshold;
-                status = capped ? PcrText.T("待足血复测") : PcrText.T("已实测未达标");
-                details.Add(capped ? PcrText.T("残血提前击败，待足血验证。") : PcrText.T("实测伤害未达标。"));
+                status = capped ? PcrText.T("pcr.clan.daily.plan.recommendation.static_10") : PcrText.T("pcr.clan.daily.plan.recommendation.static_9");
+                details.Add(capped ? PcrText.T("pcr.clan.daily.plan.recommendation.static_12") : PcrText.T("pcr.clan.daily.plan.recommendation.static_11"));
             }
         }
-        if (row.Note.Equipment.Count == 0) details.Add(PcrText.T("原作业关键装备要求待核。"));
+        if (row.Note.Equipment.Count == 0) details.Add(PcrText.T("pcr.clan.daily.plan.recommendation.static_13"));
         details.AddRange(row.Gear.Matched);
         details.AddRange(row.Gear.Missing);
         details.AddRange(row.Gear.Unknown);
@@ -294,7 +294,7 @@ public static partial class PcrClanDailyPlan
                 foreach (var unit in teams[i].Units)
                     if (Array.IndexOf(teams[j].Units, unit) >= 0) { shared = unit; break; }
                 if (shared == 0) later[i][j / 64] |= 1UL << (j % 64);
-                else conflict ??= PcrText.T("“{0}”与“{1}”都使用 {2}（{3}）。", teams[i].Label, teams[j].Label, names.GetValueOrDefault(shared), shared);
+                else conflict ??= PcrText.T("pcr.clan.daily.plan.recommendation.choose_up_to_three", teams[i].Label, teams[j].Label, names.GetValueOrDefault(shared), shared);
             }
         }
         for (var i = 0; i < teams.Count && (!lockFirst || i == 0); i++)

@@ -82,16 +82,16 @@ public static class PcrSoftwareUpdateService
                 new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
             var update = manifest["update"];
             if (!ValidIdentity(update?["revision"], update?["version"]))
-                return PcrText.T("Maa-PCR（版本清单无效）");
+                return PcrText.T("pcr.software.update.service.installed_version");
             var version = (string)update!["version"]!;
             var trial = ShopTrialNumber(update["revision"], update["version"], manifest["preview_channel"]);
             if (trial != 0
                 && (string?)manifest["status"] == "release_staging"
                 && manifest["distribution_ready"]?.Type == JTokenType.Boolean
-                && !(bool)manifest["distribution_ready"]!) return PcrText.T("{0} 群测{1}", version, trial);
+                && !(bool)manifest["distribution_ready"]!) return PcrText.T("pcr.software.update.service.installed_version_2", version, trial);
             return (string?)manifest["status"] == "local_ui_preview" ? version + "-ui-preview" : version;
         }
-        catch { return PcrText.T("Maa-PCR（开发模式）"); }
+        catch { return PcrText.T("pcr.software.update.service.installed_version_3"); }
     }
 
     public static void CheckOnStartup()
@@ -106,7 +106,7 @@ public static class PcrSoftwareUpdateService
         var marker = Path.Combine(Player, ".runtime", "player-maintenance", "update-in-progress.json");
         ViewModel.PcrRecoveryRequired = File.Exists(marker) || Directory.Exists(marker);
         if (ViewModel.PcrRecoveryRequired)
-            ViewModel.PcrUpdateStatus = PcrText.T("上次更新尚未完成，请恢复程序后再开始任务。");
+            ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.refresh_recovery_state");
         ViewModel.RefreshPcrUpdateAvailability();
     }
 
@@ -116,7 +116,7 @@ public static class PcrSoftwareUpdateService
         try
         {
             ViewModel.PcrUpdateChecking = true;
-            ViewModel.PcrUpdateStatus = PcrText.T("正在检查稳定版…");
+            ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.check_async");
             var result = await RunAsync("check", CancellationToken.None);
             var status = (string?)result["status"];
             if (status == "recovery_required")
@@ -129,18 +129,18 @@ public static class PcrSoftwareUpdateService
             ViewModel.PcrLatestVersion = ViewModel.PcrUpdateAvailable
                 ? (string)result["version"]! : "";
             ViewModel.PcrUpdateStatus = ViewModel.PcrUpdateAvailable
-                ? PcrText.T("发现稳定版 {0}", ViewModel.PcrLatestVersion)
-                : IsShopTrialResponse(result) ? PcrText.T("当前为群测版，暂未发现可更新的正式版。") : PcrText.T("已是最新稳定版。");
+                ? PcrText.T("pcr.software.update.service.check_async_2", ViewModel.PcrLatestVersion)
+                : IsShopTrialResponse(result) ? PcrText.T("pcr.software.update.service.check_async_4") : PcrText.T("pcr.software.update.service.check_async_3");
             Instances.RootViewModel.WindowUpdateInfo = ViewModel.PcrUpdateAvailable ? ViewModel.PcrUpdateStatus : "";
             Instances.RootViewModel.TempResourceUpdateAction = ViewModel.PcrUpdateAvailable
                 ? () => _ = InstallOnlineAsync() : null;
             if (manual || ViewModel.PcrUpdateAvailable)
-                ToastHelper.Info(PcrText.T("Maa-PCR 更新"), ViewModel.PcrUpdateStatus);
+                ToastHelper.Info(PcrText.T("pcr.software.update.service.check_async_5"), ViewModel.PcrUpdateStatus);
         }
         catch (Exception ex)
         {
-            ViewModel.PcrUpdateStatus = PcrText.T("暂时无法检查更新，当前版本可继续使用。[{0}]", ex.Message);
-            if (manual && !shutdown.IsCancellationRequested) ToastHelper.Warn(PcrText.T("Maa-PCR 更新"), ViewModel.PcrUpdateStatus);
+            ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.check_async_6", ex.Message);
+            if (manual && !shutdown.IsCancellationRequested) ToastHelper.Warn(PcrText.T("pcr.software.update.service.check_async_5"), ViewModel.PcrUpdateStatus);
         }
         finally
         {
@@ -171,7 +171,7 @@ public static class PcrSoftwareUpdateService
             ViewModel.PcrUpdateDownloading = true;
             ViewModel.PcrUpdateProgress = 0;
             ViewModel.PcrUpdateIndeterminate = true;
-            ViewModel.PcrUpdateStatus = PcrText.T("正在连接 GitHub，准备下载更新…");
+            ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.install_online_async");
             using var cancellation = new CancellationTokenSource();
             downloadCancellation = cancellation;
             var result = await RunAsync("download", cancellation.Token);
@@ -183,7 +183,7 @@ public static class PcrSoftwareUpdateService
             ViewModel.PcrUpdateDownloading = false;
             await LaunchInstallerAsync(downloadedArchive, false, (string)result["sha256"]!);
         }
-        catch (OperationCanceledException) { ViewModel.PcrUpdateStatus = PcrText.T("下载已取消，当前版本未改变。"); }
+        catch (OperationCanceledException) { ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.install_online_async_2"); }
         catch (Exception ex) { ReportFailure(ex); }
         finally
         {
@@ -279,7 +279,7 @@ public static class PcrSoftwareUpdateService
     {
         if (!archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(archive))
         {
-            ToastHelper.Warn(PcrText.T("Maa-PCR 更新"), PcrText.T("请选择 Maa-PCR 完整运行包或补丁 ZIP。"));
+            ToastHelper.Warn(PcrText.T("pcr.software.update.service.check_async_5"), PcrText.T("pcr.software.update.service.install_local_async"));
             return;
         }
         if (Interlocked.CompareExchange(ref operation, 1, 0) != 0) return;
@@ -291,7 +291,7 @@ public static class PcrSoftwareUpdateService
             ViewModel.PcrUpdateChecking = true;
             ViewModel.PcrUpdateVisible = true;
             ViewModel.PcrUpdateIndeterminate = true;
-            ViewModel.PcrUpdateStatus = PcrText.T("正在校验本地更新包…");
+            ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.install_local_async_2");
             archive = Path.GetFullPath(archive);
             var result = await RunAsync("inspect", CancellationToken.None, "--archive", archive);
             var summary = LocalPackageSummary(result);
@@ -322,8 +322,8 @@ public static class PcrSoftwareUpdateService
             || result["archive_sha256"]?.Type != JTokenType.String
             || !Regex.IsMatch((string)result["archive_sha256"]!, "^[0-9a-f]{64}$"))
             throw new InvalidOperationException("invalid_update_response");
-        var kind = (string?)result["archive_kind"] == "delta" ? PcrText.T("增量补丁") : PcrText.T("完整运行包");
-        return PcrText.T("本地{0}已通过校验：{1} → {2}。", kind, result["current_version"], result["version"]);
+        var kind = (string?)result["archive_kind"] == "delta" ? PcrText.T("pcr.software.update.service.local_package_summary") : PcrText.T("pcr.software.update.service.local_package_summary_2");
+        return PcrText.T("pcr.software.update.service.local_package_summary_3", kind, result["current_version"], result["version"]);
     }
 
     public static async Task RecoverAsync()
@@ -346,18 +346,18 @@ public static class PcrSoftwareUpdateService
     {
         if (PcrProfileRunGate.Busy)
         {
-            ToastHelper.Warn(PcrText.T("Maa-PCR 更新"), PcrText.T("请等待所有任务和 Agent 完全退出后再安装更新。"));
+            ToastHelper.Warn(PcrText.T("pcr.software.update.service.check_async_5"), PcrText.T("pcr.software.update.service.confirm_install_async"));
             return false;
         }
         var result = await SukiMessageBox.ShowDialog(new SukiMessageBoxHost
         {
             Content = recovery
-                ? PcrText.T("软件将关闭，由维护器恢复上次更新并核验程序文件。设置和执行账本保留，成功后只重启软件。")
+                ? PcrText.T("pcr.software.update.service.confirm_install_async_2")
                 : (packageSummary == null ? "" : packageSummary + "\n\n")
-                  + PcrText.T("更新将保留设置、账号数据和执行账本，安装时关闭软件，成功后只重启软件，不自动开始游戏任务。"),
+                  + PcrText.T("pcr.software.update.service.confirm_install_async_3"),
             ActionButtonsPreset = SukiMessageBoxButtons.YesNo,
             IconPreset = SukiMessageBoxIcons.Information
-        }, new SukiMessageBoxOptions { Title = recovery ? PcrText.T("恢复 Maa-PCR 更新") : PcrText.T("安装 Maa-PCR 更新") });
+        }, new SukiMessageBoxOptions { Title = recovery ? PcrText.T("pcr.software.update.service.confirm_install_async_5") : PcrText.T("pcr.software.update.service.confirm_install_async_4") });
         return InstallConfirmed(result);
     }
 
@@ -379,7 +379,7 @@ public static class PcrSoftwareUpdateService
         {
             ViewModel.PcrUpdateVisible = true;
             ViewModel.PcrUpdateIndeterminate = true;
-            ViewModel.PcrUpdateStatus = PcrText.T("正在准备外置维护器，完成后软件将关闭…");
+            ViewModel.PcrUpdateStatus = PcrText.T("pcr.software.update.service.launch_installer_async");
             var args = recovery ? new[] { "--recover", "--parent-pid", Environment.ProcessId.ToString() }
                 : new[] { "--archive", archive!, "--archive-sha256", archiveSha256!, "--parent-pid", Environment.ProcessId.ToString() };
             var result = await RunAsync("launch", CancellationToken.None, args);
@@ -411,32 +411,32 @@ public static class PcrSoftwareUpdateService
         {
             var step = stage switch
             {
-                "download" => PcrText.T("下载或校验更新包"),
-                "inspect" => PcrText.T("校验本地更新包"),
-                "launch" or "recover" => PcrText.T("准备外置维护器"),
-                _ => PcrText.T("安装更新")
+                "download" => PcrText.T("pcr.software.update.service.report_failure"),
+                "inspect" => PcrText.T("pcr.software.update.service.report_failure_2"),
+                "launch" or "recover" => PcrText.T("pcr.software.update.service.report_failure_3"),
+                _ => PcrText.T("pcr.software.update.service.report_failure_4")
             };
-            message += "\n" + PcrText.T("失败步骤：{0}", step);
+            message += "\n" + PcrText.T("pcr.software.update.service.report_failure_5", step);
             if (ex.Data["update_log"] is string log)
-                message += "\n" + PcrText.T("更新记录：{0}", log);
+                message += "\n" + PcrText.T("pcr.software.update.service.report_failure_6", log);
         }
         ViewModel.PcrUpdateStatus = message;
-        ToastHelper.Warn(PcrText.T("Maa-PCR 更新"), ViewModel.PcrUpdateStatus);
+        ToastHelper.Warn(PcrText.T("pcr.software.update.service.check_async_5"), ViewModel.PcrUpdateStatus);
         RefreshRecoveryState();
     }
 
     public static string FailureMessage(string error) => error switch
     {
-        "archive_manifest_missing" => PcrText.T("这不是可直接导入的更新包。请从交付 ZIP 中取出完整运行包或补丁 ZIP，再导入。"),
-        "BadZipFile" => PcrText.T("更新包不是有效的 ZIP 文件，请重新下载后导入。"),
-        "update_not_newer" => PcrText.T("更新包版本未高于当前版本，未安装。相同版本的测试包请使用对应的专用替换工具。"),
-        "patch_base_or_target_mismatch" => PcrText.T("补丁与当前安装不匹配，请选择对应补丁或完整运行包。"),
-        "payload_hash_mismatch" => PcrText.T("当前程序文件与安装清单不符，已停止更新。请保留原目录和更新记录。"),
-        "archive_hash_mismatch" or "download_hash_mismatch" or "download_size_mismatch" => PcrText.T("更新包不完整或校验失败，请重新下载。当前版本未改变。"),
-        "update_archive_changed" => PcrText.T("更新包在校验后发生了变化，已停止安装。请重新选择并校验更新包。"),
-        "task_owner_busy_update_not_started" => PcrText.T("请等待所有任务和 Agent 完全退出后再安装更新。"),
-        "previous_update_incomplete" => PcrText.T("上次更新尚未完成，请先恢复中断的更新。"),
-        _ => PcrText.T("更新未启动或未完成，请查看更新记录。[{0}]", error)
+        "archive_manifest_missing" => PcrText.T("pcr.software.update.service.failure_message"),
+        "BadZipFile" => PcrText.T("pcr.software.update.service.failure_message_2"),
+        "update_not_newer" => PcrText.T("pcr.software.update.service.failure_message_3"),
+        "patch_base_or_target_mismatch" => PcrText.T("pcr.software.update.service.failure_message_4"),
+        "payload_hash_mismatch" => PcrText.T("pcr.software.update.service.failure_message_5"),
+        "archive_hash_mismatch" or "download_hash_mismatch" or "download_size_mismatch" => PcrText.T("pcr.software.update.service.failure_message_6"),
+        "update_archive_changed" => PcrText.T("pcr.software.update.service.failure_message_7"),
+        "task_owner_busy_update_not_started" => PcrText.T("pcr.software.update.service.confirm_install_async"),
+        "previous_update_incomplete" => PcrText.T("pcr.software.update.service.failure_message_8"),
+        _ => PcrText.T("pcr.software.update.service.failure_message_9", error)
     };
 
     private static async Task<JObject> RunAsync(string command, CancellationToken cancellation, params string[] arguments)
@@ -579,8 +579,8 @@ public static class PcrSoftwareUpdateService
                         ViewModel.PcrUpdateProgress = value;
                         ViewModel.PcrUpdateIndeterminate = value >= 100;
                         ViewModel.PcrUpdateStatus = value >= 100
-                            ? PcrText.T("下载完成，正在校验更新文件…")
-                            : PcrText.T("正在下载更新：{0}%（{1} / {2} MiB）", value.ToString("F0", CultureInfo.CurrentCulture),
+                            ? PcrText.T("pcr.software.update.service.read_progress_async")
+                            : PcrText.T("pcr.software.update.service.read_progress_async_2", value.ToString("F0", CultureInfo.CurrentCulture),
                                 ((long)progress["bytes"]! / 1048576.0).ToString("F1", CultureInfo.CurrentCulture),
                                 ((long)progress["total"]! / 1048576.0).ToString("F1", CultureInfo.CurrentCulture));
                     });

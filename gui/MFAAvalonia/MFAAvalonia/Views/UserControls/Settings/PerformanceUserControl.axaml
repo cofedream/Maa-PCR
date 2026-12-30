@@ -28,7 +28,7 @@
                           HorizontalAlignment="Center"
                           IsEnabled="{Binding Idle, Source={x:Static helper:Instances.RootViewModel}}"
                           ItemsSource="{Binding InferenceOptions}" SelectedItem="{Binding InferenceOption, Mode=TwoWay}"
-                          ToolTip.Tip="{pcr:T '全局识别设备，用于日常、黎明界和公会战。下次开始任务时生效。'}"
+                          ToolTip.Tip="{pcr:T 'pcr.performance_user_control.performance_user_control_model'}"
                           VerticalAlignment="Center"
                           Width="215" />
 
@@ -46,15 +46,15 @@
             </CheckBox>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" IsVisible="{Binding IsWindows}">
                 <StackPanel Spacing="4" VerticalAlignment="Center">
-                    <TextBlock FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap" Text="{pcr:T 'MuMu 截图加速（试用）'}" />
+                    <TextBlock FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap" Text="{pcr:T 'pcr.performance_user_control.performance_user_control_model_2'}" />
                     <TextBlock FontSize="13" TextWrapping="Wrap"
-                               Text="{pcr:T '适用于 B 服、MuMu 12 的 0 号实例和 1920 × 1080 独立游戏窗口。启动时测速，无法加速时使用 ADB。'}" />
+                               Text="{pcr:T 'pcr.performance_user_control.performance_user_control_model_3'}" />
                 </StackPanel>
                 <ToggleSwitch Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
-                              AutomationProperties.Name="{pcr:T 'MuMu 截图加速（试用）'}"
+                              AutomationProperties.Name="{pcr:T 'pcr.performance_user_control.performance_user_control_model_2'}"
                               IsEnabled="{Binding Idle, Source={x:Static helper:Instances.RootViewModel}}"
                               IsChecked="{Binding UseMuMuCapture, Mode=TwoWay}"
-                              ToolTip.Tip="{pcr:T '下次启动日常、公会战或黎明界时测速选择。点击和滑动仍使用 ADB。'}" />
+                              ToolTip.Tip="{pcr:T 'pcr.performance_user_control.performance_user_control_model_4'}" />
             </Grid>
             <DockPanel IsVisible="{Binding IsWindows}">
                 <ToggleSwitch

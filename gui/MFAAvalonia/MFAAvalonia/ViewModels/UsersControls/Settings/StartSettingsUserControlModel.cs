@@ -160,9 +160,9 @@ public partial class StartSettingsUserControlModel : ViewModelBase
     public AvaloniaList<LocalizationViewModel> AfterTaskList => _afterTaskList;
 
     public string StartupWaitLabel => MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled
-        ? MFAAvalonia.Pcr.PcrText.T("启动游戏后等待（秒）") : LangKeys.WaitSoftware.ToLocalization();
+        ? MFAAvalonia.Pcr.PcrText.T("pcr.start_settings_user_control_model.startup_wait_label") : LangKeys.WaitSoftware.ToLocalization();
     public string StartupWaitDescription => MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled
-        ? MFAAvalonia.Pcr.PcrText.T("选择同时启动脚本时，等待结束后再校验设备并开始任务；填 0 不额外等待。")
+        ? MFAAvalonia.Pcr.PcrText.T("pcr.start_settings_user_control_model.startup_wait_description")
         : LangKeys.WaitSoftwareDescription.ToLocalization();
 
 

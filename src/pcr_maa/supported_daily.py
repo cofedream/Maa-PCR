@@ -28,15 +28,15 @@ CONTROL_ERRORS = {'invalid_run_id', 'run_unavailable', 'unsafe_control_path', 'c
                   'control_file_too_large', 'control_snapshot_changed', 'invalid_control_json',
                   'invalid_report', 'invalid_stop_request', 'control_busy', 'cooperative_stop_unsupported'}
 SKIP_REASONS = {
-    'skipped_disabled': t('0 次，不执行'),
-    'skipped_goal_met': t('已达目标'),
-    'skipped_insufficient_stamina': t('体力不足，安全跳过（日目标未满）'),
-    'skipped_insufficient_tickets': t('券不足，安全跳过（日目标未满）'),
-    'skipped_event_unavailable': t('限时活动未开放，已安全跳过'),
-    'skipped_event_hard_locked': t('活动困难关卡未解锁，已跳过'),
-    'skipped_no_selection': t('未勾选活动关卡，已跳过'),
-    'skipped_not_cleared': t('所选关卡未解锁或未达到扫荡条件，已跳过'),
-    'skipped_no_attempts': t('今日可用次数已用完，日目标未满'),
+    'skipped_disabled': t('pcr.daily.supported.skip_reasons'),
+    'skipped_goal_met': t('pcr.labyrinth.statistics.static_16'),
+    'skipped_insufficient_stamina': t('pcr.daily.supported.skip_reasons_2'),
+    'skipped_insufficient_tickets': t('pcr.daily.supported.skip_reasons_3'),
+    'skipped_event_unavailable': t('pcr.daily.supported.skip_reasons_4'),
+    'skipped_event_hard_locked': t('pcr.daily.supported.skip_reasons_5'),
+    'skipped_no_selection': t('pcr.daily.supported.skip_reasons_6'),
+    'skipped_not_cleared': t('pcr.daily.supported.skip_reasons_7'),
+    'skipped_no_attempts': t('pcr.daily.supported.skip_reasons_8'),
 }
 STEP_STATES = {'not_run', 'running', 'executed', 'complete', 'partial', 'stopped', 'failed',
                'interrupted', *SKIP_REASONS}
@@ -44,9 +44,9 @@ STEP_STATES = {'not_run', 'running', 'executed', 'complete', 'partial', 'stopped
 
 def _skip_reason(step):
     if step['name'] == 'abyss' and step['status'] == 'skipped_event_unavailable':
-        return t('深渊前哨未开放，已安全跳过')
+        return t('pcr.daily.supported.skip_reason')
     if step['name'] == 'tower_cloister' and step['status'] == 'skipped_event_unavailable':
-        return t('露娜塔未开放，已跳过')
+        return t('pcr.daily.supported.skip_reason_2')
     return SKIP_REASONS.get(step['status'])
 
 
@@ -1027,136 +1027,133 @@ def summary(report, *, player=False):
         reason = str(result.get('error') or '')
         if (reason.startswith(('clan_battle_daily_calibration_missing', 'clan_battle_daily_execution_', 'clan_battle_calibration_'))
                 or reason == 'production_daily_adapter_unavailable'):
-            missing = (t('缺少正式战验收') if reason.endswith(':formal') else
-                t('缺少补偿战验收') if reason.endswith(':carryover') else
-                t('缺少秒数轴完整链验收') if reason.endswith(':timed') else t('会战页面与消费读回尚未校准'))
+            missing = (t('pcr.daily.supported.summary.missing') if reason.endswith(':formal') else
+                t('pcr.daily.supported.summary.missing_2') if reason.endswith(':carryover') else
+                t('pcr.daily.supported.summary.missing_4') if reason.endswith(':timed') else t('pcr.daily.supported.summary.missing_3'))
             if result.get('consumption_sent') is True or result.get('regular_settled', 0) or result.get('carryover_settled', 0):
-                return t('正式三刀：{0}，本轮已停止。已核实 {1} 次主刀、{2} 次补偿；记录和未使用补偿已保留。',
+                return t('pcr.daily.supported.summary',
                     missing, result.get('regular_settled', 0), result.get('carryover_settled', 0))
-            return t('正式三刀：{0}，当前不可执行。未发出正式或补偿开战，实际剩余次数与尾刀库存仍未知。', missing)
+            return t('pcr.daily.supported.summary_2', missing)
         finished = result.get('regular_settled') == 3 and result.get('remaining_count') == 0
         if result.get('outcome') == 'remind_carryover' and finished and result.get('held_carryovers'):
-            return t("正式三刀：3 次主刀均已结算，普通剩余次数为 0。仍有 {0} 份尾刀未出，已保留；目标可用后可再次 Start 核对接续。",
+            return t('pcr.daily.supported.summary_3',
                 len(result['held_carryovers']))
         if result.get('outcome') == 'no_available_target':
             slots = '、'.join(str(row['slot']) for row in result.get('held_regular', []) if type(row) is dict and type(row.get('slot')) is int)
-            return (t('正式三刀：本轮没有可执行目标，已结束。')
-                + (t('第 {0} 刀目标已保留。', slots) if slots else '') + t('不会自动更换 BOSS、队伍或重发。'))
+            return (t('pcr.daily.supported.summary_4')
+                + (t('pcr.daily.supported.summary_6', slots) if slots else '') + t('pcr.daily.supported.summary_5'))
         if result.get('outcome') == 'insufficient_cp':
-            return t('正式三刀：实际 CP 不足，本轮已停止，未执行目标已保留。补足 CP 后可再次 Start 核对接续。')
+            return t('pcr.daily.supported.summary_7')
         if result.get('outcome') == 'complete' and finished:
-            return t('正式三刀：本批已核实完成，记录已保存。')
+            return t('pcr.daily.supported.summary_8')
         if reason == 'clan_consumption_confirmation_expired':
-            return t('正式三刀：本次确认已超时，未按这份确认单出刀。再次启动时会重新核对次数和目标。')
+            return t('pcr.daily.supported.summary_9')
         if result.get('outcome') == 'interruption_reviewed':
-            return t('正式三刀：已登记首刀中断，原战果仍未知，未计伤害。两次核实普通剩余 3 次、补偿 0 次。'
-                '本次未开战。要继续，请重新开始任务并核对新的挑战确认单。')
+            return t('pcr.daily.supported.summary_10')
         if reason == 'daily_previous_result_unknown':
-            return t('正式三刀：上次出刀仍有未决记录。请保留账本和日志，核对个人实战记录、剩余次数和补偿库存，勿重复出刀。')
+            return t('pcr.daily.supported.summary_11')
         step = result.get('unsettled_step')
         if step == 'waiting_for_result':
             if reason == 'clan_battle_daily_result_header_static':
-                return t('正式三刀：等待结算超时，画面顶部的计时、伤害和血量区域持续未变。战果未核实。'
-                    '请保留日志，核对个人实战记录、剩余次数和补偿库存，勿重复出刀。')
+                return t('pcr.daily.supported.summary_12')
             if reason == 'clan_battle_daily_result_static':
-                return t('正式三刀：等待结算超时，连续多次读取到相同画面。战果未核实。'
-                    '请保留日志，核对个人实战记录、剩余次数和补偿库存，勿重复出刀。')
-            return t('正式三刀：已开战，未核实结算。若画面停滞，请先保留现场和日志，核对个人实战记录与补偿库存，勿重复出刀。')
+                return t('pcr.daily.supported.summary_13')
+            return t('pcr.daily.supported.summary_14')
         if step in ('return_after_result', 'verify_inventory'):
-            where = t('返回大厅时') if step == 'return_after_result' else t('核对剩余次数和补偿库存时')
-            return t('正式三刀：已保存伤害，{0}停止。消耗仍未核实，请保留账本和日志，勿重复出刀。', where)
-        return (t('正式三刀：已停止。未核实的次数、结果或补偿不能视为完成；请保留记录，不要删账或重发。')
-            + (('\n' + t('原因：{0}', reason)) if reason else ''))
+            where = t('pcr.daily.supported.summary.where_2') if step == 'return_after_result' else t('pcr.daily.supported.summary.where')
+            return t('pcr.daily.supported.summary_15', where)
+        return (t('pcr.daily.supported.summary_16')
+            + (('\n' + t('pcr.axis.report.summary_13', reason)) if reason else ''))
     if report.get('selected_modules') == ['clan_battle_simulation']:
         result = report['steps'][0].get('result', {})
-        target = t('{0} 面 {1} 号 BOSS', result.get('phase', ''), result.get('boss', '?'))
+        target = t('pcr.daily.supported.summary.target', result.get('phase', ''), result.get('boss', '?'))
         if result.get('outcome') == 'simulated' and result.get('damage_verified') is True:
-            returned = (t('已返回会战目标页。') if result.get('return_verified') is True
-                else t('返回会战目标页尚未核实，请手动核对页面；已知伤害记录保留，不会重开模拟。'))
-            return t('公会战模拟：{0} 已完成。实际伤害 {1}。{2}本次只执行一局，未正式出刀。',
+            returned = (t('pcr.daily.supported.summary.returned') if result.get('return_verified') is True
+                else t('pcr.daily.supported.summary.returned_2'))
+            return t('pcr.daily.supported.summary_17',
                 target, f"{result['damage']:,}", returned)
         if result.get('outcome') == 'unavailable':
-            return t('公会战模拟：当前未开放，未发出开战。已保留所选作业。')
-        started = t('本次模拟开战结果尚未确认，已保留未决记录，请勿直接重开。') if result.get('simulation_started') else t('本次没有确认完成模拟战。')
+            return t('pcr.daily.supported.summary_18')
+        started = t('pcr.daily.supported.summary.started') if result.get('simulation_started') else t('pcr.daily.supported.summary.started_2')
         error = result.get('error')
         reason = str(error) if error else ''
         reasons = {
-            'clan_battle_calibration_missing': t('会战页面尚未完成真实校准，当前不可执行。'),
-            'clan_battle_account_stars_unknown': t('账号资料缺少当前出战星级，请重新同步。'),
-            'clan_battle_account_stars_mismatch': t('账号当前出战星级与作业不符，请在游戏调整后重新同步。'),
-            'clan_battle_timing_not_calibrated': t('尚未核定秒数读取和操作耗时，此切换轴不可执行。'),
-            'clan_battle_timing_window_unproven': t('同一秒内的全部操作和读回无法确认完成，此切换轴不可执行。'),
-            'clan_battle_previous_result_unknown': t('上次模拟结果仍未决，已阻止再次开战。重启不会解除保护，请保留游戏画面和日志并反馈。'),
-            'clan_battle_simulation_result_timeout': t('等待模拟结算超时，请核对游戏画面并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。'),
-            'clan_battle_simulation_result_header_static': t('等待模拟结算超时，画面顶部的计时、伤害和血量区域持续未变。请保留日志，核对游戏画面。后续模拟已暂停，程序不会自动重开。'),
-            'clan_battle_simulation_result_static': t('等待模拟结算超时，连续多次读取到相同画面。请检查游戏和模拟器并保留日志。结果未确认前，后续模拟会暂停。程序不会自动重开。'),
-            'clan_battle_switch_missed': t('已错过目标秒数，停止且不补点。'),
-            'clan_battle_controls_unknown': t('SET／AUTO 状态不明，停止且不补点。'),
-            'clan_battle_disconnected_6002': (t('6002 后已重新连接并核对账号；原战斗结果仍未核实，程序不会补点或重开。')
+            'clan_battle_calibration_missing': t('pcr.daily.supported.summary.reasons'),
+            'clan_battle_account_stars_unknown': t('pcr.daily.supported.summary.reasons_2'),
+            'clan_battle_account_stars_mismatch': t('pcr.daily.supported.summary.reasons_3'),
+            'clan_battle_timing_not_calibrated': t('pcr.daily.supported.summary.reasons_4'),
+            'clan_battle_timing_window_unproven': t('pcr.daily.supported.summary.reasons_5'),
+            'clan_battle_previous_result_unknown': t('pcr.daily.supported.summary.reasons_6'),
+            'clan_battle_simulation_result_timeout': t('pcr.daily.supported.summary.reasons_7'),
+            'clan_battle_simulation_result_header_static': t('pcr.daily.supported.summary.reasons_8'),
+            'clan_battle_simulation_result_static': t('pcr.daily.supported.summary.reasons_9'),
+            'clan_battle_switch_missed': t('pcr.daily.supported.summary.reasons_10'),
+            'clan_battle_controls_unknown': t('pcr.daily.supported.summary.reasons_11'),
+            'clan_battle_disconnected_6002': (t('pcr.daily.supported.summary.reasons_12')
                 if result.get('disconnect_recovery', {}).get('connection_verified') is True
-                else t('检测到 6002，自动恢复尚未完整核实；请核对当前连接和战斗结果，程序不会补点或重开。')),
+                else t('pcr.daily.supported.summary.reasons_13')),
         }
         for code, message in reasons.items():
             if reason == code or reason.startswith(code + ':'):
                 reason = message
                 break
-        return t('公会战模拟：已停止。') + started + (('\n' + t('原因：{0}', reason)) if reason else '')
+        return t('pcr.daily.supported.summary_19') + started + (('\n' + t('pcr.axis.report.summary_13', reason)) if reason else '')
     if report.get('selected_modules') == ['guide_trial']:
         result = report['steps'][0].get('result', {})
-        label = {'victory': t('已通关'), 'already_cleared': t('已有通关记录，未重打'),
-                 'defeat': t('本次未通关，已停止，不自动重试'),
-                 'control_checked_exit': t('开场设置核对完成并已退出，未记通关'),
-                 'progress_observed': t('账号和地图已读取，旧战斗结果仍未决'),
-                 'completed_externally': t('地图已完成，原战斗结果保留未知，未重打'),
-                 'attempt_limit': t('已用完三次尝试，停止'), 'stopped': t('已停止')}.get(result.get('outcome'), t('结果未知，停止'))
-        scope = t('本次授权已尝试') if result.get('authorization_id') else t('累计尝试')
-        history = t('旧队伍 {0} 次记录保留。', result['historical_attempts']) if result.get('historical_attempts') else ''
-        returned = (t('已返回地图。') if result.get('stage_return_verified') else t('返回地图尚未确认。')) if result.get('outcome') in ('victory', 'defeat', 'already_cleared') else ''
+        label = {'victory': t('pcr.daily.supported.summary.label_2'), 'already_cleared': t('pcr.daily.supported.summary.label'),
+                 'defeat': t('pcr.daily.supported.summary.label_3'),
+                 'control_checked_exit': t('pcr.daily.supported.summary.label_4'),
+                 'progress_observed': t('pcr.daily.supported.summary.label_5'),
+                 'completed_externally': t('pcr.daily.supported.summary.label_6'),
+                 'attempt_limit': t('pcr.daily.supported.summary.label_8'), 'stopped': t('pcr.daily.supported.summary.label_7')}.get(result.get('outcome'), t('pcr.daily.supported.summary.label_9'))
+        scope = t('pcr.daily.supported.summary.scope') if result.get('authorization_id') else t('pcr.daily.supported.summary.scope_2')
+        history = t('pcr.daily.supported.summary.history', result['historical_attempts']) if result.get('historical_attempts') else ''
+        returned = (t('pcr.daily.supported.summary.returned_3') if result.get('stage_return_verified') else t('pcr.daily.supported.summary.returned_4')) if result.get('outcome') in ('victory', 'defeat', 'already_cleared') else ''
         error = result.get('error') or ''
         if error.startswith('guide_trial_disconnected_6002:battle_start='):
-            started = {'not_sent': t('本次未发出开战。'), 'sent': t('本次已发出开战，战斗结果仍以原记录为准。'),
-                       'unknown': t('本次开战是否发出无法确认，保留原未决。'),
-                       'previously_sent': t('正在处理原战斗，本次未新增开战。')}.get(error.rsplit('=', 1)[-1], t('开战状态无法确认。'))
-            error = (t('游戏已断线（6002），已停止。') + started
-                + t('请手动重连；本次不会自动登录或重发。') + '\n' + t('诊断信息：{0}', error))
-        stage = result.get('stage', t('所选关卡'))
-        return (t('{0}：{1}。{2}{3} {4}/3。{5}', stage, label, returned, scope,
-            result.get('attempts_used', 0), history) + (('\n' + t('原因：{0}', error)) if error else ''))
+            started = {'not_sent': t('pcr.axis.report.summary_7'), 'sent': t('pcr.daily.supported.summary.started_3'),
+                       'unknown': t('pcr.daily.supported.summary.started_4'),
+                       'previously_sent': t('pcr.daily.supported.summary.started_6')}.get(error.rsplit('=', 1)[-1], t('pcr.daily.supported.summary.started_5'))
+            error = (t('pcr.daily.supported.summary.error') + started
+                + t('pcr.daily.supported.summary.error_2') + '\n' + t('pcr.axis.report.summary_12', error))
+        stage = result.get('stage', t('pcr.daily.supported.summary.stage'))
+        return (t('pcr.daily.supported.summary_20', stage, label, returned, scope,
+            result.get('attempts_used', 0), history) + (('\n' + t('pcr.axis.report.summary_13', error)) if error else ''))
     labels = {
-        'sanctum_survey': t('圣迹调查'), 'temple_survey': t('神殿调查'),
-        'tower_cloister': t('露娜塔回廊'), 'schedule_onekey': t('日程一键'),
-        'event': t('活动'), 'abyss': t('深渊前哨'), 'deep': t('深域'),
-        'event_current': t('当期活动'), 'event_revival': t('复刻活动'),
-        'rewards': t('每日任务/礼物（早段）'), 'rewards_final': t('每日任务/礼物（收尾）'),
-        'very_hard': t('高难'), 'hard': t('困难'), 'normal': t('普通（每关本次次数）'),
+        'sanctum_survey': t('pcr.interface.option.alpha_modules.sanctum_survey.label'), 'temple_survey': t('pcr.interface.option.alpha_modules.temple_survey.label'),
+        'tower_cloister': t('pcr.interface.option.alpha_modules.tower_cloister.label'), 'schedule_onekey': t('pcr.daily.onekey.recovery_message.names_2'),
+        'event': t('pcr.interface.option.alpha_modules.event.label'), 'abyss': t('pcr.interface.option.alpha_modules.abyss.label'), 'deep': t('pcr.interface.option.alpha_modules.deep.label'),
+        'event_current': t('pcr.player.settings.module_summary_2'), 'event_revival': t('pcr.player.settings.module_summary_3'),
+        'rewards': t('pcr.daily.supported.summary.labels_2'), 'rewards_final': t('pcr.daily.supported.summary.labels'),
+        'very_hard': t('pcr.interface.option.alpha_modules.very_hard.label'), 'hard': t('pcr.task_queue_view.pcr_locate_settings_on_click_5'), 'normal': t('pcr.daily.supported.summary.labels_3'),
     }
-    states = dict(executed=t('已执行并结算'), complete=t('本步完成'),
-        partial=(t('仍有奖励未领取') if player else '部分领取，仍有 remaining'),
-        not_run=t('未运行'), stopped=t('停止，结果或收尾未验证'), failed=t('异常停止'), interrupted=t('中断'),
-        running=t('报告记为运行中，进程存活未知'))
+    states = dict(executed=t('pcr.daily.supported.summary.states'), complete=t('pcr.daily.supported.summary.states_2'),
+        partial=(t('pcr.daily.supported.summary.states_3') if player else '部分领取，仍有 remaining'),
+        not_run=t('pcr.daily.supported.summary.states_7'), stopped=t('pcr.daily.supported.summary.states_5'), failed=t('pcr.daily.supported.summary.states_6'), interrupted=t('pcr.daily.supported.summary.states_4'),
+        running=t('pcr.daily.supported.summary.states_8'))
     def detail(step):
         result = step.get('result', {})
         if (step['name'] in REWARD_STEPS and step['status'] == 'complete'
                 and result.get('items', {}).get('gifts', {}).get('status') == 'deferred_stamina'):
             if result.get('collect_stamina') is False:
-                return t('；已按设置保留体力礼物，继续后续任务。')
-            return t('；体力礼物暂不可领取，已取消并继续后续任务。')
+                return t('pcr.daily.supported.detail')
+            return t('pcr.daily.supported.detail_2')
         if result.get('mode') == 'gui-onekey':
             reason = result.get('reason') or result.get('error') or 'unknown'
             if result.get('outcome') == 'unavailable' and step['status'] == 'complete':
-                return t('；一键自动不可用，已跳过并返回主页。')
+                return t('pcr.daily.supported.detail_3')
             if step['status'] in ('stopped', 'failed', 'interrupted'):
                 if (reason in ('fixed_device_display_required', 'schedule_stable_instance_identity_required')
                         or str(reason).startswith('schedule_manager_')):
-                    return ('\n' + t('日程在设备身份核验阶段停止，尚未进入日程或点击一键自动。')
-                        + '\n' + t('诊断信息：{0}', str(reason)))
-                message = (t('日程流程未能确认结束，已停止后续任务。请核对游戏当前画面并保留日志。')
+                    return ('\n' + t('pcr.daily.supported.detail_4')
+                        + '\n' + t('pcr.axis.report.summary_12', str(reason)))
+                message = (t('pcr.daily.supported.detail.message')
                            if result.get('one_key_attempted') else
-                           t('未能确认日程的一键自动按钮状态，本次未点击一键自动。请核对游戏当前画面。'))
-                return ('\n' + message + '\n' + t('诊断信息：{0}',
+                           t('pcr.daily.supported.detail.message_2'))
+                return ('\n' + message + '\n' + t('pcr.axis.report.summary_12',
                     str(result.get('reason') or result.get('error') or 'unknown')))
         if result.get('original_execution_unresolved') and step['status'] == 'skipped_goal_met':
-            return t('；本次只读核验九项已完成并返回主页，无新消费。原执行仍未决，未结案，不授予重试；其他模块不运行。')
+            return t('pcr.daily.supported.detail_5')
         reason = result.get('reason') or result.get('error') or step.get('error') or (result.get('outcome') if player else None)
         if step['status'] not in ('stopped', 'failed', 'interrupted'):
             return ''
@@ -1164,108 +1161,104 @@ def summary(report, *, player=False):
             messages = []
             if player:
                 message = {
-                    'optional_sweep_counter_reset': t('同一设备上的关卡余次比上次结算后更多，可能已切换账号或重置次数。请核对账号和今日已扫次数。'),
-                    'count_fit_mixed_gap': t('各关卡距离每日目标的差额不同，无法用整组次数完成本次目标。请在游戏内核对各关卡进度。'),
-                    'count_fit_exceeds_available': t('每日目标超过所选关卡当前可执行次数。请降低该模块的每日目标。'),
-                    'count_fit_original_unknown': t('未能读取游戏内当前的扫荡次数。请核对预设页面和次数显示。'),
+                    'optional_sweep_counter_reset': t('pcr.daily.supported.detail.message_3'),
+                    'count_fit_mixed_gap': t('pcr.daily.supported.detail.message_4'),
+                    'count_fit_exceeds_available': t('pcr.daily.supported.detail.message_5'),
+                    'count_fit_original_unknown': t('pcr.daily.supported.detail.message_6'),
                 }.get(reason)
                 if message:
                     messages.append(message)
                 if step['name'] in ('event', 'event_current', 'event_revival') and result.get('consumption_sent') is False:
                     reading = result.get('reading')
                     if reason == 'closed_home_unverified':
-                        messages.append(t('已确认活动未开放，但返回主页未能确认。后续任务已停止。'))
+                        messages.append(t('pcr.daily.supported.detail_6'))
                     elif isinstance(reading, dict) and reading.get('entry_check'):
-                        messages.append(t('无法确认所选活动是否开放。请检查冒险页是否有弹窗，反馈时请附上冒险页截图。'))
+                        messages.append(t('pcr.daily.supported.detail_7'))
                     elif isinstance(reading, dict) and reading.get('incomplete_reason') == 'activity_start_unknown':
-                        messages.append(t('进入活动前未能确认主页。请检查游戏当前页面和弹窗。'))
+                        messages.append(t('pcr.daily.supported.detail_8'))
             items = result.get('items')
             if step['name'] in REWARD_STEPS and isinstance(items, dict):
-                for key, label in (('missions', t('每日任务')), ('gifts', t('礼物'))):
+                for key, label in (('missions', t('pcr.daily.supported.detail_9')), ('gifts', t('pcr.daily.supported.detail_10'))):
                     item = items.get(key)
                     if not isinstance(item, dict):
                         continue
                     if item.get('claim_attempted') is False:
-                        messages.append(t('{0}：未尝试领取。', label))
+                        messages.append(t('pcr.daily.supported.detail_11', label))
                     elif item.get('claim_attempted') is True:
                         if item.get('result_verified') is False:
-                            message = t('已尝试领取，结果尚未确认。')
+                            message = t('pcr.daily.supported.detail.message_7')
                         elif item.get('result_verified') is True:
-                            message = (t('领取结果已确认，返回主页尚未确认。')
-                                       if item.get('home_verified') is False else t('领取结果已确认。'))
+                            message = (t('pcr.daily.supported.detail.message_8')
+                                       if item.get('home_verified') is False else t('pcr.daily.supported.detail.message_9'))
                         else:
-                            message = t('已尝试领取。')
-                        messages.append(t('{0}：{1}', label, message))
+                            message = t('pcr.daily.supported.detail.message_10')
+                        messages.append(t('pcr.daily.supported.detail_12', label, message))
             if result.get('outcome') == 'result_verified_followup_incomplete':
-                messages.append(t('已读到扫荡结果，剩余次数或返回主页尚未核对完成。请保留记录，避免重复扫荡。'))
+                messages.append(t('pcr.daily.supported.detail_13'))
             elif result.get('consumption_sent') is True and result.get('settlement_verified') is not True:
-                messages.append(t('本步已尝试发送消费，结算结果未确认。'))
+                messages.append(t('pcr.daily.supported.detail_14'))
             elif result.get('consumption_sent') is False:
-                messages.append(t('本步未发送消费操作。'))
+                messages.append(t('pcr.daily.supported.detail_15'))
             fit = result.get('count_fit')
             if isinstance(fit, dict) and fit.get('attempted') is True and fit.get('restored') is not True:
-                messages.append(t('本次次数调整尚未确认恢复；请保留当前设置和记录，交维护端核对原次数。'))
-            messages.append(t('请核对游戏当前画面并保留本次记录；结果未确认时不要直接重跑、删账或换日，请交维护端核查。'))
+                messages.append(t('pcr.daily.supported.detail_16'))
+            messages.append(t('pcr.daily.supported.detail_17'))
             if player:
-                return '\n' + '\n'.join(messages + ([t('诊断信息：{0}', str(reason))] if reason else []))
+                return '\n' + '\n'.join(messages + ([t('pcr.axis.report.summary_12', str(reason))] if reason else []))
             return ('；原因：' + str(reason) if reason else '') + '\n' + '\n'.join(messages)
         recovery = result.get('recovery', {})
         message = recovery.get('message')
         if reason == 'new_cycle_refresh_confirmation_required':
-            message = t('旧日程结果仍未知，本次仅重新观察，未发送消费。请先在游戏中重新登录并确认今日任务已刷新，'
-                       '再展开“日程恢复”，勾选仅本次确认后开始。程序仍会核对游戏日期、九项状态和实际报价；旧记录保留。')
+            message = t('pcr.daily.supported.detail.message_11')
         if (reason == 'unresolved_trusted_same_day_required'
                 and result.get('one_key_attempted') is False
                 and result.get('consumer_state') == 'not_started'):
-            message = t('本次未发送一键自动或消费确认。跨日恢复时未能确认游戏日程日期，旧结果仍保留为未知。'
-                       '请重新登录游戏，确认今日任务刷新并回到主页，再勾选“日程恢复”后开始；'
-                       '若仍出现此提示，请导出诊断，不需要删除记录。')
+            message = t('pcr.daily.supported.detail.message_12')
         if not message and reason == 'unsettled_intent_any_day_no_resend':
-            message = t('本次未发送日程输入；上次日程仍有未决记录，禁止直接重跑。'
-                       '重开软件或换日不会解锁，请交维护端做只读恢复检查；不要删账。')
+            message = t('pcr.daily.supported.detail.message_13')
         sent = result.get('sent')
         if (not message and result.get('one_key_attempted') is False
                 and result.get('consumer_state') == 'not_started'
                 and result.get('original_execution_unresolved') is not True
                 and isinstance(sent, list) and all(isinstance(action, str)
                     and action.split(':')[0] in ('enter', 'up', 'down', 'close') for action in sent)):
-            message = (t('本次仅尝试日程导航，未发送一键自动或消费确认。') if sent else
-                       t('本次未发送一键自动或消费确认。')) + t('请核对游戏当前画面后再开始。')
+            message = (t('pcr.daily.supported.detail.message_14') if sent else
+                       t('pcr.daily.supported.detail.message_15')) + t('pcr.daily.supported.detail.message_16')
         if not message and sent:
-            message = t('本次已尝试发送日程输入，结果未知时禁止直接重跑；请交维护端做只读恢复检查。')
+            message = t('pcr.daily.supported.detail.message_17')
         if player:
-            return ('\n' + message if message else '') + (('\n' + t('诊断信息：{0}', str(reason))) if reason else '')
+            return ('\n' + message if message else '') + (('\n' + t('pcr.axis.report.summary_12', str(reason))) if reason else '')
         return ('；原因：' + str(reason) if reason else '') + ('\n' + message if message else '')
     report_detail = []
     if report.get('error'):
         message = {
-            'game_day_changed_need_new_observation': t('游戏日标记已变化，需要重新观察游戏当前状态；电脑日期不证明游戏已刷新。'),
-            'wall_clock_rollback_need_new_observation': t('电脑时间出现回退，需要核对时间并重新观察游戏当前状态。'),
-        }.get(report['error'], t('本次已停止，请保留日志和记录交维护端核查。'))
+            'game_day_changed_need_new_observation': t('pcr.daily.supported.summary.message'),
+            'wall_clock_rollback_need_new_observation': t('pcr.daily.supported.summary.message_2'),
+        }.get(report['error'], t('pcr.daily.supported.summary.message_3'))
         report_detail = ['停止原因：' + str(report['error']), message,
-                         t('结果未确认时不要直接重跑、删账或换日。')]
+                         t('pcr.daily.supported.summary.report_detail')]
     heading = report.get('scope', NOTICE)
     footer = ['supported_chain_complete=' + str(report.get('supported_chain_complete', False)).lower(),
               '完整日常未完成；daily_complete=false。']
     if player:
-        heading = dict(partial=t('本次所选任务仍有未完成项。'), stopped=t('本次任务已停止。'),
-            failed=t('本次任务异常停止。'), interrupted=t('本次任务已中断。'),
-            stopped_by_request=t('本次任务已按请求停止。'),
-            running=t('记录显示任务仍在运行，请确认程序当前状态。')).get(
-                report.get('outcome'), t('本次任务结果尚未确认。'))
+        heading = dict(partial=t('pcr.daily.supported.summary.heading'), stopped=t('pcr.labyrinth.owner.request_start_async_28'),
+            failed=t('pcr.daily.supported.summary.heading_3'), interrupted=t('pcr.daily.supported.summary.heading_2'),
+            stopped_by_request=t('pcr.daily.supported.summary.heading_4'),
+            running=t('pcr.daily.supported.summary.heading_5')).get(
+                report.get('outcome'), t('pcr.daily.supported.summary.heading_6'))
         if report.get('outcome') == 'complete' and report.get('supported_chain_complete') is True:
-            heading = t('本次所选任务已结束。')
+            heading = t('pcr.daily.supported.summary.heading_7')
         footer = []
         if report_detail:
-            report_detail = [message, t('结果未确认时不要直接重跑、删账或换日。'),
-                             t('诊断信息：{0}', str(report['error']))]
+            report_detail = [message, t('pcr.daily.supported.summary.report_detail'),
+                             t('pcr.axis.report.summary_12', str(report['error']))]
     early_rewards_resolved = _early_rewards_resolved(report.get('steps', []))
     return '\n'.join([heading, *[labels[s['name']] + '：' +
-        (t('未找到已选关卡或列表未识别，请先在游戏核对勾选（未提交）')
+        (t('pcr.daily.supported.summary_21')
          if s['name'] == 'normal' and s.get('result', {}).get('outcome') == 'empty_or_unreadable_selection'
-         else t('已执行并结算，日目标未满') if s['name'] in ('event', 'event_current', 'event_revival', *SURVEYS) and s['status'] == 'partial'
-         else t('余下奖励已在收尾领完') if s['name'] == 'rewards' and early_rewards_resolved
+         else t('pcr.daily.supported.summary_22') if s['name'] in ('event', 'event_current', 'event_revival', *SURVEYS) and s['status'] == 'partial'
+         else t('pcr.daily.supported.summary_23') if s['name'] == 'rewards' and early_rewards_resolved
           else _skip_reason(s) or states.get(s['status'], s['status'])) + detail(s)
         for s in report.get('steps', [])], *report_detail,
-        *([t('已在步骤边界响应停止请求，后续未运行。')] if report.get('outcome') == 'stopped_by_request' else []),
+        *([t('pcr.daily.supported.summary_24')] if report.get('outcome') == 'stopped_by_request' else []),
         *footer])

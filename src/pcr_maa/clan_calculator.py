@@ -96,8 +96,8 @@ def _sample(request, reply):
 
 
 def _score(sample, limitations):
-    outcome = {0: t("击败 Boss"), 1: t("队伍提前战败"), 2: t("战斗到时")}[sample["outcome"]]
-    explanation = t("本地计算器估算，{0}。", outcome)
+    outcome = {0: t('pcr.clan.calculator.score.outcome'), 1: t('pcr.clan.calculator.score.outcome_3'), 2: t('pcr.clan.calculator.score.outcome_2')}[sample["outcome"]]
+    explanation = t('pcr.clan.calculator.score.explanation', outcome)
     if limitations:
         explanation += limitations
     return {"damage": sample["damage"], "reason": explanation}
@@ -114,7 +114,7 @@ def _estimate(executable, cache_dir, root, snapshot, jobs):
     with open_master(root, version) as master:
         for name, job in jobs.items():
             if time.monotonic() >= deadline:
-                output[name] = _no_score(t("本次估算超时，请缩小候选范围后重试。"))
+                output[name] = _no_score(t('pcr.clan.calculator.estimate'))
                 continue
             try:
                 enemy = resolve_target(master.path, job)
@@ -126,7 +126,7 @@ def _estimate(executable, cache_dir, root, snapshot, jobs):
                 else:
                     pending.setdefault(key, (request, []))[1].append((name, limitations))
             except (ValueError, KeyError, TypeError) as error:
-                output[name] = _no_score(str(error) if isinstance(error, ValueError) else t("作业或角色资料缺少必要字段。"))
+                output[name] = _no_score(str(error) if isinstance(error, ValueError) else t('pcr.clan.calculator.estimate_2'))
     keys = list(pending)
     for offset in range(0, len(keys), 32):
         chunk = keys[offset:offset + 32]
@@ -163,7 +163,7 @@ def _estimate(executable, cache_dir, root, snapshot, jobs):
                 sample = _sample(request, response)
             except (ValueError, TypeError, AttributeError) as error:
                 for name, _ in labels:
-                    output[name] = _no_score(str(error) if isinstance(error, ValueError) else t("计算器结算格式无效。"))
+                    output[name] = _no_score(str(error) if isinstance(error, ValueError) else t('pcr.clan.calculator.estimate_3'))
                 continue
             _save(directory, k, sample)
             for name, limitations in labels:
@@ -182,7 +182,7 @@ def evaluate(message):
         path = Path(message["executable"])
         if checking:
             verify_install(path)
-            return {"ok": True, "reason": t("已核对 PCRCalculator v2.11.0 国服兼容版及配套文件。")}
+            return {"ok": True, "reason": t('pcr.clan.calculator.evaluate')}
         if not jobs:
             return {"results": {}}
         if type(message.get("snapshot")) is not dict:
@@ -192,7 +192,7 @@ def evaluate(message):
     except (ValueError, OSError, RuntimeError, KeyError, TypeError) as error:
         reason = str(error)
         if isinstance(error, (KeyError, TypeError)):
-            reason = t("计算器配置或账号资料缺少必要字段。")
+            reason = t('pcr.clan.calculator.evaluate.reason')
         if checking:
             return {"ok": False, "reason": reason}
         results = {name: _no_score(reason) for name in jobs}

@@ -1794,7 +1794,7 @@ public class MaaProcessor
                     var message = $"资源完整性校验不匹配：expected={currentResource.Hash}, actual={actualHash}";
                     LoggerHelper.Warning(message);
                     AddLog(message, Brushes.OrangeRed, changeColor: false);
-                    ToastHelper.Warn(MFAAvalonia.Pcr.PcrText.T("资源完整性校验不匹配：expected={0}, actual={1}", currentResource.Hash, actualHash));
+                    ToastHelper.Warn(MFAAvalonia.Pcr.PcrText.T("pcr.maa_processor.maa_processor", currentResource.Hash, actualHash));
                 }
             }
 
@@ -4768,7 +4768,7 @@ public class MaaProcessor
             {
                 if (ViewModel is { } vm)
                 {
-                    vm.ShowPcrStartError(vm.CurrentPcrFeedbackRun, MFAAvalonia.Pcr.PcrText.T("执行资源退出尚未确认，请重启 Maa-PCR 后继续。原记录已保留。"));
+                    vm.ShowPcrStartError(vm.CurrentPcrFeedbackRun, MFAAvalonia.Pcr.PcrText.T("pcr.maa_processor.execute_stop_core"));
                     vm.PcrCleanupPending = false;
                     vm.ToggleEnable = false;
                     vm.NotifyPcrDiagnosticBoundary();
@@ -4794,7 +4794,7 @@ public class MaaProcessor
         const string failureMessage = "本次任务未完成，请查看本次实时日志。";
         var needsFailureMessage = status == MFATask.MFATaskStatus.FAILED && viewModel is { PcrHasStartError: false };
         if (needsFailureMessage && viewModel != null)
-            DispatcherHelper.PostOnMainThread(() => viewModel.ShowPcrStartError(feedbackRun, MFAAvalonia.Pcr.PcrText.T("本次任务未完成，请查看本次实时日志。")));
+            DispatcherHelper.PostOnMainThread(() => viewModel.ShowPcrStartError(feedbackRun, MFAAvalonia.Pcr.PcrText.T("pcr.maa_processor.finalize_pcr_run_async")));
         viewModel?.FinishPlayerLogWithSummary(status == MFATask.MFATaskStatus.SUCCEEDED ? "complete"
             : status == MFATask.MFATaskStatus.FAILED ? "failed" : "stopped",
             needsFailureMessage && string.IsNullOrWhiteSpace(viewModel?.PcrRunSummary) ? failureMessage : null);
@@ -4851,7 +4851,7 @@ public class MaaProcessor
                 ? "运行未完成，已停止。请查看上方 PCR 结果摘要。"
                 : LangKeys.TaskFailed.ToLocalization();
             var failureDisplay = MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled
-                ? MFAAvalonia.Pcr.PcrText.T("运行未完成，已停止。请查看上方 PCR 结果摘要。")
+                ? MFAAvalonia.Pcr.PcrText.T("pcr.maa_processor.display_task_completion_message")
                 : failureMessage;
             ToastHelper.Info(failureDisplay);
             AddLog(failureMessage, (IBrush?)null, useMarkdown: false);

@@ -48,15 +48,15 @@ internal static class PcrClanTrialCalculator
     internal static Control CreateSettingsView(string repository, string configDirectory, Action? settingsChanged = null)
     {
         var panel = new StackPanel { Spacing = 6 };
-        var enabled = new CheckBox { Content = PcrText.T("启用本地计算器") };
-        var path = new TextBox { Watermark = PcrText.T("PCRCalculatorServer.exe 的本机路径"), MinWidth = 200 };
+        var enabled = new CheckBox { Content = PcrText.T("pcr.clan.trial.calculator.create_settings_view") };
+        var path = new TextBox { Watermark = PcrText.T("pcr.clan.trial.calculator.create_settings_view_2"), MinWidth = 200 };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var browse = new Button { Content = PcrText.T("浏览…") };
-        var check = new Button { Content = PcrText.T("检查版本") };
-        var save = new Button { Content = PcrText.T("保存计算器设置") };
-        foreach (var (control, name) in new (Control, string)[] { (enabled, PcrText.T("启用本地计算器")),
-            (path, PcrText.T("计算器程序路径")), (browse, PcrText.T("选择计算器程序")), (check, PcrText.T("检查计算器版本")),
-            (save, PcrText.T("保存计算器设置")), (status, PcrText.T("计算器设置状态")) })
+        var browse = new Button { Content = PcrText.T("pcr.clan.trial.calculator.create_settings_view_3") };
+        var check = new Button { Content = PcrText.T("pcr.clan.trial.calculator.create_settings_view_4") };
+        var save = new Button { Content = PcrText.T("pcr.clan.trial.calculator.create_settings_view_5") };
+        foreach (var (control, name) in new (Control, string)[] { (enabled, PcrText.T("pcr.clan.trial.calculator.create_settings_view")),
+            (path, PcrText.T("pcr.clan.trial.calculator.create_settings_view_7")), (browse, PcrText.T("pcr.clan.trial.calculator.create_settings_view_8")), (check, PcrText.T("pcr.clan.trial.calculator.create_settings_view_6")),
+            (save, PcrText.T("pcr.clan.trial.calculator.create_settings_view_5")), (status, PcrText.T("pcr.clan.trial.calculator.create_settings_view_9")) })
             AutomationProperties.SetName(control, name);
         try
         {
@@ -73,8 +73,8 @@ internal static class PcrClanTrialCalculator
                 var storage = TopLevel.GetTopLevel(panel)?.StorageProvider
                     ?? throw new IOException("文件选择器不可用，请直接输入本机路径。");
                 var selection = await storage.OpenFilePickerAsync(new FilePickerOpenOptions {
-                    Title = PcrText.T("选择 PCRCalculatorServer.exe"), AllowMultiple = false,
-                    FileTypeFilter = [new FilePickerFileType(PcrText.T("Windows 程序")) { Patterns = ["*.exe"] }]
+                    Title = PcrText.T("pcr.clan.trial.calculator.create_settings_view_10"), AllowMultiple = false,
+                    FileTypeFilter = [new FilePickerFileType(PcrText.T("pcr.clan.trial.calculator.create_settings_view_11")) { Patterns = ["*.exe"] }]
                 });
                 if (selection.Count != 0)
                     path.Text = LocalExecutable(selection[0].TryGetLocalPath() ?? "");
@@ -94,13 +94,13 @@ internal static class PcrClanTrialCalculator
                 var selected = path.Text?.Trim() ?? "";
                 var request = Envelope(repository, LocalExecutable(selected));
                 request["check_install"] = true;
-                status.Text = PcrText.T("正在核对本机计算器版本…");
+                status.Text = PcrText.T("pcr.clan.trial.calculator.create_settings_view_12");
                 var reply = await Task.Run(() => Call(repository, request, cancellation.Token), cancellation.Token);
                 cancellation.Token.ThrowIfCancellationRequested();
-                status.Text = selected == path.Text?.Trim() ? (string?)reply["reason"] ?? PcrText.T("版本检查未返回详情。")
-                    : PcrText.T("程序路径已更改，请重新检查版本。");
+                status.Text = selected == path.Text?.Trim() ? (string?)reply["reason"] ?? PcrText.T("pcr.clan.trial.calculator.create_settings_view_13")
+                    : PcrText.T("pcr.clan.trial.calculator.create_settings_view_14");
             }
-            catch (OperationCanceledException) { status.Text = PcrText.T("已停止版本检查。"); }
+            catch (OperationCanceledException) { status.Text = PcrText.T("pcr.clan.trial.calculator.create_settings_view_15"); }
             catch (Exception ex) { status.Text = ex.Message; }
             finally { checking = null; check.IsEnabled = true; }
         };
@@ -116,15 +116,15 @@ internal static class PcrClanTrialCalculator
                     ["version"] = 1, ["enabled"] = on, ["executable"] = executable
                 }.ToString(Formatting.Indented));
                 settingsChanged?.Invoke();
-                status.Text = on ? PcrText.T("已保存。下次配队时会先核对 v2.11.0，再估算待试作业。") : PcrText.T("已保存。本地计算器已关闭。");
+                status.Text = on ? PcrText.T("pcr.clan.trial.calculator.create_settings_view_16") : PcrText.T("pcr.clan.trial.calculator.create_settings_view_17");
             }
             catch (Exception ex) { status.Text = ex.Message; }
         };
         var buttons = new WrapPanel();
         foreach (var button in new[] { browse, check, save }) buttons.Children.Add(button);
         var links = new WrapPanel();
-        foreach (var (label, target) in new[] { (PcrText.T("v2.11.0 官方下载"), Release), (PcrText.T("非商业使用许可"), License),
-                     (PcrText.T("查看本机适配源码目录"), Path.Combine(repository, "src", "pcr_maa")) })
+        foreach (var (label, target) in new[] { (PcrText.T("pcr.clan.trial.calculator.create_settings_view_18"), Release), (PcrText.T("pcr.clan.trial.calculator.create_settings_view_19"), License),
+                     (PcrText.T("pcr.clan.trial.calculator.create_settings_view_20"), Path.Combine(repository, "src", "pcr_maa")) })
         {
             var link = new Button { Content = label };
             link.Click += (_, _) =>
@@ -135,7 +135,7 @@ internal static class PcrClanTrialCalculator
             links.Children.Add(link);
         }
         panel.Children.Add(enabled);
-        panel.Children.Add(new TextBlock { Text = PcrText.T("只为待试作业估算伤害并排序。首次准备国服素材可能需要几分钟。"), TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = PcrText.T("pcr.clan.trial.calculator.create_settings_view_21"), TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(path); panel.Children.Add(buttons); panel.Children.Add(links); panel.Children.Add(status);
         return panel;
     }
@@ -248,19 +248,19 @@ internal static class PcrClanTrialCalculator
         {
             cancellation.ThrowIfCancellationRequested();
             var settings = ReadSettings(configDirectory);
-            if (!settings.Enabled) return Missing(PcrText.T("本地计算器未启用。"));
+            if (!settings.Enabled) return Missing(PcrText.T("pcr.clan.trial.calculator.pcr_clan_trial_calculator"));
             var request = BuildRequest(repository, configDirectory, LocalExecutable(settings.Executable), snapshot, jobs);
             var reply = Call(repository, request, cancellation);
-            if (reply["results"] is not JObject scores) return Missing((string?)reply["reason"] ?? PcrText.T("计算器未返回排序结果。"));
+            if (reply["results"] is not JObject scores) return Missing((string?)reply["reason"] ?? PcrText.T("pcr.clan.trial.calculator.pcr_clan_trial_calculator_2"));
             return jobs.Keys.ToDictionary(key => key, key =>
             {
                 var score = scores[key] as JObject;
                 long? damage = score?["damage"]?.Type == JTokenType.Integer ? (long?)score["damage"] : null;
-                return (damage >= 0 ? damage : null, (string?)score?["reason"] ?? PcrText.T("本组未取得伤害估算。"));
+                return (damage >= 0 ? damage : null, (string?)score?["reason"] ?? PcrText.T("pcr.clan.trial.calculator.pcr_clan_trial_calculator_3"));
             }, StringComparer.Ordinal);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
-        catch (Exception ex) { return Missing(PcrText.T("本地估算未完成。{0}", ex.Message)); }
+        catch (Exception ex) { return Missing(PcrText.T("pcr.clan.trial.calculator.pcr_clan_trial_calculator_4", ex.Message)); }
     }
 
     private static JObject Call(string root, JObject request, CancellationToken cancellation)

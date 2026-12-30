@@ -1,4 +1,4 @@
-﻿using Lang.Avalonia;
+using Lang.Avalonia;
 using MFAAvalonia.Configuration;
 using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.Localization;
@@ -270,7 +270,14 @@ public static class LanguageHelper
         if (key.StartsWith("$"))
         {
             var key1 = key.Substring(1);
-            return GetLocalizedStrings().ContainsKey(key1) ? GetLocalizedStrings()[key1] : GetLocalizedStrings().ContainsKey(key) ? GetLocalizedStrings()[key] : key;
+            var strings = GetLocalizedStrings();
+            if (strings.TryGetValue(key1, out var localized))
+                return localized;
+            if (_currentLanguage != SupportedLanguages[0].Key
+                && Langs.TryGetValue(SupportedLanguages[0].Key, out var baseStrings)
+                && baseStrings.TryGetValue(key1, out var baseText))
+                return baseText;
+            return strings.ContainsKey(key) ? strings[key] : key;
         }
         return GetLocalizedStrings().GetValueOrDefault(key, key);
     }
@@ -296,8 +303,8 @@ public static class LanguageHelper
             }
             return localized;
         }
-        // 非 $ 前缀的按 source-as-key 查表：命中返回译文，缺译返回原文。
-        return LanguageHelper.GetLocalizedString(displayName);
+        // 可翻译的界面标签使用 $messageKey；其余名称（渠道名、用户保存的名称等）原样显示。
+        return displayName;
     }
     
     /// <summary>

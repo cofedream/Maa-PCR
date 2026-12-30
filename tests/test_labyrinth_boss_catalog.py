@@ -128,6 +128,9 @@ def test_csharp_no_longer_keeps_a_second_boss_table():
 
 def test_view_offers_two_chip_lists_with_icons_and_shared_hint():
     view = VIEW.read_text(encoding='utf-8')
+    # XAML 文案通过 messageKey 接入；用 zh-CN 基准词表还原简体文案再断言。
+    base = json.loads((ROOT / 'assets/i18n/zh-CN.json').read_text(encoding='utf-8'))
+    view = re.sub(r"\{pcr:T '([^']+)'\}", lambda match: base.get(match.group(1), match.group(0)), view)
     for binding in ('LabyrinthSettings.Area3Bosses', 'LabyrinthSettings.Area5Bosses'):
         assert binding in view
     # 开局角色选择也有图标绑定；这里只看两个 Boss 区域的列表块。

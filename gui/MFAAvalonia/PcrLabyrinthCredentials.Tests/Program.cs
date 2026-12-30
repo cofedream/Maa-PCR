@@ -40,6 +40,20 @@ try
         if (!result) throw new InvalidOperationException(name);
         count++;
     }
+    // 界面文案用 {pcr:T 'messageKey'} 标记接入翻译；原始 XAML 断言经 zh-CN 基准词表比较简体文案。
+    var baseCatalog = JObject.Parse(File.ReadAllText(
+        Path.Combine(args[1], "assets", "i18n", "zh-CN.json")));
+    string Visible(string? value)
+    {
+        const string prefix = "{pcr:T '";
+        if (value is null) return "";
+        if (value.StartsWith(prefix, StringComparison.Ordinal) && value.EndsWith("'}", StringComparison.Ordinal))
+        {
+            var key = value[prefix.Length..^2];
+            return (string?)baseCatalog[key] ?? key;
+        }
+        return value;
+    }
     var root = Path.Combine(args[0], "gui-credentials-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(root);
     // Bypass owner/device initialization; use real settings and persistence with an isolated config root.
@@ -544,7 +558,7 @@ try
     XNamespace xaml = "https://github.com/avaloniaui";
     string[] ClassesOf(XElement node) => ((string?)node.Attribute("Classes"))?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
     var rosterExpanderNodes = rosterXaml.Descendants(xaml + "Expander")
-        .Where(node => (string?)node.Attribute("Header") == "各公会开局三人候选").ToArray();
+        .Where(node => Visible((string?)node.Attribute("Header")) == "各公会开局三人候选").ToArray();
     Require(rosterExpanderNodes.Length == 1, "opening_roster_expander_present");
     var rosterExpanderNode = rosterExpanderNodes[0];
     Require(rosterExpanderNode.Descendants(xaml + "Border").Any(node => ClassesOf(node).Contains("OpeningSlotBox")),
@@ -566,7 +580,7 @@ try
     Require(!rosterExpanderNode.Descendants().Any(node => (string?)node.Attribute("Name") == "OpeningPickerPanel"),
         "opening_popup_removed_from_view");
     Require(rosterExpanderNode.Descendants(xaml + "TextBlock").Any(node =>
-            ((string?)node.Attribute("Text"))?.Contains("自动选人。下方显示备用阵容") == true),
+            Visible((string?)node.Attribute("Text")).Contains("自动选人。下方显示备用阵容")),
         "opening_default_roster_hint_in_view");
     Require(rosterSettings.Goals.Sum(goal => goal.Slots.Count) == 30, "opening_goals_have_three_slots_each");
     Require(rosterSettings.Goals.Select(goal => goal.Pool.Count).SequenceEqual(expectedGuildSizes),

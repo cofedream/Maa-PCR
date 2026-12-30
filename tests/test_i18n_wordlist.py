@@ -1,13 +1,13 @@
-"""User-visible source text wired through the i18n modules must have a繁體 entry.
+"""User-visible text wired through the i18n modules must use stable messageKeys.
 
-The wiring convention is source-as-key: the exact Simplified-Chinese text is both
-the dictionary key and the value passed to ``PcrText.T`` / ``{pcr:T '...'}`` /
-``i18n.t``.  This suite extracts every wired literal from the product sources and
-``interface.json`` labels, and fails when the flat wordlist
-``assets/i18n/zh-Hant.json`` has no matching entry or when its placeholders do
-not line up.  It is the coverage gate agreed for the 繁體（AI 翻译）option; it
-does not scan for hardcoded Chinese that was deliberately left unwired (logs,
-exception bodies, OCR patterns and tests are out of scope by design).
+The wiring convention is key-based: every ``PcrText.T`` / ``{pcr:T '...'}`` /
+``i18n.t`` call and ``interface.json`` label/description uses a messageKey from
+the flat ``assets/i18n/*.json`` catalogs.  ``zh-CN.json`` is the base Simplified
+copy and ``zh-Hant.json`` the Traditional translation; both must carry the same
+key set.  This suite extracts every wired key and fails on missing, stale or
+placeholder-mismatched entries.  It does not scan for hardcoded Chinese that
+was deliberately left unwired (logs, exception bodies, OCR patterns and tests
+are out of scope by design).
 """
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+BASE_WORDLIST = ROOT / 'assets/i18n/zh-CN.json'
 WORDLIST = ROOT / 'assets/i18n/zh-Hant.json'
 GUI = ROOT / 'gui/MFAAvalonia'
 CJK = re.compile(r'[\u4e00-\u9fff]')
 PLACEHOLDER = re.compile(r'\{(\d+)\}')
+KEY = re.compile(r'^pcr(?:\.[a-z0-9_]+)+$')
 
 
 def _load_pairs(path):
@@ -41,9 +43,16 @@ def _load_pairs(path):
 
 
 @pytest.fixture(scope='module')
+def base_wordlist():
+    data, duplicates = _load_pairs(BASE_WORDLIST)
+    assert duplicates == [], f'duplicate zh-CN keys: {sorted(set(duplicates))[:10]}'
+    return data
+
+
+@pytest.fixture(scope='module')
 def wordlist():
     data, duplicates = _load_pairs(WORDLIST)
-    assert duplicates == [], f'duplicate wordlist keys: {sorted(set(duplicates))[:10]}'
+    assert duplicates == [], f'duplicate zh-Hant keys: {sorted(set(duplicates))[:10]}'
     return data
 
 
@@ -120,7 +129,7 @@ def _product_sources(suffix):
 
 def _translation_alias_names():
     """Local ``string Tr(string source, ...)`` helpers that route to PcrText.T."""
-    definition = re.compile(r'\bstring\s+(\w+)\s*\(\s*string\s+source\s*,\s*params\s+object\??\[\]\s+args\s*\)')
+    definition = re.compile(r'\bstring\s+(\w+)\s*\(\s*string\s+(?:source|key)\s*,\s*params\s+object\??\[\]\s+args\s*\)')
     names = set()
     for path in _product_sources('.cs'):
         if path.relative_to(ROOT).as_posix() in MODULE_FILES:
@@ -159,7 +168,7 @@ def _csharp_keys():
             if parsed is None:
                 # Pass-through helpers (``string Tr(string source, ...) => PcrText.T(source, args)``)
                 # are covered through their literal call sites, not here.
-                if re.match(r'(?:source|Source)\b', text[index:index + 40]):
+                if re.match(r'(?:source|Source|key)\b', text[index:index + 40]):
                     continue
                 problems.append(f'{path.relative_to(ROOT)}:{line_no}: translation call first argument is not a string literal')
                 continue
@@ -227,7 +236,7 @@ def _python_keys():
                 continue
             location = f'{path.relative_to(ROOT)}:{node.lineno}'
             if not node.args:
-                problems.append(f'{location}: t() called without a source text')
+                problems.append(f'{location}: t() called without a messageKey')
                 continue
             first = node.args[0]
             if isinstance(first, ast.Constant) and isinstance(first.value, str):
@@ -239,127 +248,129 @@ def _python_keys():
 
 def _interface_keys():
     data = json.loads((ROOT / 'interface.json').read_text(encoding='utf-8'))
-    keys = []
+    keys, problems = [], []
 
     def walk(value, where):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key in ('label', 'description') and isinstance(child, str) and CJK.search(child):
-                    keys.append((child, f'interface.json{where}/{key}'))
+                if key in ('label', 'description') and isinstance(child, str):
+                    if child.startswith('$'):
+                        keys.append((child[1:], f'interface.json{where}/{key}'))
+                    else:
+                        problems.append(f'interface.json{where}/{key}: label/description is not a $messageKey: {child!r}')
                 walk(child, f'{where}/{key}')
         elif isinstance(value, list):
             for index, child in enumerate(value):
                 walk(child, f'{where}[{index}]')
 
     walk(data, '')
-    return keys
+    return keys, problems
 
 
 def _channel_keys():
     """Display text embedded in the account-channel catalog.
 
     The catalog is shared with the Python protocol (ids, labels and tips stay
-    Simplified data), so only the display fields that the GUI passes through
-    PcrText.T are required: login mode labels/tips and channel tips. Channel
-    and server names are preserved as proper nouns (see docs/I18N.md).
+    Simplified data), so display text is mapped to messageKeys in
+    PcrAccountChannels.cs, whose PcrText.T calls are scanned by ``_csharp_keys``.
+    Channel and server names are preserved as proper nouns (see docs/I18N.md).
     """
-    data = json.loads((ROOT / 'src/pcr_maa/device_token/channels.json').read_text(encoding='utf-8'))
-    keys = []
-    for index, mode in enumerate(data.get('modes', [])):
-        for field in ('label', 'tip'):
-            value = mode.get(field)
-            if isinstance(value, str) and CJK.search(value):
-                keys.append((value, f'channels.json modes[{index}].{field}'))
-    for index, channel in enumerate(data.get('channels', [])):
-        tip = channel.get('tip')
-        if isinstance(tip, str) and CJK.search(tip):
-            keys.append((tip, f'channels.json channels[{index}].tip'))
-    return keys
+    return []
 
 
 @pytest.fixture(scope='module')
 def wired():
     csharp, csharp_problems = _csharp_keys()
     python, python_problems = _python_keys()
-    entries = csharp + _xaml_keys() + python + _interface_keys()
-    return entries, csharp_problems + python_problems
+    interface, interface_problems = _interface_keys()
+    entries = csharp + _xaml_keys() + python + interface
+    return entries, csharp_problems + python_problems + interface_problems
 
 
 def test_wired_calls_use_string_literals(wired):
     _, problems = wired
-    assert problems == [], 'i18n calls must pass the Simplified-Chinese source as a string literal:\n' + '\n'.join(problems[:40])
+    assert problems == [], 'i18n calls must pass a messageKey string literal:\n' + '\n'.join(problems[:40])
 
 
-def test_every_wired_source_text_has_a_traditional_entry(wired, wordlist):
+def test_every_wired_key_has_base_and_traditional_entries(wired, base_wordlist, wordlist):
     entries, _ = wired
     assert entries, 'no wired i18n call sites were found; the extraction scan is broken'
-    missing = sorted({(key, where) for key, where in entries if key not in wordlist})
-    assert missing == [], (
-        'wired source text without a assets/i18n/zh-Hant.json entry:\n'
-        + '\n'.join(f'  {where}: {key!r}' for key, where in missing[:60]))
+    missing_base = sorted({(key, where) for key, where in entries if key not in base_wordlist})
+    missing_hant = sorted({(key, where) for key, where in entries if key not in wordlist})
+    assert missing_base == [], (
+        'wired messageKey without an assets/i18n/zh-CN.json entry:\n'
+        + '\n'.join(f'  {where}: {key!r}' for key, where in missing_base[:60]))
+    assert missing_hant == [], (
+        'wired messageKey without an assets/i18n/zh-Hant.json entry:\n'
+        + '\n'.join(f'  {where}: {key!r}' for key, where in missing_hant[:60]))
 
 
-def test_wordlist_placeholders_match_arg_slots(wired, wordlist):
+def test_wordlist_placeholders_match_between_base_and_translation(wired, base_wordlist, wordlist):
     entries, _ = wired
     keys = {key for key, _ in entries}
     mismatched = []
-    for key, value in wordlist.items():
+    for key in sorted(set(base_wordlist) | set(wordlist)):
         if key not in keys:
             continue
-        expected = PLACEHOLDER.findall(key)
-        actual = PLACEHOLDER.findall(value)
+        source = base_wordlist.get(key)
+        translated = wordlist.get(key)
+        expected = PLACEHOLDER.findall(source or '')
+        actual = PLACEHOLDER.findall(translated or '')
         if expected != actual:
-            mismatched.append((key, value, expected, actual))
-    assert mismatched == [], 'placeholder slots differ between source and translation:\n' + '\n'.join(
-        f'  {key!r} -> {value!r} ({expected} != {actual})' for key, value, expected, actual in mismatched[:40])
+            mismatched.append((key, source, translated, expected, actual))
+    assert mismatched == [], 'placeholder slots differ between zh-CN and zh-Hant:\n' + '\n'.join(
+        f'  {key!r}: {source!r} ({expected}) != {translated!r} ({actual})'
+        for key, source, translated, expected, actual in mismatched[:40])
 
 
-def test_wordlist_has_no_entries_without_a_wired_call_site(wired, wordlist):
+def test_wordlists_have_no_entries_without_a_wired_call_site(wired, base_wordlist, wordlist):
     entries, _ = wired
     keys = {key for key, _ in entries}
     keys.update(key for key, _ in _channel_keys())
-    stale = sorted(set(wordlist) - keys)
-    assert stale == [], 'wordlist entries that no wired call site or interface label uses:\n' + '\n'.join(
-        f'  {key!r}' for key in stale[:40])
+    stale_base = sorted(set(base_wordlist) - keys)
+    stale_hant = sorted(set(wordlist) - keys)
+    assert stale_base == [], 'zh-CN entries that no wired call site or interface label uses:\n' + '\n'.join(
+        f'  {key!r}' for key in stale_base[:40])
+    assert stale_hant == [], 'zh-Hant entries that no wired call site or interface label uses:\n' + '\n'.join(
+        f'  {key!r}' for key in stale_hant[:40])
+    assert set(base_wordlist) == set(wordlist), 'zh-CN and zh-Hant catalogs must have the same key set'
 
 
-def test_channel_catalog_display_text_has_traditional_entries(wordlist):
-    missing = [(key, where) for key, where in _channel_keys() if key not in wordlist]
-    assert missing == [], 'account-channel display text without a wordlist entry:\n' + '\n'.join(
-        f'  {where}: {key!r}' for key, where in missing)
-
-
-def test_wordlist_is_flat_nonempty_and_format_safe(wordlist):
+def test_catalog_keys_are_stable_message_keys(base_wordlist, wordlist):
     problems = []
-    for key, value in wordlist.items():
-        if not isinstance(value, str) or not value.strip():
-            problems.append(f'{key!r} -> {value!r}')
-            continue
-        if not isinstance(key, str) or not key.strip():
-            problems.append(f'{key!r} -> {value!r}')
-            continue
-        slots = [int(number) for number in PLACEHOLDER.findall(key)]
-        if slots:
-            template = key if key == value else value
-            try:
-                template.format(*['x'] * (max(slots) + 1))
-            except (IndexError, KeyError, ValueError):
-                problems.append(f'{key!r} -> {value!r} is not format-safe')
-    assert problems == [], 'invalid wordlist entries:\n' + '\n'.join(problems[:40])
+    for catalog, entries in (('zh-CN', base_wordlist), ('zh-Hant', wordlist)):
+        for key, value in entries.items():
+            if not isinstance(key, str) or not KEY.fullmatch(key):
+                problems.append(f'{catalog}: {key!r} is not a pcr.* messageKey')
+                continue
+            if not isinstance(value, str) or not value.strip():
+                problems.append(f'{catalog}: {key!r} -> {value!r}')
+                continue
+            slots = [int(number) for number in PLACEHOLDER.findall(value)]
+            if slots:
+                try:
+                    value.format(*['x'] * (max(slots) + 1))
+                except (IndexError, KeyError, ValueError):
+                    problems.append(f'{catalog}: {key!r} -> {value!r} is not format-safe')
+    assert problems == [], 'invalid catalog entries:\n' + '\n'.join(problems[:40])
 
 
-def test_wordlist_has_no_metadata_or_nested_values(wordlist):
-    for key, value in wordlist.items():
-        assert not key.startswith('_'), f'wordlist must stay flat (no metadata key): {key!r}'
-        assert isinstance(value, str), f'wordlist value must be a string: {key!r}'
+def test_catalogs_have_no_nested_values(base_wordlist, wordlist):
+    for catalog in (base_wordlist, wordlist):
+        for key, value in catalog.items():
+            assert not key.startswith('_'), f'catalog must stay flat (no metadata key): {key!r}'
+            assert isinstance(value, str), f'catalog value must be a string: {key!r}'
 
 
-def test_every_wired_source_text_is_simplified_chinese(wired):
+def test_base_copy_is_simplified_chinese(wired, base_wordlist):
     entries, _ = wired
+    keys = {key for key, _ in entries}
     # Punctuation-only templates such as "{0} · {1}" carry no Chinese but are
     # still display text; identifiers/error codes such as "owner_denied" are not.
     identifier = re.compile(r'[A-Za-z0-9_./:\-]+')
     suspicious = sorted({(key, where) for key, where in entries
-                         if not CJK.search(key) and identifier.fullmatch(key)})
+                         if key in base_wordlist
+                         and not CJK.search(base_wordlist[key])
+                         and identifier.fullmatch(base_wordlist[key])})
     assert suspicious == [], 'wired identifier/error code was treated as display text:\n' + '\n'.join(
-        f'  {where}: {key!r}' for key, where in suspicious[:40])
+        f'  {where}: {key!r} -> {base_wordlist[key]!r}' for key, where in suspicious[:40])

@@ -22,12 +22,12 @@ public sealed class PcrGuideReviewView : UserControl
     private readonly string accountDirectory;
     private readonly PcrGuideAccountStore accounts;
     private readonly PcrGuideLibrary library;
-    private readonly ComboBox savedTeams = new() { MinWidth = 320, MaxWidth = 760, PlaceholderText = PcrText.T("选择已保存队伍") };
+    private readonly ComboBox savedTeams = new() { MinWidth = 320, MaxWidth = 760, PlaceholderText = PcrText.T("pcr.guide.review.view.pcr_guide_review_view") };
     private readonly TextBlock teamSummary = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Func<string?>? configuredAccount;
     private readonly Dictionary<string, TextBox> fields = new();
-    private readonly CheckBox sourceConfirmed = new() { Content = PcrText.T("已逐项核对文字材料与来源一致") };
-    private readonly CheckBox coverageConfirmed = new() { Content = PcrText.T("已完整整理本队角色、练度、SET/AUTO 和账号强化条件") };
+    private readonly CheckBox sourceConfirmed = new() { Content = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_2") };
+    private readonly CheckBox coverageConfirmed = new() { Content = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_3") };
     private readonly TextBox report = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, VerticalContentAlignment = VerticalAlignment.Top };
     private readonly TextBox minimum = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, VerticalContentAlignment = VerticalAlignment.Top };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
@@ -35,7 +35,7 @@ public sealed class PcrGuideReviewView : UserControl
     private readonly DataGrid facts = new() { AutoGenerateColumns = false, MinHeight = 180, MaxHeight = 400, FontSize = 14 };
     private readonly TabControl tabs = new();
     private readonly Grid body = new();
-    private readonly TextBlock heading = Note(PcrText.T("攻略检查 · 不执行培养或战斗；只有点击协议读取时才会登录账号。"));
+    private readonly TextBlock heading = Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_4"));
     private readonly TextBlock accountOverview = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock loginOverview = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold };
     private readonly Button manageAccount;
@@ -50,20 +50,20 @@ public sealed class PcrGuideReviewView : UserControl
     private Button stopAccount = null!;
     private Button acceptAccount = null!;
     private bool accountOnly;
-    private readonly ComboBox rolePicker = new() { MinWidth = 260, MaxWidth = 480, PlaceholderText = PcrText.T("选择完整角色名称") };
-    private readonly TextBox roleSearch = new() { Watermark = PcrText.T("按完整名称或编号搜索") };
+    private readonly ComboBox rolePicker = new() { MinWidth = 260, MaxWidth = 480, PlaceholderText = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_5") };
+    private readonly TextBox roleSearch = new() { Watermark = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_6") };
     private readonly TextBlock catalogStatus = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock snapshotStatus = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBox teamTable = new() { AcceptsReturn = true, MinHeight = 130, TextWrapping = TextWrapping.NoWrap,
-        Watermark = PcrText.T("角色\t星级\t等级\tRank\tSET标记\n粘贴五行完整角色名称或编号；列之间用制表符分隔。") };
-    private readonly CheckBox snapshotConfirmed = new() { Content = PcrText.T("已核对导入文件的来源、账号编号和采集时间，适用于本次目标") };
+        Watermark = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_7") };
+    private readonly CheckBox snapshotConfirmed = new() { Content = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_8") };
     private PcrGuideCatalog? catalog;
     private PcrGuideSnapshot? snapshot;
     private PcrGuideIdentity? identity;
     private bool requiresImageReview;
     private readonly StackPanel identityPanel = new() { Spacing = 6 };
     private readonly StackPanel openingPanel = new() { Spacing = 8, Orientation = Orientation.Horizontal };
-    private readonly CheckBox openingConfirmed = new() { Content = PcrText.T("已逐人核对 SET 原标记与特殊说明；AUTO 保持开启，不需战中时间操作") };
+    private readonly CheckBox openingConfirmed = new() { Content = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_9") };
     private Dictionary<int,bool?>? openingSets;
     private readonly List<Bitmap> identityImages = new();
     private ObservableCollection<PcrGuideCondition> conditionRows = new();
@@ -87,10 +87,10 @@ public sealed class PcrGuideReviewView : UserControl
         accountTab.Content = null;
         body.Children.Clear(); body.Children.Add(accountScroll);
         guideActions.IsVisible = false;
-        heading.Text = PcrText.T("账号资料");
+        heading.Text = PcrText.T("pcr.guide.minimum.build_22");
         heading.FontSize = 22; heading.FontWeight = FontWeight.SemiBold;
         try { Display(Reuse(Capture()), currentReport); status.Text = ""; }
-        catch (Exception ex) { RefreshConfiguredAccount(); status.Text = PcrText.T("本机资料未复用：{0}", ex.Message); }
+        catch (Exception ex) { RefreshConfiguredAccount(); status.Text = PcrText.T("pcr.guide.review.view.show_account_page", ex.Message); }
     }
     public void ShowGuidePage()
     {
@@ -98,7 +98,7 @@ public sealed class PcrGuideReviewView : UserControl
         accountOnly = false;
         body.Children.Clear(); accountTab.Content = accountScroll; body.Children.Add(tabs);
         guideActions.IsVisible = true;
-        heading.Text = PcrText.T("攻略检查 · 不执行培养或战斗；只有点击协议读取时才会登录账号。");
+        heading.Text = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_4");
         heading.FontSize = FontSize; heading.FontWeight = FontWeight.Normal;
     }
     public string TeamSummaryText => teamSummary.Text ?? "";
@@ -119,103 +119,103 @@ public sealed class PcrGuideReviewView : UserControl
         DetachedFromVisualTree += (_, _) => syncCancel?.Cancel();
         Styles.Add(new StyleInclude(new Uri("avares://MFAAvalonia.Core/")) { Source = new Uri("avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml") });
         var guide = new StackPanel { Spacing = 8 };
-        guide.Children.Add(Note(PcrText.T("选一份作业，对上五人，设置 SET 后一次保存。AUTO 保持开启；练度、EX 和强化差异只提示。")));
+        guide.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_10")));
         var importTools = new StackPanel { Spacing = 8 };
-        Avalonia.Automation.AutomationProperties.SetName(savedTeams, PcrText.T("本机攻略库队伍"));
+        Avalonia.Automation.AutomationProperties.SetName(savedTeams, PcrText.T("pcr.guide.review.view.pcr_guide_review_view_11"));
         guide.Children.Add(savedTeams);
-        guide.Children.Add(Buttons(Button(PcrText.T("载入所选队伍"), () =>
+        guide.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_12"), () =>
         {
             if (savedTeams.SelectedItem is PcrGuideLibraryEntry entry) LoadSavedTeam(entry.Key);
-            else status.Text = PcrText.T("请先选择已保存队伍。");
+            else status.Text = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_13");
         })));
-        importTools.Children.Add(Buttons(Button(PcrText.T("导入攻略草稿"), PickDraft), Button(PcrText.T("导出攻略草稿"), SaveDraft)));
-        importTools.Children.Add(Buttons(Button(PcrText.T("导入静态角色表"), () => PickData(false))));
+        importTools.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_14"), PickDraft), Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_15"), SaveDraft)));
+        importTools.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_16"), () => PickData(false))));
         importTools.Children.Add(catalogStatus);
         var batch = new StackPanel { Spacing = 6 };
-        batch.Children.Add(Note(PcrText.T("首列“角色”填写完整名称或编号；可选列：星级、等级、Rank、装备件数、突破、专武1等级、专武2等级、UB等级、技能1等级、技能2等级、EX技能等级、EX装备1、EX装备2、EX装备3、SET标记。O／⚪ 默认解释为开 SET，X 为 AUTO 开、SET 关；保留原标记，须结合特殊说明确认。")));
-        Avalonia.Automation.AutomationProperties.SetName(teamTable, PcrText.T("五人攻略表格"));
+        batch.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_17")));
+        Avalonia.Automation.AutomationProperties.SetName(teamTable, PcrText.T("pcr.guide.review.view.pcr_guide_review_view_18"));
         batch.Children.Add(teamTable);
-        batch.Children.Add(Button(PcrText.T("生成五人条件"), () => ApplyTeamTable(teamTable.Text ?? "")));
-        batch.Children.Add(Note(PcrText.T("替换当前五人的条件，保留账号强化条件和仍对应的本机资料；角色展示值按参考处理。生成后核对五人与 SET，再一次保存。")));
-        importTools.Children.Add(new Expander { Header = PcrText.T("从五人表格批量整理"), Content = batch });
-        importTools.Children.Add(Buttons(Button(PcrText.T("核对所选关卡原图"), LoadIdentity), Button(PcrText.T("导入原图核对文件"), PickIdentity), Button(PcrText.T("按原图生成五人"), ApplySourceTeam)));
+        batch.Children.Add(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_19"), () => ApplyTeamTable(teamTable.Text ?? "")));
+        batch.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_20")));
+        importTools.Children.Add(new Expander { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_21"), Content = batch });
+        importTools.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_24"), LoadIdentity), Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_22"), PickIdentity), Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_23"), ApplySourceTeam)));
         guide.Children.Add(identityPanel);
-        guide.Children.Add(Note(PcrText.T("开场设置：先确认 AUTO 开启，再按实际角色位置核对 SET；已符合的角色不点击。")));
+        guide.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_25")));
         guide.Children.Add(openingPanel);
-        AddField(guide, "Title", PcrText.T("作业名称"));
-        AddPair(guide, "GuideServer", PcrText.T("攻略区服"), "GuideStage", PcrText.T("攻略关卡（包含属性）"));
-        guide.Children.Add(new Expander { Header = PcrText.T("导入或更换作业材料"), Content = importTools });
+        AddField(guide, "Title", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_26"));
+        AddPair(guide, "GuideServer", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_28"), "GuideStage", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_27"));
+        guide.Children.Add(new Expander { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_29"), Content = importTools });
         var details = new StackPanel { Spacing = 8 };
-        details.Children.Add(Note(PcrText.T("以下是可选的来源和练度整理，缺项不会拦住已核对五人的试打。")));
+        details.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_30")));
         details.Children.Add(openingConfirmed);
-        AddField(details, "SourceUrl", PcrText.T("来源链接"));
-        details.Children.Add(Button(PcrText.T("打开来源"), async () =>
+        AddField(details, "SourceUrl", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_31"));
+        details.Children.Add(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_32"), async () =>
         {
             var url = fields["SourceUrl"].Text;
-            if (!PcrGuideReview.IsWebSource(url)) { status.Text = PcrText.T("请填写有效的 http / https 来源链接。"); return; }
+            if (!PcrGuideReview.IsWebSource(url)) { status.Text = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_33"); return; }
             var top = TopLevel.GetTopLevel(this);
             try { if (top != null) await top.Launcher.LaunchUriAsync(new Uri(url!)); }
-            catch (Exception ex) { status.Text = PcrText.T("无法打开来源：{0}", ex.Message); }
+            catch (Exception ex) { status.Text = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_34", ex.Message); }
         }));
-        AddPair(details, "RetrievedOn", PcrText.T("实际取得日期"), "ValidThrough", PcrText.T("人工复核有效至（留空表示待复核）"));
-        AddPair(details, "GuideVersion", PcrText.T("攻略适用版本"), "Mode", PcrText.T("操作方式：AUTO 或 SET/AUTO"));
-        AddField(details, "Material", PcrText.T("文字材料与已核实说明"), multiline: true);
+        AddPair(details, "RetrievedOn", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_36"), "ValidThrough", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_35"));
+        AddPair(details, "GuideVersion", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_38"), "Mode", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_37"));
+        AddField(details, "Material", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_39"), multiline: true);
         details.Children.Add(sourceConfirmed);
-        details.Children.Add(Buttons(Button(PcrText.T("关联选中条件的角色"), BindSelectedRole)));
+        details.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_40"), BindSelectedRole)));
         details.Children.Add(roleSearch); details.Children.Add(rolePicker);
-        details.Children.Add(Note(PcrText.T("先选择条件行，再从角色表选择完整名称并关联。找不到角色时保留手工条件，不按昵称自动猜形态。")));
-        details.Children.Add(Note(PcrText.T("比较填 =、>=、<= 或“参考”。练度差异只作提示；文字依据按实际材料保留，未知不补造。角色填全名和形态，账号强化填“账号”。")));
-        Columns(conditions, (PcrText.T("角色 / 账号"), "Character", 110), (PcrText.T("形态"), "Form", 90), (PcrText.T("字段"), "Field", 100),
-            (PcrText.T("比较"), "Comparison", 65), (PcrText.T("要求 / 参考值"), "Expected", 100), (PcrText.T("文字依据"), "Evidence", 240));
+        details.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_41")));
+        details.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_42")));
+        Columns(conditions, (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_45"), "Character", 110), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_44"), "Form", 90), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_43"), "Field", 100),
+            (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_47"), "Comparison", 65), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_48"), "Expected", 100), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_46"), "Evidence", 240));
         details.Children.Add(conditions);
-        details.Children.Add(Buttons(Button(PcrText.T("增加条件"), () => { conditionRows.Add(new()); Invalidate(); }),
-            Button(PcrText.T("删除选中条件"), () => { if (conditions.SelectedItem is PcrGuideCondition c) { conditionRows.Remove(c); Invalidate(); } })));
+        details.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_49"), () => { conditionRows.Add(new()); Invalidate(); }),
+            Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_50"), () => { if (conditions.SelectedItem is PcrGuideCondition c) { conditionRows.Remove(c); Invalidate(); } })));
         details.Children.Add(coverageConfirmed);
-        details.Children.Add(Buttons(Button(PcrText.T("载入国服待补样例"), () => LoadExample()), Button(PcrText.T("载入日服文字样例"), () => LoadExample(true))));
-        guide.Children.Add(new Expander { Header = PcrText.T("来源与练度明细（可选）"), Content = details });
+        details.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_51"), () => LoadExample()), Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_52"), () => LoadExample(true))));
+        guide.Children.Add(new Expander { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_53"), Content = details });
 
         var account = new StackPanel { Spacing = 12 };
         account.Children.Add(loginOverview);
         account.Children.Add(accountOverview);
-        manageAccount = Button(PcrText.T("管理账号"), () => ManageAccountRequested?.Invoke(this, EventArgs.Empty));
+        manageAccount = Button(PcrText.T("pcr.clan.guide.view.pcr_clan_guide_view_30"), () => ManageAccountRequested?.Invoke(this, EventArgs.Empty));
         manageAccount.Name = "GuideManageAccount";
-        refreshAccount = Button(PcrText.T("刷新资料"), ReadSnapshot);
-        stopAccount = Button(PcrText.T("停止读取"), () => syncCancel?.Cancel()); stopAccount.IsVisible = false;
-        acceptAccount = Button(PcrText.T("使用资料并返回"), UseAccountAndReturn);
+        refreshAccount = Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_54"), ReadSnapshot);
+        stopAccount = Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_55"), () => syncCancel?.Cancel()); stopAccount.IsVisible = false;
+        acceptAccount = Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_56"), UseAccountAndReturn);
         account.Children.Add(Buttons(manageAccount, refreshAccount, acceptAccount, stopAccount));
-        account.Children.Add(Note(PcrText.T("刷新资料会登录与黎明界共用的 B 服账号，可能使模拟器中的游戏断线。请在游戏空闲时操作。已有资料可在采集后 24 小时内直接使用。")));
+        account.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_57")));
         var accountDetails = new StackPanel { Spacing = 8 };
-        accountDetails.Children.Add(Buttons(Button(PcrText.T("导入账号快照"), () => PickData(true)), Button(PcrText.T("清空账号资料"), ClearAccount),
-            Button(PcrText.T("复用本机账号资料"), ReuseAccount)));
+        accountDetails.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_58"), () => PickData(true)), Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_59"), ClearAccount),
+            Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_60"), ReuseAccount)));
         accountDetails.Children.Add(snapshotStatus); accountDetails.Children.Add(snapshotConfirmed);
         accountDetails.Children.Add(teamSummary);
-        accountDetails.Children.Add(Note(PcrText.T("以下为可选的手填资料。缺项保持未知，旧快照缺项不会由复用补造。")));
-        AddPair(accountDetails, "TargetServer", PcrText.T("本次目标区服"), "TargetStage", PcrText.T("本次目标关卡"));
-        AddField(accountDetails, "TargetVersion", PcrText.T("本次游戏版本"));
-        AddPair(accountDetails, "AccountLabel", PcrText.T("账号标签（无需账号密码）"), "AccountObservedOn", PcrText.T("实际观察日期"));
-        AddPair(accountDetails, "AccountServer", PcrText.T("资料所属区服"), "AccountVersion", PcrText.T("资料观察时版本"));
-        accountDetails.Children.Add(Note(PcrText.T("属性等级填写具体属性；职能强化填写具体职能和槽位。持有填“是”或“否”，其他字段填实际值，每项核实后勾选确认。")));
-        Columns(facts, (PcrText.T("角色 / 账号"), "Character", 110), (PcrText.T("形态"), "Form", 90), (PcrText.T("字段"), "Field", 100),
-            (PcrText.T("实际值"), "Value", 85), (PcrText.T("账号依据"), "Source", 230));
-        facts.Columns.Add(new DataGridCheckBoxColumn { Header = PcrText.T("已确认"), Binding = new Binding("Confirmed") { Mode = BindingMode.TwoWay } });
+        accountDetails.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_61")));
+        AddPair(accountDetails, "TargetServer", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_63"), "TargetStage", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_62"));
+        AddField(accountDetails, "TargetVersion", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_64"));
+        AddPair(accountDetails, "AccountLabel", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_66"), "AccountObservedOn", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_65"));
+        AddPair(accountDetails, "AccountServer", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_67"), "AccountVersion", PcrText.T("pcr.guide.review.view.pcr_guide_review_view_68"));
+        accountDetails.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_69")));
+        Columns(facts, (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_45"), "Character", 110), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_44"), "Form", 90), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_43"), "Field", 100),
+            (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_70"), "Value", 85), (PcrText.T("pcr.guide.review.view.pcr_guide_review_view_71"), "Source", 230));
+        facts.Columns.Add(new DataGridCheckBoxColumn { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_72"), Binding = new Binding("Confirmed") { Mode = BindingMode.TwoWay } });
         accountDetails.Children.Add(facts);
-        accountDetails.Children.Add(Buttons(Button(PcrText.T("从条件建立待核对项"), AddFactsFromConditions),
-            Button(PcrText.T("增加资料"), () => { factRows.Add(new()); Invalidate(); }),
-            Button(PcrText.T("删除选中资料"), () => { if (facts.SelectedItem is PcrGuideFact f) { factRows.Remove(f); Invalidate(); } })));
-        accountDetails.Children.Add(Note(PcrText.T("仅接受规范化快照 v1，不读取账号密码。content_version 不等同应用版本；解放星级不代替战斗选用星级。手填资料不替代会战执行所需的原始缓存。")));
-        account.Children.Add(new Expander { Header = PcrText.T("高级资料"), Content = accountDetails });
+        accountDetails.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_73"), AddFactsFromConditions),
+            Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_74"), () => { factRows.Add(new()); Invalidate(); }),
+            Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_75"), () => { if (facts.SelectedItem is PcrGuideFact f) { factRows.Remove(f); Invalidate(); } })));
+        accountDetails.Children.Add(Note(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_76")));
+        account.Children.Add(new Expander { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_77"), Content = accountDetails });
 
         accountScroll = Scroll(account);
-        accountTab = new TabItem { Header = PcrText.T("2 · 本队账号资料"), Content = accountScroll };
+        accountTab = new TabItem { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_78"), Content = accountScroll };
         tabs.ItemsSource = new[] {
-            new TabItem { Header = PcrText.T("1 · 五人与开场"), Content = Scroll(guide) },
+            new TabItem { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_79"), Content = Scroll(guide) },
             accountTab,
-            new TabItem { Header = PcrText.T("3 · 核对结果"), Content = report },
-            new TabItem { Header = PcrText.T("4 · 补齐参考（可选）"), Content = minimum }
+            new TabItem { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_80"), Content = report },
+            new TabItem { Header = PcrText.T("pcr.guide.review.view.pcr_guide_review_view_81"), Content = minimum }
         };
         var footer = new StackPanel { Spacing = 6 };
-        guideActions.Children.Add(Buttons(Button(PcrText.T("确认五人和开场设置并保存"), ConfirmTeamAndSave),
-            Button(PcrText.T("暂存草稿"), Save), Button(PcrText.T("查看详细对照"), Check), Button(PcrText.T("放弃编辑并重开"), Reload)));
+        guideActions.Children.Add(Buttons(Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_82"), ConfirmTeamAndSave),
+            Button(PcrText.T("pcr.clan.guide.view.pcr_clan_guide_view_73"), Save), Button(PcrText.T("pcr.guide.review.view.pcr_guide_review_view_83"), Check), Button(PcrText.T("pcr.clan.guide.view.pcr_clan_guide_view_72"), Reload)));
         footer.Children.Add(guideActions); footer.Children.Add(status);
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(16), RowSpacing = 10 };
         layout.Children.Add(heading);
@@ -239,8 +239,8 @@ public sealed class PcrGuideReviewView : UserControl
         snapshotConfirmed.IsCheckedChanged += (_, _) => Invalidate();
         openingConfirmed.IsCheckedChanged += (_, _) => Invalidate();
         roleSearch.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) FilterRoles(); };
-        Avalonia.Automation.AutomationProperties.SetName(roleSearch, PcrText.T("搜索静态角色表"));
-        Avalonia.Automation.AutomationProperties.SetName(rolePicker, PcrText.T("静态角色完整名称与编号"));
+        Avalonia.Automation.AutomationProperties.SetName(roleSearch, PcrText.T("pcr.guide.review.view.pcr_guide_review_view_84"));
+        Avalonia.Automation.AutomationProperties.SetName(rolePicker, PcrText.T("pcr.guide.review.view.pcr_guide_review_view_85"));
         Reload();
     }
 
@@ -255,7 +255,7 @@ public sealed class PcrGuideReviewView : UserControl
     private Button Button(string text, Action action)
     {
         var button = new Button { Content = text };
-        button.Click += (_, _) => { try { action(); } catch (Exception ex) { status.Text = PcrText.T("操作未完成：{0}", ex.Message); } };
+        button.Click += (_, _) => { try { action(); } catch (Exception ex) { status.Text = PcrText.T("pcr.guide.review.view.button", ex.Message); } };
         return button;
     }
     private void AddPair(StackPanel parent, string key1, string label1, string key2, string label2)
@@ -305,9 +305,9 @@ public sealed class PcrGuideReviewView : UserControl
         currentReport = null; dirty = true;
         ShowIdentity();
         ShowTeamSummary();
-        report.Text = PcrText.T("资料已改变，旧结论已失效。请重新检查。");
-        minimum.Text = PcrText.T("资料已改变，补齐建议已失效。请重新检查。");
-        status.Text = PcrText.T("有未保存的修改。");
+        report.Text = PcrText.T("pcr.guide.review.view.invalidate");
+        minimum.Text = PcrText.T("pcr.guide.review.view.invalidate_2");
+        status.Text = PcrText.T("pcr.guide.review.view.invalidate_3");
     }
     public PcrGuideInput Capture()
     {
@@ -332,7 +332,7 @@ public sealed class PcrGuideReviewView : UserControl
             identity = input.Identity;
             requiresImageReview = input.RequiresImageReview || identity?.ImportedSource != null;
             openingSets=input.OpeningSets == null ? null : new(input.OpeningSets); openingConfirmed.IsChecked=input.OpeningConfirmed;
-            catalogStatus.Text = catalog == null ? PcrText.T("尚未导入静态角色表。") : PcrText.T("已载入 {0} 个角色；内容版本 {1}。静态表不能证明本人持有。", catalog.Units.Count, catalog.ContentVersion);
+            catalogStatus.Text = catalog == null ? PcrText.T("pcr.guide.review.view.display") : PcrText.T("pcr.guide.review.view.display_2", catalog.Units.Count, catalog.ContentVersion);
             snapshotStatus.Text = accounts.Describe(input, DateTimeOffset.Now);
             ShowAccountSummary(input);
             FilterRoles();
@@ -343,8 +343,8 @@ public sealed class PcrGuideReviewView : UserControl
             conditions.ItemsSource = conditionRows; facts.ItemsSource = factRows;
             currentReport = savedReport?.InputHash == PcrGuideReview.Fingerprint(input) ? savedReport : null;
             var displayReport = currentReport == null ? null : PcrGuideReview.CheckDisplay(input, currentReport.CheckedAt);
-            report.Text = displayReport?.Text ?? PcrText.T("尚无有效报告。补充材料后点击“检查适用性”。");
-            minimum.Text = displayReport == null ? PcrText.T("检查并确认所选一队的来源与账号后，查看明确数值缺口、参考差异和未知。")
+            report.Text = displayReport?.Text ?? PcrText.T("pcr.guide.review.view.display_3");
+            minimum.Text = displayReport == null ? PcrText.T("pcr.guide.review.view.display_4")
                 : PcrGuideMinimum.CheckDisplay(input, displayReport, DateTimeOffset.Now, configuredAccount?.Invoke()).Text;
             dirty = false;
         }
@@ -358,22 +358,22 @@ public sealed class PcrGuideReviewView : UserControl
         minimum.Text = PcrGuideMinimum.CheckDisplay(input, displayReport, now, configuredAccount?.Invoke()).Text;
         ShowIdentity();
         report.Text = displayReport.Text; tabs.SelectedIndex = 2; dirty = true;
-        status.Text = PcrText.T("已核对；请保存以便重开查看。");
+        status.Text = PcrText.T("pcr.guide.review.view.check");
     }
     public void Save()
     {
         var input = Capture();
         store.Save(new() { Input = input, Report = currentReport });
-        dirty = false; status.Text = PcrText.T("材料、来源、确认状态和有效报告已保存到本机。");
+        dirty = false; status.Text = PcrText.T("pcr.guide.review.view.save");
         try
         {
             if (library.Save(input))
             {
                 savedTeams.ItemsSource = library.Entries;
-                status.Text += PcrText.T(" 五人草稿已加入本机攻略库，切队时重新确认。");
+                status.Text += PcrText.T("pcr.guide.review.view.save_2");
             }
         }
-        catch (Exception ex) { status.Text += PcrText.T(" 攻略库未更新：{0}", ex.Message); }
+        catch (Exception ex) { status.Text += PcrText.T("pcr.guide.review.view.save_3", ex.Message); }
     }
     public void ConfirmTeamAndSave()
     {
@@ -402,7 +402,7 @@ public sealed class PcrGuideReviewView : UserControl
             throw new InvalidOperationException(checkedReport.Summary + " 请查看详细对照中的账号、五人与开场状态。");
         if (input.Identity.Executable()) _ = PcrGuideTrial.CreatePlan(input);
         Display(input, checkedReport); dirty = true; Save();
-        status.Text = PcrText.T("已确认并保存五人和开场设置，账号资料已从本机复用。\n")
+        status.Text = PcrText.T("pcr.guide.review.view.confirm_team_and_save")
             + PcrGuideReview.CheckDisplay(input, checkedReport.CheckedAt).Summary;
     }
     public void Reload()
@@ -411,16 +411,16 @@ public sealed class PcrGuideReviewView : UserControl
         {
             var doc = store.Load(); Display(doc.Input, doc.Report);
             library.Reload(); savedTeams.ItemsSource = library.Entries; savedTeams.SelectedIndex = -1;
-            status.Text = PcrText.T("已读取本机资料；保存的报告已按当前日期重新核对。");
+            status.Text = PcrText.T("pcr.guide.review.view.reload");
         }
-        catch (Exception ex) { currentReport = null; report.Text = PcrText.T("未能读取，禁止覆盖原文件。"); status.Text = PcrText.T("读取失败：{0}", ex.Message); }
+        catch (Exception ex) { currentReport = null; report.Text = PcrText.T("pcr.guide.review.view.reload_2"); status.Text = PcrText.T("pcr.guide.review.view.reload_3", ex.Message); }
     }
     public void LoadExample(bool textExample = false)
     {
-        if (dirty) { status.Text = PcrText.T("请先保存，或选择“放弃编辑并重开”，再载入样例。"); return; }
+        if (dirty) { status.Text = PcrText.T("pcr.guide.review.view.load_example"); return; }
         Display(textExample ? PcrGuideReview.TextExample() : PcrGuideReview.RealExample()); Invalidate(); tabs.SelectedIndex = 0;
-        status.Text = textExample ? PcrText.T("已载入日服文字样例；与国服目标有区服冲突，账号和未整理条件继续未知。") :
-            PcrText.T("已载入真实来源的部分材料；缺少视频细节与账号资料，不能据此判断适用。");
+        status.Text = textExample ? PcrText.T("pcr.guide.review.view.load_example_2") :
+            PcrText.T("pcr.guide.review.view.load_example_3");
     }
     public void AddFactsFromConditions()
     {
@@ -441,7 +441,7 @@ public sealed class PcrGuideReviewView : UserControl
     {
         Commit();
         if (conditions.SelectedItem is not PcrGuideCondition condition || rolePicker.SelectedItem is not PcrGuideUnit unit)
-        { status.Text = PcrText.T("请先选择一行条件及完整角色名称，再关联。"); return; }
+        { status.Text = PcrText.T("pcr.guide.review.view.bind_selected_role"); return; }
         PcrGuideData.Bind(condition, unit);
         conditions.ItemsSource = null; conditions.ItemsSource = conditionRows; conditions.SelectedItem = condition;
         coverageConfirmed.IsChecked = false; Invalidate();
@@ -451,7 +451,7 @@ public sealed class PcrGuideReviewView : UserControl
         var imported = PcrGuideData.Catalog(bytes, fileName);
         var input = Capture(); input.Catalog = imported; input.SnapshotConfirmed = false;
         PcrGuideReview.Validate(input); Display(input); Invalidate();
-        status.Text = PcrText.T("已读取 {0} 个角色。请关联条件中的角色；来源文件没有改动。", imported.Units.Count);
+        status.Text = PcrText.T("pcr.guide.review.view.import_catalog", imported.Units.Count);
     }
     public void ImportSnapshot(byte[] bytes, string fileName)
     {
@@ -467,16 +467,16 @@ public sealed class PcrGuideReviewView : UserControl
         var input = PcrGuideData.Import(current, bytes, fileName, now);
         accounts.Save(bytes, catalog, accountId, now, expectedHash);
         Display(input); Invalidate();
-        status.Text = PcrText.T("账号快照已保存，可直接使用资料并返回；作业和三刀仍须另行核对。");
+        status.Text = PcrText.T("pcr.guide.review.view.publish_snapshot");
     }
     private void ShowAccountSummary(PcrGuideInput input)
     {
         accountExpired = false;
         if (input.Snapshot is not { } saved)
-            accountOverview.Text = PcrText.T("尚无角色资料。配置好账号后点“刷新资料”，也可以在高级资料中导入快照。");
+            accountOverview.Text = PcrText.T("pcr.guide.review.view.show_account_summary");
         else
         {
-            var count = PcrText.T("未核验");
+            var count = PcrText.T("pcr.guide.review.view.show_account_summary_2");
             try
             {
                 if (input.Catalog != null && accounts.Stamp(input.Catalog, saved.AccountId) == saved.Sha256)
@@ -484,15 +484,15 @@ public sealed class PcrGuideReviewView : UserControl
                     var path = PcrClanGuide.SnapshotPaths(accountDirectory).Single(p =>
                         PcrClanGuide.Hash(PcrGuideData.ReadLocal(p)).Equals(saved.Sha256, StringComparison.OrdinalIgnoreCase));
                     var data = PcrGuideData.AccountSnapshot(PcrGuideData.ReadLocal(path), input.Catalog, saved.AccountId, DateTimeOffset.Now);
-                    count = PcrText.T("{0} 人", data["units"]!.Count());
+                    count = PcrText.T("pcr.guide.review.view.show_account_summary_3", data["units"]!.Count());
                 }
             }
             catch (Exception) { /* The detailed status retains the reason an unmatched cache cannot be reused. */ }
             var observed = PcrGuideData.Observation(saved.ObservedAt);
             accountExpired = DateTimeOffset.Now - observed > TimeSpan.FromHours(24);
-            accountOverview.Text = PcrText.T("角色资料 · 玩家 {0} · {1}\n采集于 {2} · 内容版本 {3}", saved.AccountId, count,
+            accountOverview.Text = PcrText.T("pcr.guide.review.view.show_account_summary_4", saved.AccountId, count,
                     observed.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm"), saved.ContentVersion)
-                + (accountExpired ? PcrText.T("\n资料已过期，请刷新后使用。") : "");
+                + (accountExpired ? PcrText.T("pcr.guide.review.view.show_account_summary_5") : "");
         }
         RefreshConfiguredAccount();
     }
@@ -503,14 +503,14 @@ public sealed class PcrGuideReviewView : UserControl
         string? id = null;
         string? hint = null;
         try { id = configuredAccount?.Invoke(); hint = AccountRefreshHint?.Invoke(); }
-        catch (Exception ex) { status.Text = PcrText.T("无法读取共用账号，请打开管理账号核对。{0}", ex.Message); }
+        catch (Exception ex) { status.Text = PcrText.T("pcr.guide.review.view.refresh_configured_account", ex.Message); }
         accountMissing = hint != null || string.IsNullOrWhiteSpace(id);
         accountMismatch = !string.IsNullOrWhiteSpace(id) && snapshot != null && snapshot.AccountId != id;
         loginOverview.Text = accountMissing
-            ? hint ?? PcrText.T("未设置登录账号。请点“管理账号”，填写游戏玩家 ID、B 站账号和密码。")
-            : PcrText.T("刷新将使用 B 服账号 · 玩家 {0}", id);
+            ? hint ?? PcrText.T("pcr.guide.review.view.refresh_configured_account_2")
+            : PcrText.T("pcr.guide.review.view.refresh_configured_account_3", id);
         if (accountMismatch)
-            loginOverview.Text += PcrText.T("\n当前资料属于玩家 {0}。请切回对应账号，或在“高级资料”中清空本面板资料后再刷新。清空也会移除手填资料。", snapshot!.AccountId);
+            loginOverview.Text += PcrText.T("pcr.guide.review.view.refresh_configured_account_4", snapshot!.AccountId);
         SetAccountBusy();
     }
     private void SetAccountBusy()
@@ -531,63 +531,63 @@ public sealed class PcrGuideReviewView : UserControl
         Display(input, currentReport);
         // Retain the versioned catalog in its existing document; this does not confirm a guide or team.
         store.Save(new() { Input = input, Report = currentReport });
-        dirty = false; status.Text = PcrText.T("账号资料已保存；回到公会战后仍须核对作业和三刀。");
+        dirty = false; status.Text = PcrText.T("pcr.guide.review.view.use_account_and_return");
         AccountAccepted?.Invoke(saved);
     }
     private PcrGuideInput Reuse(PcrGuideInput input) => accounts.Reuse(input, configuredAccount?.Invoke() ?? input.Snapshot?.AccountId, DateTimeOffset.Now);
     public void ReuseAccount()
     {
         Display(Reuse(Capture())); Invalidate();
-        status.Text = PcrText.T("已核对本机缓存；未登录、未刷新采集时间。请查看覆盖范围和缺项。");
+        status.Text = PcrText.T("pcr.guide.review.view.reuse_account");
     }
     public void ApplyTeamTable(string text)
     {
         var input = Reuse(PcrGuideDraft.ApplyTable(Capture(),text));
         Display(input); Invalidate(); tabs.SelectedIndex = 0;
-        status.Text = PcrText.T("已生成五人条件，沿用 {0} 项仍对应的本机资料。请核对五人与 SET 后一次保存。", input.Facts.Count);
+        status.Text = PcrText.T("pcr.guide.review.view.apply_team_table", input.Facts.Count);
     }
     public void ImportDraft(byte[] bytes)
     {
-        if (dirty) { status.Text = PcrText.T("请先保存，或放弃编辑并重开，再导入另一份草稿。"); return; }
+        if (dirty) { status.Text = PcrText.T("pcr.guide.review.view.import_draft"); return; }
         var input = Reuse(PcrGuideDraft.Import(Capture(),bytes));
         Display(input); Invalidate(); tabs.SelectedIndex = 0;
-        status.Text = PcrText.T("已载入草稿，沿用 {0} 项对应的本机资料。请核对五人与 SET 后一次保存；详细来源和练度缺项只提示。", input.Facts.Count);
+        status.Text = PcrText.T("pcr.guide.review.view.import_draft_2", input.Facts.Count);
     }
     public string ExportDraft() => PcrGuideDraft.Export(Capture());
     public void LoadSavedTeam(string key)
     {
-        if (dirty) { status.Text = PcrText.T("请先保存，或放弃编辑并重开，再切换队伍。"); return; }
+        if (dirty) { status.Text = PcrText.T("pcr.guide.review.view.load_saved_team"); return; }
         ImportDraft(library.Read(key));
     }
     private void ShowTeamSummary()
     {
         var members = conditionRows.Where(c => c.Field == "持有" && c.UnitId.HasValue).ToList();
-        if (members.Count != 5) { teamSummary.Text = PcrText.T("当前五人尚未完整关联；导入草稿或生成五人条件后显示摘要。"); return; }
+        if (members.Count != 5) { teamSummary.Text = PcrText.T("pcr.guide.review.view.show_team_summary"); return; }
         string Actual(int? id, string field)
         {
             var values = factRows.Where(f => f.UnitId == id && f.Field == field && f.Confirmed && !string.IsNullOrWhiteSpace(f.Value)).ToList();
-            return values.Count == 1 ? values[0].Value : PcrText.T("未知");
+            return values.Count == 1 ? values[0].Value : PcrText.T("pcr.character.data.owner.run_async_9");
         }
         var sets = openingSets ?? PcrGuideTrial.SuggestedSets(new() { Conditions = conditionRows.ToList() });
-        teamSummary.Text = PcrText.T("{0} · AUTO 开启", fields["GuideStage"].Text) + "\n" + string.Join("\n", members.Select(c =>
+        teamSummary.Text = PcrText.T("pcr.guide.review.view.show_team_summary_2", fields["GuideStage"].Text) + "\n" + string.Join("\n", members.Select(c =>
         {
             var set = sets?.GetValueOrDefault(c.UnitId!.Value);
-            var state = set == true ? PcrText.T("开") : set == false ? PcrText.T("关") : PcrText.T("待确认");
-            return PcrText.T("{0}（{1}） · 持有 {2} · 等级 {3} / Rank {4} · SET {5}", c.Character, c.UnitId,
+            var state = set == true ? PcrText.T("pcr.axis.view.apply_auto_button_2") : set == false ? PcrText.T("pcr.axis.view.apply_auto_button") : PcrText.T("pcr.clan.guide.view.update_simulation_9");
+            return PcrText.T("pcr.guide.review.view.show_team_summary_3", c.Character, c.UnitId,
                 Actual(c.UnitId, "持有"), Actual(c.UnitId, "等级"), Actual(c.UnitId, "Rank"), state);
-        })) + PcrText.T("\n账号资料：{0}；确认五人和开场设置后一次保存。", snapshot?.ObservedAt ?? PcrText.T("未采集"));
+        })) + PcrText.T("pcr.guide.review.view.show_team_summary_4", snapshot?.ObservedAt ?? PcrText.T("pcr.guide.review.view.show_team_summary_5"));
     }
     private async void PickDraft()
     {
         try
         {
-            if (dirty) { status.Text = PcrText.T("请先保存，或放弃编辑并重开，再导入另一份草稿。"); return; }
+            if (dirty) { status.Text = PcrText.T("pcr.guide.review.view.import_draft"); return; }
             var storage = TopLevel.GetTopLevel(this)?.StorageProvider ?? throw new InvalidOperationException("本机文件选择器不可用。");
-            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title=PcrText.T("导入攻略草稿"),AllowMultiple=false,
-                FileTypeFilter=[new FilePickerFileType(PcrText.T("攻略草稿 JSON")) { Patterns=["*.json"] }] });
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title=PcrText.T("pcr.guide.review.view.pcr_guide_review_view_14"),AllowMultiple=false,
+                FileTypeFilter=[new FilePickerFileType(PcrText.T("pcr.guide.review.view.pick_draft")) { Patterns=["*.json"] }] });
             if (files.Count == 1) ImportDraft(PcrGuideData.ReadLocal(files[0].TryGetLocalPath() ?? throw new InvalidDataException("请选择本机文件。")));
         }
-        catch (Exception e) { status.Text=PcrText.T("草稿未导入，原资料保持：{0}", e.Message); }
+        catch (Exception e) { status.Text=PcrText.T("pcr.guide.review.view.pick_draft_2", e.Message); }
     }
     private async void SaveDraft()
     {
@@ -595,7 +595,7 @@ public sealed class PcrGuideReviewView : UserControl
         {
             var json = ExportDraft();
             var storage = TopLevel.GetTopLevel(this)?.StorageProvider ?? throw new InvalidOperationException("本机文件选择器不可用。");
-            var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions { Title=PcrText.T("导出攻略草稿（请选择新文件名）"),
+            var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions { Title=PcrText.T("pcr.guide.review.view.save_draft"),
                 SuggestedFileName="攻略草稿.guide.json",DefaultExtension="json" });
             if (file == null) return;
             var path = file.TryGetLocalPath() ?? throw new InvalidDataException("请选择本机文件。");
@@ -603,19 +603,19 @@ public sealed class PcrGuideReviewView : UserControl
             using var stream = new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
             using var writer = new StreamWriter(stream,new System.Text.UTF8Encoding(false));
             writer.Write(json);
-            status.Text=PcrText.T("草稿已导出，当前试打配置未改。文件不含账号字段和报告；自由文字材料仍按原文保留。");
+            status.Text=PcrText.T("pcr.guide.review.view.save_draft_2");
         }
-        catch (IOException) { status.Text=PcrText.T("草稿未导出。请使用新的文件名，并确认目录可写；已有文件没有覆盖。"); }
-        catch (Exception e) { status.Text=PcrText.T("草稿未导出：{0}", e.Message); }
+        catch (IOException) { status.Text=PcrText.T("pcr.guide.review.view.save_draft_3"); }
+        catch (Exception e) { status.Text=PcrText.T("pcr.guide.review.view.save_draft_4", e.Message); }
     }
     public void LoadIdentity()
     {
         var input = Capture();
         if (input.SourceUrl != PcrGuideIdentity.Url || !PcrGuideIdentity.Supports(input.GuideStage) || input.GuideServer != "国服 B 站")
-        { status.Text = PcrText.T("此关卡原图尚未取得并校准，请先核对来源。"); return; }
+        { status.Text = PcrText.T("pcr.guide.review.view.load_identity"); return; }
         identity = PcrGuideIdentity.Load(PcrAlphaOwner.Repository, input.GuideStage);
         ShowIdentity(); Invalidate();
-        status.Text = PcrText.T("已载入原图与独立全图库核对。请查看对应角色；原有条件不会被自动覆盖。");
+        status.Text = PcrText.T("pcr.guide.review.view.load_identity_2");
     }
     public void ImportIdentity(byte[] bytes)
     {
@@ -625,25 +625,25 @@ public sealed class PcrGuideReviewView : UserControl
             if (image.PixelSize.Width != 344 || image.PixelSize.Height != 66) throw new InvalidDataException("原图尺寸不符合已校准布局。");
         identity = imported; requiresImageReview = true; sourceConfirmed.IsChecked = false;
         openingConfirmed.IsChecked = false; Invalidate();
-        status.Text = PcrText.T("原图已导入；对照五人的编号与形态，再点击“确认五人和开场设置并保存”。导入分数仅作线索；已接入的原图可生成计划，其余材料保留为离线整理。");
+        status.Text = PcrText.T("pcr.guide.review.view.import_identity");
     }
     private async void PickIdentity()
     {
         try
         {
             var storage = TopLevel.GetTopLevel(this)?.StorageProvider ?? throw new InvalidOperationException("本机文件选择器不可用。");
-            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title=PcrText.T("导入原图核对文件"), AllowMultiple=false,
-                FileTypeFilter=[new FilePickerFileType(PcrText.T("原图核对 JSON")) { Patterns=["*.json"] }] });
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title=PcrText.T("pcr.guide.review.view.pcr_guide_review_view_22"), AllowMultiple=false,
+                FileTypeFilter=[new FilePickerFileType(PcrText.T("pcr.guide.review.view.pick_identity")) { Patterns=["*.json"] }] });
             if (files.Count == 1) ImportIdentity(PcrGuideData.ReadLocal(files[0].TryGetLocalPath() ?? throw new InvalidDataException("请选择本机文件。")));
         }
-        catch (Exception e) { status.Text=PcrText.T("原图未导入，原资料保持：{0}", e.Message); }
+        catch (Exception e) { status.Text=PcrText.T("pcr.guide.review.view.pick_identity_2", e.Message); }
     }
     public void ApplySourceTeam()
     {
-        if (identity == null) { status.Text=PcrText.T("请先载入所选关卡原图。"); return; }
+        if (identity == null) { status.Text=PcrText.T("pcr.guide.review.view.apply_source_team"); return; }
         var input=Reuse(PcrGuideDraft.FromSource(Capture(),identity));
         Display(input); Invalidate(); tabs.SelectedIndex=0;
-        status.Text=PcrText.T("已按原图生成五人并复用本机账号资料。参考练度和 SET 原标记待填写；确认状态已清除，尚未保存。");
+        status.Text=PcrText.T("pcr.guide.review.view.apply_source_team_2");
     }
     private void ShowIdentity()
     {
@@ -651,13 +651,13 @@ public sealed class PcrGuideReviewView : UserControl
         foreach (var bitmap in identityImages) bitmap.Dispose();
         identityImages.Clear();
         if (identity?.Reviewable() != true)
-        { identityPanel.Children.Add(Note(PcrText.T("尚无有效原图核对，不能直接用于试打。"))); return; }
+        { identityPanel.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity"))); return; }
         using var stream = new MemoryStream(Convert.FromBase64String(identity.ImageBase64));
         var original = new Bitmap(stream); identityImages.Add(original);
-        identityPanel.Children.Add(Note(PcrText.T("攻略原图 → 角色目录头像（独立全图库匹配）；账号列仅表示已导入持有资料。")));
+        identityPanel.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity_2")));
         if (identity.ImportedSource is {} evidence)
-            identityPanel.Children.Add(Note(PcrText.T("外部原图：{0}\n定位：{1}\n取得日期：{2} · 原件 SHA256 {3}\n{4}", identity.SourceUrl, evidence.Locator, evidence.RetrievedOn, evidence.OriginalSha256,
-                identity.Executable() ? PcrText.T("此原图已接入；确认五人与 SET 后可生成试打计划。") : PcrText.T("确认五人后可用于离线对照；尚未接入此材料的游戏执行。"))));
+            identityPanel.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity_3", identity.SourceUrl, evidence.Locator, evidence.RetrievedOn, evidence.OriginalSha256,
+                identity.Executable() ? PcrText.T("pcr.guide.review.view.show_identity_4") : PcrText.T("pcr.guide.review.view.show_identity_5"))));
         identityPanel.Children.Add(new Image { Source = original, Width = 556.5, Height = 99, HorizontalAlignment = HorizontalAlignment.Left });
         var rows = new WrapPanel();
         for (var index = 0; index < identity.Members.Count; index++)
@@ -674,29 +674,29 @@ public sealed class PcrGuideReviewView : UserControl
                 var icon = new Bitmap(iconPath); identityImages.Add(icon);
                 pair.Children.Add(new Image { Source = icon, Width = 60, Height = 60 });
             }
-            else pair.Children.Add(Note(PcrText.T("目录图缺失")));
+            else pair.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity_6")));
             cell.Children.Add(pair);
             var name = catalog?.Units.FirstOrDefault(u => u.UnitId == member.UnitId)?.Name ?? member.Name;
-            cell.Children.Add(Note(PcrText.T("{0}\n{1} · 火", name, member.UnitId)));
+            cell.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity_7", name, member.UnitId)));
             if (identity.NeedsConfirmation(member))
             {
                 var confirmationText = member.ConfirmedFor == identity.ConfirmationBinding(member, PcrGuideIdentity.MaterialHash(new() { Material=fields["Material"].Text ?? "" }))
-                    ? PcrText.T("已确认编号与形态") : PcrText.T("待确认编号与形态");
+                    ? PcrText.T("pcr.guide.review.view.show_identity_8") : PcrText.T("pcr.guide.review.view.show_identity_9");
                 cell.Children.Add(Note(confirmationText));
             }
             var inPlan = conditionRows.Any(c => c.UnitId == member.UnitId && c.Field == "持有");
             var owned = snapshotConfirmed.IsChecked == true && factRows.Any(f => f.UnitId == member.UnitId && f.Field == "持有" && f.Value == "是" && f.Confirmed);
-            cell.Children.Add(Note(PcrText.T("条件：{0}\n账号：{1}", inPlan ? PcrText.T("已对应") : PcrText.T("未对应"), owned ? PcrText.T("已持有") : PcrText.T("待核对"))));
+            cell.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity_12", inPlan ? PcrText.T("pcr.guide.review.view.show_identity_10") : PcrText.T("pcr.guide.review.view.show_identity_11"), owned ? PcrText.T("pcr.clan.guide.view.update_simulation_2") : PcrText.T("pcr.clan.guide.view.update_simulation"))));
             rows.Children.Add(cell);
         }
         identityPanel.Children.Add(rows);
-        identityPanel.Children.Add(Note(PcrText.T("实际编队尚未在此面板读取；开战入口将再次核对原图、计划与当帧五人。任何身份冲突都停止，参考练度差异仅提醒。")));
+        identityPanel.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_identity_13")));
     }
     public void ConfirmPortrait(int index)
     {
         if (identity == null) throw new InvalidOperationException("请先载入原图。");
         identity.Confirm(index,Capture()); Invalidate();
-        status.Text=PcrText.T("已记录此角色的来源确认；原识别分数保留，实际编队仍须程序读回。");
+        status.Text=PcrText.T("pcr.guide.review.view.confirm_portrait");
     }
     private void ResetOpening()
     { openingSets=PcrGuideTrial.SuggestedSets(Capture()); openingConfirmed.IsChecked=false; ShowOpening(); }
@@ -704,18 +704,18 @@ public sealed class PcrGuideReviewView : UserControl
     {
         openingPanel.Children.Clear();
         var input=new PcrGuideInput { Conditions=conditionRows.ToList() }; var suggested=openingSets ?? PcrGuideTrial.SuggestedSets(input);
-        if (suggested == null) { openingPanel.Children.Add(Note(PcrText.T("先关联五个角色，才能逐人设置。"))); return; }
+        if (suggested == null) { openingPanel.Children.Add(Note(PcrText.T("pcr.guide.review.view.show_opening"))); return; }
         if (openingSets == null && identity?.ImportedSource == null && identity?.Valid()==true && identity.Stage is not ("红焰深域 8-3" or "红焰深域 8-4" or "红焰深域 8-5" or "红焰深域 8-6"))
             suggested=suggested.ToDictionary(p=>p.Key,p=>(bool?)true);
         foreach(var (id,value) in suggested)
         {
             var marks=string.Join(" / ",conditionRows.Where(c=>c.UnitId==id && c.Field is "SET" or "SET标记").Select(c=>c.Expected));
-            string Label(bool? state) => PcrText.T("{0}\nSET：{1}\n原标记：{2}",
+            string Label(bool? state) => PcrText.T("pcr.guide.review.view.label",
                 catalog?.Units.FirstOrDefault(u => u.UnitId == id)?.Name ?? id.ToString(),
-                state == true ? PcrText.T("开启") : state == false ? PcrText.T("关闭") : PcrText.T("待确认"),
-                marks.Length == 0 ? PcrText.T("未注明") : marks);
+                state == true ? PcrText.T("pcr.interface.option.alpha_rewards_final.yes.label") : state == false ? PcrText.T("pcr.interface.option.alpha_rewards_final.no.label") : PcrText.T("pcr.clan.guide.view.update_simulation_9"),
+                marks.Length == 0 ? PcrText.T("pcr.guide.review.view.label_2") : marks);
             var box=new CheckBox { IsThreeState=true, IsChecked=value, Content=Label(value), Width=164 };
-            Avalonia.Automation.AutomationProperties.SetName(box, PcrText.T("{0} 角色 SET 开关", id));
+            Avalonia.Automation.AutomationProperties.SetName(box, PcrText.T("pcr.guide.review.view.show_opening_2", id));
             box.IsCheckedChanged+=(_,_)=>{ openingSets ??= suggested.ToDictionary(p=>p.Key,p=>p.Value); openingSets[id]=box.IsChecked; box.Content=Label(box.IsChecked); openingConfirmed.IsChecked=false; Invalidate(); };
             openingPanel.Children.Add(box);
         }
@@ -729,10 +729,10 @@ public sealed class PcrGuideReviewView : UserControl
     public async void ReadSnapshot()
     {
         if (syncCancel != null) return;
-        if (readSnapshot == null) { status.Text = PcrText.T("请从应用内账号资料入口刷新。"); return; }
+        if (readSnapshot == null) { status.Text = PcrText.T("pcr.guide.review.view.read_snapshot"); return; }
         using var cancel = new CancellationTokenSource();
         syncCancel = cancel; SetAccountBusy();
-        status.Text = PcrText.T("正在登录并读取全部持有角色；可随时停止。模拟器可能提示连接中断。");
+        status.Text = PcrText.T("pcr.guide.review.view.read_snapshot_2");
         try
         {
             var input = Capture();
@@ -744,13 +744,13 @@ public sealed class PcrGuideReviewView : UserControl
             var bytes = await readSnapshot(input, cancel.Token);
             cancel.Token.ThrowIfCancellationRequested();
             if (fingerprint != PcrGuideReview.Fingerprint(Capture()))
-            { status.Text = PcrText.T("读取期间材料或账号资料已改变，本次结果未写入；请按新条件重新读取。"); return; }
+            { status.Text = PcrText.T("pcr.guide.review.view.read_snapshot_3"); return; }
             accountId ??= Newtonsoft.Json.Linq.JObject.Parse(System.Text.Encoding.UTF8.GetString(bytes))["account_id"]?.ToString() ?? "";
             PublishSnapshot(input, bytes, "protocol-account-snapshot.json", accountId, stamp);
         }
-        catch (OperationCanceledException) { status.Text = PcrText.T("读取已停止或超时，原资料保持。"); }
+        catch (OperationCanceledException) { status.Text = PcrText.T("pcr.guide.review.view.read_snapshot_4"); }
         catch (Exception ex)
-        { status.Text = ex is InvalidOperationException or InvalidDataException ? ex.Message : PcrText.T("账号读取未完成，原资料保持；请核对账号和运行组件。"); }
+        { status.Text = ex is InvalidOperationException or InvalidDataException ? ex.Message : PcrText.T("pcr.guide.review.view.read_snapshot_5"); }
         finally { syncCancel = null; SetAccountBusy(); }
     }
     private async void PickData(bool account)
@@ -758,13 +758,13 @@ public sealed class PcrGuideReviewView : UserControl
         try
         {
             var storage = TopLevel.GetTopLevel(this)?.StorageProvider ?? throw new InvalidOperationException("本机文件选择器不可用。");
-            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = account ? PcrText.T("导入规范化账号快照") : PcrText.T("导入静态角色表"),
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = account ? PcrText.T("pcr.guide.review.view.pick_data") : PcrText.T("pcr.guide.review.view.pcr_guide_review_view_16"),
                 AllowMultiple = false, FileTypeFilter = [new FilePickerFileType("JSON") { Patterns = ["*.json"] }] });
             if (files.Count != 1) return;
             var path = files[0].TryGetLocalPath() ?? throw new InvalidDataException("请选择本机文件。");
             var bytes = PcrGuideData.ReadLocal(path);
             if (account) ImportSnapshot(bytes, Path.GetFileName(path)); else ImportCatalog(bytes, Path.GetFileName(path));
         }
-        catch (Exception ex) { status.Text = PcrText.T("导入未完成，原资料保持：{0}", ex.Message); }
+        catch (Exception ex) { status.Text = PcrText.T("pcr.guide.review.view.pick_data_2", ex.Message); }
     }
 }

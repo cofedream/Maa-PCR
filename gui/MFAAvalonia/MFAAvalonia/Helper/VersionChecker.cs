@@ -403,7 +403,7 @@ public static class VersionChecker
         // }
 
             await TaskManager.RunTaskAsync(async () => await ExecuteTasksAsync(),
-                () => ToastNotification.Show(PcrText.T("自动更新时发生错误！")), isStartup ? "启动更新检测" : "更新检测");
+                () => ToastNotification.Show(PcrText.T("pcr.version_checker.check_async")), isStartup ? "启动更新检测" : "更新检测");
         }
         finally
         {
@@ -778,7 +778,7 @@ public static class VersionChecker
             if (!File.Exists(localPackagePath))
             {
                 Dismiss(sukiToast);
-                ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("本地资源包不存在：{0}", localPackagePath));
+                ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("pcr.version_checker.update_resource", localPackagePath));
                 Instances.RootViewModel.SetUpdating(false);
                 return;
             }
@@ -845,7 +845,7 @@ public static class VersionChecker
         if (OperatingSystem.IsAndroid() && !isLocalPackage && string.IsNullOrWhiteSpace(sha256))
         {
             Dismiss(sukiToast);
-            ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("Android APK Release 未提供 SHA256 digest，已拒绝下载。"), -1);
+            ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("pcr.version_checker.update_resource_2"), -1);
             Instances.RootViewModel.SetUpdating(false);
             return;
         }
@@ -892,7 +892,7 @@ public static class VersionChecker
         }
         else
         {
-            SetStatusText(textBlock, downloadSpeedTextBlock, PcrText.T("使用本地更新包：{0}", Path.GetFileName(localPackagePath)));
+            SetStatusText(textBlock, downloadSpeedTextBlock, PcrText.T("pcr.version_checker.update_resource_3", Path.GetFileName(localPackagePath)));
             LoggerHelper.Info($"使用本地更新包执行更新：文件={tempZipFilePath}");
         }
 
@@ -940,14 +940,14 @@ public static class VersionChecker
             if (!tempZipFilePath.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
             {
                 Dismiss(sukiToast);
-                ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("Android 更新资产不是 APK，已拒绝安装。"), -1);
+                ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("pcr.version_checker.update_resource_4"), -1);
                 Instances.RootViewModel.SetUpdating(false);
                 return;
             }
             if (string.IsNullOrWhiteSpace(sha256) || !sha256Verified)
             {
                 Dismiss(sukiToast);
-                ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("Android APK 缺少有效的 SHA256 校验值，已拒绝安装。"), -1);
+                ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("pcr.version_checker.update_resource_5"), -1);
                 Instances.RootViewModel.SetUpdating(false);
                 return;
             }
@@ -1060,7 +1060,7 @@ public static class VersionChecker
             SetProgress(progress, 100);
             SetStatusText(textBlock, downloadSpeedTextBlock, "UpdateResource DryRun completed");
             LoggerHelper.Warning($"[UpdateResourceDebug] 已启用 DryRun，跳过实际覆盖与重启。tempExtractDir={tempExtractDir}");
-            ToastHelper.Info(PcrText.T("UpdateResource DryRun 已完成"), tempExtractDir, 5000);
+            ToastHelper.Info(PcrText.T("pcr.version_checker.update_resource_6"), tempExtractDir, 5000);
             Instances.RootViewModel.SetUpdating(false);
             if (closeDialog)
                 Dismiss(sukiToast);
@@ -2183,7 +2183,7 @@ public static class VersionChecker
                     PlatformApplicationRestart.InstallApkAsync == null)
                 {
                     Dismiss(sukiToast);
-                    ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("Android Mirror 更新必须提供 APK 和有效 SHA256 校验值。"), -1);
+                    ToastHelper.Warn(LangKeys.Warning.ToLocalization(), PcrText.T("pcr.version_checker.update_mfa"), -1);
                     Instances.RootViewModel.SetUpdating(false);
                     return;
                 }
@@ -3473,19 +3473,19 @@ public static class VersionChecker
 
         if (!Directory.Exists(originPath))
         {
-            validationMessage = PcrText.T("资源包目录不存在: {0}", originPath);
+            validationMessage = PcrText.T("pcr.version_checker.validate_extracted_resource_package", originPath);
             return false;
         }
 
         if (!isIncrementalPackage && !File.Exists(interfacePath))
         {
-            validationMessage = PcrText.T("资源包缺少 interface.json");
+            validationMessage = PcrText.T("pcr.version_checker.validate_extracted_resource_package_2");
             return false;
         }
 
         if (!isIncrementalPackage && !Directory.Exists(resourceDirPath))
         {
-            validationMessage = PcrText.T("资源包缺少 resource 目录");
+            validationMessage = PcrText.T("pcr.version_checker.validate_extracted_resource_package_3");
             return false;
         }
 
@@ -3501,7 +3501,7 @@ public static class VersionChecker
             }
             catch (Exception ex)
             {
-                validationMessage = PcrText.T("资源包中的 interface.json 无法解析: {0}", ex.Message);
+                validationMessage = PcrText.T("pcr.version_checker.validate_extracted_resource_package_4", ex.Message);
                 return false;
             }
         }
@@ -3515,7 +3515,7 @@ public static class VersionChecker
 
             if (!hasResourceDir && !hasInterface && !hasPatchFiles)
             {
-                validationMessage = PcrText.T("增量资源包不包含可应用的更新内容");
+                validationMessage = PcrText.T("pcr.version_checker.validate_extracted_resource_package_5");
                 return false;
             }
         }

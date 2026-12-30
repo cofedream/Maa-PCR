@@ -157,11 +157,11 @@ public partial class PcrMarkPriorityList : UserControl
     // Display-only labels; the canonical Simplified mark order stays the persisted value.
     internal static string DisplayMark(string mark) => mark switch
     {
-        "加速" => PcrText.T("加速"),
-        "会心" => PcrText.T("会心"),
-        "守备" => PcrText.T("守备"),
-        "强化" => PcrText.T("强化"),
-        "弱体" => PcrText.T("弱体"),
+        "加速" => PcrText.T("pcr.mark.priority.list.text.display_mark"),
+        "会心" => PcrText.T("pcr.mark.priority.list.text.display_mark_2"),
+        "守备" => PcrText.T("pcr.mark.priority.list.text.display_mark_3"),
+        "强化" => PcrText.T("pcr.mark.priority.list.text.display_mark_4"),
+        "弱体" => PcrText.T("pcr.mark.priority.list.text.display_mark_5"),
         _ => mark,
     };
 
@@ -193,8 +193,8 @@ public partial class PcrMarkPriorityList : UserControl
             }
             var chip = new Border { Classes = { "MarkChip" }, Child = content, Tag = mark };
             chip.Classes.Add(enabled ? "enabled" : "disabled");
-            AutomationProperties.SetName(chip, enabled ? PcrText.T("{0}，优先级第 {1}", markText, i + 1) : PcrText.T("{0}，未启用", markText));
-            ToolTip.SetTip(chip, enabled ? PcrText.T("按住拖动调整印记优先顺序") : PcrText.T("勾选「启用自定义」后可拖动调整顺序"));
+            AutomationProperties.SetName(chip, enabled ? PcrText.T("pcr.mark.priority.list.text.rebuild_chips", markText, i + 1) : PcrText.T("pcr.mark.priority.list.text.rebuild_chips_2", markText));
+            ToolTip.SetTip(chip, enabled ? PcrText.T("pcr.mark.priority.list.text.rebuild_chips_4") : PcrText.T("pcr.mark.priority.list.text.rebuild_chips_3"));
             chip.AddHandler(InputElement.PointerPressedEvent, Pressed, RoutingStrategies.Tunnel);
             chip.AddHandler(InputElement.PointerMovedEvent, Moved, RoutingStrategies.Tunnel);
             chip.AddHandler(InputElement.PointerReleasedEvent, Released, RoutingStrategies.Tunnel);

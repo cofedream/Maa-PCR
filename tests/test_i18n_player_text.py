@@ -2,8 +2,9 @@
 
 The GUI publishes the startup language into the process environment for its own
 Python children (PCR Agent, calculator, preflight); these tests exercise the
-same environment switch against the shipped assets/i18n/zh-Hant.json so a
-broken translation or a wrong language key fails here instead of in the GUI.
+same environment switch against the shipped keyed assets/i18n/zh-CN.json and
+zh-Hant.json catalogs so a broken translation or a wrong language key fails here
+instead of in the GUI.
 """
 from __future__ import annotations
 

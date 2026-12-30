@@ -1125,25 +1125,22 @@ def consumer_retry_authorized(journal,events,game_day,device):
 
 def recovery_message(result):
     """Player wording only; this text never carries retry authority."""
-    names = {'onekey': t('日程一键'), 'dungeon_confirm': t('地下城确认'),
-             'dungeon_result': t('地下城结果收尾'), 'mana_confirm': t('玛那确认'),
-             'exp_confirm': t('经验确认'), 'enter': t('进入日程')}
+    names = {'onekey': t('pcr.daily.onekey.recovery_message.names_2'), 'dungeon_confirm': t('pcr.daily.onekey.recovery_message.names'),
+             'dungeon_result': t('pcr.daily.onekey.recovery_message.names_3'), 'mana_confirm': t('pcr.daily.onekey.recovery_message.names_4'),
+             'exp_confirm': t('pcr.daily.onekey.recovery_message.names_5'), 'enter': t('pcr.daily.onekey.recovery_message.names_6')}
     operation = result.get('last_operation', 'unknown')
     step = names.get(operation, operation)
-    original = result.get('original_run_id', t('待只读检查定位'))
+    original = result.get('original_run_id', t('pcr.daily.onekey.recovery_message.original'))
     when = (result.get('stopped_at_cn') or result.get('started_at_cn')
-            or result.get('original_game_day', t('时间待核')))
+            or result.get('original_game_day', t('pcr.daily.onekey.recovery_message.when')))
     state = result.get('original_input_state')
-    sent = (t('已发送，结果未完整确认') if state == 'sent_result_unknown' else
-            t('此前已有输入，最后一步是否发送仍待核') if state == 'some_input_sent_last_unknown' else
-            t('原证据已确认未发送') if state == 'verified_not_sent' else
-            t('已有完整执行证据待复核') if state == 'complete_evidence' else t('是否发送仍待核'))
-    current = t('本次未发送日程输入。') if result.get('current_input_state') == 'not_sent' else ''
+    sent = (t('pcr.daily.onekey.recovery_message.sent') if state == 'sent_result_unknown' else
+            t('pcr.daily.onekey.recovery_message.sent_2') if state == 'some_input_sent_last_unknown' else
+            t('pcr.daily.onekey.recovery_message.sent_3') if state == 'verified_not_sent' else
+            t('pcr.daily.onekey.recovery_message.sent_4') if state == 'complete_evidence' else t('pcr.daily.onekey.recovery_message.sent_5'))
+    current = t('pcr.daily.onekey.recovery_message.current') if result.get('current_input_state') == 'not_sent' else ''
     reason = result.get("original_reason") or result.get("reason", "unknown")
-    return t('{0}上次 {1}（{2}）停在「{3}」：{4}。原因：{5}。'
-             '未决记录用于防止重复消费，禁止直接重跑；重开软件或换日不会解锁。'
-             '可交维护端运行只读恢复检查，核对原报告、动作账和缺失证据；不要删账或勾选声明绕过。'
-             '需要当前页面观察或专属非消费收尾时，由维护端另核设备与当次授权；本检查不操作游戏。',
+    return t('pcr.daily.onekey.recovery_message',
              current, when, original, step, sent, reason)
 
 

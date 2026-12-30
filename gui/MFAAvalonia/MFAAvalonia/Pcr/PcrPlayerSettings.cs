@@ -72,8 +72,8 @@ public partial class PcrPlayerSettings : ObservableObject
             GameActivity = value.Activity;
         }
     }
-    public string ChannelStatus => SelectedChannel is { } channel ? PcrText.T("已选择：{0}", channel.DisplayLabel)
-        : PcrText.T("原渠道配置尚未收录，请选择已收录渠道；原设置和历史记录保留。");
+    public string ChannelStatus => SelectedChannel is { } channel ? PcrText.T("pcr.player.settings.channel_status", channel.DisplayLabel)
+        : PcrText.T("pcr.player.settings.channel_status_2");
     [ObservableProperty] private bool collectGiftStamina;
     [ObservableProperty] private bool currentEvent = true;
     [ObservableProperty] private bool revivalEvent;
@@ -92,22 +92,22 @@ public partial class PcrPlayerSettings : ObservableObject
     [ObservableProperty] private bool attestPlan;
     // Legacy in-memory fields only; never persisted or used as execution facts.
     [ObservableProperty] private string gameDay = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText), nameof(NeedsSave))] private string status = PcrText.T("修改后自动保存；可先填写任务，再选择设备。");
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText), nameof(NeedsSave))] private string status = PcrText.T("pcr.player.settings.pcr_player_settings");
     // Status is display text; try/catch assignment sites also surface raw exception messages,
     // so match both the localized and the source-language markers.
-    private bool StatusIsSaveFailure => Status.StartsWith(PcrText.T("保存失败："), StringComparison.Ordinal)
+    private bool StatusIsSaveFailure => Status.StartsWith(PcrText.T("pcr.labyrinth.settings.status_is_save_failure"), StringComparison.Ordinal)
         || Status.StartsWith("保存失败：", StringComparison.Ordinal);
     public bool NeedsSave => StatusIsSaveFailure
-        || Status.Contains(PcrText.T("未保存"), StringComparison.Ordinal) || Status.Contains("未保存", StringComparison.Ordinal)
-        || Status.Contains(PcrText.T("重新保存"), StringComparison.Ordinal) || Status.Contains("重新保存", StringComparison.Ordinal)
-        || Status.Contains(PcrText.T("重新填写"), StringComparison.Ordinal) || Status.Contains("重新填写", StringComparison.Ordinal);
-    public string SaveButtonText => StatusIsSaveFailure ? PcrText.T("重试保存") : PcrText.T("重新保存");
+        || Status.Contains(PcrText.T("pcr.player.settings.needs_save"), StringComparison.Ordinal) || Status.Contains("未保存", StringComparison.Ordinal)
+        || Status.Contains(PcrText.T("pcr.labyrinth.settings.save_button_text"), StringComparison.Ordinal) || Status.Contains("重新保存", StringComparison.Ordinal)
+        || Status.Contains(PcrText.T("pcr.player.settings.needs_save_2"), StringComparison.Ordinal) || Status.Contains("重新填写", StringComparison.Ordinal);
+    public string SaveButtonText => StatusIsSaveFailure ? PcrText.T("pcr.labyrinth.settings.save_button_text_2") : PcrText.T("pcr.labyrinth.settings.save_button_text");
     public ObservableCollection<PcrScheduleChoice> Schedule { get; } = new(new[] {
-        new PcrScheduleChoice("arena_coins", PcrText.T("竞技场金币")), new PcrScheduleChoice("princess_arena_coins", PcrText.T("公主竞技场金币")),
-        new PcrScheduleChoice("dungeon_skip", PcrText.T("地下城跳过")), new PcrScheduleChoice("mana_skip", PcrText.T("玛那探索（2券）")),
-        new PcrScheduleChoice("exp_skip", PcrText.T("经验探索（2券）")), new PcrScheduleChoice("normal_gacha_free", PcrText.T("普通免费扭蛋")),
-        new PcrScheduleChoice("guild_like", PcrText.T("公会点赞")), new PcrScheduleChoice("house_items", PcrText.T("公会之家道具")),
-        new PcrScheduleChoice("memorial_rewards", PcrText.T("追忆战场奖励")) });
+        new PcrScheduleChoice("arena_coins", PcrText.T("pcr.player.settings.pcr_player_settings_3")), new PcrScheduleChoice("princess_arena_coins", PcrText.T("pcr.player.settings.pcr_player_settings_2")),
+        new PcrScheduleChoice("dungeon_skip", PcrText.T("pcr.player.settings.pcr_player_settings_4")), new PcrScheduleChoice("mana_skip", PcrText.T("pcr.player.settings.pcr_player_settings_5")),
+        new PcrScheduleChoice("exp_skip", PcrText.T("pcr.player.settings.pcr_player_settings_7")), new PcrScheduleChoice("normal_gacha_free", PcrText.T("pcr.player.settings.pcr_player_settings_6")),
+        new PcrScheduleChoice("guild_like", PcrText.T("pcr.player.settings.pcr_player_settings_9")), new PcrScheduleChoice("house_items", PcrText.T("pcr.player.settings.pcr_player_settings_8")),
+        new PcrScheduleChoice("memorial_rewards", PcrText.T("pcr.player.settings.pcr_player_settings_10")) });
 
     public PcrPlayerSettings(TaskQueueViewModel owner)
     {
@@ -119,15 +119,15 @@ public partial class PcrPlayerSettings : ObservableObject
                 Load(JObject.Parse(stored));
                 // GetValue may be an in-memory value left by a failed legacy save.
                 if (InstanceConfiguration.ReadValueFromFile(vm.Processor.InstanceId, Key) == stored) {
-                    saved = Payload().ToString(Formatting.None); Status = PcrText.T("已载入保存的设置。");
-                } else Status = PcrText.T("设置尚未写入磁盘，请重新保存。");
+                    saved = Payload().ToString(Formatting.None); Status = PcrText.T("pcr.player.settings.pcr_player_settings_11");
+                } else Status = PcrText.T("pcr.player.settings.pcr_player_settings_12");
             }
-            catch { Status = PcrText.T("保存的设置无法读取，请重新填写并保存。"); }
+            catch { Status = PcrText.T("pcr.player.settings.pcr_player_settings_13"); }
         }
         ready = true;
         vm.Processor.InstanceConfiguration.PersistenceFailed += message => {
             lastSaveError = message;
-            Status = PcrText.T("保存失败：{0}", message);
+            Status = PcrText.T("pcr.labyrinth.settings.selected_account", message);
         };
         foreach (var choice in Schedule) choice.PropertyChanged += (_, _) => { PcrAlphaOwner.Revoke(vm.Processor); MarkDirty(); };
     }
@@ -148,7 +148,7 @@ public partial class PcrPlayerSettings : ObservableObject
     {
         if (!ready) return;
         if (saved != Payload().ToString(Formatting.None)) {
-            Status = PcrText.T("有未保存的修改");
+            Status = PcrText.T("pcr.player.settings.mark_dirty");
             PersistDraft(revoke:true, automatic:true);
         }
         base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(Summary)));
@@ -210,8 +210,8 @@ public partial class PcrPlayerSettings : ObservableObject
     private static int Number(string? text, int min, int max, string field) =>
         int.TryParse(text, out var n) && n >= min && n <= max ? n : throw new InvalidOperationException(field + "未设置或超出范围");
     public string Summary => string.Join("；", new[] {
-        PcrText.T("深域每日目标 {0}", DeepCount), PcrText.T("高难每日目标 {0}", VeryHardCount), PcrText.T("困难每日目标 {0}", HardCount),
-        PcrText.T("普通本次 {0}", NormalCount) }.Select(x => x.EndsWith(" 0") ? x + PcrText.T("（本次跳过）") : x));
+        PcrText.T("pcr.player.settings.summary_2", DeepCount), PcrText.T("pcr.player.settings.summary_3", VeryHardCount), PcrText.T("pcr.player.settings.summary", HardCount),
+        PcrText.T("pcr.player.settings.summary_4", NormalCount) }.Select(x => x.EndsWith(" 0") ? x + PcrText.T("pcr.player.settings.summary_5") : x));
 
     // The editor can contain partial input. Describe it without exporting a plan or changing the draft.
     internal string ModuleSummary(string id, System.Collections.Generic.IReadOnlySet<string> selected)
@@ -233,17 +233,17 @@ public partial class PcrPlayerSettings : ObservableObject
         string Sweep()
         {
             var (slotText, countText) = Preset(id);
-            if (!int.TryParse(countText, out var count) || count is < 0 or > 999) return PcrText.T("请填写次数（0–999）");
-            if (count == 0) return PcrText.T("0 次 · 本次跳过");
-            if (!int.TryParse(slotText, out var slot) || slot is < 1 or > 7) return PcrText.T("请选择预设槽位");
-            if (selected.Any(other => SharesSlot(other, slot))) return PcrText.T("槽位 {0} 重复，请更换", slot);
-            return id == "normal" ? PcrText.T("槽 {0} · 每关本次 {1} 次", slot, count) : PcrText.T("槽 {0} · 每关每日 {1} 次", slot, count);
+            if (!int.TryParse(countText, out var count) || count is < 0 or > 999) return PcrText.T("pcr.player.settings.sweep");
+            if (count == 0) return PcrText.T("pcr.player.settings.sweep_2");
+            if (!int.TryParse(slotText, out var slot) || slot is < 1 or > 7) return PcrText.T("pcr.player.settings.sweep_3");
+            if (selected.Any(other => SharesSlot(other, slot))) return PcrText.T("pcr.player.settings.sweep_4", slot);
+            return id == "normal" ? PcrText.T("pcr.player.settings.sweep_5", slot, count) : PcrText.T("pcr.player.settings.sweep_6", slot, count);
         }
         static string Survey(string? stageText, string? targetText)
         {
-            if (!int.TryParse(stageText, out var stage) || stage is < 1 or > 999) return PcrText.T("请填写关卡（1–999）");
-            if (!int.TryParse(targetText, out var target) || target is < 0 or > 999) return PcrText.T("请填写次数（0–999）");
-            return target == 0 ? PcrText.T("0 次 · 本次跳过") : PcrText.T("第 {0} 关 · 每日 {1} 次", stage, target);
+            if (!int.TryParse(stageText, out var stage) || stage is < 1 or > 999) return PcrText.T("pcr.player.settings.survey");
+            if (!int.TryParse(targetText, out var target) || target is < 0 or > 999) return PcrText.T("pcr.player.settings.sweep");
+            return target == 0 ? PcrText.T("pcr.player.settings.sweep_2") : PcrText.T("pcr.player.settings.survey_2", stage, target);
         }
         return id switch
         {
@@ -252,15 +252,15 @@ public partial class PcrPlayerSettings : ObservableObject
             "temple_survey" => Survey(TempleStage, TempleDailyTarget),
             "event" => (CurrentEvent, RevivalEvent) switch
             {
-                (true, true) => PcrText.T("当期活动 → 复刻活动"),
-                (true, false) => PcrText.T("当期活动"),
-                (false, true) => PcrText.T("复刻活动"),
-                _ => PcrText.T("请选择活动")
+                (true, true) => PcrText.T("pcr.player.settings.module_summary"),
+                (true, false) => PcrText.T("pcr.player.settings.module_summary_2"),
+                (false, true) => PcrText.T("pcr.player.settings.module_summary_3"),
+                _ => PcrText.T("pcr.player.settings.module_summary_4")
             },
-            "schedule_onekey" => PcrText.T("按游戏内日程执行"),
-            "rewards" => CollectGiftStamina ? PcrText.T("领取礼物箱体力") : PcrText.T("保留礼物箱体力"),
-            "abyss" => PcrText.T("按剩余次数扫荡"),
-            "tower_cloister" => PcrText.T("开放时扫荡已通关回廊"),
+            "schedule_onekey" => PcrText.T("pcr.player.settings.module_summary_5"),
+            "rewards" => CollectGiftStamina ? PcrText.T("pcr.player.settings.module_summary_7") : PcrText.T("pcr.player.settings.module_summary_6"),
+            "abyss" => PcrText.T("pcr.player.settings.module_summary_8"),
+            "tower_cloister" => PcrText.T("pcr.player.settings.module_summary_9"),
             _ => ""
         };
     }
@@ -345,10 +345,10 @@ public partial class PcrPlayerSettings : ObservableObject
             vm.Processor.InstanceConfiguration.SetValueAndPersist(Key, payload);
             saved = payload; lastSaveError = null;
             if (revoke) PcrAlphaOwner.Revoke(vm.Processor);
-            Status = automatic ? PcrText.T("已自动保存；开始时校验所选任务。") : PcrText.T("设置已保存；修改后会自动保存。");
+            Status = automatic ? PcrText.T("pcr.player.settings.persist_draft") : PcrText.T("pcr.player.settings.persist_draft_2");
         } catch (Exception ex) {
             lastSaveError = ex.Message;
-            Status = PcrText.T("保存失败：{0}", ex.Message);
+            Status = PcrText.T("pcr.labyrinth.settings.selected_account", ex.Message);
             vm.Processor.AddLog("PCR 设置保存失败：" + ex.Message, (Avalonia.Media.IBrush?)null);
         }
     }
@@ -489,7 +489,7 @@ public partial class PcrPlayerSettings : ObservableObject
         foreach (var c in Schedule) c.Enabled = false;
         Save();
         base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(Summary)));
-        if (lastSaveError == null) Status = PcrText.T("已保存：v{0} 配置已导入；请核对设备和任务，旧许可未导入。", version);
+        if (lastSaveError == null) Status = PcrText.T("pcr.player.settings.import_config", version);
     }
     [RelayCommand] private async System.Threading.Tasks.Task ImportAsync()
     {
@@ -497,7 +497,7 @@ public partial class PcrPlayerSettings : ObservableObject
         try {
             var storage = MFAAvalonia.Helper.Instances.StorageProvider ?? throw new InvalidOperationException("本机文件选择器不可用");
             var files = await storage.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions {
-                Title = PcrText.T("导入旧配置（可选）"), AllowMultiple = false,
+                Title = PcrText.T("pcr.player.settings.import_async"), AllowMultiple = false,
                 FileTypeFilter = [new Avalonia.Platform.Storage.FilePickerFileType("JSON") { Patterns = ["*.json"] }] });
             if (files.Count == 1) {
                 var path = files[0].TryGetLocalPath();

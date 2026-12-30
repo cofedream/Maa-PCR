@@ -105,8 +105,8 @@ public sealed partial class PcrClanGuideView
                 simulationDraft = execution.Mode == PcrClanDailyExecution.FormalDaily;
                 workspaceTabs.SelectedIndex = 0;
                 UpdateWorkspace(openPage: true);
-                status.Text = PcrText.T("已载入模拟草稿，尚未保存。请核对五人、星级和技能设置后再确认。")
-                    + (team.HasStarMismatch ? PcrText.T("星级已按本号当前出战值填写，与原图不同。") : "");
+                status.Text = PcrText.T("pcr.clan.guide.view.manual.draft.load_manual_draft_async")
+                    + (team.HasStarMismatch ? PcrText.T("pcr.clan.guide.view.manual.draft.load_manual_draft_async_2") : "");
                 ExecutionModeChanged?.Invoke(this, EventArgs.Empty);
             });
         }

@@ -23,7 +23,7 @@
             FontWeight="DemiBold"
             Text="{markup:I18n {x:Static helper:LangKeys.AdbEditor}}" />
         <TextBlock IsVisible="{Binding IsPcrMode}" Margin="8,10,8,0" TextWrapping="Wrap"
-                   Text="{pcr:T '保存仅选择目标并填入 ADB 路径与 serial；返回设备栏后点击连接。仅固定 MuMu 目标支持 PCR 执行，连接成功不授予执行许可。'}" />
+                   Text="{pcr:T 'pcr.adb_editor_dialog_view.adb_editor_dialog_view_model'}" />
 
         <TextBlock
             FontSize="12"

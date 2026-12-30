@@ -146,7 +146,7 @@ def load_execution_history(journal, game_day, device, gui_start_intent, report):
         unresolved_evidence, original = unresolved_observation_history(journal, game_day, device)
         report.update(original_intent_id=original['intent_id'], original_run_id=original['invocation_id'])
         report['recovery'].update(current_input_state='readonly_navigation_only',
-            message=t('本次仅允许只读日程导航；原消费结果仍未知，原记录不结案，禁止重发消费者。'))
+            message=t('pcr.daily.schedule_recovery.load_execution_history'))
         prior_complete, retry_of, prior_input_evidence = set(), None, None
     return prior_complete, retry_of, prior_input_evidence, unresolved_evidence, original
 

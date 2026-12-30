@@ -27,9 +27,23 @@ internal static class SettingsUxChecks
         var markup = XDocument.Load(Path.Combine(sourceRoot, "gui", "MFAAvalonia", "MFAAvalonia", "Pcr", "PcrLabyrinthView.axaml"));
         var nodes = markup.Descendants().ToArray();
         XElement Named(string name) => nodes.Single(node => (string?)node.Attribute("Name") == name);
+        // 界面文案用 {pcr:T 'messageKey'} 标记接入翻译；原始 XAML 断言经 zh-CN 基准词表比较简体文案。
+        var baseCatalog = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(
+            Path.Combine(sourceRoot, "assets", "i18n", "zh-CN.json")));
+        string Visible(string? value)
+        {
+            const string prefix = "{pcr:T '";
+            if (value is null) return "";
+            if (value.StartsWith(prefix, StringComparison.Ordinal) && value.EndsWith("'}", StringComparison.Ordinal))
+            {
+                var key = value[prefix.Length..^2];
+                return (string?)baseCatalog[key] ?? key;
+            }
+            return value;
+        }
         require(Array.IndexOf(nodes, Named("AccountSettings")) < Array.IndexOf(nodes, Named("GoalsInput")),
             "settings_account_entry_precedes_task_goals");
-        require(((string?)Named("BasicSettings").Attribute("Text"))?.Contains("目标通关次数", StringComparison.Ordinal) == true
+        require(Visible((string?)Named("BasicSettings").Attribute("Text")).Contains("目标通关次数", StringComparison.Ordinal)
             && !Named("GoalsInput").Descendants().Any(node => node.Name.LocalName == "ComboBox"),
             "settings_goal_editor_offers_only_clear_count");
         require(Named("MaxAttemptsInput").Ancestors().Contains(Named("RouteSettings"))
@@ -39,7 +53,7 @@ internal static class SettingsUxChecks
         require(!nodes.Any(node => (string?)node.Attribute("Name") is "MaxMinutesInput" or "ScoreTimeLimitInput"
             or "ScoreTicketLimitInput" or "ScorePresetSelector" or "ScoreActionSelector" or "ScoreLimits"
             or "UpgradeScreeningButton" or "ShopRefreshToggle")
-            && !nodes.Any(node => ((string?)node.Attribute("Content"))?.StartsWith("启用刷开局") == true),
+            && !nodes.Any(node => Visible((string?)node.Attribute("Content")).StartsWith("启用刷开局")),
             "retired_limits_presets_reroll_and_refresh_toggles_are_absent");
         var rootMarkup = XDocument.Load(Path.Combine(sourceRoot, "gui", "MFAAvalonia", "MFAAvalonia",
             "Views", "Windows", "RootView.axaml"));
@@ -51,7 +65,7 @@ internal static class SettingsUxChecks
                 .All(node => (string?)node.Attribute("ClipValueToMinMax") == "False"), "settings_numeric_inputs_preserve_invalid_drafts");
         require(new[] { "TargetScoreInput", "MinExBattlesInput", "AllowanceInput", "ScoreScreeningSelector",
                 "ScoreMinProbabilityInput", "ScoreEstimateFilterToggle" }.All(name => nodes.All(node => (string?)node.Attribute("Name") != name))
-            && !nodes.Any(node => (string?)node.Attribute("Content") == "固定模板要求完美开局"),
+            && !nodes.Any(node => Visible((string?)node.Attribute("Content")) == "固定模板要求完美开局"),
             "retired_route_and_probability_inputs_are_absent");
         require(Named("ScoreMaxRerollsInput").Ancestors().Contains(Named("SmartScoreOptions"))
             && Named("Area3BossInput").Ancestors().Contains(Named("RouteAdvancedSettings"))
@@ -65,8 +79,8 @@ internal static class SettingsUxChecks
             require(Named(name).Ancestors().Contains(Named("SmartScoreOptions"))
                 && (string?)Named(name).Attribute("Minimum") == low && (string?)Named(name).Attribute("Maximum") == high,
                 "smart_route_bounds_" + name);
-        require((string?)Named("EventSettings").Attribute("Header") == "事件策略"
-            && (string?)Named("RelicSettings").Attribute("Header") == "遗物与商店策略", "settings_event_strategy_is_independent_section");
+        require(Visible((string?)Named("EventSettings").Attribute("Header")) == "事件策略"
+            && Visible((string?)Named("RelicSettings").Attribute("Header")) == "遗物与商店策略", "settings_event_strategy_is_independent_section");
         require(new[] { "NormalWinRateInput", "ExtremeWinRateInput" }.All(name => Named(name).Ancestors().Contains(Named("EventSettings")))
             && !new[] { "NormalWinRateInput", "ExtremeWinRateInput" }.Any(name => Named(name).Ancestors().Contains(Named("RelicSettings"))),
             "settings_win_rates_live_in_event_section");
@@ -82,7 +96,7 @@ internal static class SettingsUxChecks
                 .Any(node => ((string?)node.Attribute("Text") ?? "").Contains("RelicMarkPriority", StringComparison.Ordinal))
             && !nodes.Any(node => (string?)node.Attribute("Watermark") == "加速,会心,守备,强化,弱体"),
             "settings_relic_priority_free_text_entry_removed");
-        require(nodes.Any(node => node.Name.LocalName == "TextBlock" && (string?)node.Attribute("Text") == "遗物印记优先级"),
+        require(nodes.Any(node => node.Name.LocalName == "TextBlock" && Visible((string?)node.Attribute("Text")) == "遗物印记优先级"),
             "settings_relic_priority_title");
 
         var removedInputs = new[] { "BaselineLastArea", "BaselineTarget", "DebuffPivotMinimum", "DebuffPivotTolerance" };

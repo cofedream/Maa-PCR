@@ -40,17 +40,17 @@ def result_text(report):
     if 'steps' not in report and report.get('error'):
         error = str(report['error'])
         message = {
-            'owner_denied': t('当前启动许可或设备绑定未通过核验。'),
-            'owner_reply_timeout_no_retry': t('等待执行程序回复超时。'),
-            'owner_channel_closed_or_invalid': t('与执行程序的连接中断或回复无效。'),
-            'alpha_result_publication_failed': t('本次结果记录未能正常发布。'),
-            'guide_trial_removed': t('单关试打已从正式版本移除，请取消旧任务并重新选择模块。'),
-        }.get(error, t('执行程序报告异常。'))
-        reason = t('原因：{0}', error)
+            'owner_denied': t('pcr.task_queue.contract.result_text.message'),
+            'owner_reply_timeout_no_retry': t('pcr.task_queue.contract.result_text.message_2'),
+            'owner_channel_closed_or_invalid': t('pcr.task_queue.contract.result_text.message_3'),
+            'alpha_result_publication_failed': t('pcr.task_queue.contract.result_text.message_4'),
+            'guide_trial_removed': t('pcr.task_queue.contract.result_text.message_5'),
+        }.get(error, t('pcr.task_queue.contract.result_text.message_6'))
+        reason = t('pcr.axis.report.summary_13', error)
         if report.get('source_error'):
-            reason += t('；原错误：{0}', report['source_error'])
-        return '\n'.join([t('本次执行已停止；未确认的结果不能视为成功。'), message,
-            t('请核对所选设备和游戏当前状态并保留本次日志；结果未确认时不要直接重跑、删账或换日，请交维护端核查。'),
+            reason += t('pcr.task_queue.contract.result_text', report['source_error'])
+        return '\n'.join([t('pcr.task_queue.contract.result_text_2'), message,
+            t('pcr.task_queue.contract.result_text_3'),
             reason])
     if report.get('kind') == axis_contract.KIND:
         # The axis runner owns its execution and its player-facing words; this

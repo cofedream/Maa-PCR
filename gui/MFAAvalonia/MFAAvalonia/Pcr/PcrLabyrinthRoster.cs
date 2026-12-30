@@ -45,7 +45,7 @@ public partial class PcrLabyrinthGoal : ObservableObject {
     public bool HasCustomRoster => Slots.Any(slot=>!slot.IsEmpty);
     // 自动选人时，内置候选作为名单缺失时的后备。
     public bool UsingBuiltInPlan => !HasCustomRoster;
-    public string PlanLabel => UsingBuiltInPlan ? PcrText.T("自动选人 · 备用阵容") : PcrText.T("已自定义");
+    public string PlanLabel => UsingBuiltInPlan ? PcrText.T("pcr.labyrinth.roster.plan_label_2") : PcrText.T("pcr.labyrinth.roster.plan_label");
     public string DefaultPlanText {
         get { EnsureDefaultPlan(); return defaultPlanText; }
     }
@@ -67,11 +67,11 @@ public partial class PcrLabyrinthGoal : ObservableObject {
             var slots=roster.Defaults.Select((candidates, index)=>new PcrLabyrinthDefaultSlot(
                 index+1, string.Join(" → ", candidates.Select(id=>selectable.Contains(id)
                     ? catalog.DisplayName(id)
-                    : PcrText.T("{0}（当前公会不可选）", catalog.DisplayName(id)))))).ToArray();
+                    : PcrText.T("pcr.labyrinth.roster.ensure_default_plan", catalog.DisplayName(id)))))).ToArray();
             defaultPlanText=string.Join("；", slots.Select(slot=>$"{slot.Title}：{slot.Text}"));
             grantedText=roster.Granted.Count==0
                 ? ""
-                : PcrText.T("公会附赠（不可编辑）：{0}", string.Join("、", roster.Granted.Select(catalog.DisplayName)));
+                : PcrText.T("pcr.labyrinth.roster.ensure_default_plan_2", string.Join("、", roster.Granted.Select(catalog.DisplayName)));
         } catch {
             defaultPlanText=""; grantedText="";
         }
@@ -97,7 +97,7 @@ public partial class PcrLabyrinthGoal : ObservableObject {
         } else {
             if (character.IsPlaceholder) return;
             var empty=Slots.FirstOrDefault(slot=>slot.IsEmpty);
-            if (empty is null) { RosterHint=PcrText.T("三个槽位都已选满；点击上方已选角色可移除。") ; return; }
+            if (empty is null) { RosterHint=PcrText.T("pcr.labyrinth.roster.toggle") ; return; }
             empty.Add(character);
         }
         RosterHint="";
@@ -134,7 +134,7 @@ public partial class PcrLabyrinthGoal : ObservableObject {
             }
         } catch {
             foreach (var slot in Slots) slot.ClearLoaded();
-            RosterWarning=PcrText.T("保存的开局候选无法读取，请重新选择。");
+            RosterWarning=PcrText.T("pcr.labyrinth.roster.load_opening_roster");
         }
         foreach (var slot in Slots) slot.Refresh();
         RefreshPool();
@@ -148,7 +148,7 @@ public partial class PcrLabyrinthGoal : ObservableObject {
 
 // GUI 回显用的内置默认槽位（只读）；实际执行仍由 Python 的默认表决定。
 public sealed record PcrLabyrinthDefaultSlot(int Index, string Text) {
-    public string Title => PcrText.T("槽位 {0}", Index);
+    public string Title => PcrText.T("pcr.labyrinth.roster.title", Index);
 }
 
 public sealed partial class PcrLabyrinthSlot : ObservableObject {
@@ -156,11 +156,11 @@ public sealed partial class PcrLabyrinthSlot : ObservableObject {
     public PcrLabyrinthSlot(int index, PcrLabyrinthGoal goal) { Index=index; this.goal=goal; }
     public int Index { get; }
     public PcrLabyrinthGoal Goal => goal;
-    public string Title => PcrText.T("槽位 {0}", Index);
+    public string Title => PcrText.T("pcr.labyrinth.roster.title", Index);
     public ObservableCollection<PcrLabyrinthCharacter> Candidates { get; } = new();
     public bool IsEmpty => Candidates.Count==0;
     public string HeaderText => Candidates.Count==0
-        ? PcrText.T("未选")
+        ? PcrText.T("pcr.labyrinth.roster.header_text")
         : string.Join(" → ", Candidates.Select(character=>character.Name));
     public bool Contains(PcrLabyrinthCharacter character) => Candidates.Contains(character);
     internal void Add(PcrLabyrinthCharacter character) {

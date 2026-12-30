@@ -170,7 +170,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             LoggerHelper.Error($"应用初始化失败：原因={ex.Message}", ex);
-            ShowStartupErrorAndExit(ex, MFAAvalonia.Pcr.PcrText.T("应用初始化"));
+            ShowStartupErrorAndExit(ex, MFAAvalonia.Pcr.PcrText.T("pcr.app.initialize"));
         }
     }
 
@@ -318,7 +318,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             LoggerHelper.Error($"框架初始化失败：原因={ex.Message}", ex);
-            ShowStartupErrorAndExit(ex, MFAAvalonia.Pcr.PcrText.T("框架初始化"));
+            ShowStartupErrorAndExit(ex, MFAAvalonia.Pcr.PcrText.T("pcr.app.on_framework_initialization_completed"));
         }
     }
 
@@ -666,7 +666,7 @@ public partial class App : Application
     /// </summary>
     public static void ShowStartupErrorAndExit(Exception exception, string? stage = null)
     {
-        stage ??= MFAAvalonia.Pcr.PcrText.T("启动");
+        stage ??= MFAAvalonia.Pcr.PcrText.T("pcr.app.show_startup_error_and_exit");
         // 使用原子操作检查并设置标志，确保只有一个线程能进入
         if (System.Threading.Interlocked.CompareExchange(ref _hasShownStartupError, 1, 0) != 0)
         {

@@ -293,7 +293,8 @@ internal static class PlayerLogChecks
                 filter ? "等待筛选页稳定" : "超时任务：LabySceneObserved（63）");
             if (filter)
             {
-                Check(Call(log, "ScreenshotLabel", history[1])!.ToString()!.Contains("先前识别失败原帧"), "preview_role");
+                Check(Call(log, "ScreenshotLabel", history[1], false)!.ToString()!.Contains("先前识别失败原帧"), "preview_role");
+                Check(Call(log, "ScreenshotLabel", history[1], true)!.ToString()!.Contains("先前识别失败原帧"), "preview_role_localized_falls_back_to_source");
                 Verify("history", [before, failure!, .. history], 6, "未确认空列表提示");
                 using var archive = ZipFile.OpenRead(Path.Combine(directory, $"{operation}-history.zip"));
                 var manifest = JObject.Parse(ReadEntry(archive, "manifest.json"));

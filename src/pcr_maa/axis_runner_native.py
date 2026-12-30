@@ -1172,30 +1172,30 @@ class AxisCharacters(CustomRecognition):
 def _stop_notice(reason, readback=None):
     """Short player-facing notice for a battle that was left paused."""
     if reason == 'axis_runner_carry_time_unverified':
-        return t('仅支持 90 秒普通刀。检测到返还时间确认框，程序已停止，未确认使用返还时间。')
+        return t('pcr.axis.runner.stop_notice')
     if reason == 'axis_runner_manual_start_timeout':
-        return t('等待手动开战超时，请核对游戏画面和剩余次数。程序不会重试。')
+        return t('pcr.axis.runner.stop_notice_2')
     if reason == 'axis_runner_training_formal_dialog':
-        return t('训练模式出现正式挑战确认框，已停止。请取消该次挑战。')
+        return t('pcr.axis.runner.stop_notice_3')
     if reason.startswith('axis_runner_team_recognition_failed'):
-        return t('编队选人时无法识别角色，已停止，请手动核对游戏画面后处理。')
+        return t('pcr.axis.runner.stop_notice_4')
     if reason.startswith('axis_runner_miss:ub_release:'):
         parts = reason.split(':')
-        return t('未确认第 {0} 秒的 UB 发动，请检查 AUTO／SET 与 TP 状态后手动处理。',
+        return t('pcr.axis.runner.stop_notice_5',
             parts[2] if len(parts) > 2 else '?')
     if reason.startswith('axis_runner_miss:passed_second'):
-        return t('错过了目标秒，请核对轴后手动处理。')
+        return t('pcr.axis.runner.stop_notice_6')
     if reason.startswith('axis_runner_opening_readback_mismatch'):
         words = readback_words(readback)
-        return t('读取暂停菜单后与预期不一致{0}，请手动核对并处理。',
+        return t('pcr.axis.runner.stop_notice_7',
             ('（' + words + '）') if words else '')
     if reason.startswith('axis_runner_battle_speed_unsupported'):
-        return t('战斗内倍速超出了可逐秒执行的范围，请手动核对后处理。')
+        return t('pcr.axis.runner.stop_notice_8')
     if reason.startswith('axis_runner_pause_unverified'):
-        return t('未能及时确认暂停，请核对当前画面，必要时手动暂停。')
+        return t('pcr.axis.runner.stop_notice_9')
     if reason.startswith('axis_runner_tick_'):
-        return t('战斗画面读取不明，请手动暂停并核对画面。')
-    return t('执行过程中停止，请手动核对并处理。')
+        return t('pcr.axis.runner.stop_notice_10')
+    return t('pcr.axis.runner.stop_notice_11')
 
 
 def _readback_mismatch(expected, actual):
@@ -3488,7 +3488,7 @@ class NativeAxisRunner:
                 result['pause'] = self.pause_for_user()
                 result['paused_for_user'] = bool(result['pause'].get('paused'))
                 if result['paused_for_user']:
-                    player_log.notice(t('打轴器已暂停战斗：{0}',
+                    player_log.notice(t('pcr.axis.runner.run_startup',
                         _stop_notice(result['error'], self.readback_failure)))
             if not result['paused_for_user']:
                 player_log.text('打轴器：' + _stop_notice(result['error'], self.readback_failure))

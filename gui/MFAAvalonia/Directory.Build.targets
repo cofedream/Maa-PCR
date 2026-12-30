@@ -3,4 +3,8 @@
     <!-- Optional build statistics write outside the workspace and can crash their collector under restricted permissions. -->
     <UsedAvaloniaProducts></UsedAvaloniaProducts>
   </PropertyGroup>
+  <!-- Test hosts resolve translated copy from AppContext.BaseDirectory; ship the keyed catalogs beside them. -->
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <Content Include="$(MSBuildThisFileDirectory)..\..\assets\i18n\*.json" Link="assets\i18n\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

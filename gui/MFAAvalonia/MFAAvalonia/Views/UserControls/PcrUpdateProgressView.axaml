@@ -8,20 +8,20 @@
             Background="{DynamicResource SukiCardBackground}">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
             <StackPanel Spacing="8">
-                <TextBlock Text="{pcr:T 'Maa-PCR 稳定版更新'}" FontWeight="SemiBold" />
+                <TextBlock Text="{pcr:T 'pcr.update.progress.view.version_update_settings_user_control_model'}" FontWeight="SemiBold" />
                 <TextBlock Text="{Binding PcrUpdateStatus}" TextWrapping="Wrap" />
                 <ProgressBar Minimum="0" Maximum="100" Height="8"
                              Value="{Binding PcrUpdateProgress}"
                              IsIndeterminate="{Binding PcrUpdateIndeterminate}"
                              IsVisible="{Binding !PcrCanCheck}"
-                             AutomationProperties.Name="{pcr:T 'Maa-PCR 更新进度'}" />
+                             AutomationProperties.Name="{pcr:T 'pcr.update.progress.view.version_update_settings_user_control_model_2'}" />
             </StackPanel>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
-                <Button Content="{pcr:T '取消下载'}" Command="{Binding CancelPcrDownloadCommand}"
+                <Button Content="{pcr:T 'pcr.update.progress.view.version_update_settings_user_control_model_3'}" Command="{Binding CancelPcrDownloadCommand}"
                         IsVisible="{Binding PcrUpdateDownloading}" />
-                <Button Content="{pcr:T '重试更新'}" Command="{Binding InstallPcrUpdateCommand}"
+                <Button Content="{pcr:T 'pcr.update.progress.view.version_update_settings_user_control_model_4'}" Command="{Binding InstallPcrUpdateCommand}"
                         IsVisible="{Binding PcrCanInstallOnline}" />
-                <Button Content="{pcr:T '关闭提示'}" Command="{Binding DismissPcrUpdateCommand}"
+                <Button Content="{pcr:T 'pcr.update.progress.view.version_update_settings_user_control_model_5'}" Command="{Binding DismissPcrUpdateCommand}"
                         IsVisible="{Binding !PcrUpdateDownloading}" IsEnabled="{Binding PcrCanCheck}" />
             </StackPanel>
         </Grid>

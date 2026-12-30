@@ -100,7 +100,7 @@ public partial class AdbEditorDialogViewModel : ObservableObject
             if (!TryNormalizePcrAdbTarget(AdbPath, AdbSerial, out var path, out var serial))
             {
                 ToastHelper.Warn(LangKeys.Warning.ToLocalization(),
-                    PcrText.T("请填写本机或局域网 IPv4:端口，或 emulator-串号，并选择本机已有的 adb.exe 或 HD-Adb.exe。"));
+                    PcrText.T("pcr.adb_editor_dialog_view_model.save"));
                 return;
             }
 
@@ -111,7 +111,7 @@ public partial class AdbEditorDialogViewModel : ObservableObject
             AdbSerial = serial;
             if (!vm.SelectManualPcrAdbTarget(Output))
             {
-                ToastHelper.Warn(PcrText.T("目标未保存"), PcrText.T("运行、连接或搜索中不能更换目标。"));
+                ToastHelper.Warn(PcrText.T("pcr.adb_editor_dialog_view_model.save_2"), PcrText.T("pcr.adb_editor_dialog_view_model.save_3"));
                 return;
             }
             Dialog.Dismiss();

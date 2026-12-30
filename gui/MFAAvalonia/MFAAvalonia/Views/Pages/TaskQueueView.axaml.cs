@@ -59,7 +59,7 @@ public partial class TaskQueueView : UserControl
         {
             if (guideReviewWindow.Content is MFAAvalonia.Pcr.PcrGuideReviewView existing)
             { if (accountPage) existing.ShowAccountPage(); else existing.ShowGuidePage(); }
-            guideReviewWindow.Title = accountPage ? PcrText.T("Maa PCR · 账号资料") : PcrText.T("Maa PCR · 攻略检查");
+            guideReviewWindow.Title = accountPage ? PcrText.T("pcr.task_queue_view.open_guide_review_2") : PcrText.T("pcr.task_queue_view.open_guide_review");
             guideReviewWindow.Activate(); return;
         }
         if (DataContext is not TaskQueueViewModel vm) return;
@@ -81,7 +81,7 @@ public partial class TaskQueueView : UserControl
         };
         guideReviewWindow = new SukiWindow
         {
-            Title = accountPage ? PcrText.T("Maa PCR · 账号资料") : PcrText.T("Maa PCR · 攻略检查"),
+            Title = accountPage ? PcrText.T("pcr.task_queue_view.open_guide_review_2") : PcrText.T("pcr.task_queue_view.open_guide_review"),
             Width = accountPage ? 760 : 960, Height = accountPage ? 560 : 760, MinWidth = 640, MinHeight = 460,
             Content = review
         };
@@ -132,25 +132,25 @@ public partial class TaskQueueView : UserControl
         var error = vm.PcrStartError;
         var summary = vm.PcrRunSummary;
         var full = string.IsNullOrEmpty(error) ? summary :
-            string.IsNullOrEmpty(summary) || summary == error ? error : error + "\n\n" + PcrText.T("本次结果") + "\n" + summary;
+            string.IsNullOrEmpty(summary) || summary == error ? error : error + "\n\n" + PcrText.T("pcr.task_queue.view_model.pcr_details_label") + "\n" + summary;
         var text = new SelectableTextBlock { Text = full, TextWrapping = TextWrapping.Wrap };
         var scroll = new ScrollViewer { Content = text, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var dialog = new SukiWindow { Title = vm.PcrDetailsLabel, Width = Math.Min(720, parent.Bounds.Width - 32),
             Height = Math.Min(510, parent.Bounds.Height - 32), MinWidth = 350, MinHeight = 240,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        var copy = new Button { Content = PcrText.T("复制全文"), Padding = new Thickness(14, 6) };
+        var copy = new Button { Content = PcrText.T("pcr.task_queue_view.pcr_result_on_click"), Padding = new Thickness(14, 6) };
         copy.Click += async (_, _) =>
         {
             try
             {
                 if (dialog.Clipboard == null) return;
                 await dialog.Clipboard.SetTextAsync(full);
-                copy.Content = PcrText.T("已复制");
+                copy.Content = PcrText.T("pcr.task_queue_view.pcr_result_on_click_2");
             }
-            catch { copy.Content = PcrText.T("复制失败，请选中文字复制"); }
+            catch { copy.Content = PcrText.T("pcr.task_queue_view.pcr_result_on_click_3"); }
         };
-        var close = new Button { Content = PcrText.T("返回"), Padding = new Thickness(18, 6) };
+        var close = new Button { Content = PcrText.T("pcr.task_queue_view.pcr_result_on_click_4"), Padding = new Thickness(18, 6) };
         close.Click += (_, _) => dialog.Close();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Spacing = 8, Children = { copy, close } };
@@ -175,13 +175,13 @@ public partial class TaskQueueView : UserControl
         if (!MaaProcessorManager.Instance.TryGetInstance("pcr-labyrinth-v1", out var processor)
             || processor.ViewModel is not { } accountVm || !accountVm.CanEditPcrTarget)
         {
-            current.PcrStartError = PcrText.T("共用账号暂不可编辑，请等任务结束后再打开黎明界的账号与服务器。");
+            current.PcrStartError = PcrText.T("pcr.task_queue_view.manage_shared_account_async");
             return;
         }
         var settings = accountVm.LabyrinthSettings;
         settings.HideCredentials();
         var editor = new MFAAvalonia.Pcr.PcrSharedAccountView { DataContext = accountVm };
-        var window = new SukiWindow { Title = PcrText.T("账号管理"), Width = 610, Height = Math.Min(605, owner.Bounds.Height - 16),
+        var window = new SukiWindow { Title = PcrText.T("pcr.task_queue_view.manage_shared_account_async_2"), Width = 610, Height = Math.Min(605, owner.Bounds.Height - 16),
             MinWidth = 480, MinHeight = 360, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = editor };
         window.KeyDown += (_, key) => { if (key.Key == Key.Escape) window.Close(); };
         try { await window.ShowDialog(owner); }
@@ -197,14 +197,14 @@ public partial class TaskQueueView : UserControl
         var error = vm.PcrStartError.Split('\n')[0];
         var localized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["渠道"] = PcrText.T("渠道"), ["包名"] = PcrText.T("包名"),
-            ["显示屏"] = PcrText.T("显示屏"), ["映射"] = PcrText.T("映射"),
-            ["高难"] = PcrText.T("高难"), ["困难"] = PcrText.T("困难"), ["外传"] = PcrText.T("外传"),
-            ["普通"] = PcrText.T("普通"), ["深域"] = PcrText.T("深域"), ["日程"] = PcrText.T("日程"),
-            ["圣迹"] = PcrText.T("圣迹"), ["神殿"] = PcrText.T("神殿"), ["活动"] = PcrText.T("活动"),
-            ["槽位"] = PcrText.T("槽位"), ["账号"] = PcrText.T("账号"), ["登录"] = PcrText.T("登录"),
-            ["凭据"] = PcrText.T("凭据"), ["资料"] = PcrText.T("资料"), ["缓存"] = PcrText.T("缓存"),
-            ["快照"] = PcrText.T("快照"), ["设备"] = PcrText.T("设备"), ["模拟器"] = PcrText.T("模拟器"),
+            ["渠道"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_2"), ["包名"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click"),
+            ["显示屏"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_4"), ["映射"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_3"),
+            ["高难"] = PcrText.T("pcr.interface.option.alpha_modules.very_hard.label"), ["困难"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_5"), ["外传"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_6"),
+            ["普通"] = PcrText.T("pcr.task_queue.view_model.pcr_module_name_2"), ["深域"] = PcrText.T("pcr.interface.option.alpha_modules.deep.label"), ["日程"] = PcrText.T("pcr.interface.option.alpha_modules.schedule_onekey.label"),
+            ["圣迹"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_7"), ["神殿"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_8"), ["活动"] = PcrText.T("pcr.interface.option.alpha_modules.event.label"),
+            ["槽位"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_9"), ["账号"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_11"), ["登录"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_10"),
+            ["凭据"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_12"), ["资料"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_14"), ["缓存"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_13"),
+            ["快照"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_15"), ["设备"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_17"), ["模拟器"] = PcrText.T("pcr.task_queue_view.pcr_locate_settings_on_click_16"),
         };
         // 匹配词可能是简体原文，也可能是已翻译的状态文案，两种都认。
         bool Has(params string[] words) => words.Any(word =>

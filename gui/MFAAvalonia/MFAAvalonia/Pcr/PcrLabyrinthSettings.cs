@@ -31,9 +31,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private bool credentialsDeferred;
     [ObservableProperty] private bool needsLoginChoice;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RouteSummary))] private bool reconcileLegacy;
-    public string RouteSummary => NeedsLoginChoice ? PcrText.T("请先确认旧配置的登录方式")
-        : ReconcileLegacy ? PcrText.T("本次只核对旧记录，不撤退、不开新局")
-        : UseDeviceToken ? PcrText.T("设备令牌登录 · 账号协议") : PcrText.T("账号密码登录 · 账号协议");
+    public string RouteSummary => NeedsLoginChoice ? PcrText.T("pcr.labyrinth.settings.route_summary")
+        : ReconcileLegacy ? PcrText.T("pcr.labyrinth.settings.route_summary_2")
+        : UseDeviceToken ? PcrText.T("pcr.labyrinth.settings.route_summary_3") : PcrText.T("pcr.labyrinth.settings.route_summary_4");
 
     [RelayCommand] private void ConfirmProtocol() {
         if (!ready || !vm.CanEditPcrTarget || !NeedsLoginChoice) return;
@@ -53,40 +53,40 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public SectionOverview Overview {
         get {
             var active = Goals.Where(goal => goal.Enabled).ToArray();
-            var targets = active.Length == 0 ? PcrText.T("请选择公会") : PcrText.T("{0} 个公会", active.Length);
+            var targets = active.Length == 0 ? PcrText.T("pcr.labyrinth.settings.overview_2") : PcrText.T("pcr.labyrinth.settings.overview", active.Length);
             if (active.Any(goal => goal.UsesLegacyAttemptTarget))
-                targets += PcrText.T(" · 含旧版尝试目标");
+                targets += PcrText.T("pcr.labyrinth.settings.overview_3");
             else if (active.Length > 0) {
                 var counts = active.Select(goal => int.TryParse(goal.Clears, NumberStyles.None,
                     CultureInfo.InvariantCulture, out var n) ? n : 0).ToArray();
-                targets += counts.Any(n => n is < 1 or > 999) ? PcrText.T(" · 请核对次数") : PcrText.T(" · 目标 {0} 次", counts.Sum());
+                targets += counts.Any(n => n is < 1 or > 999) ? PcrText.T("pcr.labyrinth.settings.overview_5") : PcrText.T("pcr.labyrinth.settings.overview_4", counts.Sum());
             }
 
             static string Filter(IReadOnlyList<PcrLabyrinthBossChoice> choices) =>
                 choices.Count(choice => choice.Selected) switch {
-                    0 => PcrText.T("不限"), 1 => choices.First(choice => choice.Selected).Name, var n => PcrText.T("已选 {0} 名", n)
+                    0 => PcrText.T("pcr.labyrinth.settings.filter"), 1 => choices.First(choice => choice.Selected).Name, var n => PcrText.T("pcr.labyrinth.settings.filter_2", n)
                 };
-            var condition = HasScoreOptions && EffectiveTarget != "0" ? PcrText.T(" · 目标 {0} 分", EffectiveTarget) : "";
+            var condition = HasScoreOptions && EffectiveTarget != "0" ? PcrText.T("pcr.labyrinth.settings.overview_6", EffectiveTarget) : "";
             condition += Reroll
-                ? PcrText.T(" · 最多重刷 {0} 次", IsSmartScoreRoute ? ScoreMaxRerolls : LegacyMaxRerolls) : PcrText.T(" · 不重刷");
-            if (IsSmartScoreRoute) condition += (CheckSettlement ? PcrText.T(" · 按目标核分") : PcrText.T(" · 不限结算分"))
-                + PcrText.T(" · 整局重打 {0} 次", ScoreMaxRestarts);
-            if (HasScoreOptions && MinExBattles != "0") condition += PcrText.T(" · 至少 {0} 场 EX", MinExBattles);
-            var route = bossCatalog == null ? PcrText.T("Boss 目录不可用")
-                : PcrText.T("{0}{1} · 三区 {2} · 五区 {3}", RouteMode, condition, Filter(Area3Bosses), Filter(Area5Bosses));
-            var shop = !BuyRelics ? PcrText.T("不购买、不刷新")
-                : PcrText.T("第 3、5 区刷新") + (RefreshMinBalance == "0" ? "" : PcrText.T(" · 刷新后至少留 {0} 金币", RefreshMinBalance));
-            var equipment = AutoEquip ? PcrText.T("自动装备") : PcrText.T("特别装备关闭");
-            var selection = !UseBattleModel ? PcrText.T("规则选队 · ") : FineSimulation ? PcrText.T("模型优先 · 尝试精算 · ") : PcrText.T("模型优先 · ");
+                ? PcrText.T("pcr.labyrinth.settings.overview_8", IsSmartScoreRoute ? ScoreMaxRerolls : LegacyMaxRerolls) : PcrText.T("pcr.labyrinth.settings.overview_7");
+            if (IsSmartScoreRoute) condition += (CheckSettlement ? PcrText.T("pcr.labyrinth.settings.overview_10") : PcrText.T("pcr.labyrinth.settings.overview_9"))
+                + PcrText.T("pcr.labyrinth.settings.overview_11", ScoreMaxRestarts);
+            if (HasScoreOptions && MinExBattles != "0") condition += PcrText.T("pcr.labyrinth.settings.overview_12", MinExBattles);
+            var route = bossCatalog == null ? PcrText.T("pcr.labyrinth.settings.overview_13")
+                : PcrText.T("pcr.labyrinth.settings.overview_14", RouteMode, condition, Filter(Area3Bosses), Filter(Area5Bosses));
+            var shop = !BuyRelics ? PcrText.T("pcr.labyrinth.settings.overview_15")
+                : PcrText.T("pcr.labyrinth.settings.overview_17") + (RefreshMinBalance == "0" ? "" : PcrText.T("pcr.labyrinth.settings.overview_16", RefreshMinBalance));
+            var equipment = AutoEquip ? PcrText.T("pcr.labyrinth.settings.overview_19") : PcrText.T("pcr.labyrinth.settings.overview_18");
+            var selection = !UseBattleModel ? PcrText.T("pcr.labyrinth.settings.overview_22") : FineSimulation ? PcrText.T("pcr.labyrinth.settings.overview_21") : PcrText.T("pcr.labyrinth.settings.overview_20");
             var overrides = EventChoiceItems.Count(item => item.SelectedChoiceId != null);
-            var events = HasEventChoicesStatus ? PcrText.T("事件目录不可用") : PcrText.T("连续事件{0}", EventChainPolicy)
-                + (overrides > 0 ? PcrText.T(" · 已指定 {0} 个事件", overrides) : "");
+            var events = HasEventChoicesStatus ? PcrText.T("pcr.labyrinth.settings.overview_23") : PcrText.T("pcr.labyrinth.settings.overview_24", EventChainPolicy)
+                + (overrides > 0 ? PcrText.T("pcr.labyrinth.settings.overview_25", overrides) : "");
             var custom = Goals.Count(goal => goal.HasCustomRoster);
-            var opening = HasRosterStatus || Goals.Any(goal => goal.HasRosterWarning || (goal.HasCustomRoster && goal.Slots.Any(slot => slot.IsEmpty))) ? PcrText.T("请核对开局名单")
-                : custom == 0 ? PcrText.T("全部自动选人") : PcrText.T("{0} 个公会使用自定义阵容", custom);
+            var opening = HasRosterStatus || Goals.Any(goal => goal.HasRosterWarning || (goal.HasCustomRoster && goal.Slots.Any(slot => slot.IsEmpty))) ? PcrText.T("pcr.labyrinth.settings.overview_26")
+                : custom == 0 ? PcrText.T("pcr.labyrinth.settings.overview_28") : PcrText.T("pcr.labyrinth.settings.overview_27", custom);
             return new SectionOverview(targets, route,
-                PcrText.T("{0}Boss {1} · {2} · 玩家评分 {3}%", selection, BossMode, equipment, PlayerWeight),
-                shop, events, opening, PcrText.T("{0} 毫秒 · {1}", ResponseIntervalMs, AutoDatabaseUpdate ? PcrText.T("自动检查更新") : PcrText.T("不检查更新")));
+                PcrText.T("pcr.labyrinth.settings.overview_29", selection, BossMode, equipment, PlayerWeight),
+                shop, events, opening, PcrText.T("pcr.labyrinth.settings.overview_30", ResponseIntervalMs, AutoDatabaseUpdate ? PcrText.T("pcr.labyrinth.settings.overview_32") : PcrText.T("pcr.labyrinth.settings.overview_31")));
         }
     }
     public bool CanEditCredentials => !credentialsDeferred;
@@ -149,10 +149,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     }
     private static async Task<bool> PromptServerSwitchAsync(PcrLabyrinthServer target) {
         var result=await SukiMessageBox.ShowDialog(new SukiMessageBoxHost {
-            Content=PcrText.T("切换到“{0}”会清空当前账号保存的玩家 ID、登录账号和密码，切换后需要重新填写。是否继续切换渠道？", target.Name),
+            Content=PcrText.T("pcr.labyrinth.settings.prompt_server_switch_async", target.Name),
             ActionButtonsPreset=SukiMessageBoxButtons.YesNo,
             IconPreset=SukiMessageBoxIcons.Warning
-        },new SukiMessageBoxOptions { Title=PcrText.T("切换渠道确认") });
+        },new SukiMessageBoxOptions { Title=PcrText.T("pcr.labyrinth.settings.suki_message_box_options") });
         return result is SukiMessageBoxResult.Yes;
     }
     private async Task ConfirmServerSwitchAsync(PcrLabyrinthServer target) {
@@ -162,32 +162,32 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         catch { confirmed=false; }
         ResetServerSelector();
         if (!confirmed) {
-            CredentialsStatus=PcrText.T("已取消切换渠道；当前服务器的账号、密码和玩家 ID 保持不变。");
+            CredentialsStatus=PcrText.T("pcr.labyrinth.settings.confirm_server_switch_async");
             return;
         }
         if (Server!=original || !target.IsEnabled) return;
         Server=target.Id;
     }
-    public string LoginLabel => Server=="cn-bilibili" ? PcrText.T("登录账号") : PcrText.T("渠道登录 UID");
-    public string PasswordLabel => Server=="cn-bilibili" ? PcrText.T("密码") : PcrText.T("渠道 access_key");
+    public string LoginLabel => Server=="cn-bilibili" ? PcrText.T("pcr.labyrinth.settings.login_label_2") : PcrText.T("pcr.labyrinth.settings.login_label");
+    public string PasswordLabel => Server=="cn-bilibili" ? PcrText.T("pcr.labyrinth.settings.password_label") : PcrText.T("pcr.labyrinth.settings.password_label_2");
     public string LoginHint => UseDeviceToken
         ? Server=="cn-tencent"
-            ? PcrText.T("从所选模拟器读取已登录的微信或 QQ 游戏状态，并向应用宝渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。")
+            ? PcrText.T("pcr.labyrinth.settings.login_hint")
             : Server=="cn-oppo"
-                ? PcrText.T("从所选模拟器读取已登录的 OPPO 账号 ticket，并向渠道换取登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。")
+                ? PcrText.T("pcr.labyrinth.settings.login_hint_2")
             : Server=="cn-bilibili"
-                ? PcrText.T("从所选模拟器读取已登录账号的 SDK 令牌（需要模拟器已开启 root，且游戏至少登录过一次）；已保存的账号密码会保留但不会使用或发送，令牌只在本次运行内存中使用。B 服可切回账号密码继续使用原凭据。")
+                ? PcrText.T("pcr.labyrinth.settings.login_hint_3")
                 : DeviceTokenReaderAvailable
-                    ? PcrText.T("从所选模拟器读取该渠道已登录账号的登录令牌（需要模拟器已开启 root，且游戏至少登录过一次）；不会使用已保存的账号密码，令牌只在本次运行内存中使用。")
-                    : CurrentChannel?.DisplayTip ?? PcrText.T("当前渠道暂不可用，请重新选择渠道。")
+                    ? PcrText.T("pcr.labyrinth.settings.login_hint_4")
+                    : CurrentChannel?.DisplayTip ?? PcrText.T("pcr.labyrinth.settings.login_hint_5")
         : Server=="cn-bilibili"
-            ? PcrText.T("填写 B 站账号和密码；账号须与模拟器中的游戏一致。")
+            ? PcrText.T("pcr.labyrinth.settings.login_hint_6")
             : LoginModeTip;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool isPaused;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PauseLabel))] private bool pausePending;
-    public string PauseLabel => PausePending ? PcrText.T("正在等待暂停…") : IsPaused ? PcrText.T("继续") : PcrText.T("暂停");
+    public string PauseLabel => PausePending ? PcrText.T("pcr.labyrinth.settings.pause_label_2") : IsPaused ? PcrText.T("pcr.labyrinth.settings.pause_label_3") : PcrText.T("pcr.labyrinth.settings.pause_label");
     [ObservableProperty, NotifyPropertyChangedFor(nameof(DeleteAccountText))] private bool deleteAccountPending;
-    public string DeleteAccountText => DeleteAccountPending ? PcrText.T("确认删除所选账号") : PcrText.T("删除所选账号");
+    public string DeleteAccountText => DeleteAccountPending ? PcrText.T("pcr.labyrinth.settings.delete_account_text_2") : PcrText.T("pcr.labyrinth.settings.delete_account_text");
     public PcrLabyrinthAccount? SelectedAccount {
         get => selectedAccount;
         set {
@@ -197,7 +197,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             try {
                 accountLibrary!.Save(Accounts.ToArray(),value.Id);
                 SetProperty(ref selectedAccount,value); ApplyAccount(value); vm.NotifyPcrSelectionChanged();
-            } catch (Exception ex) { Status=PcrText.T("保存失败：{0}", ex.Message); OnPropertyChanged(nameof(SelectedAccount)); }
+            } catch (Exception ex) { Status=PcrText.T("pcr.labyrinth.settings.selected_account", ex.Message); OnPropertyChanged(nameof(SelectedAccount)); }
         }
     }
     partial void OnServerChanged(string value) {
@@ -234,9 +234,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         OnPropertyChanged(nameof(DeviceTokenReaderAvailable));
         CredentialsStatus=UseDeviceToken
             ? DeviceTokenReaderAvailable
-                ? PcrText.T("服务器已更改，请重新填写该服务器的玩家 ID；登录令牌将在开始时从模拟器读取。")
-                : CurrentChannel?.DisplayTip ?? PcrText.T("服务器已更改；当前渠道暂不可用，请重新选择。")
-            : PcrText.T("服务器已更改，请重新填写该服务器的玩家 ID、登录 UID 与凭据。");
+                ? PcrText.T("pcr.labyrinth.settings.on_server_changed")
+                : CurrentChannel?.DisplayTip ?? PcrText.T("pcr.labyrinth.settings.on_server_changed_2")
+            : PcrText.T("pcr.labyrinth.settings.on_server_changed_3");
         NetworkCheckStatus="";
         if (UseDeviceToken) BeginRootCheck();
     }
@@ -256,12 +256,12 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             var wasReady=ready; ready=false;
             try { ShowCredentials=false; } finally { ready=wasReady; }
             CredentialsStatus=DeviceTokenReaderAvailable
-                ? PcrText.T("从模拟器读取登录令牌：需要模拟器已开启 root 且游戏已登录；已保存的账号密码会保留但不会使用或发送。")
-                : CurrentChannel?.DisplayTip ?? PcrText.T("当前渠道暂不可用，请重新选择渠道。");
+                ? PcrText.T("pcr.labyrinth.settings.on_login_mode_changed")
+                : CurrentChannel?.DisplayTip ?? PcrText.T("pcr.labyrinth.settings.login_hint_5");
         } else {
             CredentialsStatus=string.IsNullOrEmpty(Username) && string.IsNullOrEmpty(Password)
-                ? PcrText.T("已切换到账号密码登录；请填写 B 站账号和密码，保存时会加密。")
-                : PcrText.T("已切换到账号密码登录；已保留原账号密码，保存时会加密。");
+                ? PcrText.T("pcr.labyrinth.settings.on_login_mode_changed_2")
+                : PcrText.T("pcr.labyrinth.settings.on_login_mode_changed_3");
         }
         OnPropertyChanged(nameof(SelectedLoginMode));
         OnPropertyChanged(nameof(TokenSource));
@@ -277,8 +277,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (vm.CanEditPcrTarget) SaveCore(automatic:true);
         if (UseDeviceToken) BeginRootCheck();
     }
-    public string[] SpecialEquipmentModes { get; } = { PcrText.T("关闭"), PcrText.T("自动装备") };
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(AutoEquip))] private string specialEquipmentMode = PcrText.T("关闭");
+    public string[] SpecialEquipmentModes { get; } = { PcrText.T("pcr.interface.option.alpha_rewards_final.no.label"), PcrText.T("pcr.labyrinth.settings.overview_19") };
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(AutoEquip))] private string specialEquipmentMode = PcrText.T("pcr.interface.option.alpha_rewards_final.no.label");
     public bool AutoEquip => SpecialEquipmentMode == SpecialEquipmentModes[1];
     [ObservableProperty] private bool specialEquipmentNormal = true;
     [ObservableProperty] private bool specialEquipmentEx = true;
@@ -289,12 +289,12 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty, NotifyPropertyChangedFor(nameof(BattleModelHint))] private bool useBattleModel = true;
     [ObservableProperty] private bool fineSimulation = true;
     public string BattleModelHint => !UseBattleModel
-        ? PcrText.T("EX 和 Boss 按规则选队。普通战优先沿用上队。")
-        : (Difficulty is "1" or "2" or "3" or "4" ? PcrText.T("模型主要用难度 5 的数据训练，当前难度的排序仅供参考。") : "")
-            + PcrText.T("普通战先比较原队与速杀队。模型不可用或角色资料不匹配时按规则选队。");
+        ? PcrText.T("pcr.labyrinth.settings.battle_model_hint")
+        : (Difficulty is "1" or "2" or "3" or "4" ? PcrText.T("pcr.labyrinth.settings.battle_model_hint_2") : "")
+            + PcrText.T("pcr.labyrinth.settings.battle_model_hint_3");
     public ObservableCollection<PcrLabyrinthGoal> Goals { get; }
     internal static readonly IReadOnlyDictionary<string, string> RouteLabels = new Dictionary<string, string> {
-        ["value"]=PcrText.T("价值路线 v2"), ["template"]=PcrText.T("固定模板路线"), ["stable"]=PcrText.T("稳定通关"), ["fast"]=PcrText.T("快速通关"), ["score"]=PcrText.T("冲分"), ["smart_score"]=PcrText.T("智能冲分")
+        ["value"]=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings"), ["template"]=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_3"), ["stable"]=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_6"), ["fast"]=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_4"), ["score"]=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_2"), ["smart_score"]=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_5")
     };
     public string[] RouteModes { get; } = [RouteLabels["smart_score"], RouteLabels["stable"], RouteLabels["fast"]];
     private string? RouteKey => RouteLabels.FirstOrDefault(pair => pair.Value == RouteMode).Key;
@@ -302,15 +302,15 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     public bool IsTemplateRoute => RouteKey == "template";
     public bool IsScoreRoute => RouteKey == "score";
     public string RouteHint => RouteKey switch {
-        "stable" => PcrText.T("尽量避开 EX 战，优先选择连结和遗物。未指定斗技场选项时，优先选预计胜率较高的一方。"),
-        "fast" => PcrText.T("优先减少地图战斗，再减少事件和商店。未指定斗技场选项时，优先选普通战。"),
-        "smart_score" => PcrText.T("根据地图、强化和商店预算估分，进图后按实际收益调整路线。"),
-        "score" => PcrText.T("按通关和预计获得的角色、遗物选取高分路线。估分不含商店购买和随机事件收益。"),
-        "template" => PcrText.T("按固定的节点顺序选路。要求完美开局时，各列都要符合模板。"),
-        _ => PcrText.T("按地图连线寻找高价值节点。容差越大，可接受的路线越多。")
+        "stable" => PcrText.T("pcr.labyrinth.settings.route_hint"),
+        "fast" => PcrText.T("pcr.labyrinth.settings.route_hint_2"),
+        "smart_score" => PcrText.T("pcr.labyrinth.settings.route_hint_3"),
+        "score" => PcrText.T("pcr.labyrinth.settings.route_hint_4"),
+        "template" => PcrText.T("pcr.labyrinth.settings.route_hint_5"),
+        _ => PcrText.T("pcr.labyrinth.settings.route_hint_6")
     };
     private int ExLimit => int.TryParse(Difficulty, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n == 1 ? 16 : 29;
-    public string[] ThirdChoices { get; } = { PcrText.T("必须遗物"), PcrText.T("必须事件"), PcrText.T("两者都行") };
+    public string[] ThirdChoices { get; } = { PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_9"), PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_8"), PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_7") };
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RouteHint), nameof(BattleModelHint), nameof(TargetScoreHint), nameof(OpeningScoreHint))] private string difficulty = "5";
     [ObservableProperty] private bool buyRelics = true;
     [ObservableProperty]
@@ -319,13 +319,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         nameof(AutoScreening), nameof(Reroll), nameof(OpeningScoreHint), nameof(SelectedRoute), nameof(IsLegacyRoute),
         nameof(ShowScoreMigrationNotice), nameof(ShowLegacyRouteNotice), nameof(LegacyRouteSummary),
         nameof(HasLegacyMinimum))]
-    private string routeMode = PcrText.T("价值路线 v2");
+    private string routeMode = PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings");
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasScoreTarget), nameof(LegacyRouteSummary), nameof(OpeningScoreHint))]
     private string targetScore = "0";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasLegacyMinimum), nameof(LegacyMinimumHint))] private string minExBattles = "0";
     [ObservableProperty] private bool adaptiveShop;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LegacyRouteSummary))] private string allowance = "1";
-    [ObservableProperty] private string thirdChoice = PcrText.T("必须遗物");
+    [ObservableProperty] private string thirdChoice = PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_9");
     [ObservableProperty, NotifyPropertyChangedFor(nameof(LegacyRouteSummary))] private bool perfectStart = true;
     public IReadOnlyList<PcrLabyrinthBossChoice> Area3Bosses { get; }
     public IReadOnlyList<PcrLabyrinthBossChoice> Area5Bosses { get; }
@@ -333,8 +333,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [NotifyPropertyChangedFor(nameof(HasBossFilterStatus))]
     private string bossFilterStatus = "";
     public bool HasBossFilterStatus => BossFilterStatus.Length>0;
-    public string[] BossModes { get; } = { PcrText.T("多队"), PcrText.T("单队") };
-    [ObservableProperty] private string bossMode = PcrText.T("单队");
+    public string[] BossModes { get; } = { PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_11"), PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_10") };
+    [ObservableProperty] private string bossMode = PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_10");
     [ObservableProperty] private string deploymentWeights = "1,0.35,0.2";
     [ObservableProperty] private string damageWeight = "0.5";
     [ObservableProperty] private string survivalWeight = "0.23";
@@ -365,8 +365,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [ObservableProperty] private string area3ShopMinRelicRarity = "0";
     [ObservableProperty] private string normalWinRate = "95";
     [ObservableProperty] private string extremeWinRate = "70";
-    public string[] EventChainPolicies { get; } = { PcrText.T("自动（按预计收益）"), PcrText.T("优先继续"), PcrText.T("优先停止") };
-    [ObservableProperty] private string eventChainPolicy = PcrText.T("自动（按预计收益）");
+    public string[] EventChainPolicies { get; } = { PcrText.T("pcr.labyrinth.events.pcr_labyrinth_event_setting"), PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_13"), PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_12") };
+    [ObservableProperty] private string eventChainPolicy = PcrText.T("pcr.labyrinth.events.pcr_labyrinth_event_setting");
     public ObservableCollection<PcrLabyrinthEventSetting> EventChoiceItems { get; } = new();
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasEventChoicesStatus))]
@@ -381,32 +381,32 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     [NotifyPropertyChangedFor(nameof(CredentialMask), nameof(CredentialsVisibilityText))]
     private bool showCredentials;
     public char CredentialMask => ShowCredentials ? '\0' : '*';
-    public string CredentialsVisibilityText => ShowCredentials ? PcrText.T("隐藏") : PcrText.T("查看");
-    [ObservableProperty] private string credentialsStatus = PcrText.T("玩家 ID 与账号凭据自动加密保存到本机当前 Windows 用户。");
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText))] private string status = PcrText.T("修改后自动保存。重新开始会撤退并核对返票。");
+    public string CredentialsVisibilityText => ShowCredentials ? PcrText.T("pcr.labyrinth.settings.credentials_visibility_text_2") : PcrText.T("pcr.labyrinth.settings.credentials_visibility_text");
+    [ObservableProperty] private string credentialsStatus = PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_14");
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(SaveButtonText))] private string status = PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_15");
     // Status is display text; a few start/cleanup paths may surface raw exception text too.
-    private bool StatusIsSaveFailure => Status.StartsWith(PcrText.T("保存失败："), StringComparison.Ordinal)
+    private bool StatusIsSaveFailure => Status.StartsWith(PcrText.T("pcr.labyrinth.settings.status_is_save_failure"), StringComparison.Ordinal)
         || Status.StartsWith("保存失败：", StringComparison.Ordinal);
-    public string SaveButtonText => credentialsDirty || StatusIsSaveFailure ? PcrText.T("重试保存") : PcrText.T("重新保存");
-    public string AccountSummary => NeedsLoginChoice ? PcrText.T("请先确认旧配置的登录方式。")
-        : credentialsDirty ? PcrText.T("账号有未保存修改，请展开后重试。")
+    public string SaveButtonText => credentialsDirty || StatusIsSaveFailure ? PcrText.T("pcr.labyrinth.settings.save_button_text_2") : PcrText.T("pcr.labyrinth.settings.save_button_text");
+    public string AccountSummary => NeedsLoginChoice ? PcrText.T("pcr.labyrinth.settings.account_summary")
+        : credentialsDirty ? PcrText.T("pcr.labyrinth.settings.account_summary_2")
         : string.IsNullOrWhiteSpace(ExpectedPlayerId)
-            || (!UseDeviceToken && (string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password))) ? PcrText.T("账号待填写，展开后设置。")
+            || (!UseDeviceToken && (string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password))) ? PcrText.T("pcr.labyrinth.settings.account_summary_3")
         : UseDeviceToken
-            ? DeviceTokenReaderAvailable ? PcrText.T("从模拟器读取登录令牌（需 root），不使用已保存密码。") : CurrentChannel?.DisplayTip ?? PcrText.T("当前渠道暂不可用。")
-            : PcrText.T("账号已填写，默认隐藏。");
-    [ObservableProperty] private string progress = PcrText.T("尚未开始");
+            ? DeviceTokenReaderAvailable ? PcrText.T("pcr.labyrinth.settings.account_summary_4") : CurrentChannel?.DisplayTip ?? PcrText.T("pcr.labyrinth.settings.account_summary_5")
+            : PcrText.T("pcr.labyrinth.settings.account_summary_6");
+    [ObservableProperty] private string progress = PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_16");
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(NetworkCheckText), nameof(HasNetworkCheckStatus))]
     private bool networkCheckPending;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNetworkCheckStatus))]
     private string networkCheckStatus = "";
-    public string NetworkCheckText => NetworkCheckPending ? PcrText.T("正在自检…") : PcrText.T("网络自检");
+    public string NetworkCheckText => NetworkCheckPending ? PcrText.T("pcr.labyrinth.settings.network_check_text") : PcrText.T("pcr.labyrinth.settings.network_check_text_2");
     public bool HasNetworkCheckStatus => NetworkCheckStatus.Length>0;
     // A completed report is discarded when the account or channel it was
     // started from has changed; the in-flight child is cancelled.
-    private static string StaleNetworkCheckStatus => PcrText.T("自检期间已切换账号或渠道，本次结果已丢弃，请重新自检。");
+    private static string StaleNetworkCheckStatus => PcrText.T("pcr.labyrinth.settings.stale_network_check_status");
     private CancellationTokenSource? networkCheckCancel;
     // Root precheck on switching to the root-backed token mode mirrors the
     // worker's adb root acquisition; the worker still rechecks at task start.
@@ -449,8 +449,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 selectedAccount.Settings=InitialAccountSettings(newAccount:true);
             ApplyAccount(selectedAccount);
         } catch (Exception ex) {
-            Status=PcrText.T("保存的黎明界账号库无法读取，原内容已保留：{0}", ex.Message);
-            CredentialsStatus=PcrText.T("未加载账号凭据，请保留原配置并导出诊断记录。");
+            Status=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_17", ex.Message);
+            CredentialsStatus=PcrText.T("pcr.labyrinth.settings.pcr_labyrinth_settings_18");
         }
         foreach (var g in Goals) g.PropertyChanged+=(_,_)=>SaveCore(automatic:true);
         ready=true;
@@ -462,7 +462,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             foreach (var info in catalog.Events.Where(info => info.Configurable)) EventChoiceItems.Add(new PcrLabyrinthEventSetting(info,this));
             EventChoicesStatus="";
         } catch (Exception ex) {
-            EventChoicesStatus=PcrText.T("事件目录加载失败，事件选项保持已保存值：{0}", ex.Message);
+            EventChoicesStatus=PcrText.T("pcr.labyrinth.settings.load_event_choices", ex.Message);
         }
     }
     private void ApplySavedEventChoices() {
@@ -488,13 +488,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private void ApplyBossFilters(JObject? route) {
         // 目录加载失败时保持可见错误；不把“无法读取目录”静默当成“不限制”。
         if (bossCatalog is null) {
-            BossFilterStatus=PcrText.T("Boss 目录加载失败，Boss 筛选暂不可用：{0}", bossCatalogError);
+            BossFilterStatus=PcrText.T("pcr.labyrinth.settings.apply_boss_filters", bossCatalogError);
             return;
         }
         var ignored=new List<int>();
         ApplyBossSelection(Area3Bosses,3,route?["area3_bosses"],ignored);
         ApplyBossSelection(Area5Bosses,5,route?["area5_bosses"],ignored);
-        BossFilterStatus=ignored.Count==0 ? "" : PcrText.T("已忽略不再支持的 Boss ID：{0}。", string.Join(",",ignored));
+        BossFilterStatus=ignored.Count==0 ? "" : PcrText.T("pcr.labyrinth.settings.apply_boss_filters_2", string.Join(",",ignored));
     }
     private void ApplyBossSelection(IReadOnlyList<PcrLabyrinthBossChoice> choices,int area,JToken? token,List<int> ignored) {
         var requested=token is JArray array
@@ -549,13 +549,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                     // history. Device-token login hides them and never sends them.
                     ShowCredentials=false;
                     CredentialsStatus=DeviceTokenReaderAvailable
-                        ? PcrText.T("当前使用从模拟器读取令牌；历史账号密码仍加密保留，不会使用或发送，B 服切回账号密码登录后可继续使用。")
-                        : CurrentChannel?.DisplayTip ?? PcrText.T("当前渠道暂不可用，请重新选择服务器。");
+                        ? PcrText.T("pcr.labyrinth.settings.apply_account")
+                        : CurrentChannel?.DisplayTip ?? PcrText.T("pcr.labyrinth.settings.apply_account_2");
                 }
             } else CredentialsStatus = credentialsDeferred
-                ? PcrText.T("已保留原账号，请先确认登录方式。") : PcrText.T("本账号尚未保存协议凭据。");
+                ? PcrText.T("pcr.labyrinth.settings.apply_account_3") : PcrText.T("pcr.labyrinth.settings.apply_account_4");
             ShowCredentials=false; DeleteAccountPending=false;
-            Status=Servers.Any(item=>item.Id==Server) ? PcrText.T("已载入所选账号的黎明界设置。") : PcrText.T("未知服务器，请重新选择服务器并填写凭据。");
+            Status=Servers.Any(item=>item.Id==Server) ? PcrText.T("pcr.labyrinth.settings.apply_account_5") : PcrText.T("pcr.labyrinth.settings.apply_account_6");
             relicPriorityMigrated=HasRelicPriorityNotice;
         } finally { ready=wasReady; switchingAccount=false; }
         FlushRelicPriorityMigration();
@@ -703,17 +703,17 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     }
     [RelayCommand] public void AddAccount() {
         if (!vm.CanEditPcrTarget || !SaveBeforeAccountChange()) return;
-        if (Accounts.Count>=100) { Status=PcrText.T("账号库最多保存 100 个账号。"); return; }
+        if (Accounts.Count>=100) { Status=PcrText.T("pcr.labyrinth.settings.add_account"); return; }
         var account=new PcrLabyrinthAccount(Guid.NewGuid().ToString("N"),$"账号 {Accounts.Count+1}","cn-bilibili",InitialAccountSettings(newAccount:true),"");
         try {
             accountLibrary!.Save(Accounts.Append(account).ToArray(),account.Id);
             Accounts.Add(account); selectedAccount=account; OnPropertyChanged(nameof(SelectedAccount)); ApplyAccount(account);
             vm.NotifyPcrSelectionChanged();
-        } catch (Exception ex) { Status=PcrText.T("保存失败：{0}", ex.Message); }
+        } catch (Exception ex) { Status=PcrText.T("pcr.labyrinth.settings.selected_account", ex.Message); }
     }
     [RelayCommand] public void DeleteAccount() {
         if (!vm.CanEditPcrTarget || selectedAccount is null || accountLibrary is null) return;
-        if (!DeleteAccountPending) { DeleteAccountPending=true; Status=PcrText.T("再次点击确认删除该账号及其保存的设置；其他账号保持。"); return; }
+        if (!DeleteAccountPending) { DeleteAccountPending=true; Status=PcrText.T("pcr.labyrinth.settings.delete_account"); return; }
         var removed=selectedAccount;
         var remaining=Accounts.Where(account=>account!=removed).ToList();
         if (remaining.Count==0) remaining.Add(new PcrLabyrinthAccount(Guid.NewGuid().ToString("N"),"账号 1","cn-bilibili",InitialAccountSettings(newAccount:true),""));
@@ -723,7 +723,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             Accounts.Remove(removed); if (Accounts.Count==0) Accounts.Add(remaining[0]);
             selectedAccount=remaining[0]; OnPropertyChanged(nameof(SelectedAccount)); ApplyAccount(selectedAccount);
             vm.NotifyPcrSelectionChanged();
-        } catch (Exception ex) { Status=PcrText.T("保存失败：{0}", ex.Message); }
+        } catch (Exception ex) { Status=PcrText.T("pcr.labyrinth.settings.selected_account", ex.Message); }
     }
     public JObject GetPersonalScores() => (JObject)personalScores.DeepClone();
     public void ApplyPersonalScores(JObject values) {
@@ -741,7 +741,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             characterCatalog ??= CreateCharacterCatalog();
             RosterStatus="";
             return characterCatalog;
-        } catch (Exception ex) { RosterStatus=PcrText.T("角色图鉴加载失败：{0}", ex.Message); return null; }
+        } catch (Exception ex) { RosterStatus=PcrText.T("pcr.labyrinth.settings.try_character_catalog", ex.Message); return null; }
     }
     internal IReadOnlyList<PcrLabyrinthCharacter> PoolForGuild(PcrLabyrinthGoal goal) {
         if (TryCharacterCatalog() is not { } catalog) return Array.Empty<PcrLabyrinthCharacter>();
@@ -751,7 +751,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         return roster.Characters;
     }
     internal PcrLabyrinthCharacter PlaceholderCharacter(string id) =>
-        new(id, PcrText.T("未列入预置名单（{0}）", id), PcrLabyrinthCharacterCatalog.Normalize(id), null, placeholder:true);
+        new(id, PcrText.T("pcr.labyrinth.settings.placeholder_character", id), PcrLabyrinthCharacterCatalog.Normalize(id), null, placeholder:true);
     internal void RosterEdited() {
         if (!ready) return;
         vm.NotifyPcrSelectionChanged();
@@ -795,13 +795,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     // mid-run, so this reports fixed reachability facts and never blocks Start.
     [RelayCommand] public async Task CheckNetworkAsync() {
         if (NetworkCheckPending || !ready) return;
-        if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) { NetworkCheckStatus=PcrText.T("任务或连接进行中，不能自检。"); return; }
+        if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) { NetworkCheckStatus=PcrText.T("pcr.labyrinth.settings.check_network_async"); return; }
         var startedAccount=SelectedAccount;
         var startedServer=Server;
         using var cancel=new CancellationTokenSource();
         networkCheckCancel=cancel;
         NetworkCheckPending=true;
-        NetworkCheckStatus=PcrText.T("正在检查游戏服和登录服的连接…");
+        NetworkCheckStatus=PcrText.T("pcr.labyrinth.settings.check_network_async_2");
         try {
             var report=await PcrLabyrinthNetworkCheck.RunAsync(startedServer,cancel.Token);
             if (cancel.IsCancellationRequested
@@ -813,10 +813,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             NetworkCheckStatus=PcrLabyrinthNetworkCheck.Describe(report);
             vm.Processor.AddLog(NetworkCheckStatus);
         } catch (OperationCanceledException) {
-            NetworkCheckStatus=cancel.IsCancellationRequested ? StaleNetworkCheckStatus : PcrText.T("网络自检超时，请稍后重试。");
+            NetworkCheckStatus=cancel.IsCancellationRequested ? StaleNetworkCheckStatus : PcrText.T("pcr.labyrinth.settings.check_network_async_3");
         } catch (Exception ex) {
-            NetworkCheckStatus=PcrText.T("网络自检未完成：{0}", ex is InvalidOperationException or InvalidDataException
-                ? ex.Message : PcrText.T("请稍后重试。"));
+            NetworkCheckStatus=PcrText.T("pcr.labyrinth.settings.check_network_async_4", ex is InvalidOperationException or InvalidDataException
+                ? ex.Message : PcrText.T("pcr.labyrinth.settings.check_network_async_5"));
         } finally {
             if (ReferenceEquals(networkCheckCancel,cancel)) networkCheckCancel=null;
             NetworkCheckPending=false;
@@ -831,13 +831,13 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         CancelRootCheck();
         if (!ready || NeedsLoginChoice || !UseDeviceToken) return;
         if (!DeviceTokenReaderAvailable) {
-            CredentialsStatus=CurrentChannel?.DisplayTip ?? PcrText.T("当前渠道暂不可用，请重新选择服务器。");
+            CredentialsStatus=CurrentChannel?.DisplayTip ?? PcrText.T("pcr.labyrinth.settings.apply_account_2");
             return;
         }
         if (!vm.CanEditPcrTarget || PcrProfileRunGate.Busy) return;
         if (vm.CurrentDevice is not AdbDeviceInfo device
             || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(device.AdbPath,device.AdbSerial,out var adbPath,out var serial)) {
-            CredentialsStatus=PcrText.T("请先在设备栏选择有效的 ADB 目标，再检查模拟器 root 权限；开始任务时仍会再次检查。");
+            CredentialsStatus=PcrText.T("pcr.labyrinth.settings.begin_root_check");
             return;
         }
         var generation=rootCheckGeneration;
@@ -845,7 +845,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         var startedAccount=SelectedAccount;
         var cancel=new CancellationTokenSource();
         rootCheckCancel=cancel;
-        CredentialsStatus=PcrText.T("正在检查所选模拟器的 root 权限…");
+        CredentialsStatus=PcrText.T("pcr.labyrinth.settings.begin_root_check_2");
         _=CheckRootAsync(generation,adbPath,serial,startedServer,startedAccount,cancel);
     }
     private async Task CheckRootAsync(int generation,string adbPath,string serial,string startedServer,
@@ -858,14 +858,14 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 || !AdbEditorDialogViewModel.TryNormalizePcrAdbTarget(current.AdbPath,current.AdbSerial,out var nowPath,out var nowSerial)
                 || !string.Equals(nowPath,adbPath,StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(nowSerial,serial,StringComparison.Ordinal)) {
-                CredentialsStatus=PcrText.T("所选 ADB 目标已更改；开始任务时会重新检查 root 权限。");
+                CredentialsStatus=PcrText.T("pcr.labyrinth.settings.check_root_async");
                 return;
             }
             CredentialsStatus=result.Message;
         } catch (OperationCanceledException) {
         } catch {
             if (cancel.IsCancellationRequested || generation!=rootCheckGeneration || !ready || !UseDeviceToken) return;
-            CredentialsStatus=PcrText.T("检查模拟器 root 权限未完成；请稍后重试。开始任务时仍会再次检查。");
+            CredentialsStatus=PcrText.T("pcr.labyrinth.root.check.run_async_5");
         } finally {
             if (ReferenceEquals(rootCheckCancel,cancel)) rootCheckCancel=null;
             cancel.Dispose();
@@ -882,10 +882,10 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 var name=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account.Server+"\0"+id.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant()+".bin";
                 File.Delete(Path.Combine(PcrRuntimePaths.ResolveDataRepository(AppContext.BaseDirectory),"data","auth",name));
             } finally { CryptographicOperations.ZeroMemory(bytes); }
-        } catch { CredentialsStatus=PcrText.T("账号已保存；旧登录缓存清理失败。修改后的凭据不会复用旧令牌。"); }
+        } catch { CredentialsStatus=PcrText.T("pcr.labyrinth.settings.clear_sdk_session"); }
     }
     private void LoadCredentials(string encrypted) {
-        if (string.IsNullOrEmpty(encrypted)) { CredentialsStatus=PcrText.T("请填写所选账号的玩家 ID 和登录凭据；保存时会加密。"); return; }
+        if (string.IsNullOrEmpty(encrypted)) { CredentialsStatus=PcrText.T("pcr.labyrinth.settings.load_credentials"); return; }
         try {
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             var bytes=ProtectedData.Unprotect(Convert.FromBase64String(encrypted),null,DataProtectionScope.CurrentUser);
@@ -896,9 +896,9 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 ExpectedPlayerId=(string)data["expected_player_id"]!;
                 Username=(string)data["username"]!;
                 Password=(string)data["password"]!;
-                CredentialsStatus=PcrText.T("已载入本机加密保存的账号凭据；点击查看可显示。");
+                CredentialsStatus=PcrText.T("pcr.labyrinth.settings.load_credentials_2");
             } finally { CryptographicOperations.ZeroMemory(bytes); }
-        } catch { CredentialsStatus=PcrText.T("账号凭据无法解密，原有保存内容已保留；请在原 Windows 用户下打开，或重新填写。"); }
+        } catch { CredentialsStatus=PcrText.T("pcr.labyrinth.settings.load_credentials_3"); }
     }
     private void SaveCredentials() {
         if (!credentialsDirty) return;
@@ -911,8 +911,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             finally { CryptographicOperations.ZeroMemory(bytes); }
             PersistAccount(selectedAccount?.Settings ?? new JObject(),encrypted);
             credentialsDirty=false;
-            CredentialsStatus=PcrText.T("账号凭据已加密保存；重开软件自动载入。");
-        } catch { CredentialsStatus=PcrText.T("账号凭据保存失败，原有保存内容已保留；请重试。输入内容仍可用于本次运行。"); }
+            CredentialsStatus=PcrText.T("pcr.labyrinth.settings.save_credentials");
+        } catch { CredentialsStatus=PcrText.T("pcr.labyrinth.settings.save_credentials_2"); }
         OnPropertyChanged(nameof(AccountSummary));
         OnPropertyChanged(nameof(SaveButtonText));
     }
@@ -958,7 +958,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
         if (stored.Count==0) return "";
         if (stored.Count>=PcrMarkPriorityList.Marks.Count) return string.Join(",",stored);
         var expanded=PcrMarkPriorityList.Expand(stored);
-        RelicPriorityNotice=PcrText.T("检测到旧的子集优先级（{0}），已补全为五项：{1}。", string.Join("，",stored.Select(PcrMarkPriorityList.DisplayMark)), string.Join("，",expanded.Select(PcrMarkPriorityList.DisplayMark)));
+        RelicPriorityNotice=PcrText.T("pcr.labyrinth.settings.normalize_relic_priority", string.Join("，",stored.Select(PcrMarkPriorityList.DisplayMark)), string.Join("，",expanded.Select(PcrMarkPriorityList.DisplayMark)));
         return string.Join(",",expanded);
     }
     private void FlushRelicPriorityMigration() {
@@ -1105,11 +1105,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             if (selectedAccount?.Settings["use_webgpu"] is { } legacyGpu) data["use_webgpu"]=legacyGpu.DeepClone();
             data["draft_goals"]=new JArray(Goals.Select(g=>new JObject { ["guild_id"]=g.GuildId,["enabled"]=g.Enabled,["clears"]=g.Clears,["mode"]=g.Mode }));
             var value=data.ToString(Formatting.None);
-            if (value==saved && selectedAccount?.Name==AccountName.Trim() && selectedAccount?.Server==Server) { Status=credentialsDirty ? PcrText.T("任务设置已保存；账号尚未保存，请重试。") : PcrText.T("设置已保存，没有待保存的任务修改。"); return; }
+            if (value==saved && selectedAccount?.Name==AccountName.Trim() && selectedAccount?.Server==Server) { Status=credentialsDirty ? PcrText.T("pcr.labyrinth.settings.save_core") : PcrText.T("pcr.labyrinth.settings.save_core_2"); return; }
             PersistAccount(data,selectedAccount?.Credentials ?? "");
             if (InstanceConfiguration.ReadValueFromFile(vm.Processor.InstanceId,Key)!=value) throw new InvalidOperationException("设置未写入磁盘，请重新保存。");
-            saved=value; Status=credentialsDirty ? PcrText.T("任务设置已保存；账号尚未保存，请重试。")
-                : automatic ? PcrText.T("已自动保存黎明界设置。") : PcrText.T("黎明界设置已保存。");
-        } catch (Exception ex) { Status=PcrText.T("保存失败：{0}", ex.Message); }
+            saved=value; Status=credentialsDirty ? PcrText.T("pcr.labyrinth.settings.save_core")
+                : automatic ? PcrText.T("pcr.labyrinth.settings.save_core_3") : PcrText.T("pcr.labyrinth.settings.save_core_4");
+        } catch (Exception ex) { Status=PcrText.T("pcr.labyrinth.settings.selected_account", ex.Message); }
     }
 }

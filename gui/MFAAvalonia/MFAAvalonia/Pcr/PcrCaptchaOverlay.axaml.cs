@@ -104,7 +104,7 @@ public partial class PcrCaptchaOverlay : UserControl
             SetBrowserFallback(false);
             IsVisible = true;
             UpdateCardSize();
-            SetStatus(PcrText.T("正在打开验证窗口…"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.show_core_async"));
             if (window != null)
             {
                 if (window.WindowState == WindowState.Minimized)
@@ -118,7 +118,7 @@ public partial class PcrCaptchaOverlay : UserControl
             var layer = host;
             if (layer is null || currentUrl != url || !IsVisible) return true;
             layer.Navigate(url);
-            SetStatus(PcrText.T("请完成官方极验验证；完成后会自动继续本次任务。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.show_core_async_2"));
             return true;
         }
         catch (Exception ex)
@@ -128,7 +128,7 @@ public partial class PcrCaptchaOverlay : UserControl
             if (!IsVisible) { HideCore(); return true; }
             ReleaseHost();
             SetBrowserFallback(true);
-            SetStatus(PcrText.T("软件内验证窗口不可用，已在浏览器中打开验证页面。如果浏览器没有出现，可点「在浏览器中打开」或「复制验证链接」后粘贴完成。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.show_core_async_3"));
             // Never put the one-use page URL or exception text into logs.
             var stage = ex.Data["captcha_stage"] as string ?? "show";
             LoggerHelper.Warn($"软件内人工验证窗口不可用（阶段 {stage}，{ex.GetType().Name}），本次改用浏览器打开验证页面。");
@@ -200,7 +200,7 @@ public partial class PcrCaptchaOverlay : UserControl
     {
         var url = currentUrl;
         if (url is null) return;
-        SetStatus(PcrText.T("正在取消本次验证…"));
+        SetStatus(PcrText.T("pcr.captcha.overlay.text.cancel_verification"));
         try
         {
             // The browser fallback has no WebView2 to click the page's own cancel
@@ -209,12 +209,12 @@ public partial class PcrCaptchaOverlay : UserControl
                 ? await host.CancelAsync(url)
                 : await PcrCaptchaHost.CancelPageAsync(url);
             SetStatus(accepted
-                ? PcrText.T("已请求取消，正在等待登录进程确认…")
-                : PcrText.T("取消失败；请再试一次，或关闭本次任务。"));
+                ? PcrText.T("pcr.captcha.overlay.text.cancel_verification_2")
+                : PcrText.T("pcr.captcha.overlay.text.cancel_verification_3"));
         }
         catch
         {
-            SetStatus(PcrText.T("取消失败；请再试一次，或关闭本次任务。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.cancel_verification_3"));
         }
     }
 
@@ -227,15 +227,15 @@ public partial class PcrCaptchaOverlay : UserControl
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard ?? Instances.TopLevel?.Clipboard;
             if (clipboard is null)
             {
-                SetStatus(PcrText.T("剪贴板不可用，请用「在浏览器中打开」。"));
+                SetStatus(PcrText.T("pcr.captcha.overlay.text.copy_link"));
                 return;
             }
             await clipboard.SetTextAsync(url);
-            SetStatus(PcrText.T("验证链接已复制；请粘贴到浏览器打开，完成后会自动继续。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.copy_link_2"));
         }
         catch
         {
-            SetStatus(PcrText.T("复制失败，请用「在浏览器中打开」或取消本次验证。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.copy_link_3"));
         }
     }
 
@@ -246,11 +246,11 @@ public partial class PcrCaptchaOverlay : UserControl
         try
         {
             UrlUtilities.OpenUrl(url);
-            SetStatus(PcrText.T("已在浏览器中打开同一验证页面；在任意一处完成即可。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.open_in_browser"));
         }
         catch
         {
-            SetStatus(PcrText.T("无法打开浏览器，请重试或取消本次验证。"));
+            SetStatus(PcrText.T("pcr.captcha.overlay.text.open_in_browser_2"));
         }
     }
 }

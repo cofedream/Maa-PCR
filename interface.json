@@ -1,16 +1,17 @@
 {
   "interface_version": 2,
   "name": "PCRAlpha",
-  "label": "PCR Agent 实验开发",
+  "label": "$pcr.interface.app.label",
   "version": "0.1.3-alpha",
-  "description": "选择本次模块，设置预设槽位与次数后点开始。不会自动购买或重置；资源不足或结果不明时停止。",
+  "description": "$pcr.interface.app.description",
   "languages": {
+    "zh-CN": "assets/i18n/zh-CN.json",
     "zh-Hant": "assets/i18n/zh-Hant.json"
   },
   "controller": [
     {
       "name": "PCRAdb",
-      "label": "PCR Android",
+      "label": "$pcr.interface.controller.pcr_adb.label",
       "type": "Adb",
       "display_short_side": 720
     }
@@ -18,7 +19,7 @@
   "resource": [
     {
       "name": "PCR",
-      "label": "PCR 游戏资源",
+      "label": "$pcr.interface.resource.pcr.label",
       "path": [
         "assets/resource"
       ]
@@ -34,10 +35,10 @@
   "task": [
     {
       "name": "PCRAlpha",
-      "label": "运行所选组合一次",
+      "label": "$pcr.interface.task.pcr_alpha.label",
       "entry": "PCRAlphaEntry",
       "default_check": false,
-      "description": "选择本次模块后点开始。日程使用游戏内已设计划；活动为已勾选困难关卡；扫荡关卡先在游戏内预选，再在上方设置槽位与次数。0 次跳过该类扫荡。",
+      "description": "$pcr.interface.task.pcr_alpha.description",
       "option": [
         "AlphaModules",
         "AlphaRewardsFinal"
@@ -129,13 +130,13 @@
   "option": {
     "AlphaModules": {
       "type": "checkbox",
-      "label": "本次任务（可多选）",
+      "label": "$pcr.interface.option.alpha_modules.label",
       "default_case": [],
       "cases": [
         {
           "name": "schedule_onekey",
-          "label": "日程",
-          "description": "按游戏内日程计划执行一键自动",
+          "label": "$pcr.interface.option.alpha_modules.schedule_onekey.label",
+          "description": "$pcr.interface.option.alpha_modules.schedule_onekey.description",
           "pipeline_override": {
             "PCRAlphaSelectSchedule": {
               "attach": {
@@ -146,8 +147,8 @@
         },
         {
           "name": "event",
-          "label": "活动",
-          "description": "扫荡活动中已勾选的困难关卡，每关每日最多3次，无需填写预设槽位。",
+          "label": "$pcr.interface.option.alpha_modules.event.label",
+          "description": "$pcr.interface.option.alpha_modules.event.description",
           "pipeline_override": {
             "PCRAlphaSelectEvent": {
               "attach": {
@@ -158,8 +159,8 @@
         },
         {
           "name": "abyss",
-          "label": "深渊前哨",
-          "description": "普通、困难、高难中已通关的前哨按本次剩余次数扫荡；预算不足安全跳过。不打首领，不购买重置，不调整次数。",
+          "label": "$pcr.interface.option.alpha_modules.abyss.label",
+          "description": "$pcr.interface.option.alpha_modules.abyss.description",
           "pipeline_override": {
             "PCRAlphaSelectAbyss": {
               "attach": {
@@ -170,8 +171,8 @@
         },
         {
           "name": "deep",
-          "label": "深域",
-          "description": "先在游戏内预选深域关卡，再设置预设槽位和每关每日目标；填 0 次跳过。无法确认时停止。",
+          "label": "$pcr.interface.option.alpha_modules.deep.label",
+          "description": "$pcr.interface.option.alpha_modules.deep.description",
           "pipeline_override": {
             "PCRAlphaSelectDeep": {
               "attach": {
@@ -182,8 +183,8 @@
         },
         {
           "name": "rewards",
-          "label": "每日任务/礼物",
-          "description": "领取可确认的每日任务奖励与礼物；无需扫荡预设，结果不明时停止。",
+          "label": "$pcr.interface.option.alpha_modules.rewards.label",
+          "description": "$pcr.interface.option.alpha_modules.rewards.description",
           "pipeline_override": {
             "PCRAlphaSelectRewards": {
               "attach": {
@@ -194,8 +195,8 @@
         },
         {
           "name": "very_hard",
-          "label": "高难",
-          "description": "先在游戏内预选高难关卡，再设置预设槽位和每关每日目标；填 0 次跳过。",
+          "label": "$pcr.interface.option.alpha_modules.very_hard.label",
+          "description": "$pcr.interface.option.alpha_modules.very_hard.description",
           "pipeline_override": {
             "PCRAlphaSelectVeryHard": {
               "attach": {
@@ -206,8 +207,8 @@
         },
         {
           "name": "hard",
-          "label": "困难/外传",
-          "description": "先在游戏内预选困难或外传关卡，再设置预设槽位和每关每日目标；填 0 次跳过。",
+          "label": "$pcr.interface.option.alpha_modules.hard.label",
+          "description": "$pcr.interface.option.alpha_modules.hard.description",
           "pipeline_override": {
             "PCRAlphaSelectHard": {
               "attach": {
@@ -218,8 +219,8 @@
         },
         {
           "name": "normal",
-          "label": "普通 · 每关本次",
-          "description": "先在游戏内预选普通关卡，再设置预设槽位和每关本次次数；填 0 次跳过，不需要每日目标。",
+          "label": "$pcr.interface.option.alpha_modules.normal.label",
+          "description": "$pcr.interface.option.alpha_modules.normal.description",
           "pipeline_override": {
             "PCRAlphaSelectNormal": {
               "attach": {
@@ -230,8 +231,8 @@
         },
         {
           "name": "sanctum_survey",
-          "label": "圣迹调查",
-          "description": "扫荡所选圣迹调查关卡，按每日目标和当前余次执行。",
+          "label": "$pcr.interface.option.alpha_modules.sanctum_survey.label",
+          "description": "$pcr.interface.option.alpha_modules.sanctum_survey.description",
           "pipeline_override": {
             "PCRAlphaSelectSanctumSurvey": {
               "attach": {
@@ -242,8 +243,8 @@
         },
         {
           "name": "temple_survey",
-          "label": "神殿调查",
-          "description": "扫荡所选神殿调查关卡，按每日目标和当前余次执行。",
+          "label": "$pcr.interface.option.alpha_modules.temple_survey.label",
+          "description": "$pcr.interface.option.alpha_modules.temple_survey.description",
           "pipeline_override": {
             "PCRAlphaSelectTempleSurvey": {
               "attach": {
@@ -254,8 +255,8 @@
         },
         {
           "name": "tower_cloister",
-          "label": "露娜塔回廊",
-          "description": "开放期间扫荡已首通的回廊，次数取自当前画面。",
+          "label": "$pcr.interface.option.alpha_modules.tower_cloister.label",
+          "description": "$pcr.interface.option.alpha_modules.tower_cloister.description",
           "pipeline_override": {
             "PCRAlphaSelectTowerCloister": {
               "attach": {
@@ -268,12 +269,12 @@
     },
     "AlphaRewardsFinal": {
       "type": "switch",
-      "label": "末尾补领",
+      "label": "$pcr.interface.option.alpha_rewards_final.label",
       "default_case": "No",
       "cases": [
         {
           "name": "No",
-          "label": "关闭",
+          "label": "$pcr.interface.option.alpha_rewards_final.no.label",
           "pipeline_override": {
             "PCRAlphaSelectRewardsFinal": {
               "attach": {
@@ -284,7 +285,7 @@
         },
         {
           "name": "Yes",
-          "label": "开启",
+          "label": "$pcr.interface.option.alpha_rewards_final.yes.label",
           "pipeline_override": {
             "PCRAlphaSelectRewardsFinal": {
               "attach": {

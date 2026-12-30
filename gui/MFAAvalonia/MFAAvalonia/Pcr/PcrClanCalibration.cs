@@ -18,11 +18,11 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
     private static readonly string[] Labels = { "模拟战", "秒数轴", "正式三刀", "补偿刀" };
     private static string Label(int index) => index switch
     {
-        0 => PcrText.T("模拟战"), 1 => PcrText.T("秒数轴"), 2 => PcrText.T("正式三刀"), _ => PcrText.T("补偿刀")
+        0 => PcrText.T("pcr.clan.calibration.label"), 1 => PcrText.T("pcr.clan.calibration.label_3"), 2 => PcrText.T("pcr.clan.calibration.label_2"), _ => PcrText.T("pcr.clan.calibration.label_4")
     };
     private static string TargetTitle(string capability) => capability switch
     {
-        "simulation" => PcrText.T("模拟"), "formal" => PcrText.T("正式"), _ => PcrText.T("补偿")
+        "simulation" => PcrText.T("pcr.clan.calibration.target_title"), "formal" => PcrText.T("pcr.clan.calibration.target_title_2"), _ => PcrText.T("pcr.clan.calibration.target_title_3")
     };
     internal string? LayoutVersion { get; private init; }
     internal string? LayoutPeriod { get; private init; }
@@ -47,16 +47,16 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
         _ => null
     });
     public bool Supports(string capability) => Capabilities.Contains(capability) && UnavailableReason(capability) == null;
-    public string Summary => (Error != null ? string.Join(" / ", Labels.Select((_, i) => Label(i))) + PcrText.T("：不可用。") + Error
+    public string Summary => (Error != null ? string.Join(" / ", Labels.Select((_, i) => Label(i))) + PcrText.T("pcr.clan.calibration.summary") + Error
         : string.Join("；", Names.Select((name, i) => Label(i) + "：" + (Supports(name)
-            ? name == "timed" ? PcrText.T("测量资料齐全，开始前核对时限") : Version == 1 && name == "simulation" ? PcrText.T("校准资料已登记（仅全程 AUTO、无切换）") : PcrText.T("校准资料已登记") : UnavailableReason(name) ?? PcrText.T("缺少校准")))))
-        + (Error == null ? PcrText.T("。资料校验通过不代表当前阶段已通过正常 Start 全程验收。") : "")
-        + (LayoutPeriod == null ? string.Concat(TargetScopes.Where(s => Supports(s.Key)).Select(s => PcrText.T(" 可{0}目标为 {1}。", TargetTitle(s.Key), s.Value.Description)))
-            : PcrText.T(" {0} 阶段均可选 1 至 5 号首领。跨期使用账号对应的国服数据库核对首领名称和等级。", string.Join("、", Stages.Order())))
-        + (OwnUnitsOnly ? PcrText.T("仅全自有队伍可用；借人身份尚未校准。") : "")
-        + (AccountStars ? PcrText.T(" 出战星级使用24小时内的已确认账号资料，调整后须重新同步。") : "");
-    public string AutoBattleSummary => AutoBattleSpeeds == null ? PcrText.T("开场设置与倍速：缺少校准。")
-        : PcrText.T("保留当前战斗继承，进战读取 SET／AUTO／速度，只调整与作业不同的项。正常流程不例行进入设置页检查继承。普通挑战和模拟需校正时，须确认仍在受影响角色首次 UB 前；无法确认或已错过时停止。无战中切换时支持 {0} 倍速，具体以所选目标允许的倍速为准。",
+            ? name == "timed" ? PcrText.T("pcr.clan.calibration.summary_4") : Version == 1 && name == "simulation" ? PcrText.T("pcr.clan.calibration.summary_3") : PcrText.T("pcr.clan.calibration.summary_2") : UnavailableReason(name) ?? PcrText.T("pcr.clan.calibration.summary_5")))))
+        + (Error == null ? PcrText.T("pcr.clan.calibration.summary_6") : "")
+        + (LayoutPeriod == null ? string.Concat(TargetScopes.Where(s => Supports(s.Key)).Select(s => PcrText.T("pcr.clan.calibration.summary_7", TargetTitle(s.Key), s.Value.Description)))
+            : PcrText.T("pcr.clan.calibration.summary_8", string.Join("、", Stages.Order())))
+        + (OwnUnitsOnly ? PcrText.T("pcr.clan.calibration.summary_9") : "")
+        + (AccountStars ? PcrText.T("pcr.clan.calibration.summary_10") : "");
+    public string AutoBattleSummary => AutoBattleSpeeds == null ? PcrText.T("pcr.clan.calibration.auto_battle_summary")
+        : PcrText.T("pcr.clan.calibration.auto_battle_summary_2",
             string.Join("／", AutoBattleSpeeds.Order()));
 
     public static PcrClanCalibration Read(string repository, string? contentVersion) => Read(repository, contentVersion, IndexSha256);

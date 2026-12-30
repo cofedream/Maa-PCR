@@ -15,15 +15,15 @@ public sealed record PcrLoginMode(string Id, string Label, string Tip)
     // values used for old-alias matching, comparisons and protocol fields.
     public string DisplayLabel => Label switch
     {
-        "账号密码登录" => PcrText.T("账号密码登录"),
-        "从模拟器读取令牌（需 root）" => PcrText.T("从模拟器读取令牌（需 root）"),
+        "账号密码登录" => PcrText.T("pcr.account.login_mode.account_password.label"),
+        "从模拟器读取令牌（需 root）" => PcrText.T("pcr.account.login_mode.device_token.label"),
         _ => Label,
     };
 
     public string DisplayTip => Tip switch
     {
-        "仅国服 Bilibili 支持账号密码登录；账号须与模拟器中的游戏一致。" => PcrText.T("仅国服 Bilibili 支持账号密码登录；账号须与模拟器中的游戏一致。"),
-        "设备令牌模式不会读取或发送已保存的账号密码；需要模拟器已开启 root 且游戏至少登录过一次。当前仅 B 服、应用宝与 OPPO 渠道服已适配读取器。" => PcrText.T("设备令牌模式不会读取或发送已保存的账号密码；需要模拟器已开启 root 且游戏至少登录过一次。当前仅 B 服、应用宝与 OPPO 渠道服已适配读取器。"),
+        "仅国服 Bilibili 支持账号密码登录；账号须与模拟器中的游戏一致。" => PcrText.T("pcr.account.login_mode.account_password.tip"),
+        "设备令牌模式不会读取或发送已保存的账号密码；需要模拟器已开启 root 且游戏至少登录过一次。当前仅 B 服、应用宝与 OPPO 渠道服已适配读取器。" => PcrText.T("pcr.account.login_mode.device_token.tip"),
         _ => Tip,
     };
 }
@@ -38,12 +38,12 @@ public sealed record PcrLabyrinthServer(string Id, string Name, IReadOnlyList<Pc
     // Server names stay the original proper names.
     public string DisplayTip => Tip switch
     {
-        "小米渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("小米渠道服尚未适配从模拟器读取令牌，暂不可选择。"),
-        "华为渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("华为渠道服尚未适配从模拟器读取令牌，暂不可选择。"),
-        "vivo 渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("vivo 渠道服尚未适配从模拟器读取令牌，暂不可选择。"),
-        "九游渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("九游渠道服尚未适配从模拟器读取令牌，暂不可选择。"),
-        "4399 渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("4399 渠道服尚未适配从模拟器读取令牌，暂不可选择。"),
-        "MuMu 渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("MuMu 渠道服尚未适配从模拟器读取令牌，暂不可选择。"),
+        "小米渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("pcr.account.channel.cn_xiaomi.tip"),
+        "华为渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("pcr.account.channel.cn_huawei.tip"),
+        "vivo 渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("pcr.account.channel.cn_vivo.tip"),
+        "九游渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("pcr.account.channel.cn_aligames.tip"),
+        "4399 渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("pcr.account.channel.cn_4399.tip"),
+        "MuMu 渠道服尚未适配从模拟器读取令牌，暂不可选择。" => PcrText.T("pcr.account.channel.cn_mumu.tip"),
         _ => Tip,
     };
     public bool SupportsPassword => Modes.Any(mode => mode.Id == PcrAccountChannelCatalog.AccountPassword);
