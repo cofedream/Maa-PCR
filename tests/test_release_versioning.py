@@ -80,6 +80,10 @@ def test_public_tags_match_original_manifests_and_next_update_has_a_real_base():
         assert releases.RELEASE_VERSION not in maintenance.SHOP_PREVIEW_VERSIONS
         assert maintenance._sha(path) == releases.PUBLISHED_MANIFESTS['v0.4.0']
         assert json.loads(path.read_bytes())['update']['version'] == 'v0.4.0'
+    elif releases.RELEASE_VERSION == 'v0.4.3':
+        assert releases.RELEASE_REVISION == 4003
+        assert maintenance._sha(path) == releases.PUBLISHED_MANIFESTS['v0.4.1']
+        assert json.loads(path.read_bytes())['update']['version'] == 'v0.4.1'
     elif releases.RELEASE_VERSION in ('v0.4.901', 'v0.4.902', 'v0.4.903'):
         assert releases.RELEASE_REVISION == {'v0.4.901': 4901, 'v0.4.902': 4902, 'v0.4.903': 4903}[releases.RELEASE_VERSION]
         assert releases.RELEASE_VERSION in maintenance.SHOP_PREVIEW_VERSIONS

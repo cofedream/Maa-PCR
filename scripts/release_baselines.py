@@ -98,6 +98,7 @@ PUBLISHED_MANIFESTS: dict[str, str] = {
     'v0.3.3': 'c45387335a107e1ab7219eb4d2eee5731ba70d35a6a5a9bc161530ffdbe28165',
     'v0.3.4': 'c604bebeefc96e9d2ce985f63ab9dfaa87c4c38c4d78b44bc05a999c6d5481c7',
     'v0.4.0': '00a5909fa9c58ab2da6a1d02125ab00f4e0ea566169e37c673b9882509a70f17',
+    'v0.4.1': '32d341df28a47decdfdb2bd670484fc83b33fa9646e20f97631ffa4b5b180864',
 }
 _BASELINE_TAGS = {compatibility_revision(tag): tag for tag in PUBLISHED_MANIFESTS}
 BASELINE_HASHES = {base: checksum for base, checksum in PATCH_BASES.values()}
