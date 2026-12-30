@@ -112,11 +112,11 @@ public static class PcrClanDailyExecution
                 var (target, _) = calibration.CheckTarget("formal", plan["period"], plan["phase"], plan["boss"], 2);
                 if (calibration.LayoutPeriod != null && target != null
                     && (calibration.LayoutVersion != version || !calibration.HasTargetRecord("formal", target)))
-                    unrecorded.Add($"第 {slot.Name} 刀（{target}）");
+                    unrecorded.Add(PcrText.T("第 {0} 刀（{1}）", slot.Name, target));
             }
             catch (InvalidOperationException ex) { throw new InvalidOperationException("正式三刀不可用：" + ex.Message + " [production_daily_adapter_unavailable]", ex); }
         }
-        return unrecorded.Count == 0 ? "" : string.Join("、", unrecorded) + "尚无随包正式实测记录，建议先免费模拟。";
+        return unrecorded.Count == 0 ? "" : string.Join("、", unrecorded) + PcrText.T("尚无随包正式实测记录，建议先免费模拟。");
     }
     public static void RequireSelectionAllowed(JObject selection)
     {

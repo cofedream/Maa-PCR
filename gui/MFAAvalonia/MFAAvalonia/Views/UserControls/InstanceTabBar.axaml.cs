@@ -13,6 +13,7 @@ using MFAAvalonia.Configuration;
 using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.Extensions;
 using MFAAvalonia.Helper;
+using MFAAvalonia.Pcr;
 using MFAAvalonia.ViewModels.Other;
 using System;
 using System.Collections.Generic;
@@ -96,7 +97,7 @@ public partial class InstanceTabBar : UserControl
     private ContextMenu CreateTabContextMenu(DragTabItem container)
     {
         var addItem = new MenuItem();
-        addItem.Header = "新建标签页";
+        addItem.Header = PcrText.T("新建标签页");
         addItem.Icon = new FluentIcons.Avalonia.Fluent.FluentIcon
         {
             Icon = FluentIcons.Common.Icon.Add,
@@ -110,7 +111,7 @@ public partial class InstanceTabBar : UserControl
         };
 
         var copyItem = new MenuItem();
-        copyItem.Header = "复制标签页";
+        copyItem.Header = PcrText.T("复制标签页");
         copyItem.Icon = new FluentIcons.Avalonia.Fluent.FluentIcon
         {
             Icon = FluentIcons.Common.Icon.Copy,
@@ -203,7 +204,7 @@ public partial class InstanceTabBar : UserControl
         importItem.Items.Add(importFileItem);
 
         var renameItem = new MenuItem();
-        renameItem.Header = "重命名";
+        renameItem.Header = PcrText.T("重命名");
         renameItem.Icon = new FluentIcons.Avalonia.Fluent.FluentIcon
         {
             Icon = FluentIcons.Common.Icon.Edit,
@@ -221,7 +222,7 @@ public partial class InstanceTabBar : UserControl
         };
 
         var closeItem = new MenuItem();
-        closeItem.Header = "关闭标签页";
+        closeItem.Header = PcrText.T("关闭标签页");
         closeItem.Icon = new FluentIcons.Avalonia.Fluent.FluentIcon
         {
             Icon = FluentIcons.Common.Icon.Dismiss,
@@ -237,7 +238,7 @@ public partial class InstanceTabBar : UserControl
 
         var closeOthersItem = new MenuItem
         {
-            Header = "关闭其他标签页",
+            Header = PcrText.T("关闭其他标签页"),
             Icon = new FluentIcons.Avalonia.Fluent.FluentIcon
             {
                 Icon = FluentIcons.Common.Icon.DismissCircle,
@@ -257,7 +258,7 @@ public partial class InstanceTabBar : UserControl
 
         var closeRightItem = new MenuItem
         {
-            Header = "关闭右侧标签页",
+            Header = PcrText.T("关闭右侧标签页"),
             Icon = new FluentIcons.Avalonia.Fluent.FluentIcon
             {
                 Icon = FluentIcons.Common.Icon.ArrowExit,

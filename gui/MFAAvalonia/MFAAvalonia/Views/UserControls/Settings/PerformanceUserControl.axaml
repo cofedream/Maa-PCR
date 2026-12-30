@@ -12,7 +12,8 @@
     xmlns:settings="clr-namespace:MFAAvalonia.ViewModels.UsersControls.Settings"
     xmlns:suki="https://github.com/kikipoulet/SukiUI"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:extensions="clr-namespace:SukiUI.Extensions;assembly=SukiUI">
+    xmlns:extensions="clr-namespace:SukiUI.Extensions;assembly=SukiUI"
+    xmlns:pcr="using:MFAAvalonia.Pcr">
     <Design.DataContext>
         <settings:PerformanceUserControlModel />
     </Design.DataContext>
@@ -27,7 +28,7 @@
                           HorizontalAlignment="Center"
                           IsEnabled="{Binding Idle, Source={x:Static helper:Instances.RootViewModel}}"
                           ItemsSource="{Binding InferenceOptions}" SelectedItem="{Binding InferenceOption, Mode=TwoWay}"
-                          ToolTip.Tip="全局识别设备，用于日常、黎明界和公会战。下次开始任务时生效。"
+                          ToolTip.Tip="{pcr:T '全局识别设备，用于日常、黎明界和公会战。下次开始任务时生效。'}"
                           VerticalAlignment="Center"
                           Width="215" />
 
@@ -45,15 +46,15 @@
             </CheckBox>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" IsVisible="{Binding IsWindows}">
                 <StackPanel Spacing="4" VerticalAlignment="Center">
-                    <TextBlock FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap" Text="MuMu 截图加速（试用）" />
+                    <TextBlock FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap" Text="{pcr:T 'MuMu 截图加速（试用）'}" />
                     <TextBlock FontSize="13" TextWrapping="Wrap"
-                               Text="适用于 B 服、MuMu 12 的 0 号实例和 1920 × 1080 独立游戏窗口。启动时测速，无法加速时使用 ADB。" />
+                               Text="{pcr:T '适用于 B 服、MuMu 12 的 0 号实例和 1920 × 1080 独立游戏窗口。启动时测速，无法加速时使用 ADB。'}" />
                 </StackPanel>
                 <ToggleSwitch Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
-                              AutomationProperties.Name="MuMu 截图加速（试用）"
+                              AutomationProperties.Name="{pcr:T 'MuMu 截图加速（试用）'}"
                               IsEnabled="{Binding Idle, Source={x:Static helper:Instances.RootViewModel}}"
                               IsChecked="{Binding UseMuMuCapture, Mode=TwoWay}"
-                              ToolTip.Tip="下次启动日常、公会战或黎明界时测速选择。点击和滑动仍使用 ADB。" />
+                              ToolTip.Tip="{pcr:T '下次启动日常、公会战或黎明界时测速选择。点击和滑动仍使用 ADB。'}" />
             </Grid>
             <DockPanel IsVisible="{Binding IsWindows}">
                 <ToggleSwitch

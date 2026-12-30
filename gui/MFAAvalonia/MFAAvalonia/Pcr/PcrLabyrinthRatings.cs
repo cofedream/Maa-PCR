@@ -15,7 +15,7 @@ namespace MFAAvalonia.Pcr;
 public sealed class PcrLabyrinthRatingRow : ObservableObject, IDisposable {
     private bool iconLoaded;
     private Bitmap? icon;
-    private string personalScore = "未设置（沿用原评分）";
+    private string personalScore = PcrText.T("未设置（沿用原评分）");
     private bool isModified;
     public PcrLabyrinthRatingRow(string id, string name, string detail, double? originalScore,
         string searchText, string? iconPath = null) {
@@ -25,7 +25,7 @@ public sealed class PcrLabyrinthRatingRow : ObservableObject, IDisposable {
     public string Name { get; }
     public string Detail { get; }
     public double? OriginalScore { get; }
-    public string OriginalScoreText => OriginalScore?.ToString("0.##", CultureInfo.InvariantCulture) ?? "暂无";
+    public string OriginalScoreText => OriginalScore?.ToString("0.##", CultureInfo.InvariantCulture) ?? PcrText.T("暂无");
     public string SearchText { get; }
     public string? IconPath { get; }
     public string PersonalScore { get => personalScore; private set => SetProperty(ref personalScore,value); }
@@ -41,7 +41,7 @@ public sealed class PcrLabyrinthRatingRow : ObservableObject, IDisposable {
     }
     internal void Refresh(JObject scores) {
         IsModified=scores.TryGetValue(Id,out var value);
-        PersonalScore=IsModified ? value!.ToString(Newtonsoft.Json.Formatting.None) : "未设置（沿用原评分）";
+        PersonalScore=IsModified ? value!.ToString(Newtonsoft.Json.Formatting.None) : PcrText.T("未设置（沿用原评分）");
     }
     internal static string Normalize(string value) => new(value.Replace('（','(').Replace('）',')')
         .ToLowerInvariant().Where(ch=>!char.IsWhiteSpace(ch)).ToArray());
@@ -62,7 +62,7 @@ public sealed class PcrLabyrinthRatingsDraft : ObservableObject, IDisposable {
         var items=catalog.ToDictionary(row=>row.Id,StringComparer.Ordinal);
         foreach (var saved in scores.Properties())
             if (!items.ContainsKey(saved.Name)) items.Add(saved.Name,
-                new PcrLabyrinthRatingRow(saved.Name,$"未收录角色 {saved.Name}","保存的个人评分",null,saved.Name));
+                new PcrLabyrinthRatingRow(saved.Name,PcrText.T("未收录角色 {0}", saved.Name),PcrText.T("保存的个人评分"),null,saved.Name));
         rows=items.Values.OrderBy(row=>row.Id,StringComparer.Ordinal).ToArray();
         Refresh();
     }
@@ -83,15 +83,15 @@ public sealed class PcrLabyrinthRatingsDraft : ObservableObject, IDisposable {
     public bool HasSelection => Selected is not null;
     public string ScoreInput { get => scoreInput; set => SetProperty(ref scoreInput,value ?? ""); }
     public string ErrorMessage { get => errorMessage; private set => SetProperty(ref errorMessage,value); }
-    public string ResultCount => $"{VisibleRows.Count} 人";
+    public string ResultCount => PcrText.T("{0} 人", VisibleRows.Count);
     public bool ApplySelected() {
         if (Selected is null) return false;
         if (!int.TryParse(ScoreInput,NumberStyles.None,CultureInfo.InvariantCulture,out var value) || value<0 || value>100) {
-            ErrorMessage="请输入 0–100 的整数。";
+            ErrorMessage=PcrText.T("请输入 0–100 的整数。");
             return false;
         }
         scores[Selected.Id]=value;
-        ErrorMessage="已应用到草稿；保存后用于选人和编组。";
+        ErrorMessage=PcrText.T("已应用到草稿；保存后用于选人和编组。");
         Refresh();
         return true;
     }
@@ -101,7 +101,7 @@ public sealed class PcrLabyrinthRatingsDraft : ObservableObject, IDisposable {
         scores.Remove(restored.Id);
         ScoreInput=restored.OriginalScore is double original
             ? Math.Round(original,MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture) : "";
-        ErrorMessage="已恢复此角色原评分；保存后生效。";
+        ErrorMessage=PcrText.T("已恢复此角色原评分；保存后生效。");
         Refresh();
     }
     public void ResetAll() {
@@ -110,7 +110,7 @@ public sealed class PcrLabyrinthRatingsDraft : ObservableObject, IDisposable {
         Selected=null;
         Refresh();
         if (current is not null && VisibleRows.Contains(current)) Selected=current;
-        ErrorMessage="已清除草稿中的全部个人评分；保存后生效。";
+        ErrorMessage=PcrText.T("已清除草稿中的全部个人评分；保存后生效。");
     }
     public JObject Snapshot() => (JObject)scores.DeepClone();
     private void Refresh() { foreach (var row in rows) row.Refresh(scores); Filter(); }
@@ -153,8 +153,8 @@ public sealed class PcrLabyrinthRatingsDraft : ObservableObject, IDisposable {
             var name=(string?)character["officialName"];
             if (string.IsNullOrWhiteSpace(name)) name=(string?)character["name"] ?? (string?)fact?["displayName"] ?? id;
             var detail=string.Join(" · ",new[] { (string?)fact?["roleClass"],(string?)fact?["damageType"] switch {
-                "PHYSICAL"=>"物理","MAGIC"=>"魔法",_=>null },(string?)character["attribute"] switch {
-                "FIRE"=>"火","WATER"=>"水","WIND"=>"风","LIGHT"=>"光","DARK"=>"暗",_=>null } }.Where(value=>value is not null));
+                "PHYSICAL"=>PcrText.T("物理"),"MAGIC"=>PcrText.T("魔法"),_=>null },(string?)character["attribute"] switch {
+                "FIRE"=>PcrText.T("火"),"WATER"=>PcrText.T("水"),"WIND"=>PcrText.T("风"),"LIGHT"=>PcrText.T("光"),"DARK"=>PcrText.T("暗"),_=>null } }.Where(value=>value is not null));
             var original=fact?["userScore"]?.Type is JTokenType.Integer or JTokenType.Float ? (double?)fact["userScore"] : null;
             if (original is double score && (!double.IsFinite(score) || score<0 || score>100)) original=null;
             var path=PcrLabyrinthCharacter.IconPathFor(pack,icons,id);

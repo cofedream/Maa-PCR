@@ -25,7 +25,7 @@ public partial class PcrLabyrinthRatingsView : Window {
         try { apply(draft.Snapshot()); Close(true); }
         catch (Exception) {
             // Keep the draft open if the account's settings could not be saved.
-            this.FindControl<TextBlock>("RatingsSaveError")?.SetCurrentValue(TextBlock.TextProperty,"评分保存失败，请重试。");
+            this.FindControl<TextBlock>("RatingsSaveError")?.SetCurrentValue(TextBlock.TextProperty,PcrText.T("评分保存失败，请重试。"));
         }
     }
 }

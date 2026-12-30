@@ -15,6 +15,7 @@ using MFAAvalonia.Extensions;
 using MFAAvalonia.Extensions.MaaFW;
 using MFAAvalonia.Helper;
 using MFAAvalonia.Helper.ValueType;
+using MFAAvalonia.Pcr;
 using MFAAvalonia.ViewModels.Pages;
 using MFAAvalonia.ViewModels.UsersControls;
 using MFAAvalonia.Views.UserControls;
@@ -58,7 +59,7 @@ public partial class TaskQueueView : UserControl
         {
             if (guideReviewWindow.Content is MFAAvalonia.Pcr.PcrGuideReviewView existing)
             { if (accountPage) existing.ShowAccountPage(); else existing.ShowGuidePage(); }
-            guideReviewWindow.Title = accountPage ? "Maa PCR · 账号资料" : "Maa PCR · 攻略检查";
+            guideReviewWindow.Title = accountPage ? PcrText.T("Maa PCR · 账号资料") : PcrText.T("Maa PCR · 攻略检查");
             guideReviewWindow.Activate(); return;
         }
         if (DataContext is not TaskQueueViewModel vm) return;
@@ -80,7 +81,7 @@ public partial class TaskQueueView : UserControl
         };
         guideReviewWindow = new SukiWindow
         {
-            Title = accountPage ? "Maa PCR · 账号资料" : "Maa PCR · 攻略检查",
+            Title = accountPage ? PcrText.T("Maa PCR · 账号资料") : PcrText.T("Maa PCR · 攻略检查"),
             Width = accountPage ? 760 : 960, Height = accountPage ? 560 : 760, MinWidth = 640, MinHeight = 460,
             Content = review
         };
@@ -131,25 +132,25 @@ public partial class TaskQueueView : UserControl
         var error = vm.PcrStartError;
         var summary = vm.PcrRunSummary;
         var full = string.IsNullOrEmpty(error) ? summary :
-            string.IsNullOrEmpty(summary) || summary == error ? error : $"{error}\n\n本次结果\n{summary}";
+            string.IsNullOrEmpty(summary) || summary == error ? error : error + "\n\n" + PcrText.T("本次结果") + "\n" + summary;
         var text = new SelectableTextBlock { Text = full, TextWrapping = TextWrapping.Wrap };
         var scroll = new ScrollViewer { Content = text, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var dialog = new SukiWindow { Title = vm.PcrDetailsLabel, Width = Math.Min(720, parent.Bounds.Width - 32),
             Height = Math.Min(510, parent.Bounds.Height - 32), MinWidth = 350, MinHeight = 240,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        var copy = new Button { Content = "复制全文", Padding = new Thickness(14, 6) };
+        var copy = new Button { Content = PcrText.T("复制全文"), Padding = new Thickness(14, 6) };
         copy.Click += async (_, _) =>
         {
             try
             {
                 if (dialog.Clipboard == null) return;
                 await dialog.Clipboard.SetTextAsync(full);
-                copy.Content = "已复制";
+                copy.Content = PcrText.T("已复制");
             }
-            catch { copy.Content = "复制失败，请选中文字复制"; }
+            catch { copy.Content = PcrText.T("复制失败，请选中文字复制"); }
         };
-        var close = new Button { Content = "返回", Padding = new Thickness(18, 6) };
+        var close = new Button { Content = PcrText.T("返回"), Padding = new Thickness(18, 6) };
         close.Click += (_, _) => dialog.Close();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
             Spacing = 8, Children = { copy, close } };
@@ -174,13 +175,13 @@ public partial class TaskQueueView : UserControl
         if (!MaaProcessorManager.Instance.TryGetInstance("pcr-labyrinth-v1", out var processor)
             || processor.ViewModel is not { } accountVm || !accountVm.CanEditPcrTarget)
         {
-            current.PcrStartError = "共用账号暂不可编辑，请等任务结束后再打开黎明界的账号与服务器。";
+            current.PcrStartError = PcrText.T("共用账号暂不可编辑，请等任务结束后再打开黎明界的账号与服务器。");
             return;
         }
         var settings = accountVm.LabyrinthSettings;
         settings.HideCredentials();
         var editor = new MFAAvalonia.Pcr.PcrSharedAccountView { DataContext = accountVm };
-        var window = new SukiWindow { Title = "账号管理", Width = 610, Height = Math.Min(605, owner.Bounds.Height - 16),
+        var window = new SukiWindow { Title = PcrText.T("账号管理"), Width = 610, Height = Math.Min(605, owner.Bounds.Height - 16),
             MinWidth = 480, MinHeight = 360, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = editor };
         window.KeyDown += (_, key) => { if (key.Key == Key.Escape) window.Close(); };
         try { await window.ShowDialog(owner); }
@@ -194,7 +195,22 @@ public partial class TaskQueueView : UserControl
     {
         if (DataContext is not TaskQueueViewModel vm || !vm.CanEditPcrTarget) return;
         var error = vm.PcrStartError.Split('\n')[0];
-        bool Has(params string[] words) => words.Any(word => error.Contains(word, StringComparison.OrdinalIgnoreCase));
+        var localized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["渠道"] = PcrText.T("渠道"), ["包名"] = PcrText.T("包名"),
+            ["显示屏"] = PcrText.T("显示屏"), ["映射"] = PcrText.T("映射"),
+            ["高难"] = PcrText.T("高难"), ["困难"] = PcrText.T("困难"), ["外传"] = PcrText.T("外传"),
+            ["普通"] = PcrText.T("普通"), ["深域"] = PcrText.T("深域"), ["日程"] = PcrText.T("日程"),
+            ["圣迹"] = PcrText.T("圣迹"), ["神殿"] = PcrText.T("神殿"), ["活动"] = PcrText.T("活动"),
+            ["槽位"] = PcrText.T("槽位"), ["账号"] = PcrText.T("账号"), ["登录"] = PcrText.T("登录"),
+            ["凭据"] = PcrText.T("凭据"), ["资料"] = PcrText.T("资料"), ["缓存"] = PcrText.T("缓存"),
+            ["快照"] = PcrText.T("快照"), ["设备"] = PcrText.T("设备"), ["模拟器"] = PcrText.T("模拟器"),
+        };
+        // 匹配词可能是简体原文，也可能是已翻译的状态文案，两种都认。
+        bool Has(params string[] words) => words.Any(word =>
+            error.Contains(word, StringComparison.OrdinalIgnoreCase)
+            || (localized.TryGetValue(word, out var translated)
+                && error.Contains(translated, StringComparison.OrdinalIgnoreCase)));
         if (vm.IsAgentProfile && Has("渠道", "包名")) { PcrAgentChannelSelector.Focus(); PcrAgentChannelSelector.IsDropDownOpen = true; return; }
         if (vm.IsAgentProfile && Has("显示屏", "映射")) { PcrAgentDisplayMappingCheckBox.Focus(); return; }
         if (vm.IsDailyProfile && Has("渠道", "包名")) { PcrDailyChannel.Focus(); PcrDailyChannel.IsDropDownOpen = true; return; }

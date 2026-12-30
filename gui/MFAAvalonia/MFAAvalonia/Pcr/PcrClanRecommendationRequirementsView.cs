@@ -20,8 +20,8 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
     private readonly Func<PcrClanGuideDocument> current;
     private readonly Action invalidateRecommendation;
     private readonly TextBlock source = Note(""), damage = Note(""), readback = Note(""), status = Note("");
-    private readonly TextBox minimum = new() { Watermark = "填写整数伤害", MaxLength = 19, Width = 170, HorizontalAlignment = HorizontalAlignment.Left };
-    private readonly Button reload = new() { Content = "读取当前作业条件" }, save = new() { Content = "保存本队条件" };
+    private readonly TextBox minimum = new() { Watermark = PcrText.T("填写整数伤害"), MaxLength = 19, Width = 170, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly Button reload = new() { Content = PcrText.T("读取当前作业条件") }, save = new() { Content = PcrText.T("保存本队条件") };
     private readonly StackPanel form = new() { Spacing = 6, IsVisible = false };
     private readonly Grid members = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*,*"), ColumnSpacing = 12, RowSpacing = 4 };
     private readonly List<(int Id, int Slot, CheckBox Required, TextBox Level)> fields = new();
@@ -43,9 +43,9 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
         var panel = new StackPanel { Spacing = 6 };
         reload.Click += (_, _) => _ = ReloadAsync();
         save.Click += (_, _) => _ = RunAsync(true);
-        AutomationProperties.SetName(minimum, "本队最低实测伤害");
+        AutomationProperties.SetName(minimum, PcrText.T("本队最低实测伤害"));
         form.Children.Add(source); form.Children.Add(damage); form.Children.Add(minimum);
-        form.Children.Add(Note("按原作业勾选需要的专武。作者要求等级时填写最低等级，未注明的项目留空。"));
+        form.Children.Add(Note(PcrText.T("按原作业勾选需要的专武。作者要求等级时填写最低等级，未注明的项目留空。")));
         form.Children.Add(members); form.Children.Add(readback); form.Children.Add(save);
         panel.Children.Add(reload); panel.Children.Add(form); panel.Children.Add(status); Content = panel;
     }
@@ -63,13 +63,13 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
             var previous = loaded;
             if (saving && (previous == null || previous.Selection != selection))
             {
-                Clear("已切换作业或账号，请读取当前作业条件。");
+                Clear(PcrText.T("已切换作业或账号，请读取当前作业条件。"));
                 return Task.CompletedTask;
             }
             var note = saving ? ReadInputs() : null;
             if (!saving) { form.IsVisible = false; loaded = null; }
             reload.IsEnabled = form.IsEnabled = false;
-            status.Text = saving ? "正在核对并保存本队条件…" : "正在读取本队作业和账号资料…";
+            status.Text = saving ? PcrText.T("正在核对并保存本队条件…") : PcrText.T("正在读取本队作业和账号资料…");
             return PendingOperation = CompleteAsync(context, selection, previous, note);
         }
         catch (Exception ex) { status.Text = ex.Message; return Task.CompletedTask; }
@@ -98,9 +98,9 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (note != null) invalidateRecommendation();
-                if (Selection.From(current()) != selection) { Clear("已切换作业或账号，请读取当前作业条件。"); return; }
+                if (Selection.From(current()) != selection) { Clear(PcrText.T("已切换作业或账号，请读取当前作业条件。")); return; }
                 Show(entry);
-                status.Text = note == null ? "" : "本队条件已保存并读回。";
+                status.Text = note == null ? "" : PcrText.T("本队条件已保存并读回。");
             });
         }
         catch (Exception ex)
@@ -118,13 +118,14 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
     private void Show(Entry entry)
     {
         loaded = entry; form.IsVisible = true;
-        source.Text = $"{entry.Job["period"]} · {entry.Job["phase"]}{entry.Job["boss"]} · {entry.Job["package"]} / {entry.Job["team_label"]} · 账号 {entry.Snapshot["account_id"]}";
+        source.Text = PcrText.T("{0} · {1}{2} · {3} / {4} · 账号 {5}",
+            entry.Job["period"], entry.Job["phase"], entry.Job["boss"], entry.Job["package"], entry.Job["team_label"], entry.Snapshot["account_id"]);
         var reference = (long?)entry.Job["reference_damage"];
         minimum.IsVisible = !reference.HasValue;
         minimum.Text = minimum.IsVisible ? entry.Note.MinimumDamage?.ToString(CultureInfo.InvariantCulture) : "";
         damage.Text = reference.HasValue
-            ? $"作者参考伤害 {reference.Value:N0}，本号实测至少需 {Math.Ceiling(reference.Value * 0.7m):N0}（70%）。"
-            : "本队没有作者参考伤害。可以填写个人最低实测伤害作为达标线。";
+            ? PcrText.T("作者参考伤害 {0}，本号实测至少需 {1}（70%）。", reference.Value.ToString("N0"), Math.Ceiling(reference.Value * 0.7m).ToString("N0"))
+            : PcrText.T("本队没有作者参考伤害。可以填写个人最低实测伤害作为达标线。");
         members.Children.Clear(); members.RowDefinitions.Clear(); fields.Clear();
         foreach (var id in entry.Job["unit_ids"]!.Values<int>())
         {
@@ -134,11 +135,11 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
             for (var slot = 1; slot <= 2; slot++)
             {
                 var requirement = entry.Note.Equipment.SingleOrDefault(r => r.UnitId == id && r.Slot == slot);
-                var check = new CheckBox { Content = $"专武{slot}", IsChecked = requirement != null };
-                var level = new TextBox { Width = 86, Watermark = "等级不限", MaxLength = 9, IsEnabled = requirement != null,
+                var check = new CheckBox { Content = PcrText.T("专武{0}", slot), IsChecked = requirement != null };
+                var level = new TextBox { Width = 86, Watermark = PcrText.T("等级不限"), MaxLength = 9, IsEnabled = requirement != null,
                     Text = requirement?.MinimumLevel?.ToString(CultureInfo.InvariantCulture) };
-                AutomationProperties.SetName(check, $"{name}要求专武{slot}");
-                AutomationProperties.SetName(level, $"{name}专武{slot}最低等级");
+                AutomationProperties.SetName(check, PcrText.T("{0}要求专武{1}", name, slot));
+                AutomationProperties.SetName(level, PcrText.T("{0}专武{1}最低等级", name, slot));
                 ToolTip.SetTip(check, PcrClanRecommendationRequirements.DescribeEquipment(entry.Snapshot, id, slot, entry.Names));
                 fields.Add((id, slot, check, level));
                 check.IsCheckedChanged += (_, _) => { level.IsEnabled = check.IsChecked == true; ShowReadback(); };
@@ -180,10 +181,10 @@ public sealed class PcrClanRecommendationRequirementsView : UserControl
         try
         {
             var note = ReadInputs();
-            if (note.Equipment.Count == 0) { readback.Text = "当前作业尚未标明关键专武，待核对原作业。"; return; }
+            if (note.Equipment.Count == 0) { readback.Text = PcrText.T("当前作业尚未标明关键专武，待核对原作业。"); return; }
             var check = PcrClanRecommendationRequirements.Check(loaded.Snapshot, loaded.Job, note, loaded.Names);
-            readback.Text = string.Join(Environment.NewLine, check.Missing.Select(text => "未满足 · " + text)
-                .Concat(check.Unknown.Select(text => "待核对 · " + text)).Concat(check.Matched.Select(text => "已满足 · " + text)));
+            readback.Text = string.Join(Environment.NewLine, check.Missing.Select(text => PcrText.T("未满足 · {0}", text))
+                .Concat(check.Unknown.Select(text => PcrText.T("待核对 · {0}", text))).Concat(check.Matched.Select(text => PcrText.T("已满足 · {0}", text))));
         }
         catch (Exception ex) { readback.Text = ex.Message; }
     }

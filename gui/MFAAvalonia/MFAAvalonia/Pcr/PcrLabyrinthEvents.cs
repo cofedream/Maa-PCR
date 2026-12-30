@@ -29,7 +29,7 @@ public sealed class PcrLabyrinthEventInfo {
     public string TypeName { get; }
     public IReadOnlyList<PcrLabyrinthEventChoice> Choices { get; }
     public bool Configurable => Choices.Count>1;
-    public string Detail => $"区域 {Area} · {TypeName} · ID {Id}";
+    public string Detail => PcrText.T("区域 {0} · {1} · ID {2}", Area, TypeName, Id);
 }
 
 public sealed class PcrLabyrinthEventCatalogData {
@@ -78,18 +78,18 @@ public static class PcrLabyrinthEventCatalog {
             events.OrderBy(item=>item.Area).ThenBy(item=>item.Id, StringComparer.Ordinal).ToArray());
     }
     private static string TypeNameFor(string id) => id switch {
-        "1101" or "1102" or "1103" or "1104" => "职阶招募",
-        "1105" or "1109" or "1113" or "1117" => "战斗挑战",
-        "1107" => "石板",
-        "1108" => "地下城岔路",
-        "1110" => "猜拳",
-        "1111" => "箱子",
-        "1112" => "活动会场",
-        "1314" or "1315" or "1316" => "连续事件入口",
-        "2314" or "3314" => "钓鱼连续事件",
-        "2315" or "3315" => "料理连续事件",
-        "2316" or "3316" => "再较量连续事件",
-        _ => "其他"
+        "1101" or "1102" or "1103" or "1104" => PcrText.T("职阶招募"),
+        "1105" or "1109" or "1113" or "1117" => PcrText.T("战斗挑战"),
+        "1107" => PcrText.T("石板"),
+        "1108" => PcrText.T("地下城岔路"),
+        "1110" => PcrText.T("猜拳"),
+        "1111" => PcrText.T("箱子"),
+        "1112" => PcrText.T("活动会场"),
+        "1314" or "1315" or "1316" => PcrText.T("连续事件入口"),
+        "2314" or "3314" => PcrText.T("钓鱼连续事件"),
+        "2315" or "3315" => PcrText.T("料理连续事件"),
+        "2316" or "3316" => PcrText.T("再较量连续事件"),
+        _ => PcrText.T("其他")
     };
 }
 
@@ -103,7 +103,7 @@ public partial class PcrLabyrinthEventSetting : ObservableObject {
     public PcrLabyrinthEventSetting(PcrLabyrinthEventInfo info, PcrLabyrinthSettings owner) {
         EventId=info.Id; Title=info.Name; Detail=info.Detail;
         this.owner=owner; choices=info.Choices;
-        Choices=new[] { AutoLabel }.Concat(info.Choices.Select(choice=>choice.Name)).ToArray();
+        Choices=new[] { PcrText.T("自动（按预计收益）") }.Concat(info.Choices.Select(choice=>choice.Name)).ToArray();
         selected=Choices[0];
     }
     public string EventId { get; }
@@ -116,7 +116,7 @@ public partial class PcrLabyrinthEventSetting : ObservableObject {
     public string Hint {
         get {
             var choice=SelectedChoice;
-            return choice is null ? "自动比较可用选项的预计收益。" : choice.Description;
+            return choice is null ? PcrText.T("自动比较可用选项的预计收益。") : choice.Description;
         }
     }
     public int? SelectedChoiceId {
@@ -129,7 +129,7 @@ public partial class PcrLabyrinthEventSetting : ObservableObject {
         choices.FirstOrDefault(choice=>choice.Name==Selected);
     internal void LoadSelection(int? choiceId) {
         var choice=choiceId is null ? null : choices.FirstOrDefault(item=>item.Id==choiceId.Value.ToString());
-        Selected=choice?.Name ?? AutoLabel;
+        Selected=choice?.Name ?? PcrText.T("自动（按预计收益）");
     }
     partial void OnSelectedChanged(string value) => owner.EventChoiceEdited();
 }

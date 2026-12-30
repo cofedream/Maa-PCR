@@ -90,7 +90,7 @@ public sealed class PcrAxisCatalog
         // the legacy 1-5 index); older checkouts without any element keep reading the
         // packed guide snapshot so its filter tabs stay available.
         if (rows.OfType<JObject>().Any(entry => RosterAttribute(entry["attribute"]) is not null))
-            attributeNames = new() { [1] = "火", [2] = "水", [3] = "风", [4] = "光", [5] = "暗" };
+            attributeNames = new() { [1] = PcrText.T("火"), [2] = PcrText.T("水"), [3] = PcrText.T("风"), [4] = PcrText.T("光"), [5] = PcrText.T("暗") };
         else
             legacyAttributes = ReadUnitAttributes(repositoryRoot, out attributeNames);
         var units = new List<PcrAxisUnit>();
@@ -860,16 +860,16 @@ public static class PcrAxisRunner
     public static bool IsStartScene(string? scene) => scene != null && StartSceneValues.Contains(scene);
     public static string EndModeLabel(string mode) => mode switch
     {
-        EndModePause01 => "01暂停",
-        EndModeResult => "结算页",
-        EndModeFull => "全流程",
+        EndModePause01 => PcrText.T("01暂停"),
+        EndModeResult => PcrText.T("结算页"),
+        EndModeFull => PcrText.T("全流程"),
         _ => throw new InvalidDataException("打轴器结束设置无效。")
     };
     public static string EndModeDescription(string mode) => mode switch
     {
-        EndModePause01 => "轴结束后等到战斗倒计时为 01 秒时点“菜单”暂停，记录当时的伤害合计后结束（战斗保持暂停）。",
-        EndModeResult => "读取战斗结算页后停在结算页，不点“下一步”。",
-        EndModeFull => "读取结算结果后点“下一步”，按场景确认返回训练场列表、训练模式弹窗、魔物详情页或会战页面。",
+        EndModePause01 => PcrText.T("轴结束后等到战斗倒计时为 01 秒时点“菜单”暂停，记录当时的伤害合计后结束（战斗保持暂停）。"),
+        EndModeResult => PcrText.T("读取战斗结算页后停在结算页，不点“下一步”。"),
+        EndModeFull => PcrText.T("读取结算结果后点“下一步”，按场景确认返回训练场列表、训练模式弹窗、魔物详情页或会战页面。"),
         _ => throw new InvalidDataException("打轴器结束设置无效。")
     };
     public static string RequireEndMode(string? mode, string label)
@@ -881,16 +881,16 @@ public static class PcrAxisRunner
 
     public static string StartPageLabel(string page) => page switch
     {
-        StartPageFormation => "队伍编组页面",
-        StartPageBossDetail => "魔物详情页面",
+        StartPageFormation => PcrText.T("队伍编组页面"),
+        StartPageBossDetail => PcrText.T("魔物详情页面"),
         _ => throw new InvalidDataException("打轴器开始页面无效，只能为队伍编组页面或魔物详情页面。")
     };
     public static string StartSceneLabel(string scene) => scene switch
     {
-        StartSceneTraining => "训练模式",
-        StartSceneClanSimulation => "公会战模拟战",
-        StartSceneClanFormal => "公会战正式战",
-        StartSceneTrainingGround => "大家的训练场",
+        StartSceneTraining => PcrText.T("训练模式"),
+        StartSceneClanSimulation => PcrText.T("公会战模拟战"),
+        StartSceneClanFormal => PcrText.T("公会战正式战"),
+        StartSceneTrainingGround => PcrText.T("大家的训练场"),
         _ => throw new InvalidDataException("打轴器开始场景无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。")
     };
     // A saved scene determines who starts the battle. It never grants a challenge or carry.
@@ -898,19 +898,19 @@ public static class PcrAxisRunner
     {
         var pageValue = RequireStartPage(page);
         if (scene is StartSceneUnset or LegacyStartSceneAuto)
-            return "开始前必须手动选择与游戏画面一致的场景。";
+            return PcrText.T("开始前必须手动选择与游戏画面一致的场景。");
         var sceneValue = RequireStartScene(scene);
         var formation = pageValue == StartPageFormation;
-        var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
-        const string support = "如已选用支援，程序识别到借用弹窗后会自动确认一次，可能消耗玛那。";
+        var opening = formation ? PcrText.T("从队伍编组页开始。") : PcrText.T("从魔物详情页开始，程序会点“挑战”进入编队。");
+        var support = PcrText.T("如已选用支援，程序识别到借用弹窗后会自动确认一次，可能消耗玛那。");
         return sceneValue switch
         {
-            StartSceneClanFormal => opening + "公会战正式战仅支持 90 秒普通刀。配队后，请在游戏内核对目标和次数，手动点“战斗开始”。如提示消耗挑战次数，请自行确认。"
-                + Environment.NewLine + "暂不支持补偿刀。程序识别到返还时间确认框会停止，请勿确认。" + support,
-            StartSceneClanSimulation => opening + "程序确认是公会战模拟战后自动开战。" + Environment.NewLine + support,
+            StartSceneClanFormal => opening + PcrText.T("公会战正式战仅支持 90 秒普通刀。配队后，请在游戏内核对目标和次数，手动点“战斗开始”。如提示消耗挑战次数，请自行确认。")
+                + Environment.NewLine + PcrText.T("暂不支持补偿刀。程序识别到返还时间确认框会停止，请勿确认。") + support,
+            StartSceneClanSimulation => opening + PcrText.T("程序确认是公会战模拟战后自动开战。") + Environment.NewLine + support,
             _ => StartSceneLabel(sceneValue) + " · " + opening + (formation
-                ? "配队后，请在游戏内确认当前是训练，再手动点“战斗开始”。"
-                : "识别到训练专属标记后自动开战。若提示手动开战，请先核实当前是训练，再点“战斗开始”。")
+                ? PcrText.T("配队后，请在游戏内确认当前是训练，再手动点“战斗开始”。")
+                : PcrText.T("识别到训练专属标记后自动开战。若提示手动开战，请先核实当前是训练，再点“战斗开始”。"))
         };
     }
     public static string RequireStartPage(string? page, string label)
@@ -1394,9 +1394,9 @@ public static class PcrAxisRunner
 
     public static string Describe(PcrAxisDocument document, PcrAxisCatalog catalog)
     {
-        if (document.Units is not { Count: 5 }) return "尚未选定五人。";
+        if (document.Units is not { Count: 5 }) return PcrText.T("尚未选定五人。");
         return string.Join(" / ", document.Units.Select((id, index) =>
             (index + 1).ToString(CultureInfo.InvariantCulture) + "." + catalog.NameOf(id)))
-            + " · " + document.BattleSpeed + " 倍速 · 轴 " + (document.Axis?.Count ?? 0) + " 步";
+            + PcrText.T(" · {0} 倍速 · 轴 {1} 步", document.BattleSpeed, document.Axis?.Count ?? 0);
     }
 }

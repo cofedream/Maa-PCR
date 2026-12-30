@@ -24,45 +24,46 @@ public sealed partial class PcrClanGuideView
     private static Choice TeamChoice(JObject job)
     {
         var source = job["source"]!;
-        var label = (string?)job["team_label"] ?? "待核对队伍";
+        var label = (string?)job["team_label"] ?? PcrText.T("待核对队伍");
         var description = job["boss"]?.Type == JTokenType.Integer ? $"{label} · BOSS {job["boss"]}" : label;
-        if (!IsLocalCapture(source)) description += $" · {source["at_seconds"]} 秒";
+        if (!IsLocalCapture(source)) description += PcrText.T(" · {0} 秒", source["at_seconds"]);
         return new Choice((string)source["job_id"]!, description);
     }
 
-    private static string RegionName(string? region) => region switch { "JP" => "日服", "TW" => "台服", _ => "国服" };
+    private static string RegionName(string? region) => region switch { "JP" => PcrText.T("日服"), "TW" => PcrText.T("台服"), _ => PcrText.T("国服") };
 
     private static string CaptureOrigin(JObject source) =>
-        RegionName((string?)source["region"]) + ((string?)source["kind"] == "web_capture" ? "作者网页" : "游戏内推荐");
+        RegionName((string?)source["region"]) + ((string?)source["kind"] == "web_capture" ? PcrText.T("作者网页") : PcrText.T("游戏内推荐"));
 
     private static string DescribeCapture(JObject source)
     {
         var origin = CaptureOrigin(source);
         if (source["url"] != null) origin += " · " + (string?)source["url"];
         var region = (string?)source["region"];
-        var settings = (string?)source["settings_origin"] == "author" ? "原作业给出" : "玩家拟定，待试刀";
+        var settings = (string?)source["settings_origin"] == "author" ? PcrText.T("原作业给出") : PcrText.T("玩家拟定，待试刀");
         var damage = (long?)source["reference_damage"];
-        var text = $"{origin}\n开场设置：{settings}。原件参考伤害：{damage?.ToString("N0", CultureInfo.InvariantCulture) ?? "未提供"}。";
-        if (region != "CN") text += " 请核对国服本期 Boss，在本号免费模拟达标后再排入正式三刀。";
+        var text = PcrText.T("{0}\n开场设置：{1}。原件参考伤害：{2}。", origin, settings,
+            damage?.ToString("N0", CultureInfo.InvariantCulture) ?? PcrText.T("未提供"));
+        if (region != "CN") text += PcrText.T(" 请核对国服本期 Boss，在本号免费模拟达标后再排入正式三刀。");
         return text;
     }
 
     private void ShowBundleStatus()
     {
-        SetVideoStatus(IsLocalCapture(bundle?["source"]) ? "已载入截图作业。请对照原图核对本期目标、五人和操作，再确认保存。" :
-            teams.SelectedItem is Choice ? "已载入视频作业，请选择分 P、套餐和队伍并核对。" : "当前分 P 未识别到作业，请选择其他分 P。");
+        SetVideoStatus(IsLocalCapture(bundle?["source"]) ? PcrText.T("已载入截图作业。请对照原图核对本期目标、五人和操作，再确认保存。") :
+            teams.SelectedItem is Choice ? PcrText.T("已载入视频作业，请选择分 P、套餐和队伍并核对。") : PcrText.T("当前分 P 未识别到作业，请选择其他分 P。"));
     }
 
     private Control CreateLocalCaptureControls()
     {
-        var kind = new ComboBox { ItemsSource = new[] { new Choice("web_capture", "作者网页"), new Choice("game_capture", "游戏内推荐") }, SelectedIndex = 0 };
-        var region = new ComboBox { ItemsSource = new[] { new Choice("CN", "国服"), new Choice("JP", "日服"), new Choice("TW", "台服") }, SelectedIndex = 0 };
-        var settings = new ComboBox { ItemsSource = new[] { new Choice("author", "原作业给出"), new Choice("player_trial", "玩家拟定，待试刀") }, PlaceholderText = "选择开场设置来源" };
-        var url = new TextBox { Watermark = "作者网页链接（HTTPS）", MinWidth = 280 };
-        var damage = new TextBox { Watermark = "原件参考伤害，未提供时留空", MinWidth = 240 };
-        AutomationProperties.SetName(kind, "截图来源"); AutomationProperties.SetName(region, "来源服务器");
-        AutomationProperties.SetName(settings, "开场设置来源"); AutomationProperties.SetName(url, "作者网页链接");
-        AutomationProperties.SetName(damage, "截图原件参考伤害");
+        var kind = new ComboBox { ItemsSource = new[] { new Choice("web_capture", PcrText.T("作者网页")), new Choice("game_capture", PcrText.T("游戏内推荐")) }, SelectedIndex = 0 };
+        var region = new ComboBox { ItemsSource = new[] { new Choice("CN", PcrText.T("国服")), new Choice("JP", PcrText.T("日服")), new Choice("TW", PcrText.T("台服")) }, SelectedIndex = 0 };
+        var settings = new ComboBox { ItemsSource = new[] { new Choice("author", PcrText.T("原作业给出")), new Choice("player_trial", PcrText.T("玩家拟定，待试刀")) }, PlaceholderText = PcrText.T("选择开场设置来源") };
+        var url = new TextBox { Watermark = PcrText.T("作者网页链接（HTTPS）"), MinWidth = 280 };
+        var damage = new TextBox { Watermark = PcrText.T("原件参考伤害，未提供时留空"), MinWidth = 240 };
+        AutomationProperties.SetName(kind, PcrText.T("截图来源")); AutomationProperties.SetName(region, PcrText.T("来源服务器"));
+        AutomationProperties.SetName(settings, PcrText.T("开场设置来源")); AutomationProperties.SetName(url, PcrText.T("作者网页链接"));
+        AutomationProperties.SetName(damage, PcrText.T("截图原件参考伤害"));
         kind.SelectionChanged += (_, _) => url.IsVisible = (kind.SelectedItem as Choice)?.Value == "web_capture";
 
         async void Pick()
@@ -83,19 +84,19 @@ public sealed partial class PcrClanGuideView
                 var top = TopLevel.GetTopLevel(this);
                 if (top == null) return;
                 var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
-                    Title = "选择作业原始 PNG 截图", AllowMultiple = false,
-                    FileTypeFilter = new[] { new FilePickerFileType("PNG 原图") { Patterns = new[] { "*.png" } } }
+                    Title = PcrText.T("选择作业原始 PNG 截图"), AllowMultiple = false,
+                    FileTypeFilter = new[] { new FilePickerFileType(PcrText.T("PNG 原图")) { Patterns = new[] { "*.png" } } }
                 });
                 if (files.Count == 1)
                     await ImportLocalCaptureAsync(files[0].TryGetLocalPath() ?? throw new InvalidDataException("请选择本机原图。"),
                         origin.Value, server.Value, address, reference, selectedSettings.Value);
             }
-            catch (Exception ex) { SetVideoStatus("导入未完成：" + ex.Message); }
+            catch (Exception ex) { SetVideoStatus(PcrText.T("导入未完成：{0}", ex.Message)); }
         }
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(Buttons(kind, region, settings)); panel.Children.Add(url); panel.Children.Add(damage);
-        panel.Children.Add(Button("选择原始 PNG 截图", Pick));
-        return new Expander { Header = "从网页或游戏推荐截图导入", Content = panel };
+        panel.Children.Add(Button(PcrText.T("选择原始 PNG 截图"), Pick));
+        return new Expander { Header = PcrText.T("从网页或游戏推荐截图导入"), Content = panel };
     }
 
     public Task ImportLocalCaptureAsync(string imagePath, string kind, string region, string? url, long? referenceDamage, string settingsOrigin)
@@ -117,8 +118,8 @@ public sealed partial class PcrClanGuideView
             try { page.ItemsSource = package.ItemsSource = teams.ItemsSource = null; page.IsVisible = false; }
             finally { displaying = false; }
             sourceDetails.IsExpanded = true;
-            SetVideoStatus("请对照原图填写本期目标、五人和开场设置。点击确认保存后，此次核对的作业将保存在本机。");
-        }, "正在读取作业原图…");
+            SetVideoStatus(PcrText.T("请对照原图填写本期目标、五人和开场设置。点击确认保存后，此次核对的作业将保存在本机。"));
+        }, PcrText.T("正在读取作业原图…"));
     }
 
     private static JObject CopyCaptureImage(string configDirectory, string imagePath, string kind, string region, string? url,

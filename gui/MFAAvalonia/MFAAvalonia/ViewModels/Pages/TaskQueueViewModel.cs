@@ -698,7 +698,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             catch (Exception ex)
             {
                 var feedbackRun = BeginPcrRunFeedback();
-                var message = (IsAxisProfile ? "打轴器拒绝启动：" : "PCR Agent 拒绝启动：") + ex.Message;
+                var message = (IsAxisProfile ? PcrText.T("打轴器拒绝启动：") : PcrText.T("PCR Agent 拒绝启动：")) + ex.Message;
                 ShowPcrStartError(feedbackRun, message);
                 Processor.AddLog(message, (Avalonia.Media.IBrush?)null);
                 return;
@@ -741,7 +741,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 // A pending Owner Start owns its cleanup: rethrow so its failure path can
                 // revoke the attempt instead of leaving a half-created owner behind.
                 if (MFAAvalonia.Pcr.PcrAlphaOwner.HasActivePlanningBoundary) throw;
-                var message = "打轴器拒绝启动：" + ex.Message;
+                var message = PcrText.T("打轴器拒绝启动：") + ex.Message;
                 PcrStartError = message;
                 ToastHelper.Warn(LangKeys.CannotStart.ToLocalization(), message);
                 Processor.AddLog(message, (Avalonia.Media.IBrush?)null);
@@ -1468,7 +1468,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 {
                     if (!IsValidManualPcrAdbTarget(next))
                     {
-                        PcrDiscoveryStatus = "目标路径或地址无效；可使用手动编辑。";
+                        PcrDiscoveryStatus = PcrText.T("目标路径或地址无效；可使用手动编辑。");
                         OnPropertyChanged(nameof(CurrentDevice));
                         return;
                     }
@@ -1507,8 +1507,8 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     private bool _pcrTargetBusy;
     partial void OnPcrTargetBusyChanged(bool value) => PcrProfileRunGate.Notify();
     [ObservableProperty] private bool _pcrSearching;
-    private const string PcrAdbSelectedStatus = "设备已选择，可直接开始任务，也可点击连接查看画面。";
-    [ObservableProperty] private string _pcrDiscoveryStatus = "请选择已登录 PCR 的设备。";
+    private static string PcrAdbSelectedStatus => PcrText.T("设备已选择，可直接开始任务，也可点击连接查看画面。");
+    [ObservableProperty] private string _pcrDiscoveryStatus = PcrText.T("请选择已登录 PCR 的设备。");
     private PcrPlayerSettings? _pcrSettings;
     public PcrPlayerSettings PcrSettings => _pcrSettings ??= new PcrPlayerSettings(this);
     public bool IsPcrMode => PcrAlphaPolicy.Enabled;
@@ -1545,7 +1545,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     public bool PcrHasStartError => !string.IsNullOrEmpty(PcrStartError);
 
     public bool PcrHasDetails => PcrHasStartError || PcrHasRunSummary;
-    public string PcrDetailsLabel => PcrHasStartError ? "错误详情" : "本次结果";
+    public string PcrDetailsLabel => PcrHasStartError ? PcrText.T("错误详情") : PcrText.T("本次结果");
 
     internal long BeginPcrRunFeedback()
     {
@@ -1611,20 +1611,20 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     public bool PcrEditingSchedule => PcrSelectedModuleId == "schedule_onekey";
     public string PcrModuleTitle => PcrModuleName(PcrSelectedModuleId);
     public static string PcrModuleName(string id) => id switch {
-        "schedule_onekey" => "日程", "event" => "活动", "abyss" => "深渊前哨", "deep" => "深域",
-        "rewards" => "每日任务 / 礼物", "very_hard" => "高难", "hard" => "困难 / 外传", "normal" => "普通",
-        "sanctum_survey" => "圣迹调查", "temple_survey" => "神殿调查", "tower_cloister" => "露娜塔回廊",
-        _ => "选择一个模块" };
+        "schedule_onekey" => PcrText.T("日程"), "event" => PcrText.T("活动"), "abyss" => PcrText.T("深渊前哨"), "deep" => PcrText.T("深域"),
+        "rewards" => PcrText.T("每日任务 / 礼物"), "very_hard" => PcrText.T("高难"), "hard" => PcrText.T("困难 / 外传"), "normal" => PcrText.T("普通"),
+        "sanctum_survey" => PcrText.T("圣迹调查"), "temple_survey" => PcrText.T("神殿调查"), "tower_cloister" => PcrText.T("露娜塔回廊"),
+        _ => PcrText.T("选择一个模块") };
     public string PcrModuleDescription => PcrSelectedModuleId switch {
-        "schedule_onekey" => "按游戏内已经设置的日程执行。已完成项目会跳过，无需在这里重复配置九项任务。",
-        "event" => "扫荡游戏内已勾选的困难关卡，每关每日最多 3 次。两项都勾选时，先扫当期，再扫复刻。",
-        "abyss" => "按本次剩余次数扫荡已解锁的普通、困难和高难前哨。不打首领，不购买或重置。",
-        "sanctum_survey" or "temple_survey" => "选择已通关的调查关卡。按每日目标和画面剩余次数扫荡，仅使用现有次数。",
-        "tower_cloister" => "露娜塔开放期间，按画面剩余次数扫荡已首通的回廊。",
-        "rewards" => "领取每日任务奖励与礼物。可选择是否领取礼物箱里的体力；同样适用于末尾补领。",
-        "normal" => "按每个关卡的本次次数扫荡。先在游戏内保存普通关卡预设，再填写以下参数。",
-        "deep" or "very_hard" or "hard" => "按每关每日目标核对当前剩余次数；已经完成的目标不会重复执行。",
-        _ => "在左侧点击模块名称查看设置。勾选框决定本次是否执行。" };
+        "schedule_onekey" => PcrText.T("按游戏内已经设置的日程执行。已完成项目会跳过，无需在这里重复配置九项任务。"),
+        "event" => PcrText.T("扫荡游戏内已勾选的困难关卡，每关每日最多 3 次。两项都勾选时，先扫当期，再扫复刻。"),
+        "abyss" => PcrText.T("按本次剩余次数扫荡已解锁的普通、困难和高难前哨。不打首领，不购买或重置。"),
+        "sanctum_survey" or "temple_survey" => PcrText.T("选择已通关的调查关卡。按每日目标和画面剩余次数扫荡，仅使用现有次数。"),
+        "tower_cloister" => PcrText.T("露娜塔开放期间，按画面剩余次数扫荡已首通的回廊。"),
+        "rewards" => PcrText.T("领取每日任务奖励与礼物。可选择是否领取礼物箱里的体力；同样适用于末尾补领。"),
+        "normal" => PcrText.T("按每个关卡的本次次数扫荡。先在游戏内保存普通关卡预设，再填写以下参数。"),
+        "deep" or "very_hard" or "hard" => PcrText.T("按每关每日目标核对当前剩余次数；已经完成的目标不会重复执行。"),
+        _ => PcrText.T("在左侧点击模块名称查看设置。勾选框决定本次是否执行。") };
 
     public void NotifyPcrSelectionChanged()
     {
@@ -1636,15 +1636,15 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     {
         get
         {
-            if (IsLabyrinthProfile) return "本次目标：" + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.UsesLegacyAttemptTarget ? "尝试" : "通关")} {g.Clears} 次"));
-            if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? "正在读取会战执行模式";
-            if (IsAxisProfile) return "本次：打轴器 · 1/2 倍速 · 正式战只接 90 秒普通刀，请在游戏内手动开战并确认。借用支援可能消耗玛那。";
+            if (IsLabyrinthProfile) return PcrText.T("本次目标：") + string.Join("，", LabyrinthSettings.Goals.Where(g=>g.Enabled).Select(g=>$"{g.Name}：{(g.UsesLegacyAttemptTarget ? PcrText.T("尝试") : PcrText.T("通关"))} {g.Clears} {PcrText.T("次")}"));
+            if (IsAgentProfile) return PcrClanStartHint?.Invoke() ?? PcrText.T("正在读取会战执行模式");
+            if (IsAxisProfile) return PcrText.T("本次：打轴器 · 1/2 倍速 · 正式战只接 90 秒普通刀，请在游戏内手动开战并确认。借用支援可能消耗玛那。");
             var options = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry")?.InterfaceItem?.Option;
             var modules = options?.FirstOrDefault(item => item.Name == "AlphaModules")?.SelectedCases;
             var final = options?.FirstOrDefault(item => item.Name == "AlphaRewardsFinal")?.Index == 1;
             var names = modules?.Select(PcrModuleName).ToList() ?? new List<string>();
-            if (final) names.Add("末尾补领");
-            return names.Count == 0 ? "尚未勾选任务" : "本次：" + string.Join(" → ", names);
+            if (final) names.Add(PcrText.T("末尾补领"));
+            return names.Count == 0 ? PcrText.T("尚未勾选任务") : PcrText.T("本次：") + string.Join(" → ", names);
         }
     }
 
@@ -1652,19 +1652,19 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     {
         get
         {
-            if (PcrCleanupPending) return "正在释放执行资源，完成后可以切换功能…";
-            if (!IsRunning && IsClanManualMatch) return "手动配刀 · 不会启动游戏任务";
+            if (PcrCleanupPending) return PcrText.T("正在释放执行资源，完成后可以切换功能…");
+            if (!IsRunning && IsClanManualMatch) return PcrText.T("手动配刀 · 不会启动游戏任务");
             if (PcrHasStartError) return PcrStartError;
             if (IsLabyrinthProfile) return LabyrinthSettings.Progress;
             var task = TaskItemViewModels.FirstOrDefault(item => item.InterfaceItem?.Entry == "PCRAlphaEntry");
-            if (task?.RunState == TaskRunState.Running) return "正在执行所选模块";
-            if (task?.RunState == TaskRunState.Queued || IsRunning) return "正在准备任务";
+            if (task?.RunState == TaskRunState.Running) return PcrText.T("正在执行所选模块");
+            if (task?.RunState == TaskRunState.Queued || IsRunning) return PcrText.T("正在准备任务");
             return task?.RunState switch {
-                TaskRunState.Succeeded => "最近执行已结束 · 详情见日志",
-                TaskRunState.Failed => "最近执行未完成 · 请展开运行日志",
-                TaskRunState.Stopped => "最近执行已停止 · 可查看运行日志",
-                TaskRunState.Skipped => "最近执行已跳过 · 请查看运行日志",
-                _ => IsAxisProfile ? PcrSelectionSummary : "等待开始" };
+                TaskRunState.Succeeded => PcrText.T("最近执行已结束 · 详情见日志"),
+                TaskRunState.Failed => PcrText.T("最近执行未完成 · 请展开运行日志"),
+                TaskRunState.Stopped => PcrText.T("最近执行已停止 · 可查看运行日志"),
+                TaskRunState.Skipped => PcrText.T("最近执行已跳过 · 请查看运行日志"),
+                _ => IsAxisProfile ? PcrSelectionSummary : PcrText.T("等待开始") };
         }
     }
 
@@ -1712,12 +1712,13 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         try
         {
             Processor.InstanceConfiguration.SetValueAndPersist(ConfigurationKeys.AdbDevice, device);
-            if (PcrDiscoveryStatus.StartsWith("设备选择保存失败：", StringComparison.Ordinal))
-                PcrDiscoveryStatus = "设备选择已保存。";
+            if (PcrDiscoveryStatus.StartsWith("设备选择保存失败：", StringComparison.Ordinal)
+                || PcrDiscoveryStatus.StartsWith(PcrText.T("设备选择保存失败："), StringComparison.Ordinal))
+                PcrDiscoveryStatus = PcrText.T("设备选择已保存。");
         }
         catch (Exception ex)
         {
-            PcrDiscoveryStatus = "设备选择保存失败：" + ex.Message + "；当前选择仅在本次打开有效，请检查保存位置后重新选择。";
+            PcrDiscoveryStatus = PcrText.T("设备选择保存失败：{0}；当前选择仅在本次打开有效，请检查保存位置后重新选择。", ex.Message);
             Processor.AddLog("PCR 设备选择保存失败：" + ex.Message, (IBrush?)null);
         }
     }
@@ -1737,7 +1738,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             }
             if (!Processor.InstanceConfiguration.GetValue(ConfigurationKeys.RememberAdb, true))
             {
-                NotRestored("未启用设备记忆，请先搜索并选择设备。");
+                NotRestored(PcrText.T("未启用设备记忆，请先搜索并选择设备。"));
                 return;
             }
             try
@@ -1745,7 +1746,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 var file = Processor.InstanceConfiguration.GetConfigFilePath();
                 if (!System.IO.File.Exists(file))
                 {
-                    NotRestored("请先搜索并选择设备。");
+                    NotRestored(PcrText.T("请先搜索并选择设备。"));
                     return;
                 }
                 // Read this instance only. An invalid saved target must never fall
@@ -1765,7 +1766,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                     var stored = data["PcrPlayerSettingsV1"];
                     if (stored == null)
                     {
-                        NotRestored("请先搜索并选择设备。");
+                        NotRestored(PcrText.T("请先搜索并选择设备。"));
                         return;
                     }
                     if (stored.Type != JTokenType.String)
@@ -1774,7 +1775,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                     var connection = draft["connection"] as JObject;
                     if (connection == null || connection.Count == 0)
                     {
-                        NotRestored("请先搜索并选择设备。");
+                        NotRestored(PcrText.T("请先搜索并选择设备。"));
                         return;
                     }
                     if (connection.Count != 2 || connection["adb_path"]?.Type != JTokenType.String
@@ -1802,7 +1803,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             }
             catch (Exception ex)
             {
-                NotRestored("保存的设备目标无法恢复，请重新搜索或手动选择。未连接。");
+                NotRestored(PcrText.T("保存的设备目标无法恢复，请重新搜索或手动选择。未连接。"));
                 Processor.AddLog("PCR 设备选择恢复失败：" + ex.Message, (IBrush?)null);
             }
         });
@@ -1826,7 +1827,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         PcrTargetBusy = true;
         InvalidateAxisAdbStatus();
         PcrSearching = true;
-        PcrDiscoveryStatus = "正在搜索：Finder 可能查询/连接 ADB 或启动 ADB 服务。";
+        PcrDiscoveryStatus = PcrText.T("正在搜索：Finder 可能查询/连接 ADB 或启动 ADB 服务。");
         try
         {
             // The sole PCR Find call site, reached only by the explicit button.
@@ -1841,13 +1842,13 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             }
             ReplacePcrDevices(devices);
             PcrTargetBusy = false;
-            PcrDiscoveryStatus = result.Count == 0 ? "未发现目标；保留当前选择，可手动填写。"
-                : $"发现 {result.Count} 个目标；请核对所选路径和 serial，再点连接。搜索不等于连接成功或执行许可。";
+            PcrDiscoveryStatus = result.Count == 0 ? PcrText.T("未发现目标；保留当前选择，可手动填写。")
+                : PcrText.T("发现 {0} 个目标；请核对所选路径和 serial，再点连接。搜索不等于连接成功或执行许可。", result.Count);
             // Selection may fail to persist; keep that more specific status.
             if (automatic != null) CurrentDevice = automatic;
         }
-        catch (OperationCanceledException) { PcrDiscoveryStatus = "搜索已取消，保留当前选择。"; }
-        catch (Exception ex) { PcrDiscoveryStatus = $"搜索失败，保留当前选择：{ex.Message}"; }
+        catch (OperationCanceledException) { PcrDiscoveryStatus = PcrText.T("搜索已取消，保留当前选择。"); }
+        catch (Exception ex) { PcrDiscoveryStatus = PcrText.T("搜索失败，保留当前选择：{0}", ex.Message); }
         finally { PcrSearching = false; PcrTargetBusy = false; }
     }
 
@@ -1855,7 +1856,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     private void CancelPcrSearch()
     {
         _pcrDiscovery.Cancel();
-        PcrDiscoveryStatus = "已取消结果写回；原生 Finder 无法中断，结束前请等待。";
+        PcrDiscoveryStatus = PcrText.T("已取消结果写回；原生 Finder 无法中断，结束前请等待。");
     }
 
     private async Task ConnectPcrAdb()
@@ -1869,7 +1870,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             if (PcrFormalPreflight.SettingsOnly || !CanEditPcrTarget) return;
             if (CurrentDevice is not AdbDeviceInfo selected)
             {
-                PcrDiscoveryStatus = "请先搜索并选择设备，再点击连接。";
+                PcrDiscoveryStatus = PcrText.T("请先搜索并选择设备，再点击连接。");
                 return;
             }
             device = selected;
@@ -1886,7 +1887,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             PcrProfileRunGate.Notify();
         }
         SetConnected(false);
-        PcrDiscoveryStatus = "正在连接设备并获取画面……";
+        PcrDiscoveryStatus = PcrText.T("正在连接设备并获取画面……");
         string? recoveredStatus = null;
         try
         {
@@ -1903,26 +1904,26 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             await UpdateLiveViewImageAsync(image, generation, waitForRenderer: true, cancellationToken: connection.Token);
             connection.Transfer();
             _lastLiveViewGeneration = Processor.LiveViewGeneration;
-            PcrDiscoveryStatus = EnableLiveView ? "设备已连接，画面已就绪。" : "设备已连接并取得画面；实时预览已关闭。";
+            PcrDiscoveryStatus = EnableLiveView ? PcrText.T("设备已连接，画面已就绪。") : PcrText.T("设备已连接并取得画面；实时预览已关闭。");
         }
         catch (OperationCanceledException)
         {
             connection.Cancel();
-            recoveredStatus = "设备连接已取消；旧连接已回收，可重新连接。";
+            recoveredStatus = PcrText.T("设备连接已取消；旧连接已回收，可重新连接。");
             if (_isDisposed == 0)
             {
                 SetConnected(false);
-                PcrDiscoveryStatus = "设备连接已取消；正在等待旧原生调用结束并回收，完成前不能重连、切换配置或更新。";
+                PcrDiscoveryStatus = PcrText.T("设备连接已取消；正在等待旧原生调用结束并回收，完成前不能重连、切换配置或更新。");
             }
         }
         catch (TimeoutException)
         {
             connection.Cancel();
-            recoveredStatus = "设备连接已超时；旧连接已回收，可重新连接。";
+            recoveredStatus = PcrText.T("设备连接已超时；旧连接已回收，可重新连接。");
             if (_isDisposed == 0)
             {
                 SetConnected(false);
-                PcrDiscoveryStatus = "设备连接已超时；正在等待旧原生调用结束并回收，完成前不能重连、切换配置或更新。";
+                PcrDiscoveryStatus = PcrText.T("设备连接已超时；正在等待旧原生调用结束并回收，完成前不能重连、切换配置或更新。");
             }
         }
         catch (Exception ex)
@@ -1930,7 +1931,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             if (_isDisposed == 0)
             {
                 SetConnected(false);
-                PcrDiscoveryStatus = $"连接失败：{ex.Message} 请确认模拟器已启动，核对所选 ADB 程序和地址后重新连接。";
+                PcrDiscoveryStatus = PcrText.T("连接失败：{0} 请确认模拟器已启动，核对所选 ADB 程序和地址后重新连接。", ex.Message);
             }
         }
         finally
@@ -1983,7 +1984,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             await DispatcherHelper.RunOnMainThreadAsync(() =>
             {
                 if (_isDisposed == 0 && ReferenceEquals(_pcrConnectSession, connection))
-                    PcrStartError = PcrDiscoveryStatus = "连接清理失败；已保留隔离，请关闭并重新启动程序后连接设备。";
+                    PcrStartError = PcrDiscoveryStatus = PcrText.T("连接清理失败；已保留隔离，请关闭并重新启动程序后连接设备。");
             });
         }
     }
@@ -2132,7 +2133,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     // have an online ADB transport after its tasker and agent have been released.
     private bool _axisAdbOnline;
     private long _axisAdbStatusGeneration;
-    private const string AxisAdbOnlineHint = "打轴结束时设备在线，预览已关闭。可直接开始下一轴，或点击连接查看画面。";
+    private static string AxisAdbOnlineHint => PcrText.T("打轴结束时设备在线，预览已关闭。可直接开始下一轴，或点击连接查看画面。");
     internal long AxisAdbStatusGeneration => Interlocked.Read(ref _axisAdbStatusGeneration);
     internal Func<AdbDeviceInfo, Task<bool>> PcrAxisAdbOnlineProbe { get; set; } =
         device => Task.Run(() => PcrAdbDiscovery.ProbeOnlineAsync(device));
@@ -2223,7 +2224,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             SetConnected(false);
             PcrDiscoveryStatus = value is AdbDeviceInfo
                 ? PcrAdbSelectedStatus
-                : "请先搜索并选择设备。";
+                : PcrText.T("请先搜索并选择设备。");
             if (value is AdbDeviceInfo selected) PersistPcrAdbTarget(selected);
             // During startup selection restoration the manager is still being
             // constructed. Only existing controllers need its cleanup path.
@@ -2285,7 +2286,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             LoggerHelper.Warning($"清理上一设备连接失败：{ex.Message}");
             if (_isDisposed == 0)
-                PcrDiscoveryStatus = "上一设备连接尚未完全停止；请等待停止完成或关闭后重新打开。";
+                PcrDiscoveryStatus = PcrText.T("上一设备连接尚未完全停止；请等待停止完成或关闭后重新打开。");
         }
         finally
         {
@@ -2400,7 +2401,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         {
             if (PcrAlphaPolicy.Enabled && CurrentDevice is AdbDeviceInfo adb)
                 return $"{adb.AdbPath}\n{adb.AdbSerial}\n"
-                    + (PcrAlphaPolicy.IsSupportedAdbTarget(adb) ? "本机 ADB 目标；请连接并核对画面，日程还需实例身份支持。" : "发现但PCR执行不支持；连接不授予执行许可。");
+                    + (PcrAlphaPolicy.IsSupportedAdbTarget(adb) ? PcrText.T("本机 ADB 目标；请连接并核对画面，日程还需实例身份支持。") : PcrText.T("发现但PCR执行不支持；连接不授予执行许可。"));
             if (CurrentDevice != null)
             {
                 return new DeviceDisplayConverter().Convert(CurrentDevice, typeof(string), null!, System.Globalization.CultureInfo.CurrentCulture)?.ToString() ?? string.Empty;
@@ -4252,7 +4253,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                     {
                         SetConnected(false);
                         if (PcrAlphaPolicy.Enabled)
-                            PcrDiscoveryStatus = "设备画面连接已断开；请确认模拟器已启动并重新连接。";
+                            PcrDiscoveryStatus = PcrText.T("设备画面连接已断开；请确认模拟器已启动并重新连接。");
                     }
                     _ = UpdateLiveViewImageAsync(null, generation);
                     return;

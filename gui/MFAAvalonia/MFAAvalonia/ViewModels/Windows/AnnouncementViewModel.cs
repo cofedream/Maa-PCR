@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using MFAAvalonia.Extensions.MaaFW;
+using MFAAvalonia.Pcr;
 
 namespace MFAAvalonia.ViewModels.Windows;
 
@@ -108,7 +109,7 @@ public partial class AnnouncementViewModel : ViewModelBase
             LoggerHelper.Error($"加载公告内容失败: {item.FilePath}, 错误: {ex.Message}");
             await DispatcherHelper.RunOnMainThreadAsync(() =>
             {
-                AnnouncementContent = $"### 加载失败\n{ex.Message}";
+                AnnouncementContent = $"### {PcrText.T("加载失败")}\n{ex.Message}";
             });
         }
     }

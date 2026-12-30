@@ -165,11 +165,11 @@ internal static class PcrClanConsumptionConsent
                 : (int)preview["max_count"]! != actions.Count)
             || kind == "regular" && actions.Count > (int)preview["remaining_count"]! || kind == "carryover" && actions.Count != 1)
             throw new InvalidDataException("clan_consent_count_invalid");
-        var text = new StringBuilder($"账号 {preview["account_id"]} · {preview["period"]} · 游戏日 {preview["game_day"]}\n当前普通剩余 {preview["remaining_count"]} 次，CP {preview["cp"]}。\n");
-        text.Append(review ? "上次首刀已开战，等待结算超时。Maa 刚刚读到普通剩余 3 次、补偿 0 次。\n"
-                + "请确认已重启游戏，并在个人记录的实战页核实今天没有出刀记录。若仍在战斗或无法确定，请取消。\n"
-            : external ? "请选择今天已在程序外使用的一支队伍。仅登记已用队伍，不授权消费。\n"
-            : kind == "regular" ? $"确认后自动执行以下 {actions.Count} 次普通挑战。普通刀目标变化时重新核对。默认补偿另行确认。\n" : "本次只授权以下 1 次补偿；不新增普通挑战许可。\n");
+        var text = new StringBuilder(PcrText.T("账号 {0} · {1} · 游戏日 {2}\n当前普通剩余 {3} 次，CP {4}。\n",
+            preview["account_id"], preview["period"], preview["game_day"], preview["remaining_count"], preview["cp"]));
+        text.Append(review ? PcrText.T("上次首刀已开战，等待结算超时。Maa 刚刚读到普通剩余 3 次、补偿 0 次。\n请确认已重启游戏，并在个人记录的实战页核实今天没有出刀记录。若仍在战斗或无法确定，请取消。\n")
+            : external ? PcrText.T("请选择今天已在程序外使用的一支队伍。仅登记已用队伍，不授权消费。\n")
+            : kind == "regular" ? PcrText.T("确认后自动执行以下 {0} 次普通挑战。普通刀目标变化时重新核对。默认补偿另行确认。\n", actions.Count) : PcrText.T("本次只授权以下 1 次补偿；不新增普通挑战许可。\n"));
         var slots = new HashSet<int>();
         var carryKeys = new List<string>();
         foreach (var token in actions)
@@ -224,14 +224,15 @@ internal static class PcrClanConsumptionConsent
                     ["source"] = source, ["from"] = from, ["slot"] = action["slot"], ["phase"] = phase,
                     ["boss"] = action["boss"], ["round"] = round, ["to"] = to,
                     ["team"] = new JArray(units.Values<int>().Order()) });
-            text.Append($"\n第 {action["slot"]} 刀 · {phase} 阶段 · BOSS {action["boss"]} · 第 {action["round"]} 轮\n具体实例：{instance}\n队伍：{string.Join(" / ", units.Values<int>())}\n");
-            if (kind == "carryover") text.Append($"补偿库存 {action["stock_index"]} · {action["start_seconds"]} 秒\n来源主刀：{action["source_intent_id"]}\n来源实例：{action["source_instance_id"]}\n");
+            text.Append(PcrText.T("\n第 {0} 刀 · {1} 阶段 · BOSS {2} · 第 {3} 轮\n具体实例：{4}\n队伍：{5}\n",
+                action["slot"], phase, action["boss"], action["round"], instance, string.Join(" / ", units.Values<int>())));
+            if (kind == "carryover") text.Append(PcrText.T("补偿库存 {0} · {1} 秒\n来源主刀：{2}\n来源实例：{3}\n",
+                action["stock_index"], action["start_seconds"], action["source_intent_id"], action["source_instance_id"]));
         }
-        text.Append(review ? "\n本次只核对中断，不授权出刀。确认后会再次核对次数和库存，保留原开战记录，战果未知，不计伤害。\n"
-                + "本次任务到此结束。若要继续，请重新开始任务并核对新的挑战确认单。\n"
-            : external ? "\n仅登记今天程序外已用队伍，不记为程序结算，不授权任何新挑战或补偿。后续普通挑战仍需单独确认。\n"
-            : "\n普通挑战只打清单中的目标。目标变化需重新核对，未确认结果不会重发。\n");
-        text.Append("等待确认最长 120 秒。账号、连接、程序或校准变化即失效；停止任务会结束本次运行。");
+        text.Append(review ? PcrText.T("\n本次只核对中断，不授权出刀。确认后会再次核对次数和库存，保留原开战记录，战果未知，不计伤害。\n本次任务到此结束。若要继续，请重新开始任务并核对新的挑战确认单。\n")
+            : external ? PcrText.T("\n仅登记今天程序外已用队伍，不记为程序结算，不授权任何新挑战或补偿。后续普通挑战仍需单独确认。\n")
+            : PcrText.T("\n普通挑战只打清单中的目标。目标变化需重新核对，未确认结果不会重发。\n"));
+        text.Append(PcrText.T("等待确认最长 120 秒。账号、连接、程序或校准变化即失效；停止任务会结束本次运行。"));
         return new(kind, review ? 0 : external ? 1 : actions.Count, text.ToString(), observed.AddSeconds(120))
             { CarryKeys = carryKeys };
     }
@@ -272,9 +273,9 @@ internal static class PcrClanConsumptionConsent
     {
         var external = preview.Kind == "external_regular_baseline";
         var review = preview.Kind == "interrupted_regular_review";
-        var yes = new Button { Content = review ? "已重启并确认今日无实战记录" : preview.Kind == "regular" ? $"确认并自动打 {preview.Count} 刀" : "仅授权这 1 次补偿", IsDefault = false };
-        var no = new Button { Content = review ? "取消核对" : external ? "取消登记" : "取消本次消费", IsCancel = true };
-        var stopButton = new Button { Content = "停止任务" };
+        var yes = new Button { Content = review ? PcrText.T("已重启并确认今日无实战记录") : preview.Kind == "regular" ? PcrText.T("确认并自动打 {0} 刀", preview.Count) : PcrText.T("仅授权这 1 次补偿"), IsDefault = false };
+        var no = new Button { Content = review ? PcrText.T("取消核对") : external ? PcrText.T("取消登记") : PcrText.T("取消本次消费"), IsCancel = true };
+        var stopButton = new Button { Content = PcrText.T("停止任务") };
         yes.Click += (_, _) => finish(true); no.Click += (_, _) => finish(false);
         stopButton.Click += (_, _) => { finish(false); stop(); };
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right };
@@ -283,7 +284,7 @@ internal static class PcrClanConsumptionConsent
             for (var slot = 1; slot <= 3; slot++)
             {
                 var selected = slot;
-                var choice = new Button { Content = $"登记第 {slot} 队已用", IsDefault = false };
+                var choice = new Button { Content = PcrText.T("登记第 {0} 队已用", slot), IsDefault = false };
                 choice.Click += (_, _) => { preview.SelectedSlot = selected; finish(true); };
                 panel.Children.Add(choice);
             }
@@ -295,7 +296,7 @@ internal static class PcrClanConsumptionConsent
         if (preview.Kind != "regular" || preview.CarryKeys.Count == 0) return null;
         var carry = new CheckBox { IsChecked = false, Margin = new Thickness(0, 8, 0, 16),
             Content = new TextBlock { TextWrapping = TextWrapping.Wrap,
-                Text = "本次自动使用原队补偿。只用本次普通刀实际获得的延长时间，限同阶段、同一首领的下一轮，每队最多一次。" } };
+                Text = PcrText.T("本次自动使用原队补偿。只用本次普通刀实际获得的延长时间，限同阶段、同一首领的下一轮，每队最多一次。") } };
         carry.IsCheckedChanged += (_, _) => preview.IncludeCarry = carry.IsChecked == true;
         return carry;
     }
@@ -306,9 +307,9 @@ internal static class PcrClanConsumptionConsent
             cancellation.ThrowIfCancellationRequested();
             if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop || desktop.MainWindow == null)
                 throw new InvalidDataException("clan_consent_GUI_window_missing");
-            var window = new SukiWindow { Title = preview.Kind == "interrupted_regular_review" ? "核对首刀中断"
-                    : preview.Kind == "external_regular_baseline" ? "确认程序外已用队伍"
-                    : preview.Kind == "regular" ? "本次普通挑战确认" : "本次补偿消费确认",
+            var window = new SukiWindow { Title = preview.Kind == "interrupted_regular_review" ? PcrText.T("核对首刀中断")
+                    : preview.Kind == "external_regular_baseline" ? PcrText.T("确认程序外已用队伍")
+                    : preview.Kind == "regular" ? PcrText.T("本次普通挑战确认") : PcrText.T("本次补偿消费确认"),
                 Width = 820, Height = 640, MinWidth = 640, MinHeight = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
             var body = new TextBlock { Text = preview.Text, TextWrapping = TextWrapping.Wrap };
             var buttons = Buttons(preview, value => window.Close(value && !cancellation.IsCancellationRequested), stop);

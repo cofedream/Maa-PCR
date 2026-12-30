@@ -1,4 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:pcr="using:MFAAvalonia.Pcr"
  x:Class="MFAAvalonia.Pcr.PcrMarkPriorityList">
  <UserControl.Styles>
   <Style Selector="Border.MarkChip">
@@ -31,9 +32,9 @@
   </Style>
  </UserControl.Styles>
  <WrapPanel Name="Root" Orientation="Horizontal" VerticalAlignment="Center">
-  <CheckBox Name="EnableToggle" Content="启用自定义" VerticalAlignment="Center" Margin="0,0,8,0"
-            AutomationProperties.Name="启用自定义印记优先级"
-            ToolTip.Tip="免费遗物收益相近时，可拖动印记调整优先级，关闭后使用内置策略。" />
+  <CheckBox Name="EnableToggle" Content="{pcr:T '启用自定义'}" VerticalAlignment="Center" Margin="0,0,8,0"
+            AutomationProperties.Name="{pcr:T '启用自定义印记优先级'}"
+            ToolTip.Tip="{pcr:T '免费遗物收益相近时，可拖动印记调整优先级，关闭后使用内置策略。'}" />
   <StackPanel Name="ChipHost" Orientation="Horizontal" VerticalAlignment="Center" />
  </WrapPanel>
 </UserControl>

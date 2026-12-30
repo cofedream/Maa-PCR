@@ -121,7 +121,7 @@ public static partial class PcrClanDailyPlan
         bool requireThree, out List<(int Slot, PcrClanGuideDocument Document, JObject Plan)> plans)
     {
         Validate(document); var inputs = new PcrClanGuide.PlanInputs();
-        var lines = Enumerable.Range(1, 3).Select(n => $"第 {n} 刀：尚未设置。").ToArray(); var warnings = new List<string>();
+        var lines = Enumerable.Range(1, 3).Select(n => PcrText.T("第 {0} 刀：尚未设置。", n)).ToArray(); var warnings = new List<string>();
         var saved = PcrClanGuide.Read(Local(guideStatePath), out var before); plans = new();
         foreach (var slot in document.Slots.OrderBy(s => s.Slot))
         {
@@ -129,13 +129,14 @@ public static partial class PcrClanDailyPlan
             {
                 var value = Resolve(slot, saved, configDirectory, repository, now, inputs); plans.Add((slot.Slot, value.Document, value.Plan));
                 var plan = value.Plan;
-                lines[slot.Slot - 1] = $"第 {slot.Slot} 刀：{plan["period"]} · {plan["phase"]} · BOSS {plan["boss"]} · {plan["package"]} / {plan["team_label"]}。";
+                lines[slot.Slot - 1] = PcrText.T("第 {0} 刀：{1} · {2} · BOSS {3} · {4} / {5}。",
+                    slot.Slot, plan["period"], plan["phase"], plan["boss"], plan["package"], plan["team_label"]);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or JsonException)
-            { lines[slot.Slot - 1] = $"第 {slot.Slot} 刀：待重新核对。{ex.Message}"; }
+            { lines[slot.Slot - 1] = PcrText.T("第 {0} 刀：待重新核对。{1}", slot.Slot, ex.Message); }
         }
         var consistent = plans.Select(p => $"{p.Plan["server"]}\n{p.Plan["account_id"]}\n{p.Plan["period"]}").Distinct(StringComparer.Ordinal).Count() <= 1;
-        if (!consistent) warnings.Add("三刀的服务器、账号和会战期次必须一致，请重新设定。");
+        if (!consistent) warnings.Add(PcrText.T("三刀的服务器、账号和会战期次必须一致，请重新设定。"));
         var own = new Dictionary<int, List<int>>();
         foreach (var row in plans)
         {
@@ -155,7 +156,8 @@ public static partial class PcrClanDailyPlan
             var firstPlan = plans.First(p => p.Slot == pair.Value[0]).Plan;
             var catalog = inputs.Catalog(configDirectory, repository, (string)firstPlan["content_version"]!);
             var unit = catalog.Units.First(u => u.UnitId == pair.Key);
-            warnings.Add($"自有角色 {unit.Name}（{pair.Key}）在第 {string.Join("、", pair.Value)} 刀重复。请更换其中一队作业。");
+            warnings.Add(PcrText.T("自有角色 {0}（{1}）在第 {2} 刀重复。请更换其中一队作业。",
+                unit.Name, pair.Key, string.Join("、", pair.Value)));
         }
         inputs.Verify();
         if (PcrClanGuide.Stamp(guideStatePath) != before) throw new IOException("原作业在核对时发生变化，请重新读取。");

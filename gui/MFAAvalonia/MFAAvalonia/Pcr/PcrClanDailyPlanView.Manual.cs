@@ -21,9 +21,9 @@ namespace MFAAvalonia.Pcr;
 public sealed partial class PcrClanDailyPlanView
 {
     private readonly ComboBox manualPhase = new() { ItemsSource = new[] { "B", "C", "D", "E" }, SelectedIndex = 2, MinWidth = 80, MaxDropDownHeight = 260 };
-    private const string ManualSearchHint = "只用本号角色，三队不重人。通用队逐队选 BOSS，建议先模拟。";
+    private static readonly string ManualSearchHint = PcrText.T("只用本号角色，三队不重人。通用队逐队选 BOSS，建议先模拟。");
     private readonly TextBlock manualHint = Note(ManualSearchHint);
-    private readonly TextBox manualRound = new() { Watermark = "周目可留空", MaxLength = 6, Width = 135 };
+    private readonly TextBox manualRound = new() { Watermark = PcrText.T("周目可留空"), MaxLength = 6, Width = 135 };
     private readonly CheckBox[] manualBosses = Enumerable.Range(1, 5).Select(i => new CheckBox
         { Content = $"BOSS {i}", IsChecked = true, Margin = new Thickness(0, 0, 10, 0) }).ToArray();
     private readonly TextBlock manualStatus = Note("");
@@ -47,19 +47,19 @@ public sealed partial class PcrClanDailyPlanView
     {
         var panel = new StackPanel { Spacing = 6 };
         var actions = new WrapPanel();
-        manualFind = Button("帮我配三刀", () => _ = PreviewManualAsync());
+        manualFind = Button(PcrText.T("帮我配三刀"), () => _ = PreviewManualAsync());
         manualFind.Classes.Add("Flat");
         manualFind.Classes.Add("Rounded");
-        manualClose = Button("返回三刀预设", CloseManual);
+        manualClose = Button(PcrText.T("返回三刀预设"), CloseManual);
         manualClose.IsVisible = false;
         actions.Children.Add(manualFind);
-        actions.Children.Add(new TextBlock { Text = "阶段", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) });
-        AutomationProperties.SetName(manualPhase, "手动配刀阶段");
-        AutomationProperties.SetName(manualRound, "手动配刀周目");
+        actions.Children.Add(new TextBlock { Text = PcrText.T("阶段"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) });
+        AutomationProperties.SetName(manualPhase, PcrText.T("手动配刀阶段"));
+        AutomationProperties.SetName(manualRound, PcrText.T("手动配刀周目"));
         manualPhase.Margin = manualRound.Margin = new Thickness(0, 0, 8, 3);
         actions.Children.Add(manualPhase);
         actions.Children.Add(manualRound);
-        actions.Children.Add(Button("添加作业包", PickManualBundles));
+        actions.Children.Add(Button(PcrText.T("添加作业包"), PickManualBundles));
         actions.Children.Add(manualClose);
         panel.Children.Add(actions);
         var bosses = new WrapPanel();
@@ -69,7 +69,7 @@ public sealed partial class PcrClanDailyPlanView
             boss.IsCheckedChanged += (_, _) => ManualFiltersChanged();
         }
         panel.Children.Add(bosses);
-        AutomationProperties.SetName(manualHint, "手动配刀提示");
+        AutomationProperties.SetName(manualHint, PcrText.T("手动配刀提示"));
         panel.Children.Add(manualHint);
         panel.Children.Add(manualFiles);
         manualFiles.IsVisible = false;
@@ -79,14 +79,14 @@ public sealed partial class PcrClanDailyPlanView
             ManualFiltersChanged();
         };
         manualRound.PropertyChanged += (_, change) => { if (change.Property == TextBox.TextProperty) ManualFiltersChanged(); };
-        AutomationProperties.SetName(manualStatus, "手动配刀结果");
+        AutomationProperties.SetName(manualStatus, PcrText.T("手动配刀结果"));
         manualStatus.IsVisible = false;
         panel.Children.Add(manualStatus);
         panel.Children.Add(manualResult);
         manualExpiry.Tick += (_, _) =>
         {
             CancelPendingLoad();
-            manualStatus.Text = "账号资料已过期或游戏日已变更，请重新核对账号和作业后配队。";
+            manualStatus.Text = PcrText.T("账号资料已过期或游戏日已变更，请重新核对账号和作业后配队。");
         };
         DetachedFromVisualTree += (_, _) => { if (ManualActive) CancelPendingLoad(); };
         return panel;
@@ -99,22 +99,22 @@ public sealed partial class PcrClanDailyPlanView
             if (TopLevel.GetTopLevel(this) is not { } owner) return;
             var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "添加本期作业包，可多选", AllowMultiple = true,
-                FileTypeFilter = new[] { new FilePickerFileType("作业包 JSON") { Patterns = new[] { "*.json" } } }
+                Title = PcrText.T("添加本期作业包，可多选"), AllowMultiple = true,
+                FileTypeFilter = new[] { new FilePickerFileType(PcrText.T("作业包 JSON")) { Patterns = new[] { "*.json" } } }
             });
             if (files.Count == 0) return;
             var paths = files.Select(f => f.TryGetLocalPath() ?? throw new InvalidDataException("只能选择本机作业包。")).ToArray();
             manualBundles.UnionWith(paths);
             if (manualBusy) CancelPendingLoad();
             manualFiles.IsVisible = true;
-            manualFiles.Text = $"本次另选 {manualBundles.Count} 个作业包。返回预设时移除这些临时选择。";
+            manualFiles.Text = PcrText.T("本次另选 {0} 个作业包。返回预设时移除这些临时选择。", manualBundles.Count);
             await PreviewManualAsync();
         }
         catch (Exception ex)
         {
             SetManualActive(true);
             CancelPendingLoad();
-            manualStatus.Text = "添加失败，" + ex.Message;
+            manualStatus.Text = PcrText.T("添加失败，{0}", ex.Message);
         }
     }
 
@@ -122,7 +122,7 @@ public sealed partial class PcrClanDailyPlanView
     {
         if (!ManualActive) return;
         CancelPendingLoad();
-        manualStatus.Text = "筛选条件已改变，请重新点击“帮我配三刀”。";
+        manualStatus.Text = PcrText.T("筛选条件已改变，请重新点击“帮我配三刀”。");
     }
 
     internal void OpenPlanningPage()
@@ -141,7 +141,7 @@ public sealed partial class PcrClanDailyPlanView
     {
         var current = recommendationContext();
         manualHint.Text = string.IsNullOrWhiteSpace(current.SnapshotPath)
-            ? "尚未选用匹配的账号资料。请重新选择账号，或到“账号资料与刷新”读取角色。"
+            ? PcrText.T("尚未选用匹配的账号资料。请重新选择账号，或到“账号资料与刷新”读取角色。")
             : ManualSearchHint;
         // A load may finish after the player chose a phase. Only seed it once per visit.
         if (!phasePending) return;
@@ -162,7 +162,7 @@ public sealed partial class PcrClanDailyPlanView
     internal void ShowManualInputError(string error)
     {
         if (planningPageOpen) RefreshManualContext();
-        if (ManualActive) manualStatus.Text = "资料未载入，" + error;
+        if (ManualActive) manualStatus.Text = PcrText.T("资料未载入，{0}", error);
     }
 
     private void SetManualActive(bool active)
@@ -193,7 +193,7 @@ public sealed partial class PcrClanDailyPlanView
         manualImages.Clear();
         manualBusy = false;
         manualFind.IsEnabled = !guideLoading;
-        if (ManualActive) manualStatus.Text = "资料或作业已改变，请重新点击“帮我配三刀”。";
+        if (ManualActive) manualStatus.Text = PcrText.T("资料或作业已改变，请重新点击“帮我配三刀”。");
     }
 
     internal Task PreviewManualAsync() => ReadManualAsync(null);
@@ -220,7 +220,7 @@ public sealed partial class PcrClanDailyPlanView
         var cancellation = previewCancellation = new CancellationTokenSource();
         manualFind.IsEnabled = false;
         manualBusy = true;
-        manualStatus.Text = previous == null ? "正在用本号角色检索作业…" : "正在复核账号、作业和原图…";
+        manualStatus.Text = previous == null ? PcrText.T("正在用本号角色检索作业…") : PcrText.T("正在复核账号、作业和原图…");
         return pendingLoad = Complete();
 
         async Task Complete()
@@ -284,7 +284,7 @@ public sealed partial class PcrClanDailyPlanView
                 {
                     if (version != loadVersion) return;
                     ClearManualResult();
-                    manualStatus.Text = "未生成手动方案，" + ex.Message;
+                    manualStatus.Text = PcrText.T("未生成手动方案，{0}", ex.Message);
                 });
             }
             finally
@@ -408,8 +408,8 @@ public sealed partial class PcrClanDailyPlanView
         details.Children.Add(Note(team.Origin));
         details.Children.Add(new Image { Source = image, Stretch = Stretch.Uniform,
             StretchDirection = StretchDirection.DownOnly, MaxHeight = 680 });
-        var label = check.Length > 0 ? "原图与核对提示" : "作业原图";
-        var damage = team.Damage is long value ? $"作者参考 {value:N0}" : "作者未提供参考伤害";
+        var label = check.Length > 0 ? PcrText.T("原图与核对提示") : PcrText.T("作业原图");
+        var damage = team.Damage is long value ? PcrText.T("作者参考 {0}", value.ToString("N0")) : PcrText.T("作者未提供参考伤害");
         return new Expander { Header = $"{label} · {damage}", Content = details,
             IsExpanded = team.NeedsReview && !confirmed && !team.Generic };
     }
@@ -420,11 +420,11 @@ public sealed partial class PcrClanDailyPlanView
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard ?? throw new InvalidOperationException();
             await clipboard.SetTextAsync(summary);
-            feedback.Text = "三刀已复制，包含星级、SET、AUTO 和操作时点。";
+            feedback.Text = PcrText.T("三刀已复制，包含星级、SET、AUTO 和操作时点。");
         }
         catch (Exception)
         {
-            feedback.Text = "无法访问剪贴板，请展开下方文字手动复制。";
+            feedback.Text = PcrText.T("无法访问剪贴板，请展开下方文字手动复制。");
         }
     }
 
@@ -441,8 +441,8 @@ public sealed partial class PcrClanDailyPlanView
             throw new InvalidDataException("账号资料过期或已换期。请重新配队。");
         manualExpiry.Interval = validUntil - now;
         manualExpiry.Start();
-        manualStatus.Text = $"{result.Period} · 账号 {result.Account} · " + (confirmed
-            ? $"已确认手动方案 · {result.Rounds}。请在游戏中核对当前 BOSS、剩余次数和今天已用角色，自行出刀。" : result.Summary);
+        manualStatus.Text = PcrText.T("{0} · 账号 {1} · ", result.Period, result.Account) + (confirmed
+            ? PcrText.T("已确认手动方案 · {0}。请在游戏中核对当前 BOSS、剩余次数和今天已用角色，自行出刀。", result.Rounds) : result.Summary);
         var teams = result.Teams.ToArray();
         var pending = new List<CheckBox>();
         var summary = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap };
@@ -450,7 +450,7 @@ public sealed partial class PcrClanDailyPlanView
         var viewVersion = loadVersion;
         PcrClanManualMatch Selection() => result with { Teams = teams.ToArray(), ExpiresAt = validUntil };
         bool Complete() => teams.Length == 3 && teams.All(t => t.Boss.HasValue) && pending.All(check => check.IsChecked == true);
-        var confirm = Button("确认三刀，我自己出刀", () =>
+        var confirm = Button(PcrText.T("确认三刀，我自己出刀"), () =>
         {
             if (viewVersion == loadVersion && Complete())
                 _ = ReadManualAsync(Selection(), new Dictionary<string, string>(proofs), adjustments: query);
@@ -474,25 +474,25 @@ public sealed partial class PcrClanDailyPlanView
         if (originals.Count > 0)
         {
             var notice = new WrapPanel();
-            notice.Children.Add(new TextBlock { Text = $"本次按原图检索 {originals.Count} 份作业，已保存的内容不变。",
+            notice.Children.Add(new TextBlock { Text = PcrText.T("本次按原图检索 {0} 份作业，已保存的内容不变。", originals.Count),
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 3) });
-            notice.Children.Add(Button("恢复使用已保存作业", () =>
+            notice.Children.Add(Button(PcrText.T("恢复使用已保存作业"), () =>
                 Rematch(query with { OriginalTeamKeys = new HashSet<string>(StringComparer.Ordinal) })));
             manualResult.Children.Add(notice);
         }
         if (!confirmed && omitted.Count > 0)
         {
             var restore = new WrapPanel();
-            restore.Children.Add(new TextBlock { Text = $"本次已排除 {omitted.Count} 套五人阵容，重新检索可恢复",
+            restore.Children.Add(new TextBlock { Text = PcrText.T("本次已排除 {0} 套五人阵容，重新检索可恢复", omitted.Count),
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 3) });
-            restore.Children.Add(Button("撤销上次换队", () => Replace(omitted.Take(omitted.Count - 1).ToArray())));
-            if (omitted.Count > 1) restore.Children.Add(Button("全部恢复", () => Replace(Array.Empty<int[]>())));
+            restore.Children.Add(Button(PcrText.T("撤销上次换队"), () => Replace(omitted.Take(omitted.Count - 1).ToArray())));
+            if (omitted.Count > 1) restore.Children.Add(Button(PcrText.T("全部恢复"), () => Replace(Array.Empty<int[]>())));
             manualResult.Children.Add(restore);
         }
         if (teams.Length > 0 && LoadManualDraft != null)
-            manualResult.Children.Add(Note("载入模拟草稿会替换当前编辑，请先保存原稿。不会自动开战。"));
+            manualResult.Children.Add(Note(PcrText.T("载入模拟草稿会替换当前编辑，请先保存原稿。不会自动开战。")));
         if (teams.Any(t => t.CanRestoreGeneric))
-            manualResult.Children.Add(Note("按原图重选 BOSS 会重新匹配三刀。该队使用原图阵容和设置，需重新核对，旧成绩不沿用。"));
+            manualResult.Children.Add(Note(PcrText.T("按原图重选 BOSS 会重新匹配三刀。该队使用原图阵容和设置，需重新核对，旧成绩不沿用。")));
         for (var index = 0; index < result.Teams.Length; index++)
         {
             var slot = index;
@@ -500,14 +500,14 @@ public sealed partial class PcrClanDailyPlanView
             // Confirming cancels the preview's reader. Recheck only the labels it hadn't finished.
             var readProof = !proofs.ContainsKey(team.Key) && !team.NeedsReview && !originals.Contains(team.Key)
                 && !string.IsNullOrEmpty(team.Source.ConfirmedFor);
-            var statusLabel = team.NeedsReview ? (confirmed ? "玩家已核对 · 建议模拟" : "待核对作业")
-                : readProof ? "建议模拟 · 正在核对本号记录" : proofs.GetValueOrDefault(team.Key, "建议模拟 · 暂无已核实的同条件记录");
+            var statusLabel = team.NeedsReview ? (confirmed ? PcrText.T("玩家已核对 · 建议模拟") : PcrText.T("待核对作业"))
+                : readProof ? PcrText.T("建议模拟 · 正在核对本号记录") : proofs.GetValueOrDefault(team.Key, PcrText.T("建议模拟 · 暂无已核实的同条件记录"));
             string Prefix()
             {
                 var item = teams[slot];
                 var label = item.Generic && !item.Boss.HasValue
-                    ? $"{item.Phase} 面通用{item.Label[item.Target.Length..]}" : item.Label;
-                return $"第 {slot + 1} 刀    {label}    ·    ";
+                    ? PcrText.T("{0} 面通用{1}", item.Phase, item.Label[item.Target.Length..]) : item.Label;
+                return PcrText.T("第 {0} 刀    {1}    ·    ", slot + 1, label);
             }
             var prefix = Prefix();
             var title = Note(prefix + statusLabel);
@@ -517,7 +517,7 @@ public sealed partial class PcrClanDailyPlanView
             var group = new StackPanel { Spacing = 4, Margin = new Thickness(0, 4, 0, 4) };
             group.Children.Add(title);
             group.Children.Add(ManualLineup(team, portraits));
-            var mismatch = team.HasStarMismatch ? "    ·    星级不同，建议按本号星级模拟" : "";
+            var mismatch = team.HasStarMismatch ? PcrText.T("    ·    星级不同，建议按本号星级模拟") : "";
             group.Children.Add(Note(team.Operations + mismatch));
             if (team.GrowthWarnings.Length > 0)
                 group.Children.Add(Note(string.Join(Environment.NewLine, team.GrowthWarnings)));
@@ -525,7 +525,7 @@ public sealed partial class PcrClanDailyPlanView
             var row = new WrapPanel();
             CheckBox? check = null;
             bool DraftReady() => teams[slot].Boss.HasValue && (check == null || check.IsChecked == true);
-            var draft = Button($"载入第 {slot + 1} 刀模拟草稿", () =>
+            var draft = Button(PcrText.T("载入第 {0} 刀模拟草稿", slot + 1), () =>
             {
                 if (viewVersion == loadVersion && DraftReady())
                     _ = ReadManualAsync(Selection(), draftKey: team.Key, adjustments: query);
@@ -533,9 +533,9 @@ public sealed partial class PcrClanDailyPlanView
             if (team.Generic && !confirmed)
             {
                 var choices = Enumerable.Range(1, 5).Where(boss => (team.AllowedBossMask & (1 << (boss - 1))) != 0).ToArray();
-                var target = new ComboBox { PlaceholderText = "选择目标 BOSS", MinWidth = 150, MaxDropDownHeight = 300, Margin = new Thickness(0, 0, 8, 3),
+                var target = new ComboBox { PlaceholderText = PcrText.T("选择目标 BOSS"), MinWidth = 150, MaxDropDownHeight = 300, Margin = new Thickness(0, 0, 8, 3),
                     ItemsSource = choices.Select(boss => $"{manualPhase.SelectedItem}{boss}").ToArray(), SelectedIndex = -1 };
-                AutomationProperties.SetName(target, $"第 {slot + 1} 刀目标 BOSS");
+                AutomationProperties.SetName(target, PcrText.T("第 {0} 刀目标 BOSS", slot + 1));
                 target.SelectionChanged += (_, _) =>
                 {
                     if (viewVersion != loadVersion) return;
@@ -554,7 +554,7 @@ public sealed partial class PcrClanDailyPlanView
             }
             if (team.NeedsReview && !confirmed)
             {
-                check = new CheckBox { Content = $"已核实第 {slot + 1} 刀的目标、五人和操作", IsEnabled = team.Boss.HasValue,
+                check = new CheckBox { Content = PcrText.T("已核实第 {0} 刀的目标、五人和操作", slot + 1), IsEnabled = team.Boss.HasValue,
                     Margin = new Thickness(0, 0, 8, 3) };
                 check.IsCheckedChanged += (_, _) =>
                 {
@@ -566,12 +566,12 @@ public sealed partial class PcrClanDailyPlanView
             }
             if (team.CanRestoreGeneric)
             {
-                var restore = Button("按原图重选 BOSS", () => Rematch(query with
+                var restore = Button(PcrText.T("按原图重选 BOSS"), () => Rematch(query with
                 {
                     OriginalTeamKeys = new HashSet<string>(originals, StringComparer.Ordinal) { team.Key }
                 }));
-                AutomationProperties.SetName(restore, $"第 {slot + 1} 刀按原图重选 BOSS");
-                ToolTip.SetTip(restore, "用原图阵容和设置重新匹配，不沿用已修改的五人、操作或历史成绩。");
+                AutomationProperties.SetName(restore, PcrText.T("第 {0} 刀按原图重选 BOSS", slot + 1));
+                ToolTip.SetTip(restore, PcrText.T("用原图阵容和设置重新匹配，不沿用已修改的五人、操作或历史成绩。"));
                 row.Children.Add(restore);
             }
             if (LoadManualDraft != null)
@@ -581,9 +581,9 @@ public sealed partial class PcrClanDailyPlanView
             }
             if (!confirmed)
             {
-                var replace = Button("换掉这队", () => Replace(omitted.Append(team.Units.ToArray()).ToArray()));
-                AutomationProperties.SetName(replace, $"换掉第 {slot + 1} 刀");
-                ToolTip.SetTip(replace, "排除这五人的组合，重新匹配三刀。可撤销。");
+                var replace = Button(PcrText.T("换掉这队"), () => Replace(omitted.Append(team.Units.ToArray()).ToArray()));
+                AutomationProperties.SetName(replace, PcrText.T("换掉第 {0} 刀", slot + 1));
+                ToolTip.SetTip(replace, PcrText.T("排除这五人的组合，重新匹配三刀。可撤销。"));
                 row.Children.Add(replace);
             }
             if (row.Children.Count > 0) group.Children.Add(row);
@@ -593,20 +593,20 @@ public sealed partial class PcrClanDailyPlanView
         RefreshSelection();
         if (result.Teams.Length > 0)
         {
-            manualResult.Children.Add(Note("请对照原图核实支援、专武和 EX 装备。无需已有实测记录。"));
+            manualResult.Children.Add(Note(PcrText.T("请对照原图核实支援、专武和 EX 装备。无需已有实测记录。")));
             if (result.Teams.Length == 3)
             {
                 var actions = new WrapPanel();
                 if (!confirmed) actions.Children.Add(confirm);
                 feedback.VerticalAlignment = VerticalAlignment.Center;
-                actions.Children.Add(Button("复制三刀摘要", () => _ = CopyManualAsync(summary.Text ?? "", feedback)));
+                actions.Children.Add(Button(PcrText.T("复制三刀摘要"), () => _ = CopyManualAsync(summary.Text ?? "", feedback)));
                 actions.Children.Add(feedback);
                 manualResult.Children.Add(actions);
-                manualResult.Children.Add(new Expander { Header = "三刀文字摘要", Content = summary });
+                manualResult.Children.Add(new Expander { Header = PcrText.T("三刀文字摘要"), Content = summary });
             }
         }
         if (!string.IsNullOrWhiteSpace(result.Exclusions))
-            manualResult.Children.Add(new Expander { Header = "未采用的作业与缺口", IsExpanded = result.Teams.Length < 3, Content = Note(result.Exclusions) });
+            manualResult.Children.Add(new Expander { Header = PcrText.T("未采用的作业与缺口"), IsExpanded = result.Teams.Length < 3, Content = Note(result.Exclusions) });
         if (waiting.Count > 0)
             PendingManualProof = RefreshManualProofAsync(current, result, proofs, waiting);
     }
@@ -636,7 +636,7 @@ public sealed partial class PcrClanDailyPlanView
                     current.BundlePath != selected.BundlePath || current.BundleSha256 != selected.BundleSha256) return;
                 foreach (var (key, label) in waiting)
                 {
-                    proofs[key] = records.GetValueOrDefault(key, "建议模拟 · 暂无本号同条件记录");
+                    proofs[key] = records.GetValueOrDefault(key, PcrText.T("建议模拟 · 暂无本号同条件记录"));
                     label.Title.Text = label.Prefix + proofs[key];
                 }
             });

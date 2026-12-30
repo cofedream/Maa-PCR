@@ -29,8 +29,14 @@ internal sealed record PcrClanManualMember(int UnitId, string Name, int Stars, b
     internal int? GuideStars { get; init; }
     internal bool StarMismatch => GuideStars is int value && Stars != value;
     internal bool SetProposal { get; init; }
-    internal string Settings => (StarMismatch ? $"本号 {Stars}★ / 作业 {GuideStars}★" : $"{Stars}★{(AccountStars ? "本号" : "")}")
-        + $" · SET {Set}{(SetProposal ? "（候选）" : "")}";
+    internal string Settings => (StarMismatch ? PcrText.T("本号 {0}★ / 作业 {1}★", Stars, GuideStars) : $"{Stars}★{(AccountStars ? PcrText.T("本号") : "")}")
+        + PcrText.T(" · SET {0}{1}", StateLabel(Set), SetProposal ? PcrText.T("（候选）") : "");
+    internal static string StateLabel(string state) => state switch
+    {
+        "开" => PcrText.T("开"),
+        "关" => PcrText.T("关"),
+        _ => PcrText.T("待核"),
+    };
 }
 
 // A manual suggestion cannot be serialized as an executable plan. It carries no start consent.
@@ -67,14 +73,14 @@ internal sealed record PcrClanManualMatch(string Account, DateTimeOffset Expires
     // Copy only information needed in battle. Library labels, accounts, paths and links are private.
     internal string TeamText(bool confirmed)
     {
-        var lines = new List<string> { $"{Period} · {Rounds} · 不借人" };
+        var lines = new List<string> { PcrText.T("{0} · {1} · 不借人", Period, Rounds) };
         for (var i = 0; i < Teams.Length; i++)
         {
             var team = Teams[i];
-            lines.Add($"第 {i + 1} 刀 · {team.Target}" + (team.NeedsReview && !confirmed ? "（待核对原图）" : ""));
+            lines.Add(PcrText.T("第 {0} 刀 · {1}", i + 1, team.Target) + (team.NeedsReview && !confirmed ? PcrText.T("（待核对原图）") : ""));
             lines.Add(string.Join(" / ", team.Roster.Select(member => $"{member.Name} {member.Settings}")));
             lines.Add(team.Operations);
-            if (team.HasStarMismatch) lines.Add("出战星级与作业不同，建议按本号星级先模拟。");
+            if (team.HasStarMismatch) lines.Add(PcrText.T("出战星级与作业不同，建议按本号星级先模拟。"));
             lines.AddRange(team.GrowthWarnings);
         }
         return string.Join(Environment.NewLine, lines);
@@ -125,7 +131,7 @@ public static partial class PcrClanDailyPlan
             if (key.Length > 65 && key[64] == ':' && Digest(key[..64]) && !string.IsNullOrWhiteSpace(entry.BundlePath))
             {
                 try { sources.TryAdd(Local(entry.BundlePath), key[..64]); }
-                catch (Exception ex) when (IsManualInputError(ex)) { Reject("保存的作业包路径无效，请重新导入。"); }
+                catch (Exception ex) when (IsManualInputError(ex)) { Reject(PcrText.T("保存的作业包路径无效，请重新导入。")); }
             }
         if (sources.Count == 0) throw new InvalidDataException("还没有可检索的作业。请在作业库获取本期视频作业，或点“添加作业包”选择本机 JSON。");
 
@@ -179,7 +185,7 @@ public static partial class PcrClanDailyPlan
                     }
                     catch (Exception ex) when (IsManualInputError(ex))
                     {
-                        Reject(ex is InvalidDataException ? ex.Message : "作业字段或原图不可读，请在作业库核对。");
+                        Reject(ex is InvalidDataException ? ex.Message : PcrText.T("作业字段或原图不可读，请在作业库核对。"));
                     }
                 }
                 package.Verify();
@@ -189,7 +195,7 @@ public static partial class PcrClanDailyPlan
                     var key = UnitGroup(row);
                     if (excluded.Contains(key.Units))
                     {
-                        Reject("已按本次换队选择排除相同五人的作业。");
+                        Reject(PcrText.T("已按本次换队选择排除相同五人的作业。"));
                         continue;
                     }
                     if (!candidates.TryGetValue(key, out var previous) || ManualOrder(row, previous) < 0)
@@ -198,7 +204,7 @@ public static partial class PcrClanDailyPlan
             }
             catch (Exception ex) when (IsManualInputError(ex))
             {
-                Reject(ex is InvalidDataException ? ex.Message : "作业包已移动或无法读取，请重新导入。");
+                Reject(ex is InvalidDataException ? ex.Message : PcrText.T("作业包已移动或无法读取，请重新导入。"));
             }
             if (candidates.Count > ManualSearchLimit) throw TooManyManualTeams();
         }
@@ -206,31 +212,31 @@ public static partial class PcrClanDailyPlan
         var teams = ChooseManual(candidates.Values, cancellationToken);
         var provisional = teams.Count(t => t.NeedsReview);
         var rounds = "";
-        var summary = $"已检索 {scanned} 队，";
+        var summary = PcrText.T("已检索 {0} 队，", scanned);
         if (teams.Length == 3 && provisional > 0)
-            summary += provisional == 3 ? "已配齐 3 队，均须对图核对" : $"已配齐 3 队，其中 {provisional} 队须对图核对";
+            summary += provisional == 3 ? PcrText.T("已配齐 3 队，均须对图核对") : PcrText.T("已配齐 3 队，其中 {0} 队须对图核对", provisional);
         else if (provisional > 0 && provisional == teams.Length)
-            summary += $"找到 {provisional} 队待核对的候选";
+            summary += PcrText.T("找到 {0} 队待核对的候选", provisional);
         else
         {
-            summary += $"匹配 {teams.Length - provisional}/3 队";
-            if (provisional > 0) summary += $"，另有 {provisional} 队须对图核对";
+            summary += PcrText.T("匹配 {0}/3 队", teams.Length - provisional);
+            if (provisional > 0) summary += PcrText.T("，另有 {0} 队须对图核对", provisional);
         }
         if (teams.Length < 3)
         {
-            summary += $"。还差 {3 - teams.Length} 队，可添加本期作业包或调整筛选。";
+            summary += PcrText.T("。还差 {0} 队，可添加本期作业包或调整筛选。", 3 - teams.Length);
             var conflict = candidates.Values.Where(t => !teams.Contains(t)).SelectMany(t => t.Units)
                 .Intersect(teams.SelectMany(t => t.Units)).Distinct().Take(6).Select(id => names[id]).ToArray();
-            if (conflict.Length > 0) Reject("其他作业与所选队伍重复使用 " + string.Join("、", conflict) + "。");
+            if (conflict.Length > 0) Reject(PcrText.T("其他作业与所选队伍重复使用 {0}。", string.Join("、", conflict)));
             if (candidates.Values.Any(t => teams.Any(other => other.Last < t.First || t.Last < other.First)))
-                Reject("有些队伍的适用周目不重合。");
+                Reject(PcrText.T("有些队伍的适用周目不重合。"));
         }
         else
         {
             var min = teams.Max(t => t.First); var max = teams.Min(t => t.Last);
-            rounds = query.Round is int round ? $"第 {round} 周目" : max == int.MaxValue ? $"第 {min} 周目起"
-                : min == max ? $"第 {min} 周目" : $"第 {min}～{max} 周目";
-            summary += $"。{rounds}，15 名角色均为本号持有。";
+            rounds = query.Round is int round ? PcrText.T("第 {0} 周目", round) : max == int.MaxValue ? PcrText.T("第 {0} 周目起", min)
+                : min == max ? PcrText.T("第 {0} 周目", min) : PcrText.T("第 {0}～{1} 周目", min, max);
+            summary += PcrText.T("。{0}，15 名角色均为本号持有。", rounds);
         }
         var fingerprints = new JArray(account, selected.SnapshotPath, selected.SnapshotSha256, catalog.Sha256,
             inputs.Stamp(Path.Combine(configDirectory, "guide-review.json")), savedHash, period, query.Phase, query.Round, query.BossMask);
@@ -247,7 +253,7 @@ public static partial class PcrClanDailyPlan
         inputs.Verify();
         if (PcrClanGuide.Stamp(guideStatePath) != savedHash) throw new IOException("作业库在匹配时发生变化，请重新检索。");
         var details = string.Join(Environment.NewLine, reasons.OrderByDescending(p => p.Value).Take(16)
-            .Select(p => p.Value > 1 ? $"{p.Value} 项 · {p.Key}" : p.Key));
+            .Select(p => p.Value > 1 ? PcrText.T("{0} 项 · {1}", p.Value, p.Key) : p.Key));
         return new(account, expires, period, rounds, teams, summary, details,
             PcrClanGuide.Hash(System.Text.Encoding.UTF8.GetBytes(fingerprints.ToString(Formatting.None))));
     }
@@ -322,10 +328,10 @@ public static partial class PcrClanDailyPlan
             throw new InvalidDataException("作业未列出五名角色。");
 
         var review = new List<string>();
-        if (generic) review.Add("原图标为通用，建议按实际目标先模拟");
+        if (generic) review.Add(PcrText.T("原图标为通用，建议按实际目标先模拟"));
         if (saved == null && original["warnings"] is JArray { Count: > 0 })
-            review.Add("导入作业有识别提示，须核对原图");
-        if ((string?)job["support_mode"] is not ("none" or "qsjs")) review.Add("原图支援方式待核对，本方案只用自有角色");
+            review.Add(PcrText.T("导入作业有识别提示，须核对原图"));
+        if ((string?)job["support_mode"] is not ("none" or "qsjs")) review.Add(PcrText.T("原图支援方式待核对，本方案只用自有角色"));
         var ids = new int[5];
         for (var i = 0; i < ids.Length; i++)
         {
@@ -336,7 +342,7 @@ public static partial class PcrClanDailyPlan
                 if (candidate["unit_id"]?.Type is not (null or JTokenType.Null) && !JToken.DeepEquals(candidate["unit_id"], proposal))
                     throw new InvalidDataException("头像候选与已识别角色冲突，请对照原图核对。");
                 token = proposal;
-                review.Add($"第 {i + 1} 人是头像识别候选");
+                review.Add(PcrText.T("第 {0} 人是头像识别候选", i + 1));
             }
             if (token.Type != JTokenType.Integer || !names.ContainsKey((int)token))
                 throw new InvalidDataException("角色形态或编号不明，请在作业库核对五人。");
@@ -370,7 +376,7 @@ public static partial class PcrClanDailyPlan
         if (original["reference_damage"]?.Type is not (null or JTokenType.Null or JTokenType.Integer) ||
             damage <= 0 || !JToken.DeepEquals(original["reference_damage"], job["reference_damage"]))
             throw new InvalidDataException("作者参考伤害无效或与原件不同，请重新核对。");
-        if ((string?)source["settings_origin"] == "player_trial") review.Add("开场设置由玩家拟定");
+        if ((string?)source["settings_origin"] == "player_trial") review.Add(PcrText.T("开场设置由玩家拟定"));
         var roster = ManualRoster(job, saved == null, ids, names, owned, requested, review);
         var controls = DescribeManualOperations(job, ids, names, review);
         var growth = review.Count == 0 ? Array.Empty<string>() : GrowthWarnings(roster, owned, unknown).ToArray();
@@ -389,13 +395,13 @@ public static partial class PcrClanDailyPlan
         if (hash != imageHash) throw new InvalidDataException("作业原图已经改变，请重新导入。");
         var origin = (string?)source["kind"] switch
         {
-            "game_capture" => "国服游戏内推荐",
-            "web_capture" => "国服网页 · " + (string?)source["url"],
-            _ => $"{source["bvid"]} · P{source["page"]} · {source["at_seconds"]} 秒"
+            "game_capture" => PcrText.T("国服游戏内推荐"),
+            "web_capture" => PcrText.T("国服网页 · {0}", (string?)source["url"]),
+            _ => PcrText.T("{0} · P{1} · {2} 秒", source["bvid"], source["page"], source["at_seconds"])
         };
         var mask = boss is int fixedBoss ? 1 << (fixedBoss - 1) : query.BossMask;
         var target = generic
-            ? $"{query.Phase} 面通用 · 待选 BOSS " + string.Join("、", Enumerable.Range(1, 5).Where(n => (mask & (1 << (n - 1))) != 0))
+            ? PcrText.T("{0} 面通用 · 待选 BOSS {1}", query.Phase, string.Join("、", Enumerable.Range(1, 5).Where(n => (mask & (1 << (n - 1))) != 0)))
             : $"{query.Phase}{boss}";
         var label = $"{target} · {job["package"]} / {job["team_label"]}";
         if (review.Count > 0) reference.ConfirmedFor = "";
@@ -436,12 +442,12 @@ public static partial class PcrClanDailyPlan
                 requested[index].Type == JTokenType.Null, State(set)) { GuideStars = (int?)requested[index], SetProposal = proposal };
             roster[index] = member;
             if (member.StarMismatch)
-                review.Add($"{member.Name}出战 {member.Stars}★，作业要求 {member.GuideStars}★，建议先模拟");
+                review.Add(PcrText.T("{0}出战 {1}★，作业要求 {2}★，建议先模拟", member.Name, member.Stars, member.GuideStars));
         }
-        if (roster.Any(member => member.SetProposal)) review.Add("部分 SET 来自头像对应的识别候选，请核对原图");
+        if (roster.Any(member => member.SetProposal)) review.Add(PcrText.T("部分 SET 来自头像对应的识别候选，请核对原图"));
         if (roster.Any(member => member.Set == "待核") || State(job["auto"]) == "待核" ||
             sets?.Properties().Any(pair => !ids.Any(id => id.ToString(CultureInfo.InvariantCulture) == pair.Name)) == true)
-            review.Add("开场 AUTO 或 SET 未识别完整");
+            review.Add(PcrText.T("开场 AUTO 或 SET 未识别完整"));
         return roster;
     }
 
@@ -464,7 +470,8 @@ public static partial class PcrClanDailyPlan
                 && !unknown.Contains($"{path}.unique_equipment.{item["slot"]}.is_equipped"))
                 .Select(item => (int)item["slot"]!).ToArray();
             if (empty.Length > 0)
-                yield return $"{member.Name}已解锁 {unit["rarity"]}★，专武 {string.Join("、", empty)} 未装备，建议模拟确认伤害";
+                yield return PcrText.T("{0}已解锁 {1}★，专武 {2} 未装备，建议模拟确认伤害",
+                    member.Name, unit["rarity"], string.Join("、", empty));
         }
     }
 
@@ -473,10 +480,10 @@ public static partial class PcrClanDailyPlan
     private static string DescribeManualOperations(JObject job, int[] ids, IReadOnlyDictionary<int, string> names, List<string> review)
     {
         var keys = ids.Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray();
-        var initial = $"开场 AUTO {State(job["auto"])}";
+        var initial = PcrText.T("开场 AUTO {0}", PcrClanManualMember.StateLabel(State(job["auto"])));
         if (job["switches"] is not JArray steps || steps.Count > 90)
         {
-            review.Add("战中操作轴未识别");
+            review.Add(PcrText.T("战中操作轴未识别"));
             return initial;
         }
         var previous = 90;
@@ -490,13 +497,13 @@ public static partial class PcrClanDailyPlan
                 changes.Properties().Any(p => !keys.Contains(p.Name) || p.Value.Type != JTokenType.Boolean) ||
                 row["auto"]!.Type == JTokenType.Null && !changes.HasValues)
             {
-                review.Add("战中操作轴不完整，请以原图为准");
+                review.Add(PcrText.T("战中操作轴不完整，请以原图为准"));
                 return initial;
             }
             previous = (int)row["remaining_seconds"]!;
-            var actions = changes.Properties().Select(p => $"{names[int.Parse(p.Name, CultureInfo.InvariantCulture)]} SET {State(p.Value)}").ToList();
-            if (row["auto"]!.Type == JTokenType.Boolean) actions.Insert(0, "AUTO " + State(row["auto"]));
-            lines.Add($"剩余 {previous} 秒 · {string.Join("，", actions)}");
+            var actions = changes.Properties().Select(p => $"{names[int.Parse(p.Name, CultureInfo.InvariantCulture)]} SET {PcrClanManualMember.StateLabel(State(p.Value))}").ToList();
+            if (row["auto"]!.Type == JTokenType.Boolean) actions.Insert(0, "AUTO " + PcrClanManualMember.StateLabel(State(row["auto"])));
+            lines.Add(PcrText.T("剩余 {0} 秒 · {1}", previous, string.Join("，", actions)));
         }
         return string.Join(Environment.NewLine, lines);
     }

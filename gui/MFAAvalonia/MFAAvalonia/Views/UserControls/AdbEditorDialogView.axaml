@@ -15,14 +15,15 @@
     xmlns:usersControls="clr-namespace:MFAAvalonia.ViewModels.UsersControls" 
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:avalonia="clr-namespace:FluentIcons.Avalonia;assembly=FluentIcons.Avalonia"
-    xmlns:fluent="clr-namespace:FluentIcons.Avalonia.Fluent;assembly=FluentIcons.Avalonia.Fluent">
+    xmlns:fluent="clr-namespace:FluentIcons.Avalonia.Fluent;assembly=FluentIcons.Avalonia.Fluent"
+    xmlns:pcr="using:MFAAvalonia.Pcr">
     <StackPanel Margin="5" Width="450">
         <TextBlock
             FontSize="18"
             FontWeight="DemiBold"
             Text="{markup:I18n {x:Static helper:LangKeys.AdbEditor}}" />
         <TextBlock IsVisible="{Binding IsPcrMode}" Margin="8,10,8,0" TextWrapping="Wrap"
-                   Text="保存仅选择目标并填入 ADB 路径与 serial；返回设备栏后点击连接。仅固定 MuMu 目标支持 PCR 执行，连接成功不授予执行许可。" />
+                   Text="{pcr:T '保存仅选择目标并填入 ADB 路径与 serial；返回设备栏后点击连接。仅固定 MuMu 目标支持 PCR 执行，连接成功不授予执行许可。'}" />
 
         <TextBlock
             FontSize="12"

@@ -35,8 +35,8 @@ public partial class PcrLabyrinthSettings
     private static int ReferenceScore(int level) => level switch {
         1 => 12000, 2 => 30000, 3 => 35000, 4 => 42500, _ => DefaultScoreTarget
     };
-    public string TargetScoreHint => Level == 0 ? "请填写 1–5 的难度。"
-        : $"难度 {Level} 的参考分为 {ReferenceScore(Level):N0}，留空采用参考分。各难度可分别填写。";
+    public string TargetScoreHint => Level == 0 ? PcrText.T("请填写 1–5 的难度。")
+        : PcrText.T("难度 {0} 的参考分为 {1}，留空采用参考分。各难度可分别填写。", Level, ReferenceScore(Level).ToString("N0"));
     private string EffectiveTarget => IsSmartScoreRoute && string.IsNullOrWhiteSpace(TargetScore)
         ? ReferenceScore(Level).ToString(CultureInfo.InvariantCulture) : TargetScore;
     private static string DefaultDraft(int level) => level == 5
@@ -50,16 +50,16 @@ public partial class PcrLabyrinthSettings
         get {
             if (!IsSmartScoreRoute) return "";
             if (!int.TryParse(ScoreMaxRerolls, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
-                || count is < 0 or > MaxRerolls) return $"刷开局次数上限请填 0–{MaxRerolls}。";
+                || count is < 0 or > MaxRerolls) return PcrText.T("刷开局次数上限请填 0–{0}。", MaxRerolls);
             if (!string.IsNullOrWhiteSpace(OpeningMinScore))
                 return ValidDraft(OpeningMinScore)
-                    ? $"只接受原始预计分达到 {OpeningMinScore} 的路线。次数用完仍不达标时保留末图。"
-                    : "最低开局分请填 1–999999，留空使用智能判断。";
-            if (count == 0) return "不自动换图。指定 Boss 等条件仍然生效。";
+                    ? PcrText.T("只接受原始预计分达到 {0} 的路线。次数用完仍不达标时保留末图。", OpeningMinScore)
+                    : PcrText.T("最低开局分请填 1–999999，留空使用智能判断。");
+            if (count == 0) return PcrText.T("不自动换图。指定 Boss 等条件仍然生效。");
             if (Level == 0) return "";
             if (!int.TryParse(EffectiveTarget, NumberStyles.None, CultureInfo.InvariantCulture, out var target)
-                || target is < 1 or > 999999) return "目标分数请填 1–999999，或留空采用参考分。";
-            return $"智能筛图参考线为 {OpeningScoreFloor(target):N0} 分。难度 5 换图额度充足时优先选接近目标的图，再看同条件地图和同账号战绩。";
+                || target is < 1 or > 999999) return PcrText.T("目标分数请填 1–999999，或留空采用参考分。");
+            return PcrText.T("智能筛图参考线为 {0} 分。难度 5 换图额度充足时优先选接近目标的图，再看同条件地图和同账号战绩。", OpeningScoreFloor(target).ToString("N0"));
         }
     }
 
@@ -113,11 +113,11 @@ public partial class PcrLabyrinthSettings
     public bool IsLegacyRoute => RouteKey is "value" or "template" or "score";
     public bool ShowLegacyRouteNotice => IsLegacyRoute;
     public bool HasLegacyMinimum => HasScoreOptions && MinExBattles != "0";
-    public string LegacyMinimumHint => $"旧配置要求至少 {MinExBattles} 场 EX。取消后不再限制场次。";
+    public string LegacyMinimumHint => PcrText.T("旧配置要求至少 {0} 场 EX。取消后不再限制场次。", MinExBattles);
     public string LegacyRouteSummary => RouteKey switch {
-        "value" => $"沿用旧版价值路线，容差 {Allowance}。",
-        "template" => PerfectStart ? "沿用旧版固定模板，要求完美开局。" : "沿用旧版固定模板，允许非完美开局。",
-        "score" => HasScoreTarget ? $"沿用旧版冲分，目标 {TargetScore} 分。" : "沿用旧版冲分，未设目标分数。",
+        "value" => PcrText.T("沿用旧版价值路线，容差 {0}。", Allowance),
+        "template" => PerfectStart ? PcrText.T("沿用旧版固定模板，要求完美开局。") : PcrText.T("沿用旧版固定模板，允许非完美开局。"),
+        "score" => HasScoreTarget ? PcrText.T("沿用旧版冲分，目标 {0} 分。", TargetScore) : PcrText.T("沿用旧版冲分，未设目标分数。"),
         _ => ""
     };
     private void SelectRoute(string next)
@@ -231,9 +231,9 @@ public partial class PcrLabyrinthSettings
         TargetScore = matches ? existing! : useReference ? DefaultDraft(Level) : target;
         if (Level > 0 && ValidDraft(TargetScore)) scoreTargets[LevelKey(Level)] = TargetScore;
         if (unlimited)
-            ScoreMigrationNotice = "原设置没有目标分数，已暂停自动重刷。需要重刷时请填写次数。";
+            ScoreMigrationNotice = PcrText.T("原设置没有目标分数，已暂停自动重刷。需要重刷时请填写次数。");
         else if (oldPreset || followedDifficulty)
-            ScoreMigrationNotice = $"已将旧预设改为难度 {Level} 的参考分，可直接填写其他目标。";
+            ScoreMigrationNotice = PcrText.T("已将旧预设改为难度 {0} 的参考分，可直接填写其他目标。", Level);
     }
 
     private void WriteScoreSettings(JObject route)

@@ -331,9 +331,9 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
     }
 
     public ObservableCollection<LocalizationViewModel> ProxyModeList => [
-        new("跟随系统") { Other = UpdateProxyMode.FollowSystem },
-        new("自定义代理") { Other = UpdateProxyMode.Custom },
-        new("无代理") { Other = UpdateProxyMode.None }
+        new(PcrText.T("跟随系统")) { Other = UpdateProxyMode.FollowSystem },
+        new(PcrText.T("自定义代理")) { Other = UpdateProxyMode.Custom },
+        new(PcrText.T("无代理")) { Other = UpdateProxyMode.None }
     ];
 
     partial void OnProxyModeChanged(UpdateProxyMode value) => HandlePropertyChanged(ConfigurationKeys.UpdateProxyMode, value.ToString());
@@ -367,7 +367,7 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
 
         var result = await storageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "选择本地更新包",
+            Title = PcrText.T("选择本地更新包"),
             AllowMultiple = false,
             FileTypeFilter =
             [

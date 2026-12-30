@@ -422,29 +422,34 @@ internal sealed class PcrPlayerRunLog
         return image;
     }
 
-    private static string ImageLabel(JToken image)
+    private static string ImageLabel(JToken image, bool localize = false)
     {
         var role = (string?)image["role"] switch
         {
-            "prior_miss" => "先前识别失败原帧", "after" => "操作后首次可用原帧", "last" => "操作后最后可用原帧",
-            "failure" => "失败原帧", "before" => "操作前原帧", "reference" => "参考画面", _ => "来源未记录"
+            "prior_miss" => localize ? PcrText.T("先前识别失败原帧") : "先前识别失败原帧",
+            "after" => localize ? PcrText.T("操作后首次可用原帧") : "操作后首次可用原帧",
+            "last" => localize ? PcrText.T("操作后最后可用原帧") : "操作后最后可用原帧",
+            "failure" => localize ? PcrText.T("失败原帧") : "失败原帧",
+            "before" => localize ? PcrText.T("操作前原帧") : "操作前原帧",
+            "reference" => localize ? PcrText.T("参考画面") : "参考画面",
+            _ => localize ? PcrText.T("来源未记录") : "来源未记录"
         };
         var time = (long?)image["at_ms"] is long ms && ms is >= 0 and <= 253402300799999
             ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("HH:mm:ss.fff zzz") + "　" : "";
         return time + role;
     }
 
-    internal string ScreenshotLabel(string path)
+    internal string ScreenshotLabel(string path, bool localize = false)
     {
         lock (Gate)
         {
             var name = Path.GetFileName(path);
             if (IsReviewFilename(name))
             {
-                var label = imageEvidence[name] is { } metadata ? ImageLabel(metadata) : "参考画面";
+                var label = imageEvidence[name] is { } metadata ? ImageLabel(metadata, localize) : localize ? PcrText.T("参考画面") : "参考画面";
                 return $"{label}　…{name[^12..^4]}";
             }
-            return name.Length >= 14 && imageEvidence[name] is { } image ? $"{ImageLabel(image)}　{name[..14]}…" : name;
+            return name.Length >= 14 && imageEvidence[name] is { } image ? $"{ImageLabel(image, localize)}　{name[..14]}…" : name;
         }
     }
 

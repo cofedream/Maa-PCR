@@ -24,7 +24,7 @@ namespace MFAAvalonia.ViewModels.UsersControls.Settings;
 public partial class PerformanceUserControlModel : ViewModelBase
 {
     private bool _gpuInitCompleted;
-    private readonly LocalizationViewModel<GpuDeviceOption> webGpuChoice = new() { Name = "WebGPU（试用）" };
+    private readonly LocalizationViewModel<GpuDeviceOption> webGpuChoice = new() { Name = PcrText.T("WebGPU（试用）") };
     public IEnumerable<LocalizationViewModel<GpuDeviceOption>> InferenceOptions => GpuOptions.Append(webGpuChoice);
     public LocalizationViewModel<GpuDeviceOption>? InferenceOption
     {

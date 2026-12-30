@@ -106,10 +106,10 @@ public static class PcrClanRecommendationRequirements
     {
         public string Description => Equipped switch
         {
-            false => Label + "未装备",
-            true when Level.HasValue => $"{Label}已装备，当前 {Level} 级",
-            true => Label + "已装备，等级未知",
-            null => Label + "装备状态未知"
+            false => Label + PcrText.T("未装备"),
+            true when Level.HasValue => PcrText.T("{0}已装备，当前 {1} 级", Label, Level),
+            true => Label + PcrText.T("已装备，等级未知"),
+            null => Label + PcrText.T("装备状态未知")
         };
     }
 
@@ -118,7 +118,7 @@ public static class PcrClanRecommendationRequirements
         if (slot is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(slot));
         var unit = (snapshot["units"] as JArray)?.OfType<JObject>().SingleOrDefault(u => (int?)u["unit_id"] == unitId);
         var name = names?.GetValueOrDefault(unitId) ?? (string?)unit?["name"] ?? unitId.ToString(CultureInfo.InvariantCulture);
-        var label = $"{name}的专武{slot}";
+        var label = PcrText.T("{0}的专武{1}", name, slot);
         var path = $"units.{unitId}.unique_equipment.{slot}";
         var unknown = (snapshot["unknown_fields"] as JArray)?.Values<string>() ?? Enumerable.Empty<string>();
         bool Known(string field) => !unknown.Any(u => u != null && (field == u || field.StartsWith(u + ".", StringComparison.Ordinal)));
@@ -144,7 +144,7 @@ public static class PcrClanRecommendationRequirements
         foreach (var requirement in note.Equipment)
         {
             var actual = Observe(snapshot, requirement.UnitId, requirement.Slot, names);
-            var text = actual.Description + (requirement.MinimumLevel is int min ? $"（作业要求至少 {min} 级）" : "（作业要求装备）");
+            var text = actual.Description + (requirement.MinimumLevel is int min ? PcrText.T("（作业要求至少 {0} 级）", min) : PcrText.T("（作业要求装备）"));
             if (actual.Equipped == false) missing.Add(text);
             else if (!actual.Equipped.HasValue || requirement.MinimumLevel.HasValue && !actual.Level.HasValue) unknown.Add(text);
             else if (actual.Level < requirement.MinimumLevel) missing.Add(text);

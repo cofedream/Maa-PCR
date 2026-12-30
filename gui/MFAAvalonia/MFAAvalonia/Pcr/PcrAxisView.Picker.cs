@@ -25,7 +25,7 @@ public sealed partial class PcrAxisView
     // candidate grid is width-limited, so the page can still be wheel-scrolled by
     // pointing at the empty area beside it.
     private const int CandidatePanelMaxWidth = 620;
-    private readonly TextBox characterSearch = new() { Watermark = "输入角色名称搜索", Width = 206 };
+    private readonly TextBox characterSearch = new() { Watermark = PcrText.T("输入角色名称搜索"), Width = 206 };
     private readonly TextBlock selectionNote = new()
     {
         TextWrapping = TextWrapping.Wrap, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center
@@ -34,7 +34,7 @@ public sealed partial class PcrAxisView
     private readonly WrapPanel attributeTabs = new();
     private readonly List<(Button Button, int Attribute)> attributeButtons = new();
     private readonly WrapPanel candidatePanel = new();
-    private readonly TextBlock candidateEmpty = new() { Text = "正在载入角色…", IsVisible = false };
+    private readonly TextBlock candidateEmpty = new() { Text = PcrText.T("正在载入角色…"), IsVisible = false };
     private readonly List<(Button Button, PcrAxisUnit Unit, Border Check)> candidateButtons = new();
     private bool candidatesStarted;
     private bool attributeTabsBuilt;
@@ -51,7 +51,7 @@ public sealed partial class PcrAxisView
         var left = new StackPanel { Spacing = 6 };
         left.Children.Add(new TextBlock
         {
-            Text = "角色筛选", FontSize = 12.5, FontWeight = FontWeight.SemiBold
+            Text = PcrText.T("角色筛选"), FontSize = 12.5, FontWeight = FontWeight.SemiBold
         });
         left.Children.Add(attributeTabs);
         left.Children.Add(characterSearch);
@@ -73,7 +73,7 @@ public sealed partial class PcrAxisView
         selectionNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         positionNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiWarningColor"));
         candidateEmpty.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
-        AutomationProperties.SetName(characterSearch, "输入角色名称搜索");
+        AutomationProperties.SetName(characterSearch, PcrText.T("输入角色名称搜索"));
         characterSearch.PropertyChanged += (_, e) =>
         {
             if (e.Property == TextBox.TextProperty) ApplyCandidateFilter();
@@ -87,7 +87,7 @@ public sealed partial class PcrAxisView
     {
         if (attributeTabsBuilt || catalog is not { HasAttributes: true }) return;
         attributeTabsBuilt = true;
-        AddTab("全部", 0);
+        AddTab(PcrText.T("全部"), 0);
         foreach (var (id, name) in catalog.AttributeNames.OrderBy(pair => pair.Key))
             AddTab(name, id);
         RefreshAttributeTabStyles();
@@ -100,7 +100,7 @@ public sealed partial class PcrAxisView
                 Content = label, Padding = new Thickness(12, 4), Margin = new Thickness(0, 0, 6, 4),
                 FontSize = 12, Classes = { "BasicTight" }
             };
-            AutomationProperties.SetName(tab, "属性筛选：" + label);
+            AutomationProperties.SetName(tab, PcrText.T("属性筛选：{0}", label));
             tab.Click += (_, _) =>
             {
                 attributeFilter = value;
@@ -131,7 +131,7 @@ public sealed partial class PcrAxisView
         if (candidatesStarted || catalog == null) return;
         EnsureAttributeTabs();
         candidatesStarted = true;
-        candidateEmpty.Text = "正在载入角色…";
+        candidateEmpty.Text = PcrText.T("正在载入角色…");
         candidateEmpty.IsVisible = true;
         Dispatcher.UIThread.Post(BuildCandidateChunk, DispatcherPriority.Background);
     }
@@ -184,7 +184,7 @@ public sealed partial class PcrAxisView
             Content = content, Width = 104, Margin = new Thickness(3), Padding = new Thickness(4),
             HorizontalContentAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
         };
-        AutomationProperties.SetName(button, "选择角色：" + unit.DisplayName);
+        AutomationProperties.SetName(button, PcrText.T("选择角色：{0}", unit.DisplayName));
         button.Click += (_, _) => ToggleCandidate(unit);
         candidatePanel.Children.Add(button);
         candidateButtons.Add((button, unit, check));
@@ -199,7 +199,7 @@ public sealed partial class PcrAxisView
         }
         if (selection.Count >= unitCards.Length)
         {
-            status.Text = "已选满五人；先点已选角色或卡片上的 × 移除一名。";
+            status.Text = PcrText.T("已选满五人；先点已选角色或卡片上的 × 移除一名。");
             return;
         }
         selection.Add(unit);
@@ -257,8 +257,8 @@ public sealed partial class PcrAxisView
     private void UpdateSelectionNote()
     {
         selectionNote.Text = selection.Count == 0
-            ? "已选 0/5：点角色按普攻距离自动站位（①号位在最右侧）。"
-            : $"已选 {selection.Count}/5：按普攻距离从小到大自动站位（①号位在最右侧）；再点已选角色或卡片上的 × 可移除。";
+            ? PcrText.T("已选 0/5：点角色按普攻距离自动站位（①号位在最右侧）。")
+            : PcrText.T("已选 {0}/5：按普攻距离从小到大自动站位（①号位在最右侧）；再点已选角色或卡片上的 × 可移除。", selection.Count);
     }
 
     private void RefreshPositionFactsNote()
@@ -270,7 +270,7 @@ public sealed partial class PcrAxisView
         }
         if (!catalog.HasUnitFacts)
         {
-            positionNote.Text = "未读取到本地游戏数据库的普攻距离，暂时无法按距离自动站位；请先在黎明界完成一次游戏数据库更新。"
+            positionNote.Text = PcrText.T("未读取到本地游戏数据库的普攻距离，暂时无法按距离自动站位；请先在黎明界完成一次游戏数据库更新。")
                 + (string.IsNullOrWhiteSpace(catalog.UnitFactsError) ? "" : "（" + catalog.UnitFactsError + "）");
             positionNote.IsVisible = true;
             return;
@@ -278,8 +278,7 @@ public sealed partial class PcrAxisView
         var hidden = catalog.Units.Count(unit => !unit.Playable || unit.SearchAreaWidth <= 0);
         if (hidden > 0)
         {
-            positionNote.Text = "已隐藏 " + hidden + " 个无法编队的角色（本服尚未实装、NPC 或敌方单位）；"
-                + "旧配置里如果还有这些角色，会显示但排在最后。";
+            positionNote.Text = PcrText.T("已隐藏 {0} 个无法编队的角色（本服尚未实装、NPC 或敌方单位）；旧配置里如果还有这些角色，会显示但排在最后。", hidden);
             positionNote.IsVisible = true;
             return;
         }
@@ -301,10 +300,10 @@ public sealed partial class PcrAxisView
             shown++;
             var isSelected = selected.Contains(unit.UnitId);
             check.IsVisible = isSelected;
-            ToolTip.SetTip(button, isSelected ? "已选：再点移除" : unit.DisplayName);
+            ToolTip.SetTip(button, isSelected ? PcrText.T("已选：再点移除") : unit.DisplayName);
         }
         var loading = candidateBuildIndex < (catalog?.Units.Count ?? 0);
-        candidateEmpty.Text = loading ? "正在载入角色…" : "没有匹配的角色";
+        candidateEmpty.Text = loading ? PcrText.T("正在载入角色…") : PcrText.T("没有匹配的角色");
         candidateEmpty.IsVisible = shown == 0;
     }
 

@@ -154,6 +154,17 @@ public partial class PcrMarkPriorityList : UserControl
             ? Enumerable.Empty<string>()
             : value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
+    // Display-only labels; the canonical Simplified mark order stays the persisted value.
+    internal static string DisplayMark(string mark) => mark switch
+    {
+        "加速" => PcrText.T("加速"),
+        "会心" => PcrText.T("会心"),
+        "守备" => PcrText.T("守备"),
+        "强化" => PcrText.T("强化"),
+        "弱体" => PcrText.T("弱体"),
+        _ => mark,
+    };
+
     private void RebuildChips(bool enabled)
     {
         ResetChipVisuals();
@@ -162,10 +173,11 @@ public partial class PcrMarkPriorityList : UserControl
         for (var i = 0; i < order.Count; i++)
         {
             var mark = order[i];
+            var markText = DisplayMark(mark);
             var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             content.Children.Add(new TextBlock
             {
-                Text = mark,
+                Text = markText,
                 FontSize = 13,
                 VerticalAlignment = VerticalAlignment.Center,
             });
@@ -181,8 +193,8 @@ public partial class PcrMarkPriorityList : UserControl
             }
             var chip = new Border { Classes = { "MarkChip" }, Child = content, Tag = mark };
             chip.Classes.Add(enabled ? "enabled" : "disabled");
-            AutomationProperties.SetName(chip, enabled ? $"{mark}，优先级第 {i + 1}" : $"{mark}，未启用");
-            ToolTip.SetTip(chip, enabled ? "按住拖动调整印记优先顺序" : "勾选「启用自定义」后可拖动调整顺序");
+            AutomationProperties.SetName(chip, enabled ? PcrText.T("{0}，优先级第 {1}", markText, i + 1) : PcrText.T("{0}，未启用", markText));
+            ToolTip.SetTip(chip, enabled ? PcrText.T("按住拖动调整印记优先顺序") : PcrText.T("勾选「启用自定义」后可拖动调整顺序"));
             chip.AddHandler(InputElement.PointerPressedEvent, Pressed, RoutingStrategies.Tunnel);
             chip.AddHandler(InputElement.PointerMovedEvent, Moved, RoutingStrategies.Tunnel);
             chip.AddHandler(InputElement.PointerReleasedEvent, Released, RoutingStrategies.Tunnel);

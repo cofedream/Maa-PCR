@@ -10,7 +10,8 @@
     xmlns:markup="https://codewf.com"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:usersControls="clr-namespace:MFAAvalonia.ViewModels.UsersControls"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:pcr="using:MFAAvalonia.Pcr">
     <UserControl.Styles>
         <Style Selector="TextBlock.export-title">
             <Setter Property="FontSize" Value="24" />
@@ -80,11 +81,11 @@
                                 IsChecked="{Binding IncludeCustomLog}" />
                             <StackPanel Spacing="10" IsVisible="{Binding IsLabyrinthProfile}">
                                 <CheckBox
-                                    Content="黎明界运行日志"
+                                    Content="{pcr:T '黎明界运行日志'}"
                                     IsChecked="{Binding IncludeLabyrinthLog}" />
                                 <TextBlock Classes="export-section-caption" Text="{Binding LabyrinthLogDescription}" />
                                 <ComboBox
-                                    AutomationProperties.Name="黎明界原生日志时间范围"
+                                    AutomationProperties.Name="{pcr:T '黎明界原生日志时间范围'}"
                                     HorizontalAlignment="Stretch"
                                     IsEnabled="{Binding IncludeLabyrinthLog}"
                                     ItemsSource="{Binding ImageTimeRangeOptions}"

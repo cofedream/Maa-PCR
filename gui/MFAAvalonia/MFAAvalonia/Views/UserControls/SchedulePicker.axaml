@@ -1,7 +1,8 @@
 ﻿<ResourceDictionary xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:helper="clr-namespace:MFAAvalonia.Helper"
                     xmlns:markup="https://codewf.com"
-                    xmlns:controls="using:MFAAvalonia.Views.UserControls">
+                    xmlns:controls="using:MFAAvalonia.Views.UserControls"
+    xmlns:pcr="using:MFAAvalonia.Pcr">
     <Design.PreviewWith>
         <controls:SchedulePicker />
     </Design.PreviewWith>
@@ -9,7 +10,7 @@
         <Setter Property="Template">
             <ControlTemplate TargetType="controls:SchedulePicker">
                 <Button
-                    Content="{Binding DisplayText, RelativeSource={RelativeSource TemplatedParent}, FallbackValue='每天'}"
+                    Content="{Binding DisplayText, RelativeSource={RelativeSource TemplatedParent}, FallbackValue={pcr:T '每天'}}"
                     HorizontalContentAlignment="Center"
                     Name="PART_Button"
                     ToolTip.Tip="{markup:I18n {x:Static helper:LangKeys.SchedulePickerTip}}"

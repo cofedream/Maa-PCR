@@ -89,9 +89,9 @@ public partial class TaskQueueViewModel
             // A paused battle needs a dismissal, not a toast that fades after 3 seconds.
             switch (level)
             {
-                case "error": ToastHelper.Error("打轴器通知", text, -1); break;
-                case "info": ToastHelper.Info("打轴器通知", text, -1); break;
-                default: ToastHelper.Warn("打轴器通知", text, -1); break;
+                case "error": ToastHelper.Error(PcrText.T("打轴器通知"), text, -1); break;
+                case "info": ToastHelper.Info(PcrText.T("打轴器通知"), text, -1); break;
+                default: ToastHelper.Warn(PcrText.T("打轴器通知"), text, -1); break;
             }
         }
         catch { /* Display-only: a toast failure never changes execution. */ }

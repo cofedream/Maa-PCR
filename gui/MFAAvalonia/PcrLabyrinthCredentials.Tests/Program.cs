@@ -204,7 +204,7 @@ try
         && view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "IsEnabled"
             && (string?)setter.Attribute("Value") == "{ReflectionBinding IsEnabled}")
         && view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "ToolTip.Tip"
-            && (string?)setter.Attribute("Value") == "{ReflectionBinding Tip}")
+            && (string?)setter.Attribute("Value") == "{ReflectionBinding DisplayTip}")
         && view.Descendants(avalonia + "Setter").Any(setter => (string?)setter.Attribute("Property") == "ToolTip.ShowOnDisabled"
             && (string?)setter.Attribute("Value") == "True"),
         "server_selector_binds_disabled_and_tips_from_catalog");

@@ -12,7 +12,7 @@ public class SystemNotificationAction : IMaaCustomAction
     public bool Run<T>(T context, in RunArgs args, in RunResults results) where T : IMaaContext
     {
         var title = "MFAAvalonia";
-        var message = "任务通知";
+        var message = MFAAvalonia.Pcr.PcrText.T("任务通知");
         try
         {
             ActionParamHelper.ThrowIfStopping(context);

@@ -19,7 +19,7 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
     internal const string Release = "r3_v3_a128_b128_dist4_s45";
     internal const string Revision = "2fd05e149e3619721eaf29cc2920f5f55e08cb13";
     private const string Script = "scripts/prepare_labyrinth_model.py";
-    private const string InvalidResult = "未能确认模型更新结果，请重新检查。";
+    private static string InvalidResult => PcrText.T("未能确认模型更新结果，请重新检查。");
     private readonly Func<bool> canStart;
     internal enum ModelLocation { Missing, Private, Bundled, UpdateRecord }
     private readonly Func<ModelLocation> locate;
@@ -37,15 +37,15 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ActionText))]
     private bool busy;
     [ObservableProperty] private string status = "";
-    [ObservableProperty] private string calculatorStatus = "尚未检查精算组件，未就绪时使用 R3。";
+    [ObservableProperty] private string calculatorStatus = PcrText.T("尚未检查精算组件，未就绪时使用 R3。");
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ActionText))]
     private bool calculatorBusy;
-    public string ActionText => Busy && !CalculatorBusy ? "正在检查更新…" : "检查模型更新";
+    public string ActionText => Busy && !CalculatorBusy ? PcrText.T("正在检查更新…") : PcrText.T("检查模型更新");
     public string SourceText => location switch
     {
-        ModelLocation.Bundled => "内置模型 R3 · Flysky701/LimingjieNN",
-        ModelLocation.Private => "本地模型 R3 · Flysky701/LimingjieNN",
-        _ => "模型来源 · Flysky701/LimingjieNN"
+        ModelLocation.Bundled => PcrText.T("内置模型 R3 · Flysky701/LimingjieNN"),
+        ModelLocation.Private => PcrText.T("本地模型 R3 · Flysky701/LimingjieNN"),
+        _ => PcrText.T("模型来源 · Flysky701/LimingjieNN")
     };
 
     internal PcrLabyrinthModelSetup(TaskQueueViewModel owner)
@@ -54,7 +54,7 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
             () => Locate(Repository()), RunAsync)
     {
         if (File.Exists(Path.Combine(Repository(), ".runtime", "labyrinth-calculator", "2.11.0", "PCRCalculatorServer.exe")))
-            CalculatorStatus = "已找到本机程序，可用借用角色试算，核对国服资料和素材。";
+            CalculatorStatus = PcrText.T("已找到本机程序，可用借用角色试算，核对国服资料和素材。");
     }
 
     internal PcrLabyrinthModelSetup(Func<bool> canStart, Func<ModelLocation> locate, Func<CancellationToken, Task<string>> run)
@@ -65,9 +65,9 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
         location = locate();
         Status = location switch
         {
-            ModelLocation.Missing => "未找到模型。点击后将联网下载并校验。",
-            ModelLocation.UpdateRecord => "已有模型更新记录。点击后联网检查并自动应用兼容版本。",
-            _ => "本机选队无需检查更新。点击后联网检查并自动应用兼容版本。"
+            ModelLocation.Missing => PcrText.T("未找到模型。点击后将联网下载并校验。"),
+            ModelLocation.UpdateRecord => PcrText.T("已有模型更新记录。点击后联网检查并自动应用兼容版本。"),
+            _ => PcrText.T("本机选队无需检查更新。点击后联网检查并自动应用兼容版本。")
         };
     }
 
@@ -103,7 +103,7 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
 
     [RelayCommand]
     internal Task PrepareAsync() => RunSetupAsync(
-        "正在从 GitHub 检查更新。新模型通过推理和角色资料校验后才会启用。", run, false);
+        PcrText.T("正在从 GitHub 检查更新。新模型通过推理和角色资料校验后才会启用。"), run, false);
 
     internal async Task RunSetupAsync(string progress, Func<CancellationToken, Task<string>> execute, bool calculator, int? timeoutSeconds = null)
     {
@@ -118,7 +118,7 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
             if (Busy) return;
             if (PcrProfileRunGate.Busy || !canStart() || !PcrSoftwareUpdateService.TryReserveModelSetup())
             {
-                Report("请等任务、连接或程序更新结束后再试。");
+                Report(PcrText.T("请等任务、连接或程序更新结束后再试。"));
                 return;
             }
             current = operation = new Operation();
@@ -134,9 +134,9 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
         }
         catch (OperationCanceledException)
         {
-            Report(PcrProfileRunGate.ShutdownPending ? "已取消组件操作。" : "操作超时或已取消，可稍后重试。");
+            Report(PcrProfileRunGate.ShutdownPending ? PcrText.T("已取消组件操作。") : PcrText.T("操作超时或已取消，可稍后重试。"));
         }
-        catch (Exception) { Report("组件操作未完成，请检查程序文件和目录权限后重试。"); }
+        catch (Exception) { Report(PcrText.T("组件操作未完成，请检查程序文件和目录权限后重试。")); }
         finally
         {
             lock (PcrProfileRunGate.StartGate)
@@ -158,8 +158,8 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
     {
         var root = Repository();
         try { PcrRuntimePaths.RequireUpdateComplete(AppContext.BaseDirectory, root); }
-        catch (InvalidOperationException) { return "程序更新尚未完成，请先恢复更新。"; }
-        if (!File.Exists(Path.Combine(root, Script))) return "缺少模型更新脚本，请重新解压完整程序包。";
+        catch (InvalidOperationException) { return PcrText.T("程序更新尚未完成，请先恢复更新。"); }
+        if (!File.Exists(Path.Combine(root, Script))) return PcrText.T("缺少模型更新脚本，请重新解压完整程序包。");
         return await ExecuteAsync(root, PcrRuntimePaths.ResolvePython(root), cancellation);
     }
 
@@ -195,7 +195,7 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
                     var parts = line.Text[7..].Split('/');
                     if (parts.Length == 2 && int.TryParse(parts[0], out var done) && int.TryParse(parts[1], out var total)
                         && done > 0 && total >= done && total < 1000)
-                        assets.Report($"正在准备难度 5 素材，已试算 {done}/{total} 组。");
+                        assets.Report(PcrText.T("正在准备难度 5 素材，已试算 {0}/{1} 组。", done, total));
                     continue;
                 }
                 if (line.Error) { failure = line.Text; continue; }
@@ -249,32 +249,32 @@ public sealed partial class PcrLabyrinthModelSetup : ObservableObject
                 || Count("static_only_units") > Count("units")) return InvalidResult;
             var outcome = status switch
             {
-                "updated" => "已更新，下次任务生效",
-                "restored" => "已自动回退到可用版本",
-                "installed" => "已恢复安装",
-                _ => "没有可用更新"
+                "updated" => PcrText.T("已更新，下次任务生效"),
+                "restored" => PcrText.T("已自动回退到可用版本"),
+                "installed" => PcrText.T("已恢复安装"),
+                _ => PcrText.T("没有可用更新")
             };
-            return $"{outcome}。当前模型 {release.Split('_')[0].ToUpperInvariant()}（{revision[..8]}），已匹配 {Count("units")} 名角色。";
+            return PcrText.T("{0}。当前模型 {1}（{2}），已匹配 {3} 名角色。", outcome, release.Split('_')[0].ToUpperInvariant(), revision[..8], Count("units"));
         }
         catch (JsonException) { return InvalidResult; }
     }
 
     private static string Explain(string? reason) => reason?.Split(':')[0] switch
     {
-        "bundled_model_invalid" => "内置战斗模型不完整或无法读取，请重新完整解压 Maa-PCR 程序包。",
-        "local_database_unavailable" => "未找到可用的角色数据库，请先完成角色资料初始化再试。",
-        "model_not_installed" => "未找到模型，请重新检查更新。",
-        "model_update_incompatible" => "新模型与当前程序或角色资料不兼容，未启用。请更新程序和角色资料后再试。",
-        "model_update_index_invalid" => "无法读取更新记录。请使用原 Windows 用户，或将完整程序包解压到新目录。",
-        "model_update_conflict" => "模型正在更新或文件已变化，请稍后重新检查。",
-        "model_update_failed" => "新模型未能通过检查或完成安装，请重新检查更新。",
-        "model_update_rollback" => "未能确认模型已回退，请重新检查更新或完整解压程序包。",
-        "model_update_catalog_invalid" => "无法核实上游模型版本，未启用新模型。请稍后再试。",
-        "PermissionError" or "model_file_unreadable" => "当前 Windows 用户无法读写模型文件，请检查目录权限后重试。",
-        "model_digest_mismatch" => "模型文件校验不通过。请检查文件来源和完整性，已有文件不会被覆盖。",
-        "model_runtime_check_failed" => "模型推理或角色资料校验未通过，请更新角色资料后再试。",
+        "bundled_model_invalid" => PcrText.T("内置战斗模型不完整或无法读取，请重新完整解压 Maa-PCR 程序包。"),
+        "local_database_unavailable" => PcrText.T("未找到可用的角色数据库，请先完成角色资料初始化再试。"),
+        "model_not_installed" => PcrText.T("未找到模型，请重新检查更新。"),
+        "model_update_incompatible" => PcrText.T("新模型与当前程序或角色资料不兼容，未启用。请更新程序和角色资料后再试。"),
+        "model_update_index_invalid" => PcrText.T("无法读取更新记录。请使用原 Windows 用户，或将完整程序包解压到新目录。"),
+        "model_update_conflict" => PcrText.T("模型正在更新或文件已变化，请稍后重新检查。"),
+        "model_update_failed" => PcrText.T("新模型未能通过检查或完成安装，请重新检查更新。"),
+        "model_update_rollback" => PcrText.T("未能确认模型已回退，请重新检查更新或完整解压程序包。"),
+        "model_update_catalog_invalid" => PcrText.T("无法核实上游模型版本，未启用新模型。请稍后再试。"),
+        "PermissionError" or "model_file_unreadable" => PcrText.T("当前 Windows 用户无法读写模型文件，请检查目录权限后重试。"),
+        "model_digest_mismatch" => PcrText.T("模型文件校验不通过。请检查文件来源和完整性，已有文件不会被覆盖。"),
+        "model_runtime_check_failed" => PcrText.T("模型推理或角色资料校验未通过，请更新角色资料后再试。"),
         "model_update_unavailable" or "URLError" or "HTTPError" or "TimeoutError" or "unexpected_download_response" or "model_download_redirect_refused"
-            => "无法从 GitHub 检查或下载模型，请检查网络后重试。",
-        _ => "模型操作未完成，请检查网络、目录权限和角色资料后重试。"
+            => PcrText.T("无法从 GitHub 检查或下载模型，请检查网络后重试。"),
+        _ => PcrText.T("模型操作未完成，请检查网络、目录权限和角色资料后重试。")
     };
 }

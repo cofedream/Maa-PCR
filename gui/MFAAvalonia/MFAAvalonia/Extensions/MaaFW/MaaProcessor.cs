@@ -1794,7 +1794,7 @@ public class MaaProcessor
                     var message = $"资源完整性校验不匹配：expected={currentResource.Hash}, actual={actualHash}";
                     LoggerHelper.Warning(message);
                     AddLog(message, Brushes.OrangeRed, changeColor: false);
-                    ToastHelper.Warn(message);
+                    ToastHelper.Warn(MFAAvalonia.Pcr.PcrText.T("资源完整性校验不匹配：expected={0}, actual={1}", currentResource.Hash, actualHash));
                 }
             }
 
@@ -4768,7 +4768,7 @@ public class MaaProcessor
             {
                 if (ViewModel is { } vm)
                 {
-                    vm.ShowPcrStartError(vm.CurrentPcrFeedbackRun, message);
+                    vm.ShowPcrStartError(vm.CurrentPcrFeedbackRun, MFAAvalonia.Pcr.PcrText.T("执行资源退出尚未确认，请重启 Maa-PCR 后继续。原记录已保留。"));
                     vm.PcrCleanupPending = false;
                     vm.ToggleEnable = false;
                     vm.NotifyPcrDiagnosticBoundary();
@@ -4794,7 +4794,7 @@ public class MaaProcessor
         const string failureMessage = "本次任务未完成，请查看本次实时日志。";
         var needsFailureMessage = status == MFATask.MFATaskStatus.FAILED && viewModel is { PcrHasStartError: false };
         if (needsFailureMessage && viewModel != null)
-            DispatcherHelper.PostOnMainThread(() => viewModel.ShowPcrStartError(feedbackRun, failureMessage));
+            DispatcherHelper.PostOnMainThread(() => viewModel.ShowPcrStartError(feedbackRun, MFAAvalonia.Pcr.PcrText.T("本次任务未完成，请查看本次实时日志。")));
         viewModel?.FinishPlayerLogWithSummary(status == MFATask.MFATaskStatus.SUCCEEDED ? "complete"
             : status == MFATask.MFATaskStatus.FAILED ? "failed" : "stopped",
             needsFailureMessage && string.IsNullOrWhiteSpace(viewModel?.PcrRunSummary) ? failureMessage : null);
@@ -4850,11 +4850,14 @@ public class MaaProcessor
             var failureMessage = MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled
                 ? "运行未完成，已停止。请查看上方 PCR 结果摘要。"
                 : LangKeys.TaskFailed.ToLocalization();
-            ToastHelper.Info(failureMessage);
+            var failureDisplay = MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled
+                ? MFAAvalonia.Pcr.PcrText.T("运行未完成，已停止。请查看上方 PCR 结果摘要。")
+                : failureMessage;
+            ToastHelper.Info(failureDisplay);
             AddLog(failureMessage, (IBrush?)null, useMarkdown: false);
             ExternalNotificationHelper.ExternalNotificationAsync(Instances.ExternalNotificationSettingsUserControlModel.EnabledCustom
                 ? Instances.ExternalNotificationSettingsUserControlModel.CustomFailureText
-                : failureMessage);
+                : failureDisplay);
 
             if (!onlyStart)
                 HandleAfterTaskOperation();

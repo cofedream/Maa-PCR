@@ -6,7 +6,11 @@ using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Pcr;
 
-public sealed record PcrChannelPreset(string Id, string Label, string Package, string Activity);
+public sealed record PcrChannelPreset(string Id, string Label, string Package, string Activity)
+{
+    // Channel names are proper names (渠道服名); keep the Simplified original in every language.
+    public string DisplayLabel => Label;
+}
 
 // Curated data ships with the program; selecting a preset never grants input.
 public static class PcrChannelCatalog

@@ -358,7 +358,7 @@
         <suki:GlassCard Grid.Row="0" Padding="12,6" IsAnimated="False">
             <Grid RowDefinitions="Auto,Auto" RowSpacing="3">
                 <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
-                    <TextBlock Text="设备" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock Text="{pcr:T '设备'}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                     <ComboBox x:Name="PcrDeviceComboBox" Grid.Column="1" MinWidth="100" HorizontalAlignment="Stretch"
                               IsEnabled="{Binding CanEditPcrTarget}" ItemsSource="{Binding VisibleDevices}"
                               SelectedItem="{Binding CurrentDevice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -367,45 +367,45 @@
                         <ComboBox.SelectionBoxItemTemplate><DataTemplate><TextBlock Text="{Binding Converter={converters:DeviceDisplayConverter}}" TextTrimming="CharacterEllipsis" /></DataTemplate></ComboBox.SelectionBoxItemTemplate>
                     </ComboBox>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5">
-                        <Button Content="搜索" Command="{Binding SearchPcrAdbCommand}" IsEnabled="{Binding CanEditPcrTarget}" ToolTip.Tip="搜索本机设备，不会启动任务。" Padding="12,6" />
-                        <Button Content="取消" Command="{Binding CancelPcrSearchCommand}" IsVisible="{Binding PcrSearching}" Padding="10,6" />
-                        <Button Content="连接" Command="{Binding ReconnectCommand}" IsEnabled="{Binding CanEditPcrTarget}" Padding="12,6" />
+                        <Button Content="{pcr:T '搜索'}" Command="{Binding SearchPcrAdbCommand}" IsEnabled="{Binding CanEditPcrTarget}" ToolTip.Tip="{pcr:T '搜索本机设备，不会启动任务。'}" Padding="12,6" />
+                        <Button Content="{pcr:T '取消'}" Command="{Binding CancelPcrSearchCommand}" IsVisible="{Binding PcrSearching}" Padding="10,6" />
+                        <Button Content="{pcr:T '连接'}" Command="{Binding ReconnectCommand}" IsEnabled="{Binding CanEditPcrTarget}" Padding="12,6" />
                     </StackPanel>
                     <ComboBox Grid.Column="3" x:Name="PcrDailyChannel" Width="164" IsVisible="{Binding IsDailyProfile}"
-                              IsEnabled="{Binding CanEditPcrTarget}" AutomationProperties.Name="日常游戏渠道"
-                              ToolTip.Tip="日常渠道。请在模拟器中登录对应游戏账号，再回到游戏主页。"
-                              ItemsSource="{Binding PcrSettings.Channels}" SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" PlaceholderText="选择渠道">
+                              IsEnabled="{Binding CanEditPcrTarget}" AutomationProperties.Name="{pcr:T '日常游戏渠道'}"
+                              ToolTip.Tip="{pcr:T '日常渠道。请在模拟器中登录对应游戏账号，再回到游戏主页。'}"
+                              ItemsSource="{Binding PcrSettings.Channels}" SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" PlaceholderText="{pcr:T '选择渠道'}">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" /></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
                     <ComboBox Grid.Column="3" x:Name="PcrAgentChannelSelector" Width="164" IsVisible="{Binding IsAgentProfile}"
-                              IsEnabled="{Binding CanEditPcrTarget}" AutomationProperties.Name="公会战游戏渠道" ToolTip.Tip="公会战支持国服 B 站，请核对模拟器中的账号与下方角色资料。"
-                              ItemsSource="{Binding PcrSettings.Channels}" SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" PlaceholderText="选择渠道">
+                              IsEnabled="{Binding CanEditPcrTarget}" AutomationProperties.Name="{pcr:T '公会战游戏渠道'}" ToolTip.Tip="{pcr:T '公会战支持国服 B 站，请核对模拟器中的账号与下方角色资料。'}"
+                              ItemsSource="{Binding PcrSettings.Channels}" SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" PlaceholderText="{pcr:T '选择渠道'}">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" /></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
                     <Button Grid.Column="4" x:Name="PcrManageAccount" Click="PcrManageAccount_OnClick" Padding="12,6"
-                            IsEnabled="{Binding CanEditPcrTarget}" ToolTip.Tip="黎明界与公会战共用账号。日常使用模拟器中已登录的账号。">
+                            IsEnabled="{Binding CanEditPcrTarget}" ToolTip.Tip="{pcr:T '黎明界与公会战共用账号。日常使用模拟器中已登录的账号。'}">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <avalonia1:FluentIcon Icon="Person" IconSize="Size16" IconVariant="Regular" />
-                            <TextBlock Text="管理账号" />
+                            <TextBlock Text="{pcr:T '管理账号'}" />
                         </StackPanel>
                     </Button>
                 </Grid>
                 <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-                    <TextBlock Text="● 已连接" Foreground="{DynamicResource SukiPrimaryColor}" IsVisible="{Binding IsDeviceConnected}" FontSize="12" />
-                    <TextBlock Text="○ 未连接" Foreground="{DynamicResource SukiLowText}" IsVisible="{Binding !IsDeviceConnected}" FontSize="12" />
+                    <TextBlock Text="{pcr:T '● 已连接'}" Foreground="{DynamicResource SukiPrimaryColor}" IsVisible="{Binding IsDeviceConnected}" FontSize="12" />
+                    <TextBlock Text="{pcr:T '○ 未连接'}" Foreground="{DynamicResource SukiLowText}" IsVisible="{Binding !IsDeviceConnected}" FontSize="12" />
                     <TextBlock Grid.Column="1" Text="{Binding PcrDiscoveryStatus}" IsVisible="{Binding ShowPcrDeviceHint}" FontSize="12" Foreground="{DynamicResource SukiLowText}"
                                TextTrimming="CharacterEllipsis" MaxLines="1" ToolTip.Tip="{Binding PcrDiscoveryStatus}" />
                     <StackPanel Grid.Column="2" Grid.ColumnSpan="2" HorizontalAlignment="Right" Orientation="Horizontal" IsVisible="{Binding IsAgentProfile}" IsEnabled="{Binding CanEditPcrTarget}" Spacing="8">
-                        <CheckBox x:Name="PcrAgentDisplayMappingCheckBox" Content="多显示屏映射校验" FontSize="12" IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
-                        <Button Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" Padding="9,2" FontSize="12" />
+                        <CheckBox x:Name="PcrAgentDisplayMappingCheckBox" Content="{pcr:T '多显示屏映射校验'}" FontSize="12" IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
+                        <Button Content="{pcr:T '保存设置'}" Command="{Binding PcrSettings.SaveCommand}" Padding="9,2" FontSize="12" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Grid.ColumnSpan="2" HorizontalAlignment="Right" Orientation="Horizontal" IsVisible="{Binding IsAxisProfile}" IsEnabled="{Binding CanEditPcrTarget}" Spacing="8">
-                        <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Content="多显示屏映射校验" FontSize="12" IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}"
-                                  ToolTip.Tip="默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。" />
-                        <Button Content="保存设置" Command="{Binding PcrSettings.SaveCommand}" Padding="9,2" FontSize="12" />
+                        <CheckBox x:Name="PcrAxisDisplayMappingCheckBox" Content="{pcr:T '多显示屏映射校验'}" FontSize="12" IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}"
+                                  ToolTip.Tip="{pcr:T '默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。'}" />
+                        <Button Content="{pcr:T '保存设置'}" Command="{Binding PcrSettings.SaveCommand}" Padding="9,2" FontSize="12" />
                     </StackPanel>
-                    <Button Grid.Column="2" Content="手动添加设备" Padding="9,2" FontSize="12" Command="{Binding CustomAdbCommand}" IsEnabled="{Binding CanEditPcrTarget}" IsVisible="{Binding IsDailyProfile}" />
-                    <Button Grid.Column="3" Content="攻略检查" Click="PcrGuideReview_OnClick" Padding="9,2" FontSize="12" IsVisible="{Binding IsGuideReviewVisible}" />
+                    <Button Grid.Column="2" Content="{pcr:T '手动添加设备'}" Padding="9,2" FontSize="12" Command="{Binding CustomAdbCommand}" IsEnabled="{Binding CanEditPcrTarget}" IsVisible="{Binding IsDailyProfile}" />
+                    <Button Grid.Column="3" Content="{pcr:T '攻略检查'}" Click="PcrGuideReview_OnClick" Padding="9,2" FontSize="12" IsVisible="{Binding IsGuideReviewVisible}" />
                 </Grid>
             </Grid>
         </suki:GlassCard>
@@ -414,13 +414,13 @@
             <suki:GlassCard Grid.Column="0" Padding="10" IsAnimated="False">
                 <Grid RowDefinitions="Auto,*,Auto" RowSpacing="4">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="本次任务" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="勾选执行 · 拖动排序" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
+                        <TextBlock Text="{pcr:T '本次任务'}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{pcr:T '勾选执行 · 拖动排序'}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
                     </Grid>
                     <ContentControl x:Name="PcrModuleListHost" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" MinHeight="0" />
                     <Border Grid.Row="2" BorderBrush="{DynamicResource SukiControlBorderBrush}" BorderThickness="0,1,0,0" Padding="2,3,2,0">
-                        <CheckBox x:Name="PcrRewardsFinalToggle" Content="末尾补领" IsEnabled="{Binding CanEditPcrTarget}"
-                                  IsCheckedChanged="PcrRewardsFinal_OnChanged" ToolTip.Tip="所有已勾选模块结束后，再领取一次可确认的奖励。" />
+                        <CheckBox x:Name="PcrRewardsFinalToggle" Content="{pcr:T '末尾补领'}" IsEnabled="{Binding CanEditPcrTarget}"
+                                  IsCheckedChanged="PcrRewardsFinal_OnChanged" ToolTip.Tip="{pcr:T '所有已勾选模块结束后，再领取一次可确认的奖励。'}" />
                     </Border>
                 </Grid>
             </suki:GlassCard>
@@ -434,55 +434,55 @@
                             </StackPanel>
                             <StackPanel x:Name="PcrPlayerSettingsPanel" IsEnabled="{Binding CanEditPcrTarget}" Spacing="10">
                                 <StackPanel IsVisible="{Binding PcrEditingSanctum}" Spacing="6">
-                                    <TextBlock Text="调查关卡编号" FontWeight="SemiBold" />
+                                    <TextBlock Text="{pcr:T '调查关卡编号'}" FontWeight="SemiBold" />
                                     <pcr:PcrCountInput x:Name="PcrSanctumStage" DraftText="{Binding PcrSettings.SanctumStage, Mode=TwoWay}" Minimum="1" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
-                                    <TextBlock Text="每日目标次数（0 次跳过）" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                    <TextBlock Text="{pcr:T '每日目标次数（0 次跳过）'}" FontWeight="SemiBold" Margin="0,8,0,0" />
                                     <pcr:PcrCountInput x:Name="PcrSanctumDailyTarget" DraftText="{Binding PcrSettings.SanctumDailyTarget, Mode=TwoWay}" Minimum="0" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
                                 </StackPanel>
                                 <StackPanel IsVisible="{Binding PcrEditingTemple}" Spacing="6">
-                                    <TextBlock Text="调查关卡编号" FontWeight="SemiBold" />
+                                    <TextBlock Text="{pcr:T '调查关卡编号'}" FontWeight="SemiBold" />
                                     <pcr:PcrCountInput x:Name="PcrTempleStage" DraftText="{Binding PcrSettings.TempleStage, Mode=TwoWay}" Minimum="1" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
-                                    <TextBlock Text="每日目标次数（0 次跳过）" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                    <TextBlock Text="{pcr:T '每日目标次数（0 次跳过）'}" FontWeight="SemiBold" Margin="0,8,0,0" />
                                     <pcr:PcrCountInput x:Name="PcrTempleDailyTarget" DraftText="{Binding PcrSettings.TempleDailyTarget, Mode=TwoWay}" Minimum="0" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
                                 </StackPanel>
                                 <StackPanel IsVisible="{Binding PcrEditingEvent}" Spacing="6">
-                                    <CheckBox Content="当期活动" IsChecked="{Binding PcrSettings.CurrentEvent, Mode=TwoWay}" />
-                                    <CheckBox Content="复刻活动" IsChecked="{Binding PcrSettings.RevivalEvent, Mode=TwoWay}" />
+                                    <CheckBox Content="{pcr:T '当期活动'}" IsChecked="{Binding PcrSettings.CurrentEvent, Mode=TwoWay}" />
+                                    <CheckBox Content="{pcr:T '复刻活动'}" IsChecked="{Binding PcrSettings.RevivalEvent, Mode=TwoWay}" />
                                 </StackPanel>
                                 <StackPanel IsVisible="{Binding PcrEditingRewards}" Spacing="6">
-                                    <CheckBox x:Name="PcrCollectGiftStamina" Content="领取礼物箱体力"
+                                    <CheckBox x:Name="PcrCollectGiftStamina" Content="{pcr:T '领取礼物箱体力'}"
                                               IsChecked="{Binding PcrSettings.CollectGiftStamina, Mode=TwoWay}" />
-                                    <TextBlock Text="默认关闭，体力保留在礼物箱；开启后会取消游戏内的“除体力外确认收取”。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
+                                    <TextBlock Text="{pcr:T '默认关闭，体力保留在礼物箱；开启后会取消游戏内的“除体力外确认收取”。'}" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
                                 </StackPanel>
                                 <StackPanel x:Name="PcrPresetSettings" Spacing="10">
                                     <StackPanel IsVisible="{Binding PcrEditingDeep}" Spacing="6">
-                                        <TextBlock Text="游戏预设槽位" FontWeight="SemiBold" />
+                                        <TextBlock Text="{pcr:T '游戏预设槽位'}" FontWeight="SemiBold" />
                                         <ComboBox ItemsSource="{Binding PcrSettings.Slots}" SelectedItem="{Binding PcrSettings.DeepSlot}" HorizontalAlignment="Stretch" />
-                                        <TextBlock Text="每关每日目标" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                        <TextBlock Text="{pcr:T '每关每日目标'}" FontWeight="SemiBold" Margin="0,8,0,0" />
                                         <pcr:PcrCountInput x:Name="PcrDeepCount" DraftText="{Binding PcrSettings.DeepCount, Mode=TwoWay}" Minimum="0" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
                                     </StackPanel>
                                     <StackPanel IsVisible="{Binding PcrEditingVeryHard}" Spacing="6">
-                                        <TextBlock Text="游戏预设槽位" FontWeight="SemiBold" />
+                                        <TextBlock Text="{pcr:T '游戏预设槽位'}" FontWeight="SemiBold" />
                                         <ComboBox ItemsSource="{Binding PcrSettings.Slots}" SelectedItem="{Binding PcrSettings.VeryHardSlot}" HorizontalAlignment="Stretch" />
-                                        <TextBlock Text="每关每日目标" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                        <TextBlock Text="{pcr:T '每关每日目标'}" FontWeight="SemiBold" Margin="0,8,0,0" />
                                         <pcr:PcrCountInput x:Name="PcrVeryHardCount" DraftText="{Binding PcrSettings.VeryHardCount, Mode=TwoWay}" Minimum="0" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
                                     </StackPanel>
                                     <StackPanel IsVisible="{Binding PcrEditingHard}" Spacing="6">
-                                        <TextBlock Text="游戏预设槽位" FontWeight="SemiBold" />
+                                        <TextBlock Text="{pcr:T '游戏预设槽位'}" FontWeight="SemiBold" />
                                         <ComboBox ItemsSource="{Binding PcrSettings.Slots}" SelectedItem="{Binding PcrSettings.HardSlot}" HorizontalAlignment="Stretch" />
-                                        <TextBlock Text="每关每日目标" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                        <TextBlock Text="{pcr:T '每关每日目标'}" FontWeight="SemiBold" Margin="0,8,0,0" />
                                         <pcr:PcrCountInput x:Name="PcrHardCount" DraftText="{Binding PcrSettings.HardCount, Mode=TwoWay}" Minimum="0" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
                                     </StackPanel>
                                     <StackPanel IsVisible="{Binding PcrEditingNormal}" Spacing="6">
-                                        <TextBlock Text="游戏预设槽位" FontWeight="SemiBold" />
+                                        <TextBlock Text="{pcr:T '游戏预设槽位'}" FontWeight="SemiBold" />
                                         <ComboBox ItemsSource="{Binding PcrSettings.Slots}" SelectedItem="{Binding PcrSettings.NormalSlot}" HorizontalAlignment="Stretch" />
-                                        <TextBlock Text="每关本次次数" FontWeight="SemiBold" Margin="0,8,0,0" />
+                                        <TextBlock Text="{pcr:T '每关本次次数'}" FontWeight="SemiBold" Margin="0,8,0,0" />
                                         <pcr:PcrCountInput x:Name="PcrNormalCount" DraftText="{Binding PcrSettings.NormalCount, Mode=TwoWay}" Minimum="0" Maximum="999" Increment="1" FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="False" HorizontalAlignment="Stretch" />
                                     </StackPanel>
-                                    <TextBlock IsVisible="{Binding PcrEditingPreset}" Text="先在游戏内预选关卡。槽位 1–7；整数 0–999，填 0 次本次跳过，槽位可留空。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
+                                    <TextBlock IsVisible="{Binding PcrEditingPreset}" Text="{pcr:T '先在游戏内预选关卡。槽位 1–7；整数 0–999，填 0 次本次跳过，槽位可留空。'}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
                                 </StackPanel>
                             </StackPanel>
-                            <TextBlock Text="点任务名称编辑设置，勾选后才会执行。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
+                            <TextBlock Text="{pcr:T '点任务名称编辑设置，勾选后才会执行。'}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
                             <Border BorderBrush="{DynamicResource SukiControlBorderBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                     <TextBlock Text="{Binding PcrSettings.Status}" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" />
@@ -492,22 +492,22 @@
                         </StackPanel>
                     </suki:GlassCard>
                     <suki:GlassCard Padding="12,4" IsAnimated="False">
-                        <Expander x:Name="PcrAdvancedSettings" Header="高级设置 · 显示屏、控制器与旧配置" IsExpanded="False" HorizontalAlignment="Stretch">
+                        <Expander x:Name="PcrAdvancedSettings" Header="{pcr:T '高级设置 · 显示屏、控制器与旧配置'}" IsExpanded="False" HorizontalAlignment="Stretch">
                             <StackPanel Spacing="10" IsEnabled="{Binding CanEditPcrTarget}">
-                                <Expander x:Name="PcrChannelSettings" Header="渠道服配置" IsExpanded="False" HorizontalAlignment="Stretch">
+                                <Expander x:Name="PcrChannelSettings" Header="{pcr:T '渠道服配置'}" IsExpanded="False" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="6">
-                                        <TextBlock Text="选择下载游戏时使用的渠道，设置自动保存。请自行登录并回到游戏主页再开始。" TextWrapping="Wrap" />
+                                        <TextBlock Text="{pcr:T '选择下载游戏时使用的渠道，设置自动保存。请自行登录并回到游戏主页再开始。'}" TextWrapping="Wrap" />
                                         <ComboBox x:Name="PcrChannelSelector" ItemsSource="{Binding PcrSettings.Channels}"
-                                                  SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" HorizontalAlignment="Stretch" PlaceholderText="请选择已收录渠道">
+                                                  SelectedItem="{Binding PcrSettings.SelectedChannel, Mode=TwoWay}" HorizontalAlignment="Stretch" PlaceholderText="{pcr:T '请选择已收录渠道'}">
                                             <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" /></DataTemplate></ComboBox.ItemTemplate>
                                         </ComboBox>
                                         <TextBlock Text="{Binding PcrSettings.ChannelStatus}" TextWrapping="Wrap" />
-                                        <TextBlock Text="渠道预设已核对包名和游戏 Activity，尚未实机验证。找不到对应渠道时请反馈维护者，暂不使用未核实配置。仅适用于日常与扫荡。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
+                                        <TextBlock Text="{pcr:T '渠道预设已核对包名和游戏 Activity，尚未实机验证。找不到对应渠道时请反馈维护者，暂不使用未核实配置。仅适用于日常与扫荡。'}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
                                     </StackPanel>
                                 </Expander>
-                                <CheckBox x:Name="PcrDisplayMappingCheckBox" Content="多显示屏映射校验" IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
-                                <TextBlock Text="默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。设备、游戏前台和停止保护始终保留。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
-                                <TextBlock Text="资源与控制器" FontWeight="SemiBold" />
+                                <CheckBox x:Name="PcrDisplayMappingCheckBox" Content="{pcr:T '多显示屏映射校验'}" IsChecked="{Binding PcrSettings.ValidateDisplayMapping, Mode=TwoWay}" />
+                                <TextBlock Text="{pcr:T '默认关闭，使用 Maa 默认屏幕。游戏位于非默认显示屏，或截图与输入屏幕需要单独对应时开启；无法确认映射时会停止。设备、游戏前台和停止保护始终保留。'}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SukiLowText}" />
+                                <TextBlock Text="{pcr:T '资源与控制器'}" FontWeight="SemiBold" />
                                 <ComboBox ItemsSource="{Binding CurrentResources}" SelectedValue="{Binding CurrentResource, Mode=TwoWay}" SelectedValueBinding="{Binding Name}" HorizontalAlignment="Stretch">
                                     <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}" /></DataTemplate></ComboBox.ItemTemplate>
                                 </ComboBox>
@@ -517,24 +517,24 @@
                                 </ComboBox>
                                 <TextBlock Text="{Binding CurrentDeviceTooltipText}" TextWrapping="Wrap" FontSize="12" />
                                 <WrapPanel>
-                                    <Button Content="编辑 ADB 路径与地址" Command="{Binding CustomAdbCommand}" Margin="0,0,6,6" />
-                                    <Button Content="连接设置" Click="ConnectionStatusButton_OnClick" Margin="0,0,0,6" />
+                                    <Button Content="{pcr:T '编辑 ADB 路径与地址'}" Command="{Binding CustomAdbCommand}" Margin="0,0,6,6" />
+                                    <Button Content="{pcr:T '连接设置'}" Click="ConnectionStatusButton_OnClick" Margin="0,0,0,6" />
                                 </WrapPanel>
-                                <Expander x:Name="PcrLegacyImport" Header="可选导入 · v3 / v4 配置" IsExpanded="False">
+                                <Expander x:Name="PcrLegacyImport" Header="{pcr:T '可选导入 · v3 / v4 配置'}" IsExpanded="False">
                                     <StackPanel Spacing="6">
-                                        <TextBlock Text="首次使用无需导入。兼容 v3 MuMu 与 v4 标准 ADB 设置；旧执行许可不会导入。" TextWrapping="Wrap" />
-                                        <Button Content="导入旧配置（可选）" Command="{Binding PcrSettings.ImportCommand}" HorizontalAlignment="Left" />
+                                        <TextBlock Text="{pcr:T '首次使用无需导入。兼容 v3 MuMu 与 v4 标准 ADB 设置；旧执行许可不会导入。'}" TextWrapping="Wrap" />
+                                        <Button Content="{pcr:T '导入旧配置（可选）'}" Command="{Binding PcrSettings.ImportCommand}" HorizontalAlignment="Left" />
                                     </StackPanel>
                                 </Expander>
                                 <TextBlock Text="{Binding PcrSettings.Summary}" TextWrapping="Wrap" FontSize="12" />
-                                <Button Content="重新保存日常设置" Command="{Binding PcrSettings.SaveCommand}" HorizontalAlignment="Left" />
-                                <Button Content="导出诊断" Command="{Binding ExportPcrDiagnosticsCommand}" HorizontalAlignment="Left" IsEnabled="{Binding CanExportPlayerLog}" ToolTip.Tip="导出当前功能最近一次连接或任务的日志和可选截图；分享前可预览、取消截图，不会自动发送。" />
+                                <Button Content="{pcr:T '重新保存日常设置'}" Command="{Binding PcrSettings.SaveCommand}" HorizontalAlignment="Left" />
+                                <Button Content="{pcr:T '导出诊断'}" Command="{Binding ExportPcrDiagnosticsCommand}" HorizontalAlignment="Left" IsEnabled="{Binding CanExportPlayerLog}" ToolTip.Tip="{pcr:T '导出当前功能最近一次连接或任务的日志和可选截图；分享前可预览、取消截图，不会自动发送。'}" />
                             </StackPanel>
                         </Expander>
                     </suki:GlassCard>
 
                     <suki:GlassCard Padding="12,4" IsAnimated="False" IsVisible="{Binding EnableLiveView}">
-                        <Expander Header="设备画面" IsExpanded="False" HorizontalAlignment="Stretch">
+                        <Expander Header="{pcr:T '设备画面'}" IsExpanded="False" HorizontalAlignment="Stretch">
                             <Image Source="{Binding LiveViewImage}" MaxHeight="240" Stretch="Uniform" />
                         </Expander>
                     </suki:GlassCard>
@@ -553,7 +553,7 @@
                 </StackPanel>
                 <Button x:Name="PcrResultButton" Grid.Column="1" Content="{Binding PcrDetailsLabel}" Click="PcrResult_OnClick"
                         IsVisible="{Binding PcrHasDetails}" Padding="10,6" VerticalAlignment="Center" />
-                <Button x:Name="PcrLocateSettingsButton" Grid.Column="2" Content="定位设置" Click="PcrLocateSettings_OnClick"
+                <Button x:Name="PcrLocateSettingsButton" Grid.Column="2" Content="{pcr:T '定位设置'}" Click="PcrLocateSettings_OnClick"
                         IsVisible="{Binding PcrHasStartError}" IsEnabled="{Binding CanEditPcrTarget}"
                         VerticalAlignment="Center" Padding="10,6" />
                 <Button x:Name="PcrStartStopButton" Grid.Column="3" Command="{Binding ToggleCommand}"
@@ -561,9 +561,9 @@
                         IsEnabled="{calcBinding:Binding 'ToggleEnable and !PcrCleanupPending'}"
                         Classes="Flat Rounded" Background="{DynamicResource SukiPrimaryColor}" Foreground="White" Padding="20,10" MinWidth="112" VerticalAlignment="Center">
                     <Grid>
-                        <TextBlock Text="开始任务" IsVisible="{Binding Idle}" FontWeight="SemiBold" />
-                        <TextBlock Text="停止任务" IsVisible="{calcBinding:Binding 'IsRunning and !PcrCleanupPending'}" FontWeight="SemiBold" />
-                        <TextBlock Text="处理中…" IsVisible="{Binding PcrCleanupPending}" FontWeight="SemiBold" />
+                        <TextBlock Text="{pcr:T '开始任务'}" IsVisible="{Binding Idle}" FontWeight="SemiBold" />
+                        <TextBlock Text="{pcr:T '停止任务'}" IsVisible="{calcBinding:Binding 'IsRunning and !PcrCleanupPending'}" FontWeight="SemiBold" />
+                        <TextBlock Text="{pcr:T '处理中…'}" IsVisible="{Binding PcrCleanupPending}" FontWeight="SemiBold" />
                     </Grid>
                 </Button>
             </Grid>
@@ -787,12 +787,12 @@
                                 </markup:IfConditionConverter.False>
                             </markup:IfConditionConverter>
                         </StackPanel.Resources>
-                        <Button Content="搜索设备" Command="{Binding SearchPcrAdbCommand}"
+                        <Button Content="{pcr:T '搜索设备'}" Command="{Binding SearchPcrAdbCommand}"
                                     IsVisible="{Binding IsPcrMode}" IsEnabled="{Binding CanEditPcrTarget}"
-                                    Padding="6,2" ToolTip.Tip="搜索当前本机目标。Finder 可能查询/连接 ADB 或启动 ADB 服务；搜索不等于 GUI 连接成功。不会启动模拟器、游戏或业务。" />
-                            <Button Content="取消搜索" Command="{Binding CancelPcrSearchCommand}"
+                                    Padding="6,2" ToolTip.Tip="{pcr:T '搜索当前本机目标。Finder 可能查询/连接 ADB 或启动 ADB 服务；搜索不等于 GUI 连接成功。不会启动模拟器、游戏或业务。'}" />
+                            <Button Content="{pcr:T '取消搜索'}" Command="{Binding CancelPcrSearchCommand}"
                                     IsVisible="{Binding PcrSearching}" Padding="6,2"
-                                    ToolTip.Tip="取消结果写回；原生 Finder 结束前不会发起新搜索。" />
+                                    ToolTip.Tip="{pcr:T '取消结果写回；原生 Finder 结束前不会发起新搜索。'}" />
                             <TextBlock Text="ⓘ" IsVisible="{Binding IsPcrMode}" VerticalAlignment="Center"
                                        ToolTip.Tip="{Binding PcrDiscoveryStatus}" />
                             <Button Classes="BasicTight TaskQueueBasicTight"
@@ -821,9 +821,9 @@
                                 Height="24"
                                 HorizontalContentAlignment="Center"
                                 VerticalContentAlignment="Center"
-                                ToolTip.Tip="连接所选设备并获取画面，不会启动任务。"
+                                ToolTip.Tip="{pcr:T '连接所选设备并获取画面，不会启动任务。'}"
                                 VerticalAlignment="Center">
-                            <TextBlock Text="连接" />
+                            <TextBlock Text="{pcr:T '连接'}" />
                         </Button>
                         <Button Classes="BasicTight TaskQueueBasicTight SyncButton"
                                 ClipToBounds="False"
@@ -1181,12 +1181,12 @@
                                     </markup:IfConditionConverter.False>
                                 </markup:IfConditionConverter>
                             </StackPanel.Resources>
-                            <Button Content="搜索设备" Command="{Binding SearchPcrAdbCommand}"
+                            <Button Content="{pcr:T '搜索设备'}" Command="{Binding SearchPcrAdbCommand}"
                                     IsVisible="{Binding IsPcrMode}" IsEnabled="{Binding CanEditPcrTarget}"
-                                    Padding="6,2" ToolTip.Tip="搜索当前本机目标。Finder 可能查询/连接 ADB 或启动 ADB 服务；搜索不等于 GUI 连接成功。不会启动模拟器、游戏或业务。" />
-                            <Button Content="取消搜索" Command="{Binding CancelPcrSearchCommand}"
+                                    Padding="6,2" ToolTip.Tip="{pcr:T '搜索当前本机目标。Finder 可能查询/连接 ADB 或启动 ADB 服务；搜索不等于 GUI 连接成功。不会启动模拟器、游戏或业务。'}" />
+                            <Button Content="{pcr:T '取消搜索'}" Command="{Binding CancelPcrSearchCommand}"
                                     IsVisible="{Binding PcrSearching}" Padding="6,2"
-                                    ToolTip.Tip="取消结果写回；原生 Finder 结束前不会发起新搜索。" />
+                                    ToolTip.Tip="{pcr:T '取消结果写回；原生 Finder 结束前不会发起新搜索。'}" />
                             <TextBlock Text="ⓘ" IsVisible="{Binding IsPcrMode}" VerticalAlignment="Center"
                                        ToolTip.Tip="{Binding PcrDiscoveryStatus}" />
                             <Button Classes="BasicTight TaskQueueBasicTight"
@@ -1215,9 +1215,9 @@
                                     Height="24"
                                     HorizontalContentAlignment="Center"
                                     VerticalContentAlignment="Center"
-                                    ToolTip.Tip="连接所选设备并获取画面，不会启动任务。"
+                                    ToolTip.Tip="{pcr:T '连接所选设备并获取画面，不会启动任务。'}"
                                     VerticalAlignment="Center">
-                                <TextBlock Text="连接" />
+                                <TextBlock Text="{pcr:T '连接'}" />
                             </Button>
                             <Button Classes="BasicTight TaskQueueBasicTight SyncButton"
                                     ClipToBounds="False"

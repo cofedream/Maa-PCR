@@ -185,8 +185,8 @@ public partial class RootViewContent : UserControl
             if (MFAAvalonia.Pcr.PcrAlphaPolicy.Enabled)
             {
                 overlay.StartTutorial(new List<TutorialStep> { new() {
-                    TitleKey = "Maa PCR 使用提示",
-                    DescriptionKey = "顶部选择并连接设备。左侧勾选任务、拖动调整顺序，点击名称在右侧编辑参数。底部开始或停止；运行详情可展开日志查看。",
+                    TitleKey = MFAAvalonia.Pcr.PcrText.T("Maa PCR 使用提示"),
+                    DescriptionKey = MFAAvalonia.Pcr.PcrText.T("顶部选择并连接设备。左侧勾选任务、拖动调整顺序，点击名称在右侧编辑参数。底部开始或停止；运行详情可展开日志查看。"),
                     FindTarget = () => FindDescendantByName<Control>(root, "PcrWorkspace"),
                     PreferredPlacement = TipPlacement.Bottom } });
                 return;

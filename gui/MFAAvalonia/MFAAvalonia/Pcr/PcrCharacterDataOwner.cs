@@ -104,7 +104,7 @@ internal static class PcrCharacterDataOwner
             var script = Path.Combine(root, Script);
             if (!File.Exists(script))
             {
-                if (!ready) await ShowErrorAsync(owner, "角色数据初始化组件缺失，请重新解压完整程序包。");
+                if (!ready) await ShowErrorAsync(owner, PcrText.T("角色数据初始化组件缺失，请重新解压完整程序包。"));
                 return;
             }
             await RunAsync(root, script, owner, ready);
@@ -139,7 +139,7 @@ internal static class PcrCharacterDataOwner
         if (!ready)
         {
             await Dispatcher.UIThread.InvokeAsync(() => OpenDialog(
-                "初始化角色数据", "正在初始化角色数据", "首次使用需要联网下载官方角色图鉴与头像…"));
+                PcrText.T("初始化角色数据"), PcrText.T("正在初始化角色数据"), PcrText.T("首次使用需要联网下载官方角色图鉴与头像…")));
         }
         var child = new PcrWindowsChild();
         try
@@ -151,7 +151,7 @@ internal static class PcrCharacterDataOwner
             }
             catch (Exception error)
             {
-                var message = "无法启动角色数据初始化：" + error.Message;
+                var message = PcrText.T("无法启动角色数据初始化：{0}", error.Message);
                 if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
                 else await ShowErrorAsync(owner, message);
                 return;
@@ -176,7 +176,7 @@ internal static class PcrCharacterDataOwner
                     if (stage == "start" && ready && dialog == null)
                     {
                         await Dispatcher.UIThread.InvokeAsync(() => OpenDialog(
-                            "更新角色数据", "发现新的官方角色数据", "正在更新角色图鉴与头像…"));
+                            PcrText.T("更新角色数据"), PcrText.T("发现新的官方角色数据"), PcrText.T("正在更新角色图鉴与头像…")));
                     }
                     if (dialog != null)
                     {
@@ -191,7 +191,7 @@ internal static class PcrCharacterDataOwner
                     {
                         var version = (string?)row["databaseVersion"] ?? "";
                         await Dispatcher.UIThread.InvokeAsync(() =>
-                            dialog.Update("角色数据已更新（数据库版本 " + version + "）。", 1, 1));
+                            dialog.Update(PcrText.T("角色数据已更新（数据库版本 {0}）。", version), 1, 1));
                     }
                 }
                 else if (kind == "error")
@@ -223,13 +223,13 @@ internal static class PcrCharacterDataOwner
                 }
                 return;
             }
-            var unexpected = "角色数据初始化进程异常退出（退出码 " + (child.ExitCode?.ToString() ?? "未知") + "）。";
+            var unexpected = PcrText.T("角色数据初始化进程异常退出（退出码 {0}）。", child.ExitCode?.ToString() ?? PcrText.T("未知"));
             if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(unexpected));
             else await ShowErrorAsync(owner, unexpected);
         }
         catch (Exception error)
         {
-            var message = "角色数据初始化异常：" + error.Message;
+            var message = PcrText.T("角色数据初始化异常：{0}", error.Message);
             if (dialog != null) await Dispatcher.UIThread.InvokeAsync(() => dialog.Fail(message));
             else await ShowErrorAsync(owner, message);
             MFAAvalonia.Helper.LoggerHelper.Error(message, error);
@@ -242,31 +242,31 @@ internal static class PcrCharacterDataOwner
 
     private static string Describe(string stage, int done, int total) => stage switch
     {
-        "start" => "正在准备角色数据…",
-        "icons" => total > 0 ? $"正在下载并整理角色头像 {done}/{total}…" : "正在下载并整理角色头像…",
-        "database" => "正在更新官方角色数据库…",
-        _ => "正在初始化角色数据…"
+        "start" => PcrText.T("正在准备角色数据…"),
+        "icons" => total > 0 ? PcrText.T("正在下载并整理角色头像 {0}/{1}…", done, total) : PcrText.T("正在下载并整理角色头像…"),
+        "database" => PcrText.T("正在更新官方角色数据库…"),
+        _ => PcrText.T("正在初始化角色数据…")
     };
 
     private static string DescribeError(string? reason, string? detail) => reason switch
     {
-        "character_data_dependency_missing" => "缺少 pcr-data 依赖，请使用完整程序包，或先安装 pcr-data 后重试。",
-        "character_data_download_failed" => "无法从官方服务器获取角色数据，请检查网络后重试。",
-        "character_data_database_invalid" or "character_data_database_missing" => "官方角色数据库校验失败，请稍后重试。",
-        "character_data_icons_unavailable" => "官方角色头像资源不可用，请稍后重试。",
-        "character_data_overrides_invalid" => "本地角色覆盖表损坏，请重新解压完整程序包。",
-        "character_data_cancelled" => "角色数据初始化已取消。",
-        "character_data_busy" => "另一个程序正在初始化角色数据，请稍后重试。",
-        "character_data_lock_failed" => "无法创建角色数据更新锁，请检查程序目录是否可写。",
-        "character_data_unexpected" => "角色数据初始化发生异常，请重试或导出日志。",
-        _ => "角色数据初始化失败（" + (reason ?? "未知原因") + "）。"
+        "character_data_dependency_missing" => PcrText.T("缺少 pcr-data 依赖，请使用完整程序包，或先安装 pcr-data 后重试。"),
+        "character_data_download_failed" => PcrText.T("无法从官方服务器获取角色数据，请检查网络后重试。"),
+        "character_data_database_invalid" or "character_data_database_missing" => PcrText.T("官方角色数据库校验失败，请稍后重试。"),
+        "character_data_icons_unavailable" => PcrText.T("官方角色头像资源不可用，请稍后重试。"),
+        "character_data_overrides_invalid" => PcrText.T("本地角色覆盖表损坏，请重新解压完整程序包。"),
+        "character_data_cancelled" => PcrText.T("角色数据初始化已取消。"),
+        "character_data_busy" => PcrText.T("另一个程序正在初始化角色数据，请稍后重试。"),
+        "character_data_lock_failed" => PcrText.T("无法创建角色数据更新锁，请检查程序目录是否可写。"),
+        "character_data_unexpected" => PcrText.T("角色数据初始化发生异常，请重试或导出日志。"),
+        _ => PcrText.T("角色数据初始化失败（{0}）。", reason ?? PcrText.T("未知原因"))
     };
 
     private static async Task ShowErrorAsync(Window owner, string message)
     {
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var dialog = new ProgressDialog("角色数据不可用", "角色数据初始化失败");
+            var dialog = new ProgressDialog(PcrText.T("角色数据不可用"), PcrText.T("角色数据初始化失败"));
             dialog.Fail(message);
             _ = dialog.ShowDialog(owner);
         });
@@ -293,13 +293,13 @@ internal static class PcrCharacterDataOwner
             {
                 Text = heading, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
             });
-            status = new TextBlock { Text = "正在检查官方角色数据…", TextWrapping = TextWrapping.Wrap };
+            status = new TextBlock { Text = PcrText.T("正在检查官方角色数据…"), TextWrapping = TextWrapping.Wrap };
             panel.Children.Add(status);
             bar = new ProgressBar { IsIndeterminate = true, Height = 6 };
             panel.Children.Add(bar);
             close = new Button
             {
-                Content = "关闭", HorizontalAlignment = HorizontalAlignment.Right, IsVisible = false
+                Content = PcrText.T("关闭"), HorizontalAlignment = HorizontalAlignment.Right, IsVisible = false
             };
             close.Click += (_, _) => { closable = true; Close(); };
             panel.Children.Add(close);

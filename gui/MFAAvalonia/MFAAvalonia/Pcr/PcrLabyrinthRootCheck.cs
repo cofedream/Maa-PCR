@@ -31,38 +31,38 @@ internal static class PcrLabyrinthRootCheck {
         try {
             var first = await RunAdbAsync(adbPath, serial, new[] { "shell", "id" }, ShellTimeout, token);
             if (IsRoot(first.Output))
-                return new(PcrRootCheckResult.Rooted, "已检测到模拟器 root 权限；开始任务时仍会再次检查。");
+                return new(PcrRootCheckResult.Rooted, PcrText.T("已检测到模拟器 root 权限；开始任务时仍会再次检查。"));
             if (first.ExitCode != 0 || !Regex.IsMatch(first.Output ?? string.Empty, @"\buid=[0-9]+\b",
                     RegexOptions.CultureInvariant))
                 return new(PcrRootCheckResult.Failed,
-                    "无法通过 ADB 检查模拟器 root 权限；请确认模拟器已启动并已正确选择 ADB 目标。");
+                    PcrText.T("无法通过 ADB 检查模拟器 root 权限；请确认模拟器已启动并已正确选择 ADB 目标。"));
             var root = await RunAdbAsync(adbPath, serial, new[] { "root" }, RootTimeout, token);
             if (root.ExitCode != 0)
                 return new(PcrRootCheckResult.RootUnavailable, RootUnavailableMessage);
             await RunAdbAsync(adbPath, serial, new[] { "wait-for-device" }, RootTimeout, token);
             var check = await RunAdbAsync(adbPath, serial, new[] { "shell", "id" }, ShellTimeout, token);
             return IsRoot(check.Output)
-                ? new(PcrRootCheckResult.Rooted, "已检测到模拟器 root 权限；开始任务时仍会再次检查。")
+                ? new(PcrRootCheckResult.Rooted, PcrText.T("已检测到模拟器 root 权限；开始任务时仍会再次检查。"))
                 : new(PcrRootCheckResult.RootUnavailable, RootUnavailableMessage);
         } catch (OperationCanceledException) when (token.IsCancellationRequested) {
             throw;
         } catch (Win32Exception) {
             return new(PcrRootCheckResult.AdbMissing,
-                "未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定。");
+                PcrText.T("未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定。"));
         } catch (FileNotFoundException) {
             return new(PcrRootCheckResult.AdbMissing,
-                "未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定。");
+                PcrText.T("未找到可用的 ADB 程序，无法检查模拟器 root 权限；请检查设备绑定。"));
         } catch (TimeoutException) {
             return new(PcrRootCheckResult.Timeout,
-                "检查模拟器 root 权限超时；请检查模拟器状态后重试。开始任务时仍会再次检查。");
+                PcrText.T("检查模拟器 root 权限超时；请检查模拟器状态后重试。开始任务时仍会再次检查。"));
         } catch (Exception) {
             return new(PcrRootCheckResult.Failed,
-                "检查模拟器 root 权限未完成；请稍后重试。开始任务时仍会再次检查。");
+                PcrText.T("检查模拟器 root 权限未完成；请稍后重试。开始任务时仍会再次检查。"));
         }
     }
 
-    private const string RootUnavailableMessage =
-        "无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试。";
+    private static string RootUnavailableMessage =>
+        PcrText.T("无法获得模拟器的 root 权限；请在模拟器设置里开启 root 后重试。");
 
     private static bool IsRoot(string? output) => !string.IsNullOrEmpty(output)
         && Regex.IsMatch(output, @"\buid=0\b", RegexOptions.CultureInvariant);

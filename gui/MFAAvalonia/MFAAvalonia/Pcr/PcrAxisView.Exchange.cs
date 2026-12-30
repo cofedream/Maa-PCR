@@ -32,10 +32,10 @@ public sealed partial class PcrAxisView
     private void OpenExportDialog()
     {
         if (exchangeDialogOpen) return;
-        if (catalog == null) { status.Text = "角色目录不可用，不能导出轴。"; return; }
+        if (catalog == null) { status.Text = PcrText.T("角色目录不可用，不能导出轴。"); return; }
         PcrAxisPackage file;
         try { file = CaptureExportFile(); }
-        catch (Exception ex) { status.Text = "不能导出：" + ex.Message; return; }
+        catch (Exception ex) { status.Text = PcrText.T("不能导出：{0}", ex.Message); return; }
         ShowExchangeDialog(CreateExportDialogContent(file));
     }
 
@@ -51,15 +51,15 @@ public sealed partial class PcrAxisView
     internal StackPanel CreateExportDialogContent(PcrAxisPackage file)
     {
         var panel = new StackPanel { Spacing = 10, MaxWidth = 600 };
-        panel.Children.Add(Heading("导出打轴器轴"));
-        panel.Children.Add(Note("导出当前编辑内容（含未保存修改）。分享码可以发给别人导入；轴卡（.md）仅供查看，不参与导入。"));
-        panel.Children.Add(Note("配置：" + file.Name + " · 轴 "
-            + (file.Document.Axis?.Count ?? 0).ToString(CultureInfo.InvariantCulture) + " 步"));
+        panel.Children.Add(Heading(PcrText.T("导出打轴器轴")));
+        panel.Children.Add(Note(PcrText.T("导出当前编辑内容（含未保存修改）。分享码可以发给别人导入；轴卡（.md）仅供查看，不参与导入。")));
+        panel.Children.Add(Note(PcrText.T("配置：{0} · 轴 {1} 步", file.Name,
+            (file.Document.Axis?.Count ?? 0).ToString(CultureInfo.InvariantCulture))));
         var dialogStatus = Note("");
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-        actions.Children.Add(Button("复制分享码", () => CopyShareCode(file, dialogStatus)));
-        actions.Children.Add(Button("保存轴卡（.md）", () => { _ = SaveAxisCardAsync(file, dialogStatus); }));
-        actions.Children.Add(Button("取消", CloseExchangeDialogs));
+        actions.Children.Add(Button(PcrText.T("复制分享码"), () => CopyShareCode(file, dialogStatus)));
+        actions.Children.Add(Button(PcrText.T("保存轴卡（.md）"), () => { _ = SaveAxisCardAsync(file, dialogStatus); }));
+        actions.Children.Add(Button(PcrText.T("取消"), CloseExchangeDialogs));
         panel.Children.Add(actions);
         panel.Children.Add(dialogStatus);
         return panel;
@@ -73,10 +73,10 @@ public sealed partial class PcrAxisView
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard
                 ?? throw new InvalidOperationException("剪贴板不可用。");
             await clipboard.SetTextAsync(code);
-            dialogStatus.Text = "分享码已复制（" + code.Length.ToString(CultureInfo.InvariantCulture)
-                + " 字符）；对方在打轴器页点“导入”粘贴即可。";
+            dialogStatus.Text = PcrText.T("分享码已复制（{0} 字符）；对方在打轴器页点“导入”粘贴即可。",
+                code.Length.ToString(CultureInfo.InvariantCulture));
         }
-        catch (Exception ex) { dialogStatus.Text = "分享码未复制：" + ex.Message; }
+        catch (Exception ex) { dialogStatus.Text = PcrText.T("分享码未复制：{0}", ex.Message); }
     }
 
     private async Task SaveAxisCardAsync(PcrAxisPackage file, TextBlock dialogStatus)
@@ -86,16 +86,16 @@ public sealed partial class PcrAxisView
             if (catalog == null) throw new InvalidOperationException("角色目录不可用，不能导出轴卡。");
             var card = PcrAxisCard.Markdown(file.Document, catalog, file.Name,
                 HasConfirmedPlan && !dirty, DateTimeOffset.Now);
-            var path = await PickSaveAsync("导出轴卡（请选择新文件名）",
-                SuggestedFileName("轴卡", file.Name, "md"), "md", "打轴器轴卡 Markdown");
+            var path = await PickSaveAsync(PcrText.T("导出轴卡（请选择新文件名）"),
+                SuggestedFileName("轴卡", file.Name, "md"), "md", PcrText.T("打轴器轴卡 Markdown"));
             if (path == null) return;
             PcrAxisFile.WriteNew(path, card);
-            dialogStatus.Text = "轴卡已保存：" + path + "（仅供查看）。";
-            status.Text = "轴卡已导出：" + path + "。轴卡仅供查看，导入请使用分享码。";
+            dialogStatus.Text = PcrText.T("轴卡已保存：{0}（仅供查看）。", path);
+            status.Text = PcrText.T("轴卡已导出：{0}。轴卡仅供查看，导入请使用分享码。", path);
         }
         catch (IOException)
-        { dialogStatus.Text = "轴卡未保存：请使用新的文件名，并确认目录可写；已有文件没有覆盖。"; }
-        catch (Exception ex) { dialogStatus.Text = "轴卡未保存：" + ex.Message; }
+        { dialogStatus.Text = PcrText.T("轴卡未保存：请使用新的文件名，并确认目录可写；已有文件没有覆盖。"); }
+        catch (Exception ex) { dialogStatus.Text = PcrText.T("轴卡未保存：{0}", ex.Message); }
     }
 
     // ---- 导入弹窗 -------------------------------------------------------------
@@ -103,8 +103,8 @@ public sealed partial class PcrAxisView
     private void OpenImportDialog()
     {
         if (exchangeDialogOpen) return;
-        if (catalog == null) { status.Text = "角色目录不可用，不能导入轴。"; return; }
-        if (library == null) { status.Text = "配置列表尚未载入，不能导入轴。"; return; }
+        if (catalog == null) { status.Text = PcrText.T("角色目录不可用，不能导入轴。"); return; }
+        if (library == null) { status.Text = PcrText.T("配置列表尚未载入，不能导入轴。"); return; }
         ShowExchangeDialog(CreateImportDialogContent());
     }
 
@@ -117,11 +117,11 @@ public sealed partial class PcrAxisView
         {
             MaxWidth = 620, RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), RowSpacing = 10
         };
-        var heading = Heading("导入打轴器轴");
+        var heading = Heading(PcrText.T("导入打轴器轴"));
         Grid.SetRow(heading, 0);
         panel.Children.Add(heading);
         var body = new StackPanel { Spacing = 10 };
-        body.Children.Add(Note("把队友发来的分享码粘贴到下面。导入只包含角色和轴，立即写入本机配置（新建或覆盖当前配置），但仍为未核对状态，需要核对保存后才能开始，不改变开始/结束设置。覆盖当前配置会替换它的角色和轴。"));
+        body.Children.Add(Note(PcrText.T("把队友发来的分享码粘贴到下面。导入只包含角色和轴，立即写入本机配置（新建或覆盖当前配置），但仍为未核对状态，需要核对保存后才能开始，不改变开始/结束设置。覆盖当前配置会替换它的角色和轴。")));
         var codeBox = new TextBox
         {
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 96,
@@ -131,7 +131,7 @@ public sealed partial class PcrAxisView
         // “覆盖当前配置／新建配置／取消”按钮顶出可见区域。
         ScrollViewer.SetVerticalScrollBarVisibility(codeBox, ScrollBarVisibility.Auto);
         ScrollViewer.SetHorizontalScrollBarVisibility(codeBox, ScrollBarVisibility.Disabled);
-        AutomationProperties.SetName(codeBox, "打轴器分享码");
+        AutomationProperties.SetName(codeBox, PcrText.T("打轴器分享码"));
         codeBox.AttachedToVisualTree += (_, _) => codeBox.Focus();
         body.Children.Add(codeBox);
         var bodyScroll = new ScrollViewer
@@ -143,23 +143,23 @@ public sealed partial class PcrAxisView
         panel.Children.Add(bodyScroll);
         var dialogStatus = Note("");
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-        var overwrite = Button("覆盖当前配置", () =>
+        var overwrite = Button(PcrText.T("覆盖当前配置"), () =>
         {
             var error = TryImportShareCode(codeBox.Text, overwrite: true);
             if (error == null) CloseExchangeDialogs();
-            else dialogStatus.Text = "导入失败：" + error;
+            else dialogStatus.Text = PcrText.T("导入失败：{0}", error);
         });
-        var create = Button("新建配置", () =>
+        var create = Button(PcrText.T("新建配置"), () =>
         {
             var error = TryImportShareCode(codeBox.Text, overwrite: false);
             if (error == null) CloseExchangeDialogs();
-            else dialogStatus.Text = "导入失败：" + error;
+            else dialogStatus.Text = PcrText.T("导入失败：{0}", error);
         });
         overwrite.IsEnabled = library?.ActiveId != null;
         create.IsEnabled = library != null && library.Configs.Count < PcrAxisLibrarySession.MaxConfigs;
         actions.Children.Add(overwrite);
         actions.Children.Add(create);
-        actions.Children.Add(Button("取消", CloseExchangeDialogs));
+        actions.Children.Add(Button(PcrText.T("取消"), CloseExchangeDialogs));
         Grid.SetRow(actions, 2);
         panel.Children.Add(actions);
         Grid.SetRow(dialogStatus, 3);
@@ -172,7 +172,7 @@ public sealed partial class PcrAxisView
     // axes are always drafts, so Start still requires 核对保存.
     internal string? TryImportShareCode(string? code, bool overwrite)
     {
-        if (catalog == null || library == null) return "角色目录或配置列表不可用，不能导入轴。";
+        if (catalog == null || library == null) return PcrText.T("角色目录或配置列表不可用，不能导入轴。");
         PcrAxisPackage file;
         try { file = PcrAxisFile.ParseCode(code ?? "", catalog); }
         catch (Exception ex) { return ex.Message; }
@@ -194,7 +194,7 @@ public sealed partial class PcrAxisView
         // current document is already saved or dropped here.
         var (config, stamp) = library.Create(UniqueImportName(file.Name), file.Document, catalog!);
         ApplyImported(file.Document, stamp,
-            "已导入为新配置“" + config.Name + "”，尚未核对；请确认五人和轴后点“核对保存”。");
+            PcrText.T("已导入为新配置“{0}”，尚未核对；请确认五人和轴后点“核对保存”。", config.Name));
     }
 
     private void OverwriteWithImport(PcrAxisPackage file)
@@ -203,8 +203,7 @@ public sealed partial class PcrAxisView
         var (_, stamp) = library.ReadActive();
         var newStamp = library.SaveActive(file.Document, stamp, false, catalog!);
         ApplyImported(file.Document, newStamp,
-            "已覆盖当前配置“" + (library.ActiveName ?? "")
-            + "”，尚未核对；请确认五人和轴后点“核对保存”。");
+            PcrText.T("已覆盖当前配置“{0}”，尚未核对；请确认五人和轴后点“核对保存”。", library.ActiveName ?? ""));
     }
 
     private void ApplyImported(PcrAxisDocument document, string stamp, string message)
@@ -289,19 +288,18 @@ public sealed partial class PcrAxisView
         leaveContinuation = continuation;
         leaveResetsSelector = resetSelectorOnCancel;
         var panel = new StackPanel { Spacing = 10, MaxWidth = 560 };
-        panel.Children.Add(Heading("未保存的修改"));
-        panel.Children.Add(Note("配置“" + (library?.ActiveName ?? "当前配置")
-            + "”有未保存的修改。核对保存后再继续吗？"));
+        panel.Children.Add(Heading(PcrText.T("未保存的修改")));
+        panel.Children.Add(Note(PcrText.T("配置“{0}”有未保存的修改。核对保存后再继续吗？", library?.ActiveName ?? PcrText.T("当前配置"))));
         var dialogStatus = Note("");
         var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-        actions.Children.Add(Button("核对保存并继续", () =>
+        actions.Children.Add(Button(PcrText.T("核对保存并继续"), () =>
         {
             try { Persist(true); }
-            catch (Exception ex) { dialogStatus.Text = "不能保存：" + ex.Message; return; }
+            catch (Exception ex) { dialogStatus.Text = PcrText.T("不能保存：{0}", ex.Message); return; }
             ContinueLeave();
         }));
-        actions.Children.Add(Button("不保存并继续", ContinueLeave));
-        actions.Children.Add(Button("取消", CancelLeave));
+        actions.Children.Add(Button(PcrText.T("不保存并继续"), ContinueLeave));
+        actions.Children.Add(Button(PcrText.T("取消"), CancelLeave));
         panel.Children.Add(actions);
         panel.Children.Add(dialogStatus);
         ShowExchangeDialog(panel);

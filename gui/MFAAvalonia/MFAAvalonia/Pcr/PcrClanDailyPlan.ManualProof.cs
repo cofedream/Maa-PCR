@@ -17,7 +17,7 @@ public static partial class PcrClanDailyPlan
         PcrClanProofReader? readProof = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        const string unverified = "建议模拟 · 作业或账号资料待核对";
+        var unverified = PcrText.T("建议模拟 · 作业或账号资料待核对");
         var statuses = new Dictionary<string, string>(StringComparer.Ordinal);
         if (selected.Count == 0) return statuses;
         var references = selected.GroupBy(s => s.BundleSha256 + ":" + s.JobId, StringComparer.Ordinal).ToArray();
@@ -50,7 +50,7 @@ public static partial class PcrClanDailyPlan
                         || job["switches"] is not JArray { Count: 0 }
                         || PcrClanGuide.SupportRequirement(job, snapshot) != null)
                     {
-                        statuses[group.Key] = "建议手动模拟 · 操作或支援条件不适用";
+                        statuses[group.Key] = PcrText.T("建议手动模拟 · 操作或支援条件不适用");
                         continue;
                     }
                     var document = new PcrClanGuideDocument
@@ -72,7 +72,7 @@ public static partial class PcrClanDailyPlan
                     var gear = PcrClanRecommendationRequirements.Check(snapshot, job, note, names);
                     if (gear.Unknown.Length != 0 || gear.Missing.Length != 0)
                     {
-                        statuses[group.Key] = "专武条件未确认 · 核对后建议模拟";
+                        statuses[group.Key] = PcrText.T("专武条件未确认 · 核对后建议模拟");
                         continue;
                     }
                     // A shared BC job is reviewed as BC. Only the private receipt query is
@@ -116,7 +116,7 @@ public static partial class PcrClanDailyPlan
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             // A player may use a build without the reader or with a missing private ledger.
-            foreach (var key in statuses.Keys) statuses[key] = "建议模拟 · 暂时无法核对实测记录";
+            foreach (var key in statuses.Keys) statuses[key] = PcrText.T("建议模拟 · 暂时无法核对实测记录");
         }
         return statuses;
     }
@@ -125,14 +125,14 @@ public static partial class PcrClanDailyPlan
     {
         if (proof == null || proof.Kind is not ("formal" or "simulation") || proof.Damage < 0
             || proof.FullHpLimit <= 0 || string.IsNullOrWhiteSpace(proof.IntentId))
-            return "建议模拟 · 暂无本号同条件记录";
-        var kind = proof.Kind == "formal" ? "正式" : "模拟";
+            return PcrText.T("建议模拟 · 暂无本号同条件记录");
+        var kind = proof.Kind == "formal" ? PcrText.T("正式") : PcrText.T("模拟");
         // A same-condition result is still useful without a benchmark. Only the
         // formal recommendation needs a qualifying minimum before it can be saved.
         if (row.AuthorDamage == null && row.Note.MinimumDamage == null)
-            return $"本号{kind}伤害 {proof.Damage:N0}";
+            return PcrText.T("本号{0}伤害 {1}", kind, proof.Damage.ToString("N0"));
         var result = Assess(row, proof);
-        var status = result.Qualified ? "本号实测达标" : result.Status;
-        return $"{status} · {kind} {proof.Damage:N0}" + (result.Qualified ? "" : "，建议模拟复核");
+        var status = result.Qualified ? PcrText.T("本号实测达标") : result.Status;
+        return PcrText.T("{0} · {1} {2}", status, kind, proof.Damage.ToString("N0")) + (result.Qualified ? "" : PcrText.T("，建议模拟复核"));
     }
 }

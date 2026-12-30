@@ -103,7 +103,9 @@ def test_attempt_completion_is_not_displayed_as_confirmed_clears(tmp_path):
     text = (Path(__file__).resolve().parents[1] / 'gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthOwner.cs').read_text(encoding='utf-8')
     assert '（已确认通关 {done}/{total} 次）' not in text
     assert '目标通关次数已全部完成。' not in text
-    assert '（目标已完成 {done}/{total} 次）' in text
+    # The player-facing count is translated at display time; the source text is
+    # the Simplified key with {0}/{1} argument slots.
+    assert 'PcrText.T("（目标已完成 {0}/{1} 次）", done, total)' in text
     assert '目标次数已全部完成。' in text
 
 

@@ -64,7 +64,7 @@ public sealed partial class PcrAxisView : UserControl
         };
         public TextBlock Name { get; } = new()
         {
-            Text = "未选择角色", FontSize = 11.5, FontWeight = FontWeight.SemiBold,
+            Text = PcrText.T("未选择角色"), FontSize = 11.5, FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 3, 0, 0), MaxWidth = 130
@@ -123,7 +123,7 @@ public sealed partial class PcrAxisView : UserControl
         };
         public Button Delete { get; } = new()
         {
-            Content = "删除", FontSize = 11, Padding = new Thickness(4, 1),
+            Content = PcrText.T("删除"), FontSize = 11, Padding = new Thickness(4, 1),
             HorizontalAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
         };
         public Border SecondsCell { get; set; } = null!;
@@ -160,7 +160,7 @@ public sealed partial class PcrAxisView : UserControl
     // 战斗内打轴按游戏秒逐秒读数，4 倍速做不到，所以这里只提供 1 倍速和 2 倍速。
     private readonly ComboBox battleSpeed = new()
     {
-        ItemsSource = new[] { new Choice("1", "1 倍速"), new Choice("2", "2 倍速") },
+        ItemsSource = new[] { new Choice("1", PcrText.T("1 倍速")), new Choice("2", PcrText.T("2 倍速")) },
         SelectedIndex = 0, MinWidth = 120
     };
     private const int SecondsColumn = 0;
@@ -338,38 +338,38 @@ public sealed partial class PcrAxisView : UserControl
         var captureScheme = new PcrCaptureSchemeSelector { Name = "PcrAxisScreenshotSchemeSelector" };
         captureScheme.Bind(PcrCaptureSchemeSelector.BackendProperty,
             new Binding("PcrSettings.ScreenshotBackend") { Mode = BindingMode.TwoWay });
-        AutomationProperties.SetName(captureScheme, "打轴器截图方案");
+        AutomationProperties.SetName(captureScheme, PcrText.T("打轴器截图方案"));
         root.Children.Add(captureScheme);
         root.Children.Add(BuildSettingsRow());
         root.Children.Add(BuildConfigBar());
-        root.Children.Add(Note("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置、新建配置或导入前如果有未保存的修改，会先弹窗询问是否核对保存；删除配置前会要求确认。"));
-        root.Children.Add(Note("核对并保存五人和轴表后，把游戏停在“开始设置”对应的页面。启动任务后，请等配队完成，再按提示操作。"));
-        root.Children.Add(Heading("五人队伍"));
-        root.Children.Add(Note("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。"));
-        root.Children.Add(new TextBlock { Text = "已选择角色", FontWeight = FontWeight.SemiBold });
+        root.Children.Add(Note(PcrText.T("配置保存在本机，可以新建多个轴配置并在下拉框中切换；开始任务时使用当前选中的配置。切换配置、新建配置或导入前如果有未保存的修改，会先弹窗询问是否核对保存；删除配置前会要求确认。")));
+        root.Children.Add(Note(PcrText.T("核对并保存五人和轴表后，把游戏停在“开始设置”对应的页面。启动任务后，请等配队完成，再按提示操作。")));
+        root.Children.Add(Heading(PcrText.T("五人队伍")));
+        root.Children.Add(Note(PcrText.T("按普攻距离自动站位：距离越小越靠前，①号位在最右侧。点角色加入队伍，再点已选角色或卡片上的 × 可移除；星级为手动设定，开始时无法核对游戏内星级。")));
+        root.Children.Add(new TextBlock { Text = PcrText.T("已选择角色"), FontWeight = FontWeight.SemiBold });
         var roster = new WrapPanel();
         for (var index = 0; index < unitCards.Length; index++) roster.Children.Add(BuildUnitCard(index));
         root.Children.Add(roster);
         root.Children.Add(BuildCharacterPicker());
-        root.Children.Add(Heading("轴顺序编辑器"));
-        root.Children.Add(Note("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。"));
+        root.Children.Add(Heading(PcrText.T("轴顺序编辑器")));
+        root.Children.Add(Note(PcrText.T("每行一个触发：点“UB/跳秒”格选择角色或填写跳秒延迟；五个号位格只表示该步执行后的 SET（○=开／连点，×=关／不点）。跳秒行到秒后等待所填延迟（默认 200ms、最多 1000ms）再套用状态，不核对 UB。")));
         axisFrame.Child = axisTable;
         axisFrame.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
         root.Children.Add(axisFrame);
         var actions = new WrapPanel();
-        actions.Children.Add(Button("＋添加步骤", AddStepFromButton));
-        var sortButton = Button("按剩余秒数整理", SortSteps);
-        ToolTip.SetTip(sortButton, "按剩余秒数从大到小重排；同一秒的多行保持现在的先后顺序");
+        actions.Children.Add(Button(PcrText.T("＋添加步骤"), AddStepFromButton));
+        var sortButton = Button(PcrText.T("按剩余秒数整理"), SortSteps);
+        ToolTip.SetTip(sortButton, PcrText.T("按剩余秒数从大到小重排；同一秒的多行保持现在的先后顺序"));
         actions.Children.Add(sortButton);
-        saveButton = Button("核对保存", () => Persist(true));
+        saveButton = Button(PcrText.T("核对保存"), () => Persist(true));
         actions.Children.Add(saveButton);
-        var revertButton = Button("还原", Reload);
-        ToolTip.SetTip(revertButton, "放弃当前未保存的修改，重新读取磁盘上的配置和开始／结束设置");
+        var revertButton = Button(PcrText.T("还原"), Reload);
+        ToolTip.SetTip(revertButton, PcrText.T("放弃当前未保存的修改，重新读取磁盘上的配置和开始／结束设置"));
         actions.Children.Add(revertButton);
-        AutomationProperties.SetName(battleSpeed, "战斗倍速");
+        AutomationProperties.SetName(battleSpeed, PcrText.T("战斗倍速"));
         // WrapPanel 会把每个子元素拉到行高，标签不垂直居中的话文字会贴顶，
         // 和下拉框里的文字不在同一条水平线上。战斗倍速放在“还原”右侧。
-        var speedLabel = Note("战斗倍速");
+        var speedLabel = Note(PcrText.T("战斗倍速"));
         speedLabel.VerticalAlignment = VerticalAlignment.Center;
         var speedGroup = Buttons(speedLabel, battleSpeed);
         speedGroup.Margin = new Thickness(8, 0, 0, 0);
@@ -400,14 +400,14 @@ public sealed partial class PcrAxisView : UserControl
         identity.Children.Add(card.Order);
         identity.Children.Add(card.Avatar);
         card.Header.Content = identity;
-        AutomationProperties.SetName(card.Header, $"第 {position} 位角色");
+        AutomationProperties.SetName(card.Header, PcrText.T("第 {0} 位角色", position));
         card.Remove.Click += (_, _) =>
         {
             if (card.Selected is { } selected) RemoveUnit(selected.UnitId);
         };
         card.Remove.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
-        AutomationProperties.SetName(card.Remove, $"移除第 {position} 位角色");
-        ToolTip.SetTip(card.Remove, "移除该角色");
+        AutomationProperties.SetName(card.Remove, PcrText.T("移除第 {0} 位角色", position));
+        ToolTip.SetTip(card.Remove, PcrText.T("移除该角色"));
         // 排序+图标居中，× 叠在右上角，不占一行的高度。空槽位也保留头像那一行的高度，
         // 这样同一行里已选和未选的卡片高度一致。
         var top = new Grid { MinHeight = 40 };
@@ -419,12 +419,12 @@ public sealed partial class PcrAxisView : UserControl
             Orientation = Orientation.Horizontal, Spacing = 4,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
-        var starLabel = Note("星级");
+        var starLabel = Note(PcrText.T("星级"));
         starLabel.FontSize = 11;
         starLabel.VerticalAlignment = VerticalAlignment.Center;
         details.Children.Add(starLabel);
         details.Children.Add(card.Stars);
-        AutomationProperties.SetName(card.Stars, $"第 {position} 人战斗星级");
+        AutomationProperties.SetName(card.Stars, PcrText.T("第 {0} 人战斗星级", position));
         card.Stars.ValueChanged += (_, _) =>
         {
             if (displaying) return;
@@ -453,7 +453,7 @@ public sealed partial class PcrAxisView : UserControl
         string? catalogError = null;
         var previousCatalog = catalog;
         try { catalog = PcrAxisCatalog.Load(repository); }
-        catch (Exception ex) { catalog = null; catalogError = "角色目录不可用，请更新角色图鉴后点“还原”：" + ex.Message; }
+        catch (Exception ex) { catalog = null; catalogError = PcrText.T("角色目录不可用，请更新角色图鉴后点“还原”：{0}", ex.Message); }
         if (previousCatalog != null && previousCatalog.SourceSha256 != catalog?.SourceSha256)
         {
             // Candidate buttons capture unit objects. Rebuild them together with
@@ -477,7 +477,7 @@ public sealed partial class PcrAxisView : UserControl
             dirty = false;
             Display(new PcrAxisDocument());
             RefreshConfigBar();
-            status.Text = "载入失败，原文件未改：" + ex.Message;
+            status.Text = PcrText.T("载入失败，原文件未改：{0}", ex.Message);
             return;
         }
         if (!TryLoadActiveFromLibrary(out var activeError))
@@ -521,7 +521,7 @@ public sealed partial class PcrAxisView : UserControl
             Display(new PcrAxisDocument());
             UpdateEditorEnablement();
             RefreshConfigBar();
-            error = "当前配置载入失败，请在下拉框选择其他配置或点“还原”：" + ex.Message;
+            error = PcrText.T("当前配置载入失败，请在下拉框选择其他配置或点“还原”：{0}", ex.Message);
             return false;
         }
     }
@@ -556,10 +556,10 @@ public sealed partial class PcrAxisView : UserControl
 
     private string LoadedStatus()
     {
-        if (library?.ActiveName is not { } name) return "还没有配置；点“新建配置”创建第一个打轴器配置。";
+        if (library?.ActiveName is not { } name) return PcrText.T("还没有配置；点“新建配置”创建第一个打轴器配置。");
         return HasConfirmedPlan
-            ? "已载入配置“" + name + "”的已核对保存的轴。"
-            : "已载入配置“" + name + "”，尚未核对；请选择五人并编辑轴，核对后一次保存。";
+            ? PcrText.T("已载入配置“{0}”的已核对保存的轴。", name)
+            : PcrText.T("已载入配置“{0}”，尚未核对；请选择五人并编辑轴，核对后一次保存。", name);
     }
 
     // Page-level starting settings sit left of the ending in one row; both are stored
@@ -571,7 +571,7 @@ public sealed partial class PcrAxisView : UserControl
         var line = new WrapPanel();
         var startLabel = new TextBlock
         {
-            Text = "开始设置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Text = PcrText.T("开始设置"), FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0)
         };
         line.Children.Add(startLabel);
@@ -579,22 +579,22 @@ public sealed partial class PcrAxisView : UserControl
         {
             MinWidth = 150, VerticalAlignment = VerticalAlignment.Center
         };
-        AutomationProperties.SetName(startPageSelector, "打轴器开始页面");
-        ToolTip.SetTip(startPageSelector, "选择启动时游戏所在的页面。设置会立即保存，下次启动任务时生效。");
+        AutomationProperties.SetName(startPageSelector, PcrText.T("打轴器开始页面"));
+        ToolTip.SetTip(startPageSelector, PcrText.T("选择启动时游戏所在的页面。设置会立即保存，下次启动任务时生效。"));
         startPageSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startPageSelector);
         startSceneSelector = new ComboBox
         {
             MinWidth = 170, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0),
-            PlaceholderText = "请选择场景"
+            PlaceholderText = PcrText.T("请选择场景")
         };
-        AutomationProperties.SetName(startSceneSelector, "打轴器开始场景");
-        ToolTip.SetTip(startSceneSelector, "按游戏中的实际场景选择。设置会立即保存，每次正式战仍需在游戏内手动开战。");
+        AutomationProperties.SetName(startSceneSelector, PcrText.T("打轴器开始场景"));
+        ToolTip.SetTip(startSceneSelector, PcrText.T("按游戏中的实际场景选择。设置会立即保存，每次正式战仍需在游戏内手动开战。"));
         startSceneSelector.SelectionChanged += (_, _) => { if (!startModeBusy) OnStartSettingsSelectionChanged(); };
         line.Children.Add(startSceneSelector);
         var label = new TextBlock
         {
-            Text = "结束设置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Text = PcrText.T("结束设置"), FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(18, 0, 6, 0)
         };
         line.Children.Add(label);
@@ -602,8 +602,8 @@ public sealed partial class PcrAxisView : UserControl
         {
             MinWidth = 200, VerticalAlignment = VerticalAlignment.Center
         };
-        AutomationProperties.SetName(endModeSelector, "打轴器结束设置");
-        ToolTip.SetTip(endModeSelector, "轴或战斗结束后的处理方式；选择后立即保存，下次开始任务时生效");
+        AutomationProperties.SetName(endModeSelector, PcrText.T("打轴器结束设置"));
+        ToolTip.SetTip(endModeSelector, PcrText.T("轴或战斗结束后的处理方式；选择后立即保存，下次开始任务时生效"));
         endModeSelector.SelectionChanged += (_, _) => { if (!endModeBusy) OnEndModeSelectionChanged(); };
         line.Children.Add(endModeSelector);
         panel.Children.Add(line);
@@ -694,7 +694,7 @@ public sealed partial class PcrAxisView : UserControl
         if (endModeSelector.SelectedItem is not Choice choice) return;
         if (library == null)
         {
-            status.Text = "配置列表尚未载入，结束设置未保存。";
+            status.Text = PcrText.T("配置列表尚未载入，结束设置未保存。");
             ResetEndModeSelector();
             return;
         }
@@ -702,11 +702,11 @@ public sealed partial class PcrAxisView : UserControl
         try { library.SetEndMode(choice.Value); }
         catch (Exception ex)
         {
-            status.Text = "结束设置保存失败：" + ex.Message;
+            status.Text = PcrText.T("结束设置保存失败：{0}", ex.Message);
             ResetEndModeSelector();
             return;
         }
-        status.Text = "结束设置已保存为“" + PcrAxisRunner.EndModeLabel(choice.Value) + "”。";
+        status.Text = PcrText.T("结束设置已保存为“{0}”。", PcrAxisRunner.EndModeLabel(choice.Value));
         RefreshConfigBar();
     }
 
@@ -720,7 +720,7 @@ public sealed partial class PcrAxisView : UserControl
         var scene = (startSceneSelector.SelectedItem as Choice)?.Value ?? PcrAxisRunner.StartSceneUnset;
         if (library == null)
         {
-            status.Text = "配置列表尚未载入，开始设置未保存。";
+            status.Text = PcrText.T("配置列表尚未载入，开始设置未保存。");
             ResetStartSettingsSelectors();
             return;
         }
@@ -728,12 +728,12 @@ public sealed partial class PcrAxisView : UserControl
         try { library.SetStartSettings(page.Value, scene); }
         catch (Exception ex)
         {
-            status.Text = "开始设置保存失败：" + ex.Message;
+            status.Text = PcrText.T("开始设置保存失败：{0}", ex.Message);
             ResetStartSettingsSelectors();
             return;
         }
-        status.Text = "开始设置已保存为“" + PcrAxisRunner.StartPageLabel(page.Value) + " · "
-            + (scene == PcrAxisRunner.StartSceneUnset ? "尚未选择场景" : PcrAxisRunner.StartSceneLabel(scene)) + "”。";
+        status.Text = PcrText.T("开始设置已保存为“{0} · {1}”。", PcrAxisRunner.StartPageLabel(page.Value),
+            scene == PcrAxisRunner.StartSceneUnset ? PcrText.T("尚未选择场景") : PcrAxisRunner.StartSceneLabel(scene));
         RefreshConfigBar();
     }
 
@@ -743,24 +743,24 @@ public sealed partial class PcrAxisView : UserControl
         var line = new WrapPanel();
         var label = new TextBlock
         {
-            Text = "配置", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Text = PcrText.T("配置"), FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0)
         };
         line.Children.Add(label);
         configSelector = new ComboBox
         {
-            MinWidth = 240, PlaceholderText = "还没有配置，请先新建",
+            MinWidth = 240, PlaceholderText = PcrText.T("还没有配置，请先新建"),
             VerticalAlignment = VerticalAlignment.Center
         };
-        AutomationProperties.SetName(configSelector, "打轴器配置选择");
-        ToolTip.SetTip(configSelector, "选择要编辑和开始任务的打轴器配置");
+        AutomationProperties.SetName(configSelector, PcrText.T("打轴器配置选择"));
+        ToolTip.SetTip(configSelector, PcrText.T("选择要编辑和开始任务的打轴器配置"));
         configSelector.SelectionChanged += (_, _) => { if (!configBarBusy) OnConfigSelectionChanged(); };
         line.Children.Add(configSelector);
-        newConfigButton = Button("＋ 新建配置", RequestCreateConfig);
-        renameConfigButton = Button("重命名", BeginRenameConfig);
-        deleteConfigButton = Button("删除", BeginDeleteConfig);
-        exportButton = Button("导出", OpenExportDialog);
-        importButton = Button("导入", RequestOpenImportDialog);
+        newConfigButton = Button(PcrText.T("＋ 新建配置"), RequestCreateConfig);
+        renameConfigButton = Button(PcrText.T("重命名"), BeginRenameConfig);
+        deleteConfigButton = Button(PcrText.T("删除"), BeginDeleteConfig);
+        exportButton = Button(PcrText.T("导出"), OpenExportDialog);
+        importButton = Button(PcrText.T("导入"), RequestOpenImportDialog);
         foreach (var button in new[]
             { newConfigButton, renameConfigButton, deleteConfigButton, exportButton, importButton })
         {
@@ -775,16 +775,16 @@ public sealed partial class PcrAxisView : UserControl
         panel.Children.Add(line);
 
         renameBox = new TextBox { Width = 240, MaxLength = PcrAxisLibrarySession.MaxNameLength };
-        AutomationProperties.SetName(renameBox, "打轴器配置名称");
-        ToolTip.SetTip(renameBox, "1～" + PcrAxisLibrarySession.MaxNameLength + " 个字符，不能与其他配置重名");
+        AutomationProperties.SetName(renameBox, PcrText.T("打轴器配置名称"));
+        ToolTip.SetTip(renameBox, PcrText.T("1～{0} 个字符，不能与其他配置重名", PcrAxisLibrarySession.MaxNameLength));
         renamePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 6, IsVisible = false
         };
-        renamePanel.Children.Add(Note("新名称"));
+        renamePanel.Children.Add(Note(PcrText.T("新名称")));
         renamePanel.Children.Add(renameBox);
-        renamePanel.Children.Add(Button("确定重命名", ConfirmRenameConfig));
-        renamePanel.Children.Add(Button("取消", CancelRenameConfig));
+        renamePanel.Children.Add(Button(PcrText.T("确定重命名"), ConfirmRenameConfig));
+        renamePanel.Children.Add(Button(PcrText.T("取消"), CancelRenameConfig));
         panel.Children.Add(renamePanel);
 
         deleteConfirmText = Note("");
@@ -794,8 +794,8 @@ public sealed partial class PcrAxisView : UserControl
         };
         deleteConfirmText.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
         deletePanel.Children.Add(deleteConfirmText);
-        deletePanel.Children.Add(Button("确认删除", ConfirmDeleteConfig));
-        deletePanel.Children.Add(Button("取消", CancelDeleteConfig));
+        deletePanel.Children.Add(Button(PcrText.T("确认删除"), ConfirmDeleteConfig));
+        deletePanel.Children.Add(Button(PcrText.T("取消"), CancelDeleteConfig));
         panel.Children.Add(deletePanel);
         return panel;
     }
@@ -877,7 +877,7 @@ public sealed partial class PcrAxisView : UserControl
             RefreshSummary(document);
             UpdateEditorEnablement();
             RefreshConfigBar();
-            status.Text = "已新建配置“" + created.Name + "”；选择五人并编辑轴后请核对保存。";
+            status.Text = PcrText.T("已新建配置“{0}”；选择五人并编辑轴后请核对保存。", created.Name);
             return;
         }
         var (config, newStamp) = library.Create(library.DefaultNewName(), new PcrAxisDocument(), catalog);
@@ -887,7 +887,7 @@ public sealed partial class PcrAxisView : UserControl
         dirty = false;
         UpdateEditorEnablement();
         RefreshConfigBar();
-        status.Text = "已新建配置“" + config.Name + "”；选择五人并编辑轴后请核对保存。";
+        status.Text = PcrText.T("已新建配置“{0}”；选择五人并编辑轴后请核对保存。", config.Name);
     }
 
     internal void SwitchConfig(string id)
@@ -899,14 +899,14 @@ public sealed partial class PcrAxisView : UserControl
         try { (value, stamp) = library.Read(id); }
         catch (Exception ex)
         {
-            status.Text = "切换配置失败：" + ex.Message;
+            status.Text = PcrText.T("切换配置失败：{0}", ex.Message);
             ResetConfigSelector();
             return;
         }
         try { library.Select(id); }
         catch (Exception ex)
         {
-            status.Text = "切换配置失败：" + ex.Message;
+            status.Text = PcrText.T("切换配置失败：{0}", ex.Message);
             ResetConfigSelector();
             return;
         }
@@ -960,7 +960,7 @@ public sealed partial class PcrAxisView : UserControl
         renameTargetId = null;
         renamePanel.IsVisible = false;
         RefreshConfigBar();
-        status.Text = "已重命名为“" + renamed + "”。";
+        status.Text = PcrText.T("已重命名为“{0}”。", renamed);
     }
 
     private void BeginDeleteConfig()
@@ -968,7 +968,7 @@ public sealed partial class PcrAxisView : UserControl
         if (library?.ActiveId is not { } id || library.ActiveName is not { } name)
             throw new InvalidOperationException("当前没有可删除的配置。");
         deleteTargetId = id;
-        deleteConfirmText.Text = "确定删除配置“" + name + "”？删除后不可恢复。";
+        deleteConfirmText.Text = PcrText.T("确定删除配置“{0}”？删除后不可恢复。", name);
         deletePanel.IsVisible = true;
         renamePanel.IsVisible = false;
     }
@@ -1014,7 +1014,7 @@ public sealed partial class PcrAxisView : UserControl
             return;
         }
         RefreshConfigBar();
-        status.Text = "已删除配置“" + deleted.Name + "”。";
+        status.Text = PcrText.T("已删除配置“{0}”。", deleted.Name);
     }
 
     internal PcrAxisDocument Capture()
@@ -1133,8 +1133,8 @@ public sealed partial class PcrAxisView : UserControl
         dirty = false;
         RefreshSummary(document);
         status.Text = confirm
-            ? "已核对保存。"
-            : "已保存为未核对状态；核对保存后才能开始任务。";
+            ? PcrText.T("已核对保存。")
+            : PcrText.T("已保存为未核对状态；核对保存后才能开始任务。");
     }
 
     // index is the 0-based position (0 = ①号位, the front/right-most slot).
@@ -1268,10 +1268,10 @@ public sealed partial class PcrAxisView : UserControl
         axisTable.RowDefinitions.Clear();
         for (var index = 0; index < 3 + stepRows.Count; index++)
             axisTable.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        Place(TableCell(HeaderLabel("剩余")), 0, SecondsColumn, rowSpan: 2);
-        Place(TableCell(HeaderLabel("UB/跳秒")), 0, TriggerColumn, rowSpan: 2);
+        Place(TableCell(HeaderLabel(PcrText.T("剩余"))), 0, SecondsColumn, rowSpan: 2);
+        Place(TableCell(HeaderLabel(PcrText.T("UB/跳秒"))), 0, TriggerColumn, rowSpan: 2);
         Place(TableCell(HeaderLabel("AUTO")), 0, AutoColumn, rowSpan: 2);
-        Place(TableCell(HeaderLabel("操作")), 0, OperationColumn, rowSpan: 2);
+        Place(TableCell(HeaderLabel(PcrText.T("操作"))), 0, OperationColumn, rowSpan: 2);
         for (var order = 1; order <= 5; order++)
         {
             Place(TableCell(BuildPositionAvatar(order), true, new Thickness(3, 2)), 0, ColumnOf(order));
@@ -1307,7 +1307,7 @@ public sealed partial class PcrAxisView : UserControl
     {
         var label = new TextBlock
         {
-            Text = "开局", FontWeight = FontWeight.SemiBold, FontSize = 12.5,
+            Text = PcrText.T("开局"), FontWeight = FontWeight.SemiBold, FontSize = 12.5,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
         Place(TableCell(label), tableRow, SecondsColumn);
@@ -1317,7 +1317,7 @@ public sealed partial class PcrAxisView : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
         noTrigger.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
-        AutomationProperties.SetName(noTrigger, "开局行没有触发");
+        AutomationProperties.SetName(noTrigger, PcrText.T("开局行没有触发"));
         Place(TableCell(noTrigger, false, new Thickness(3, 3)), tableRow, TriggerColumn);
         var byOrder = ChosenUnits().ToDictionary(choice => choice.Order, choice => choice.Unit);
         for (var order = 1; order <= 5; order++)
@@ -1335,8 +1335,8 @@ public sealed partial class PcrAxisView : UserControl
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Stretch,
                 Classes = { "BasicTight" }
             };
-            AutomationProperties.SetName(toggle, $"开场 SET {order} 号位");
-            ToolTip.SetTip(toggle, "开场 SET：点按切换（○=开／连点，×=关／不点）");
+            AutomationProperties.SetName(toggle, PcrText.T("开场 SET {0} 号位", order));
+            ToolTip.SetTip(toggle, PcrText.T("开场 SET：点按切换（○=开／连点，×=关／不点）"));
             toggle.IsEnabled = unit != null;
             ApplySetVisual(toggle, text, state);
             var position = order;
@@ -1354,8 +1354,8 @@ public sealed partial class PcrAxisView : UserControl
             Padding = new Thickness(4, 2), HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center, Classes = { "BasicTight" }
         };
-        AutomationProperties.SetName(autoButton, "开场 AUTO");
-        ToolTip.SetTip(autoButton, "开场 AUTO：点按切换开/关（与每步 AUTO 相同显示）");
+        AutomationProperties.SetName(autoButton, PcrText.T("开场 AUTO"));
+        ToolTip.SetTip(autoButton, PcrText.T("开场 AUTO：点按切换开/关（与每步 AUTO 相同显示）"));
         ApplyAutoButton(autoButton, openingAutoOn);
         autoButton.Click += (_, _) =>
         {
@@ -1365,7 +1365,7 @@ public sealed partial class PcrAxisView : UserControl
         Place(TableCell(autoButton, false, new Thickness(4, 4)), tableRow, AutoColumn);
         var fixedNote = new TextBlock
         {
-            Text = "固定项", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center,
+            Text = PcrText.T("固定项"), FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         fixedNote.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
@@ -1378,29 +1378,29 @@ public sealed partial class PcrAxisView : UserControl
         row.AutoCell = TableCell(row.Auto, false, new Thickness(4, 4));
         row.TriggerCell = TableCell(row.Trigger, false, new Thickness(3, 3));
         row.Trigger.Bind(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension("SukiPrimaryColor"));
-        AutomationProperties.SetName(row.Trigger, "轴步骤触发");
-        ToolTip.SetTip(row.Trigger, "本步触发：点按选择角色 UB 或跳秒延迟");
+        AutomationProperties.SetName(row.Trigger, PcrText.T("轴步骤触发"));
+        ToolTip.SetTip(row.Trigger, PcrText.T("本步触发：点按选择角色 UB 或跳秒延迟"));
         row.Trigger.Click += (_, _) =>
         {
             if (displaying) return;
             OpenTriggerDialog(row);
         };
         row.Auto.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiText"));
-        AutomationProperties.SetName(row.Seconds, "轴剩余秒数");
-        AutomationProperties.SetName(row.Auto, "轴 AUTO 切换");
-        ToolTip.SetTip(row.Auto, "本行执行后的 AUTO：开 / 关 切换");
+        AutomationProperties.SetName(row.Seconds, PcrText.T("轴剩余秒数"));
+        AutomationProperties.SetName(row.Auto, PcrText.T("轴 AUTO 切换"));
+        ToolTip.SetTip(row.Auto, PcrText.T("本行执行后的 AUTO：开 / 关 切换"));
         ToolTip.SetTip(row.Seconds, string.Join("\n", new[]
         {
-            "本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 101～129",
-            "也可直接输入 101～129（时钟）自动换回 61～89",
-            "保存为倒计时 0～89（时钟最大 129），其它数字压回上限 89",
-            "从大到小，同一秒可多行，按行顺序执行",
-            "开局后实际可执行的最大秒数为 85（显示 125），更长的步开始前会拒绝"
+            PcrText.T("本步剩余秒数：1～60 原样显示，61～89 自动显示为时钟写法 101～129"),
+            PcrText.T("也可直接输入 101～129（时钟）自动换回 61～89"),
+            PcrText.T("保存为倒计时 0～89（时钟最大 129），其它数字压回上限 89"),
+            PcrText.T("从大到小，同一秒可多行，按行顺序执行"),
+            PcrText.T("开局后实际可执行的最大秒数为 85（显示 125），更长的步开始前会拒绝")
         }));
         for (var order = 1; order <= 5; order++) BuildStepPositionCell(row, order);
         row.Delete.Bind(TemplatedControl.ForegroundProperty, new DynamicResourceExtension("SukiDangerColor"));
-        AutomationProperties.SetName(row.Delete, "删除轴步骤");
-        ToolTip.SetTip(row.Delete, "删除这一步");
+        AutomationProperties.SetName(row.Delete, PcrText.T("删除轴步骤"));
+        ToolTip.SetTip(row.Delete, PcrText.T("删除这一步"));
         row.OperationCell = TableCell(row.Delete, false, new Thickness(4, 3));
         // Stored seconds stay 0..89 (a 90 second battle). The field shows clock
         // notation above 60: stored 61..89 displays as 101..129 while 1..60 stays
@@ -1445,8 +1445,8 @@ public sealed partial class PcrAxisView : UserControl
         };
         cell.Toggle.Content = text;
         cell.Toggle.Bind(TemplatedControl.BorderBrushProperty, new DynamicResourceExtension("SukiBorderBrush"));
-        AutomationProperties.SetName(cell.Toggle, $"轴步骤 {order} 号位 SET");
-        ToolTip.SetTip(cell.Toggle, "该号位这一秒执行后的 SET：点按切换（○=开／连点，×=关／不点）");
+        AutomationProperties.SetName(cell.Toggle, PcrText.T("轴步骤 {0} 号位 SET", order));
+        ToolTip.SetTip(cell.Toggle, PcrText.T("该号位这一秒执行后的 SET：点按切换（○=开／连点，×=关／不点）"));
         cell.Toggle.Click += (_, _) =>
         {
             if (displaying) return;
@@ -1494,13 +1494,13 @@ public sealed partial class PcrAxisView : UserControl
         {
             var text = new TextBlock
             {
-                Text = "跳秒 " + delay + "ms", FontSize = 10.5, FontWeight = FontWeight.SemiBold,
+                Text = PcrText.T("跳秒 {0}ms", delay), FontSize = 10.5, FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             };
             text.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiPrimaryColor"));
             line.Children.Add(text);
-            ToolTip.SetTip(row.Trigger, "本步是跳秒行：到秒后等待 " + delay + " 毫秒再套用状态，不核对 UB；点按可改选");
-            AutomationProperties.SetName(row.Trigger, "轴步骤跳秒 " + delay + " 毫秒");
+            ToolTip.SetTip(row.Trigger, PcrText.T("本步是跳秒行：到秒后等待 {0} 毫秒再套用状态，不核对 UB；点按可改选", delay));
+            AutomationProperties.SetName(row.Trigger, PcrText.T("轴步骤跳秒 {0} 毫秒", delay));
         }
         else if (row.UnitId is { } unitId)
         {
@@ -1518,16 +1518,16 @@ public sealed partial class PcrAxisView : UserControl
             };
             order.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiText"));
             line.Children.Add(order);
-            ToolTip.SetTip(row.Trigger, "本步由 " + (picked.Unit?.DisplayName ?? "不在队伍中的角色") + " 放 UB；点按可改选");
-            AutomationProperties.SetName(row.Trigger, "轴步骤触发 " + (picked.Unit?.DisplayName ?? ""));
+            ToolTip.SetTip(row.Trigger, PcrText.T("本步由 {0} 放 UB；点按可改选", picked.Unit?.DisplayName ?? PcrText.T("不在队伍中的角色")));
+            AutomationProperties.SetName(row.Trigger, PcrText.T("轴步骤触发 {0}", picked.Unit?.DisplayName ?? ""));
         }
         else
         {
-            var text = new TextBlock { Text = "未选择", FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
+            var text = new TextBlock { Text = PcrText.T("未选择"), FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
             text.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiWarningColor"));
             line.Children.Add(text);
-            ToolTip.SetTip(row.Trigger, "本步尚未选择触发；点按选择角色 UB 或跳秒");
-            AutomationProperties.SetName(row.Trigger, "轴步骤触发未选择");
+            ToolTip.SetTip(row.Trigger, PcrText.T("本步尚未选择触发；点按选择角色 UB 或跳秒"));
+            AutomationProperties.SetName(row.Trigger, PcrText.T("轴步骤触发未选择"));
         }
         row.Trigger.Content = line;
         row.Trigger.BorderThickness = row.UnitId is not null || row.DelayMs is not null ? new Thickness(1) : new Thickness(0);
@@ -1538,7 +1538,7 @@ public sealed partial class PcrAxisView : UserControl
     // Opening AUTO and per-step AUTO share one visual: a plain 开/关 text button.
     private static void ApplyAutoButton(Button button, bool on)
     {
-        button.Content = on ? "开" : "关";
+        button.Content = on ? PcrText.T("开") : PcrText.T("关");
         button.Bind(TemplatedControl.ForegroundProperty,
             new DynamicResourceExtension(on ? "SukiPrimaryColor" : "SukiText"));
     }
@@ -1595,16 +1595,16 @@ public sealed partial class PcrAxisView : UserControl
         var root = new StackPanel { Spacing = 10, Margin = new Thickness(16) };
         var window = new Window
         {
-            Title = "本步触发", Width = 470, SizeToContent = SizeToContent.Height, CanResize = false,
+            Title = PcrText.T("本步触发"), Width = 470, SizeToContent = SizeToContent.Height, CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = root
         };
         root.Children.Add(new TextBlock
         {
-            Text = "选择一个角色的 UB，或者记录一次“跳秒”延迟：跳秒行不核对 UB，到秒后等待延迟再套用本行的 SET/AUTO。",
+            Text = PcrText.T("选择一个角色的 UB，或者记录一次“跳秒”延迟：跳秒行不核对 UB，到秒后等待延迟再套用本行的 SET/AUTO。"),
             TextWrapping = TextWrapping.Wrap
         });
         var picks = ChosenUnits().OrderBy(choice => choice.Order).ToArray();
-        if (picks.Length == 0) root.Children.Add(Note("还没有选择角色，请先在“五人队伍”里选满五人。"));
+        if (picks.Length == 0) root.Children.Add(Note(PcrText.T("还没有选择角色，请先在“五人队伍”里选满五人。")));
         var cards = new WrapPanel();
         foreach (var (order, unit) in picks)
         {
@@ -1613,21 +1613,21 @@ public sealed partial class PcrAxisView : UserControl
                 Padding = new Thickness(6), Margin = new Thickness(0, 0, 8, 8), Classes = { "BasicTight" },
                 Content = BuildTriggerCardContent(order, unit)
             };
-            AutomationProperties.SetName(card, $"选择 {Circled(order)} 号位 {unit.DisplayName}");
+            AutomationProperties.SetName(card, PcrText.T("选择 {0} 号位 {1}", Circled(order), unit.DisplayName));
             card.Click += (_, _) => { choice.UnitId = unit.UnitId; window.Close(true); };
             cards.Children.Add(card);
         }
         root.Children.Add(cards);
         var delayLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        delayLine.Children.Add(new TextBlock { Text = "跳秒延迟（毫秒）", VerticalAlignment = VerticalAlignment.Center });
+        delayLine.Children.Add(new TextBlock { Text = PcrText.T("跳秒延迟（毫秒）"), VerticalAlignment = VerticalAlignment.Center });
         var delayBox = new NumericUpDown
         {
             Minimum = PcrAxisRunner.MinDelayMs, Maximum = PcrAxisRunner.MaxDelayMs, Increment = 50,
             Value = row.DelayMs ?? PcrAxisRunner.MinDelayMs, FormatString = "0", Width = 130
         };
-        AutomationProperties.SetName(delayBox, "跳秒延迟毫秒");
+        AutomationProperties.SetName(delayBox, PcrText.T("跳秒延迟毫秒"));
         delayLine.Children.Add(delayBox);
-        var useDelay = new Button { Content = "按跳秒记录", VerticalAlignment = VerticalAlignment.Center };
+        var useDelay = new Button { Content = PcrText.T("按跳秒记录"), VerticalAlignment = VerticalAlignment.Center };
         useDelay.Click += (_, _) =>
         {
             var value = delayBox.Value is { } current ? (int)current : PcrAxisRunner.MinDelayMs;
@@ -1638,12 +1638,12 @@ public sealed partial class PcrAxisView : UserControl
         root.Children.Add(delayLine);
         var hint = new TextBlock
         {
-            Text = "延迟按真实时间计：2 倍速下 1000ms 约等于 2 个游戏秒；同秒后面的行可能被越过，建议把跳秒行放在该秒最后。",
+            Text = PcrText.T("延迟按真实时间计：2 倍速下 1000ms 约等于 2 个游戏秒；同秒后面的行可能被越过，建议把跳秒行放在该秒最后。"),
             TextWrapping = TextWrapping.Wrap
         };
         hint.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiLowText"));
         root.Children.Add(hint);
-        var cancel = new Button { Content = "取消", HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button { Content = PcrText.T("取消"), HorizontalAlignment = HorizontalAlignment.Right };
         cancel.Click += (_, _) => window.Close(false);
         root.Children.Add(cancel);
         return window;
@@ -1726,10 +1726,10 @@ public sealed partial class PcrAxisView : UserControl
         var card = unitCards[index];
         card.Selected = unit;
         card.Remove.IsVisible = unit != null;
-        card.Name.Text = unit?.DisplayName ?? "未选择角色";
+        card.Name.Text = unit?.DisplayName ?? PcrText.T("未选择角色");
         card.Avatar.Source = unit == null ? null : IconOf(unit.UnitId);
         card.Avatar.IsVisible = card.Avatar.Source != null;
-        ToolTip.SetTip(card.Header, unit == null ? "未选择角色" : "已选择角色（按普攻距离自动站位）");
+        ToolTip.SetTip(card.Header, unit == null ? PcrText.T("未选择角色") : PcrText.T("已选择角色（按普攻距离自动站位）"));
     }
 
     // Replacing a team member only invalidates a step's UB actor; per-row SET states
@@ -1747,7 +1747,7 @@ public sealed partial class PcrAxisView : UserControl
             }
         }
         RebuildAxisTable();
-        if (lost > 0) status.Text = "轴中有步骤的角色已不在五人队伍，请重新选择后再保存。";
+        if (lost > 0) status.Text = PcrText.T("轴中有步骤的角色已不在五人队伍，请重新选择后再保存。");
     }
 
     private void Invalidate()
@@ -1756,7 +1756,7 @@ public sealed partial class PcrAxisView : UserControl
         document.ConfirmedFor = null;
         dirty = true;
         RefreshSummary();
-        status.Text = "内容已修改，请重新核对保存。";
+        status.Text = PcrText.T("内容已修改，请重新核对保存。");
     }
 
     private void RefreshSummary()
@@ -1768,15 +1768,15 @@ public sealed partial class PcrAxisView : UserControl
     private void RefreshSummary(PcrAxisDocument value)
     {
         var prefix = library?.ActiveName is { } name
-            ? "配置“" + name + "”" + (dirty ? "（未保存修改）" : "") + " · "
+            ? PcrText.T("配置“{0}”{1} · ", name, dirty ? PcrText.T("（未保存修改）") : "")
             : "";
         try
         {
             summary.Text = prefix + (catalog == null
-                ? "角色目录不可用，摘要不可用。"
+                ? PcrText.T("角色目录不可用，摘要不可用。")
                 : PcrAxisRunner.Describe(value, catalog));
         }
-        catch (Exception ex) { summary.Text = prefix + "摘要不可用：" + ex.Message; }
+        catch (Exception ex) { summary.Text = prefix + PcrText.T("摘要不可用：{0}", ex.Message); }
     }
 
     // 下拉框只提供 1 倍速和 2 倍速；旧配置里的 4 倍速（或其它未提供值）
@@ -1880,7 +1880,7 @@ public sealed partial class PcrAxisView : UserControl
         button.Click += (_, _) =>
         {
             try { action(); }
-            catch (Exception ex) { status.Text = "未完成：" + ex.Message; }
+            catch (Exception ex) { status.Text = PcrText.T("未完成：{0}", ex.Message); }
         };
         return button;
     }

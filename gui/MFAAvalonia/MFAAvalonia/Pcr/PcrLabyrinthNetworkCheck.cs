@@ -96,16 +96,16 @@ internal static class PcrLabyrinthNetworkCheck
     internal static string Describe(Report report)
     {
         var parts = report.Probes.Select(probe => {
-            var label = probe.Target == "game" ? "游戏服" : "登录服";
-            if (!probe.Ok) return label + "无法连接（" + Reason(probe.Error) + "）";
+            var label = probe.Target == "game" ? PcrText.T("游戏服") : PcrText.T("登录服");
+            if (!probe.Ok) return PcrText.T("{0}无法连接（{1}）", label, Reason(probe.Error));
             var milliseconds = (probe.TcpMs ?? 0) + (probe.TlsMs ?? 0);
-            return label + "握手 " + (milliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " 秒";
+            return PcrText.T("{0}握手 {1} 秒", label, (milliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture));
         });
         var details = string.Join("，", parts) + "。";
         return report.Summary switch {
-            "ok" => "网络自检：连接正常。" + details,
-            "slow" => "网络自检：连接偏慢。" + details + "若登录或撤退仍超时，请更换网络后重试。",
-            _ => "网络自检：存在无法连接的目标。" + details + "请检查代理、防火墙或网络环境后重试。" };
+            "ok" => PcrText.T("网络自检：连接正常。{0}", details),
+            "slow" => PcrText.T("网络自检：连接偏慢。{0}若登录或撤退仍超时，请更换网络后重试。", details),
+            _ => PcrText.T("网络自检：存在无法连接的目标。{0}请检查代理、防火墙或网络环境后重试。", details) };
     }
 
     // A report belongs only to the selection it was started from.
@@ -114,9 +114,9 @@ internal static class PcrLabyrinthNetworkCheck
         startedServer==currentServer && ReferenceEquals(startedAccount,currentAccount);
 
     private static string Reason(string? code) => code switch {
-        "dns_failed" => "域名解析失败", "tcp_refused" => "端口拒绝",
-        "tcp_timeout" => "连接超时", "tls_timeout" => "握手超时", "deadline_exceeded" => "达到自检总时限",
-        "tls_failed" => "证书或 TLS 校验失败", _ => "网络不可达" };
+        "dns_failed" => PcrText.T("域名解析失败"), "tcp_refused" => PcrText.T("端口拒绝"),
+        "tcp_timeout" => PcrText.T("连接超时"), "tls_timeout" => PcrText.T("握手超时"), "deadline_exceeded" => PcrText.T("达到自检总时限"),
+        "tls_failed" => PcrText.T("证书或 TLS 校验失败"), _ => PcrText.T("网络不可达") };
 
     private static bool HostMatches(string target, string host) => target switch {
         "game" => host is "l1-prod-uo-gs-gzlj.bilibiligame.net" or "l3-prod-all-gs-gzlj.bilibiligame.net",

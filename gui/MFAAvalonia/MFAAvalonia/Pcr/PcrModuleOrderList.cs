@@ -76,7 +76,7 @@ public sealed class PcrModuleOrderList : ListBox
             new Setter(GlassCard.BorderBrushProperty, new DynamicResourceExtension("SukiMuteText")) } });
         HorizontalAlignment = HorizontalAlignment.Stretch;
         ItemsSource = OrderedModules;
-        AutomationProperties.SetName(this, "勾选任务模块，拖动行尾手柄调整执行顺序");
+        AutomationProperties.SetName(this, PcrText.T("勾选任务模块，拖动行尾手柄调整执行顺序"));
         foreach (var row in definition.Cases ?? new List<MaaInterface.MaaInterfaceOptionCase>()) row.InitializeDisplayName();
         foreach (var id in option.SelectedCases ?? new List<string>()) selected.Add(id);
         var cases = definition.Cases ?? new List<MaaInterface.MaaInterfaceOptionCase>();
@@ -94,7 +94,7 @@ public sealed class PcrModuleOrderList : ListBox
                 Margin = new Thickness(2, 2), MinHeight = 32, Background = Avalonia.Media.Brushes.Transparent };
             var check = new CheckBox { IsChecked = selected.Contains(row.Name!), VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0) };
-            AutomationProperties.SetName(check, "勾选" + row.DisplayName);
+            AutomationProperties.SetName(check, PcrText.T("勾选{0}", row.DisplayName));
             check.IsCheckedChanged += (_, _) =>
             {
                 if (!vm.CanEditPcrTarget) return;
@@ -106,7 +106,7 @@ public sealed class PcrModuleOrderList : ListBox
             var handle = new TextBlock { Text = "≡", FontSize = 16, TextAlignment = TextAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center, Cursor = new Cursor(StandardCursorType.SizeAll) };
             handle.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("SukiMuteText"));
-            ToolTip.SetTip(handle, "按住拖动，松开后调整顺序");
+            ToolTip.SetTip(handle, PcrText.T("按住拖动，松开后调整顺序"));
             Grid.SetColumn(handle, 2);
             var id = row.Name ?? "";
             var caption = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
