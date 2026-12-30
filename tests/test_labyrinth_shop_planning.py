@@ -103,7 +103,7 @@ def visit(monkeypatch, *, balance=3000, remaining=1, final=False, strategy=None,
     batch, stamp = harness(Strategy.parse({'shop_planning':'adaptive', **(strategy or {})}))
     batch.settings.policy = NS(mode=mode)
     adapter = shop.MaaShop.__new__(shop.MaaShop)
-    adapter.stamp, adapter.observer, adapter.tasker = stamp, NS(), NS()
+    adapter.stamp, adapter.observer, adapter.tasker = stamp, NS(), NS(stopping=False)
     adapter.blocked, adapter.spent, adapter.pending = False, set(), None
     log, plans = [], []
     batch.statistics.event = lambda kind, **values: plans.append((kind, values))
