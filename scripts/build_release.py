@@ -337,6 +337,7 @@ def require_payload(player, metadata):
         'runtime/python/python' + digits + '.zip', 'runtime/python/python' + digits + '._pth',
         'runtime/dotnet/dotnet.exe', 'runtime/dotnet/host/fxr/' + runtime + '/hostfxr.dll',
         'src/pcr_maa/agent_entry.py', 'src/pcr_maa/labyrinth/owned_runtime.py',
+        'src/pcr_maa/i18n.py', 'assets/i18n/zh-Hant.json',
         *(('src/pcr_maa/labyrinth/' + name + '.py') for name in (
             'battle_boss', 'battle_catalog', 'battle_difficulty', 'battle_enemy', 'battle_estimator',
             'battle_inference', 'battle_inventory', 'battle_relics', 'battle_runtime', 'battle_search',

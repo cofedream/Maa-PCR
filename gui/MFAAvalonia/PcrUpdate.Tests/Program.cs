@@ -18,6 +18,13 @@ if (args.Length == 2 && Path.IsPathFullyQualified(args[0]) && args[1] == "--play
     return 0;
 }
 
+if (args.Length == 2 && Path.IsPathFullyQualified(args[0]) && args[1] == "--i18n-only")
+{
+    LanguageOptionChecks.Run();
+    PcrTextChecks.Run(args[0]);
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == LaunchForwardingChecks.Argument)
     return LaunchForwardingChecks.Run(args[1..]);
 
@@ -577,6 +584,8 @@ try
 finally { pending.SetValue(null, false); }
 Console.WriteLine($"PCR GUI update checks passed: {count}; game inputs=0");
 await DependencyChecks.RunAsync(args[0]);
+LanguageOptionChecks.Run();
+PcrTextChecks.Run(args[0]);
 OcrDiagnosticsChecks.Run(args[0]);
 PersistenceRecoveryChecks.Run(args[0]);
 return 0;
