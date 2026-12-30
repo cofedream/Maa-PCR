@@ -195,6 +195,9 @@
     <data name="CommonSetting" xml:space="preserve">
         <value>常規</value>
     </data>
+    <data name="Config" xml:space="preserve">
+        <value>配置</value>
+    </data>
     <data name="ConfigAddedSuccessfully" xml:space="preserve">
         <value>配置 &lt;{0}&gt; 新增成功！</value>
     </data>
@@ -640,7 +643,7 @@
         <value>語言(Language)</value>
     </data>
     <data name="LanguageOptionDescription" xml:space="preserve">
-        <value>選擇應用程式的顯示語言，變更將立即生效。</value>
+        <value>選擇應用程式的顯示語言。切換後部分介面文字需要重啟程式才能生效。</value>
     </data>
     <data name="LanguageSettings" xml:space="preserve">
         <value>語言設定</value>
@@ -1933,6 +1936,9 @@
     <data name="SpecialTask_KillProcess" xml:space="preserve">
         <value>結束進程</value>
     </data>
+    <data name="SpecialTask_KillSelfProcess" xml:space="preserve">
+        <value>結束自身進程</value>
+    </data>
     <data name="SpecialTask_ComputerOperation" xml:space="preserve">
         <value>電腦操作</value>
     </data>
@@ -1956,6 +1962,9 @@
     </data>
     <data name="SpecialTask_KillProcessDesc" xml:space="preserve">
         <value>按名稱終止正在執行的進程，適用於在任務流程中關閉遊戲或其他應用程式。</value>
+    </data>
+    <data name="SpecialTask_KillSelfProcessDesc" xml:space="preserve">
+        <value>開啟時結束本程式自身進程；關閉後可輸入其他進程名稱來結束</value>
     </data>
     <data name="SpecialTask_ComputerOperationDesc" xml:space="preserve">
         <value>執行關機、重啟、睡眠或休眠等系統級操作，適用於長時間任務執行後的自動電源管理。</value>
@@ -1992,6 +2001,12 @@
     </data>
     <data name="SpecialTask_ProcessName" xml:space="preserve">
         <value>進程名稱</value>
+    </data>
+    <data name="SpecialTask_ProcessNamePlaceholder" xml:space="preserve">
+        <value>例如 notepad.exe</value>
+    </data>
+    <data name="SpecialTask_ProcessSettings" xml:space="preserve">
+        <value>進程設定</value>
     </data>
     <data name="SpecialTask_OperationType" xml:space="preserve">
         <value>操作類型</value>

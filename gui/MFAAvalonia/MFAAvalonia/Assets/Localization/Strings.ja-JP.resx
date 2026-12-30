@@ -233,7 +233,7 @@
     <value>言語</value>
   </data>
   <data name="LanguageOptionDescription" xml:space="preserve">
-    <value>アプリの表示言語を選択します。変更はすぐに反映されます。</value>
+    <value>アプリの表示言語を選択します。一部の表示テキストはアプリの再起動後に反映されます。</value>
   </data>
   <data name="LanguageSettings" xml:space="preserve">
     <value>言語設定</value>

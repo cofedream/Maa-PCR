@@ -16,29 +16,36 @@ namespace MFAAvalonia.Helper;
 public static class LanguageHelper
 {
     public static event EventHandler<LanguageEventArgs>? LanguageChanged;
-    private static readonly string[] SupportedLanguageKeys = ["zh-CN", "zh-Hant", "en-US", "ja-JP"];
+    private static readonly string[] SupportedLanguageKeys = ["zh-CN", "zh-Hant"];
     private static readonly Dictionary<object, string> LegacyLanguageMappings = new()
     {
         ["zh-CN"] = "zh-CN",
         ["zh-Hant"] = "zh-Hant",
-        ["en-US"] = "en-US",
-        ["ja-JP"] = "ja-JP",
+        ["en-US"] = "zh-CN",
+        ["ja-JP"] = "zh-CN",
+        ["en"] = "zh-CN",
+        ["ja"] = "zh-CN",
+        ["zh-TW"] = "zh-Hant",
+        ["zh-HK"] = "zh-Hant",
+        ["zh-MO"] = "zh-Hant",
+        ["zh_Hant"] = "zh-Hant",
+        ["zh-Hans"] = "zh-CN",
+        ["zh-SG"] = "zh-CN",
+        ["zh_CN"] = "zh-CN",
         [0] = "zh-CN",
         [1] = "zh-Hant",
-        [2] = "en-US",
-        [3] = "ja-JP",
+        [2] = "zh-CN",
+        [3] = "zh-CN",
         [0L] = "zh-CN",
         [1L] = "zh-Hant",
-        [2L] = "en-US",
-        [3L] = "ja-JP",
+        [2L] = "zh-CN",
+        [3L] = "zh-CN",
     };
 
     public static readonly List<SupportedLanguage> SupportedLanguages =
     [
         new("zh-CN", "简体中文"),
-        new("zh-Hant", "繁體中文"),
-        new("en-US", "English"),
-        new("ja-JP", "日本語"),
+        new("zh-Hant", "繁體中文（AI 翻译）"),
     ];
 
     public static Dictionary<string, CultureInfo> Cultures { get; } = new();
@@ -75,8 +82,12 @@ public static class LanguageHelper
 
     // 存储语言的字典
     private static readonly Dictionary<string, Dictionary<string, string>> Langs = new();
-    private static string _currentLanguage = LoadConfiguredLanguage();
+    // 静态初值必须是安全默认值：不触发配置读取，任何构造路径访问 CurrentLanguage 都返回 zh-CN。
+    private static string _currentLanguage = "zh-CN";
     public static string CurrentLanguage => _currentLanguage;
+    // 程序启动时冻结的语言：功能页与 PcrText 文案在运行期不随设置切换，重启后才生效。
+    private static string _startupLanguage = "zh-CN";
+    public static string StartupLanguage => _startupLanguage;
     public static void Initialize()
     {
         LoggerHelper.Info("开始初始化语言管理器。");
@@ -95,8 +106,26 @@ public static class LanguageHelper
             plugin.Load(defaultCulture);
         }
         PersistNormalizedCurrentLanguage();
+        _startupLanguage = _currentLanguage;
+        PublishClientLanguage(_startupLanguage);
         ChangeLanguage(_currentLanguage);
         LoadLanguages();
+    }
+
+    /// <summary>
+    /// GUI 自己启动的 Python 子进程（PCR Agent、计算器、预检查）只继承进程环境，
+    /// 不走 AgentHelper 的 PI_CLIENT_LANGUAGE 注入，因此这里把启动语言写入进程环境。
+    /// </summary>
+    private static void PublishClientLanguage(string language)
+    {
+        try
+        {
+            Environment.SetEnvironmentVariable("PI_CLIENT_LANGUAGE", language.Replace('-', '_').ToLowerInvariant());
+        }
+        catch (Exception)
+        {
+            // 环境变量写入失败不影响界面；子进程会退回简体中文。
+        }
     }
 
     private static string LoadConfiguredLanguage()
@@ -267,7 +296,8 @@ public static class LanguageHelper
             }
             return localized;
         }
-        return displayName;
+        // 非 $ 前缀的按 source-as-key 查表：命中返回译文，缺译返回原文。
+        return LanguageHelper.GetLocalizedString(displayName);
     }
     
     /// <summary>

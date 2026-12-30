@@ -640,7 +640,7 @@
         <value>Language(语言)</value>
     </data>
     <data name="LanguageOptionDescription" xml:space="preserve">
-        <value>Select application display language, changes will take effect immediately.</value>
+        <value>Select the application display language. Some interface text takes effect after restarting the application.</value>
     </data>
     <data name="LanguageSettings" xml:space="preserve">
         <value>Language Setting</value>

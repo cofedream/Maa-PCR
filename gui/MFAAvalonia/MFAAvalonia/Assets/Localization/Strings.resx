@@ -649,7 +649,7 @@
         <value>语言(Language)</value>
     </data>
     <data name="LanguageOptionDescription" xml:space="preserve">
-        <value>选择应用程序的显示语言，更改将立即生效。</value>
+        <value>选择应用程序的显示语言。切换后部分界面文字需要重启程序才能生效。</value>
     </data>
     <data name="LanguageSettings" xml:space="preserve">
         <value>语言设置</value>
