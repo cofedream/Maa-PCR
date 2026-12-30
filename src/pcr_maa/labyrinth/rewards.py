@@ -211,14 +211,105 @@ def free_role_successor(current,actual,invited):
     return False,'选择已归零，但找不到足够的候选补位证据'
 
 
+def forecast_for_reward(actions, route, node, *, kind, shop=None):
+    """Bind a proposal to this reward and only the route following it.
+
+    A post-battle wallet is not visible until the next map. Use a confirmed
+    pre-battle balance only as a bound on model inputs, never as spendable gold.
+    """
+    from .routes import Route
+    if type(route) is not Route or route.source != 'protocol' or node not in route.nodes:
+        return None
+    from dataclasses import replace
+    from .event_context import protocol_boundary
+    from .event_battle import verified_inventory
+    from .event_outcomes import OPTIONS, PRINCIPAL, outcomes
+    from .route_planning import NORMAL, EX, BOSS, EVENT, SHOP
+
+    forecast = protocol_boundary(actions, route, node)
+    if forecast.route is None:
+        return forecast
+    state = dict(forecast.state, gold_verified=False, inventory_verified=False)
+    state.pop('gold', None)
+    if kind == 'shop' and node.block_type == SHOP and shop is not None:
+        roster = tuple(shop['owned'])
+        state['jun_owned'] = '1047' in roster
+        if shop.get('gold') is not None:
+            state.update(gold=shop['gold'], gold_verified=True)
+        if shop.get('relic_ids') is not None:
+            state['owned_relic_ids'] = tuple(sorted(set(state['owned_relic_ids']) | set(shop['relic_ids'])))
+    elif node.block_type not in (NORMAL, EX, BOSS, EVENT):
+        return forecast
+    prior = route.nodes[forecast.offset - 2]
+    data = verified_inventory(actions, route, prior)
+    if data.get('models') is None:
+        return replace(forecast, state=state, battle=data)
+    if node.block_type == SHOP:
+        # Only a full, named post-payment receipt can attest the new balance.
+        if (shop.get('gold') is None or shop.get('relic_ids') is None or not shop.get('stacks')
+                or not set(data['owned']).issubset(roster) or len(set(roster)) != len(roster)):
+            return replace(forecast, state=state)
+        relics = tuple(sorted(set(data['relic_ids']) | set(shop['relic_ids'])))
+        if 50002 in relics and 50002 not in data['relic_ids']:
+            planner = getattr(actions, 'battle_planner', None)
+            data['revive_available'] = getattr(planner, 'used_revive', None) is False
+        data.update(owned=roster, stacks=dict(shop['stacks']), relic_ids=relics, gold=shop['gold'])
+        state.update(owned_relic_ids=relics, units=len(roster), relics=len(relics),
+                     inventory_verified=True)
+    else:
+        cost = 0
+        if node.block_type == EVENT:
+            receipt = getattr(actions, 'last_role_event', None)
+            if not receipt or receipt[:2] != (route.enter_id, node.block_id):
+                return forecast
+            event, choice = receipt[2:]
+            if choice not in OPTIONS.get(event, ()) or not any(
+                    o.units and o.selection not in ('random_class', 'random_any') for o in outcomes(choice)):
+                return forecast
+            cost = PRINCIPAL.get(choice, 0)
+        before = data.pop('gold')
+        if before < cost:
+            return forecast
+        # Battle income cannot decrease the wallet; event exchanges can.
+        # Both model feature views clamp coins at 10,000.
+        lower = before - cost
+        data['gold_bounds'] = (lower, max(lower, 10_000))
+        # The current reward has not joined yet. Preserve the known starting
+        # counts for projections, but do not certify a new post-battle HUD.
+        state.update(units=len(data['owned']), relics=len(data['relic_ids']),
+                     owned_relic_ids=data['relic_ids'])
+    data['boss_mode'] = strategy_value(state.get('shop_strategy'), 'boss_mode', 'multi')
+    return replace(forecast, state=state, battle=data)
+
+
+def ranked_role(optimizer, candidates, acquired, context, *, strategy, forecast=None,
+                free=False, log=player_log.text):
+    """Rank only the currently bound cards. A recommendation never adds a role."""
+    from .role_planning import plan_roles
+
+    candidates = tuple(key for key in candidates if key not in (acquired or ()))
+    if not candidates or len(set(candidates)) != len(candidates):
+        return None
+    ranked = plan_roles(optimizer, candidates, acquired, context,
+                        weights=strategy_value(strategy, 'deployment_weights', (1, .35, .2)),
+                        forecast=forecast, free=free)
+    if not ranked or ranked[0].get('character_id') not in candidates:
+        return None
+    winner = ranked[0]
+    if winner.get('explanation'):
+        log(f"角色奖励 · 推荐 {winner['character_id']}，{winner['explanation']}")
+    return winner['character_id']
+
+
 class MaaRoleReward:
-    def __init__(self,tasker,stamp,*,optimizer=None,timings=None,characters=None):
+    def __init__(self,tasker,stamp,*,optimizer=None,timings=None,characters=None,forecast=None):
         self.tasker,self.stamp=tasker,stamp
         self.characters=characters
+        self.forecast=forecast
         self.optimizer=optimizer or load_optimizer();self._provided_optimizer=optimizer;self.timings=timings or Timings();self.attempted=set()
 
     def choose_free(self,batch,enter_id,reward_id,acquired,*,defer_joined=False):
-        """Pinned event-free planner: highest rated visible unowned role, then actual invitation."""
+        """Plan each visible free pick afresh without assuming that the invitation succeeded."""
         from .character_recognition import CharacterNavigation,SELECTION_CONFIRMATION_TIMEOUT_SECONDS
         if type(enter_id) is not int or enter_id<=0 or not isinstance(reward_id,str) or not reward_id:
             raise BatchStopped('role_reward_identity_required')
@@ -228,7 +319,8 @@ class MaaRoleReward:
                 and (e.get('enter_id'),e.get('reward_id'))==key):
             raise BatchStopped('role_reward_already_attempted')
         batch.checkpoint();self.attempted.add(key)
-        optimizer=self._provided_optimizer or configured_optimizer(getattr(batch.settings,'strategy',None))
+        strategy=getattr(batch.settings,'strategy',None)
+        optimizer=self._provided_optimizer or configured_optimizer(strategy)
         chars=self.characters
         if chars is None:raise BatchStopped('character_callback_unavailable')
         current,receipt=chars.read(batch,'opening')
@@ -248,8 +340,14 @@ class MaaRoleReward:
                     and c['character_id'] in optimizer.profiles and optimizer.profiles[c['character_id']].rating is not None]
                 if cards:break
             else:raise BatchStopped('character_not_visible')
-            card=min(cards,key=lambda c:(-optimizer.profiles[c['character_id']].rating,c['box'][1],c['box'][0]))
-            role=card['character_id'];before=sorted(selected);after=sorted(selected+[role])
+            cards.sort(key=lambda c: (c['box'][1], c['box'][0]))
+            with self.timings.measure('strategy'):
+                role = ranked_role(optimizer, (card['character_id'] for card in cards),
+                                   tuple(acquired) + tuple(selected), Context(), strategy=strategy,
+                                   forecast=self.forecast, free=True, log=batch.emit_log)
+            if role is None:
+                raise BatchStopped('role_reward_strategy_unknown')
+            before=sorted(selected);after=sorted(selected+[role])
             fields=dict(enter_id=enter_id,reward_id=reward_id,role_id=role,required_count=required)
             def send(oid):
                 batch.checkpoint()
@@ -310,9 +408,11 @@ class MaaRoleReward:
         if self.characters is None:raise BatchStopped('character_callback_unavailable')
         observation,receipt=self.characters.read(batch,'reward',stable=False)
         offers=portrait_offers(observation,optimizer)
-        with self.timings.measure('strategy'):ranked=optimizer.choose_role(tuple(o.character_id for o in offers),acquired,context,weights=strategy_value(strategy,'deployment_weights',(1,.35,.2)))
-        if not ranked:raise BatchStopped('role_reward_strategy_unknown')
-        selected=next(o for o in offers if o.character_id==ranked[0]['character_id'])
+        with self.timings.measure('strategy'):
+            role = ranked_role(optimizer, (o.character_id for o in offers), acquired, context,
+                               strategy=strategy, forecast=self.forecast, log=batch.emit_log)
+        if role is None:raise BatchStopped('role_reward_strategy_unknown')
+        selected=next(o for o in offers if o.character_id==role)
         fields=dict(enter_id=enter_id,reward_id=reward_id,role_id=selected.character_id)
         self.attempted.add(key)
         def send(oid):

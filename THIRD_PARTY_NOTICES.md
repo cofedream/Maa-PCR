@@ -19,8 +19,9 @@ Maintainers masked identifying details outside the areas needed for
 recognition. Rights to the underlying game artwork remain with the
 respective rights holders. The project source license excludes that artwork.
 
-The optional PCRCalculator v2.11.0 and PCR Labyrinth Decision System run as
-separate local programs. Their original license texts, pinned upstream sources
+The optional PCRCalculator v2.11.0 runs locally for clan trials and Labyrinth
+battle estimates. The PCR Labyrinth Decision System adapter is retained for
+historical offline replays only. Their original license texts, pinned upstream sources
 and file checksums are in [licenses/local-services](licenses/local-services/SOURCES.json).
 PCRCalculator uses the MZQ Noncommercial and Source-Sharing License. The
 Labyrinth Decision System uses the GNU Affero General Public License v3.
@@ -33,6 +34,16 @@ ThirdPartyNotices.txt. The same site-packages directory contains the licenses
 for protobuf 6.33.6 and packaging 26.3 under their respective .dist-info
 directories. FlatBuffers 25.12.19 (Copyright 2014 Google Inc.) uses the Apache
 License 2.0, reproduced in `packaging-26.3.dist-info/licenses/LICENSE.APACHE`.
+## LimingjieDesktop · 黎明界决策参考
+
+Maa-PCR adapted its event forecasting and reward selection to the CN game data and local shop rules.
+The design references [Flysky701/LimingjieDesktop at 6271e88](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3),
+by wbero and contributors, including the event and character planners and their route evaluations.
+The upstream project is distributed under [CC BY-NC-SA 4.0](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/LICENSE).
+See the [implementation notes](docs/LABYRINTH_INTEGRATION.md) for the source files,
+changes in assumptions, account checks and limitations. The group test does not include
+the upstream application or its Kotlin source.
+
 ## LimingjieNN · 黎明界战斗模型
 
 经作者许可，Maa-PCR 随包提供 [Flysky701/LimingjieNN](https://github.com/Flysky701/LimingjieNN) 的

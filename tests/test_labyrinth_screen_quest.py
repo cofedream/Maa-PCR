@@ -84,8 +84,13 @@ def test_ex_query_discards_rows_if_same_version_file_changes_during_read(catalog
     assert quest._index(snapshot) is None
 
 
-def test_ex_query_discards_in_place_change_during_read(catalog, monkeypatch):
+@pytest.mark.parametrize('unchanged_metadata', [False, True])
+def test_ex_query_discards_in_place_change_during_read(catalog, monkeypatch, unchanged_metadata):
     _, snapshot = catalog
+    if unchanged_metadata:
+        # Equal-size writes in one clock tick may leave identical file metadata.
+        first = Path(snapshot.path).stat()
+        monkeypatch.setattr(quest, 'os', NS(path=quest.os.path, fstat=lambda fd: first))
     read = quest.read_labyrinth_ex_quest_enemies
 
     def edit_while_reading(path, **kwargs):

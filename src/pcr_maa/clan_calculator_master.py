@@ -38,6 +38,35 @@ def open_master(product_root: Path, version: str, *, data_dir=None):
     yield info
 
 
+def battle_layout(db_path, period, phases):
+    """Resolve all visible slots, including neighbours used to navigate the boss list."""
+    try:
+        periods = [row for row in read_clan_battle_periods(db_path)
+                   if row.start_time[:7] == period.replace('-', '/')]
+        if len(periods) != 1:
+            raise ValueError(f'国服主库中 {period} 的公会战期次缺失或不唯一，请更新游戏数据库和账号资料。')
+        maps = read_clan_battle_maps(db_path, periods[0].clan_battle_id)
+        names, levels = None, {}
+        for row in maps:
+            if row.phase not in phases:
+                continue
+            bosses = [read_clan_battle_boss(db_path, row.map_id, slot) for slot in range(1, 6)]
+            current = [boss.name for boss in bosses]
+            values = [boss.level for boss in bosses]
+            if (any(boss.slot != n for n, boss in enumerate(bosses, 1))
+                    or any(type(name) is not str or not name.strip() or len(name) > 100 for name in current)
+                    or len(set(current)) != 5 or names is not None and names != current
+                    or any(type(level) is not int or not 1 <= level <= 9999 for level in values)
+                    or row.phase in levels and levels[row.phase] != values):
+                raise ValueError('当期首领名称或等级不唯一，无法安全核对目标。')
+            names, levels[row.phase] = current, values
+    except DataError as exc:
+        raise ValueError('无法从国服主库核对当期五个首领。') from exc
+    if not names:
+        raise ValueError('当期主库没有与游戏页面对应的公会战阶段。')
+    return names, levels
+
+
 def resolve_target(db_path, job: dict) -> int:
     period, phase, slot = job.get('period'), job.get('phase'), job.get('boss')
     first, last = job.get('round_min'), job.get('round_max')

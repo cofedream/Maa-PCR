@@ -210,6 +210,97 @@ File.WriteAllText(Path.Combine(testRoot, "package-manifest.json"), "{\"update\":
 Require(PcrSoftwareUpdateService.InstalledVersion(testRoot) == "v0.1.0", "installed_business_version");
 File.WriteAllText(Path.Combine(testRoot, "package-manifest.json"), "{\"update\":{\"revision\":53,\"version\":\"v0.1.9\"}}");
 Require(PcrSoftwareUpdateService.InstalledVersion(testRoot) == "v0.1.9", "updated_manifest_replaces_display_version");
+void CheckShopTrial()
+{
+    const string channel = "labyrinth-shop-v1";
+    var trialRoot = Directory.CreateDirectory(Path.Combine(testRoot, "shop-trial")).FullName;
+    string Display(JObject manifest)
+    {
+        File.WriteAllText(Path.Combine(trialRoot, "package-manifest.json"), manifest.ToString());
+        return PcrSoftwareUpdateService.InstalledVersion(trialRoot);
+    }
+    foreach (var (revision, tag, label) in new[] {
+        (4901, "v0.4.901", "v0.4.901 群测1"), (4902, "v0.4.902", "v0.4.902 群测2"),
+        (4903, "v0.4.903", "v0.4.903 群测3") })
+    {
+        var trial = new JObject {
+            ["update"] = new JObject { ["revision"] = revision, ["version"] = tag },
+            ["status"] = "release_staging", ["distribution_ready"] = false, ["preview_channel"] = channel };
+        Require(Display(trial) == label, "shop_trial_label_" + revision);
+        foreach (var key in new[] { "status", "distribution_ready", "preview_channel" })
+        {
+            var missing = (JObject)trial.DeepClone();
+            missing.Remove(key);
+            Require(Display(missing) == tag, "unmarked_install_" + key);
+        }
+        foreach (var (key, value) in new (string, JToken)[] {
+            ("status", "release"), ("distribution_ready", true), ("distribution_ready", "false"),
+            ("preview_channel", "other"), ("update", new JObject { ["revision"] = 4900, ["version"] = "v0.4.900" }),
+            ("update", new JObject { ["revision"] = 4904, ["version"] = "v0.4.904" }) })
+        {
+            var mismatch = (JObject)trial.DeepClone();
+            mismatch[key] = value;
+            Require(!Display(mismatch).Contains("群测"), "trial_label_rejects_" + key);
+        }
+    }
+    void Check(int current, string currentTag, int target, string targetTag, string? marker, string kind, bool allowed)
+    {
+        var response = new JObject {
+            ["status"] = "update_available", ["current_revision"] = current, ["current_version"] = currentTag,
+            ["revision"] = target, ["version"] = targetTag, ["asset"] = new JObject { ["kind"] = kind } };
+        if (marker != null) response["preview_channel"] = marker;
+        if (allowed) { PcrSoftwareUpdateService.RequireCheckResponse(response); count++; }
+        else Rejected(response.ToString());
+        response.Remove("asset");
+        response["status"] = "validated";
+        response["archive_kind"] = kind;
+        response["manifest_sha256"] = new string('a', 64);
+        response["archive_sha256"] = new string('b', 64);
+        try
+        {
+            var summary = PcrSoftwareUpdateService.LocalPackageSummary(response);
+            Require(allowed && summary.EndsWith(" → " + targetTag + "。"), "trial_archive_target_" + targetTag);
+        }
+        catch (InvalidOperationException ex) when (!allowed && ex.Message == "invalid_update_response") { count++; }
+    }
+    Check(4901, "v0.4.901", 4001, "v0.4.1", channel, "full", true);
+    Check(4901, "v0.4.901", 4900, "v0.4.900", channel, "full", true);
+    Check(4901, "v0.4.901", 4000, "v0.4.0", channel, "full", false);
+    Check(4901, "v0.4.901", 4901, "v0.4.901", channel, "full", false);
+    Check(4901, "v0.4.901", 4001, "v0.4.1", channel, "delta", false);
+    Check(4901, "v0.4.901", 4001, "v0.4.1", channel, "", false);
+    Check(4901, "v0.4.901", 4001, "v0.4.1", null, "full", false);
+    Check(4901, "v0.4.901", 4001, "v0.4.1", "other", "full", false);
+    Check(4901, "v0.4.901", 4001, "v0.4.2", channel, "full", false);
+    Check(4901, "v0.4.902", 4001, "v0.4.1", channel, "full", false);
+    Check(4901, "v0.4.901", 4902, "v0.4.902", null, "full", true);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", channel, "full", true);
+    Check(4902, "v0.4.902", 4900, "v0.4.900", channel, "full", true);
+    Check(4902, "v0.4.902", 4000, "v0.4.0", channel, "full", false);
+    Check(4902, "v0.4.902", 4901, "v0.4.901", channel, "full", false);
+    Check(4902, "v0.4.902", 4902, "v0.4.902", channel, "full", false);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", channel, "delta", false);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", null, "full", false);
+    Check(4902, "v0.4.902", 4001, "v0.4.1", "other", "full", false);
+    Check(4902, "v0.4.901", 4001, "v0.4.1", channel, "full", false);
+    Check(4000, "v0.4.0", 4903, "v0.4.903", null, "full", true);
+    Check(4901, "v0.4.901", 4903, "v0.4.903", null, "full", true);
+    Check(4902, "v0.4.902", 4903, "v0.4.903", null, "full", true);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", channel, "full", true);
+    Check(4903, "v0.4.903", 4900, "v0.4.900", channel, "full", true);
+    Check(4903, "v0.4.903", 4000, "v0.4.0", channel, "full", false);
+    Check(4903, "v0.4.903", 4901, "v0.4.901", channel, "full", false);
+    Check(4903, "v0.4.903", 4902, "v0.4.902", channel, "full", false);
+    Check(4903, "v0.4.903", 4903, "v0.4.903", channel, "full", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", channel, "delta", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", null, "full", false);
+    Check(4903, "v0.4.903", 4001, "v0.4.1", "other", "full", false);
+    Check(4903, "v0.4.902", 4001, "v0.4.1", channel, "full", false);
+    Check(4904, "v0.4.904", 4001, "v0.4.1", channel, "full", false);
+    Check(4000, "v0.4.0", 4001, "v0.4.1", null, "delta", true);
+    Check(4002, "v0.4.2", 4001, "v0.4.1", channel, "full", false);
+}
+CheckShopTrial();
 var sitePackages = Path.Combine(testRoot, "runtime", "python", "Lib", "site-packages");
 var oldMaaMetadata = Path.Combine(sitePackages, "maafw-5.13.0.dist-info");
 var newMaaMetadata = Path.Combine(sitePackages, "maafw-5.16.1.dist-info");

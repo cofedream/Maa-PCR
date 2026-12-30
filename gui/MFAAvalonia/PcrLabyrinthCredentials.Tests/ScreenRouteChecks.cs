@@ -27,97 +27,53 @@ internal static class ScreenRouteChecks
         JObject Request(PcrLabyrinthSettings settings) => settings.BuildStartRequest(adbPath, serial, false, true);
         try
         {
-            Environment.SetEnvironmentVariable(flag, null);
-            var fresh = Load("fresh-screen-routing-check");
-            check(!fresh.UseScreenRoute && !fresh.CanSwitchToScreen && fresh.IsSmartScoreRoute
-                && !fresh.Area3Bosses.Any(b => b.Selected) && !fresh.Area5Bosses.Any(b => b.Selected)
-                && fresh.ThirdChoice == "两者都行" && !fresh.Reroll && fresh.ScorePreset == "跟随难度"
-                && fresh.AutoScreening && (string?)fresh.Snapshot()["route"]?["score_action"] == "opening",
-                "fresh_protocol_default_does_not_require_specific_bosses_or_events");
-            var legacy = LoadPartial("legacy-screen-routing-check", new JObject { ["version"] = 1 });
-            check(!legacy.UseScreenRoute && legacy.Area3Bosses.Any(b => b.Selected)
-                && legacy.Area5Bosses.Any(b => b.Selected), "released_default_and_default_boss_lists_retained");
-            var defaults = legacy.Snapshot();
-            var withoutRoute = new JObject { ["difficulty"] = 2, ["goals"] = defaults["goals"]!.DeepClone() };
-            var released = LoadPartial("released-missing-route", withoutRoute);
-            check(!released.UseScreenRoute && JToken.DeepEquals(released.Snapshot()["route"], defaults["route"]),
-                "released_partial_profile_keeps_both_default_filters");
-
             Environment.SetEnvironmentVariable(flag, "1");
-            var migrated = LoadPartial("candidate-missing-route", withoutRoute);
-            var migratedRequest = Request(migrated);
-            check(migrated.UseScreenRoute && (int?)migratedRequest["settings"]?["difficulty"] == 2
-                && JToken.DeepEquals(migratedRequest["settings"]?["goals"], withoutRoute["goals"]),
-                "candidate_partial_profile_without_route_keeps_difficulty_and_goals_on_screen");
-            foreach (var (present, missing) in new[] { ("area3_bosses", "area5_bosses"), ("area5_bosses", "area3_bosses") })
+            var fresh = Load("fresh-protocol-routing-check");
+            check(!fresh.NeedsLoginChoice && fresh.IsSmartScoreRoute
+                && !fresh.Area3Bosses.Any(b => b.Selected) && !fresh.Area5Bosses.Any(b => b.Selected)
+                && fresh.ThirdChoice == "两者都行" && fresh.Reroll && fresh.Difficulty == "5" && fresh.TargetScore == "50000"
+                && fresh.AutoScreening && (string?)fresh.Snapshot()["route"]?["score_action"] == "continuous",
+                "the_old_environment_flag_cannot_enable_screen_play");
+            fresh.ExpectedPlayerId = "123";
+            check((string?)Request(fresh)["access_mode"] == "protocol" && (bool?)Request(fresh)["keep_old_run"] == false,
+                "fresh_start_requires_protocol");
+            var goal = new JArray(new JObject { ["guild_id"]=3, ["clears"]=2 });
+            foreach (var mode in new[] { "value", "template", "screen" })
             {
-                var saved = (JObject)withoutRoute.DeepClone();
-                var selected = new JArray(defaults["route"]![present]![0]!.DeepClone());
-                saved["route"] = new JObject { [present] = selected };
-                var partial = LoadPartial("candidate-only-" + present, saved);
-                var route = partial.Snapshot()["route"];
-                check(!partial.UseScreenRoute && JToken.DeepEquals(route?[present], selected)
-                    && route?[missing] is JArray { Count: 0 }, "candidate_keeps_only_explicit_" + present);
+                var profile = "retired-route-" + mode;
+                var draft = new JObject { ["version"]=1, ["difficulty"]=2, ["goals"]=goal.DeepClone(),
+                    ["route"]=new JObject { ["mode"]=mode == "screen" ? "stable" : mode,
+                        ["area3_bosses"]=new JArray(), ["area5_bosses"]=new JArray() } };
+                if (mode == "screen") draft["access_mode"] = mode;
+                var old = LoadPartial(profile, draft);
+                check(old.NeedsLoginChoice && old.Difficulty == "2" &&
+                    (int?)old.Snapshot()["goals"]?[0]?["guild_id"] == 3, "old_route_waits_for_login_choice_" + mode);
+                old.ExpectedPlayerId = "123";
+                old.SelectedRoute = "智能冲分";
+                try { Request(old); check(false, "login_must_be_explicit"); }
+                catch (InvalidOperationException ex) { check(ex.Message.Contains("登录方式"), "login_choice_required"); }
+                old = Load(profile);
+                check(old.NeedsLoginChoice && !old.Reroll && !old.CheckSettlement && old.ScoreMaxRestarts == "0",
+                    "changing_the_route_does_not_enable_login_or_retirement");
+                old.ConfirmProtocolCommand.Execute(null);
+                old.ExpectedPlayerId = "123";
+                old.ReconcileLegacy = true;
+                check((bool?)Request(old)["reconcile_legacy"] == true, "legacy_review_uses_read_only_request");
+                var saved = Load(profile);
+                check(!saved.NeedsLoginChoice && !saved.ReconcileLegacy &&
+                    (string?)Request(saved)["access_mode"] == "protocol" && (bool?)Request(saved)["keep_old_run"] == false,
+                    "selection_persists_and_read_only_does_not_leak_to_another_session");
             }
-            const string emptyProfile = "screen-routing-check";
-            var natural = Load(emptyProfile);
-            check(natural.UseScreenRoute, "candidate_fresh_profile_uses_natural_boss");
-            var request = Request(natural);
-            check((string?)request["access_mode"] == "screen" && request["credentials"] == null
-                && request["account_id"] == null, "screen_request_needs_neither_id_nor_credentials");
-            check((string?)request["connection"]?["adb_path"] == adbPath
-                && (string?)request["connection"]?["serial"] == serial
-                && (bool?)request["cpu_only"] == true && (bool?)request["webgpu"] == false,
-                "screen_uses_selected_device_and_inference_settings");
-            check(request["settings"]?["route"]?["area3_bosses"] is JArray { Count: 0 }
-                && request["settings"]?["route"]?["area5_bosses"] is JArray { Count: 0 }
-                && request["settings"]?["goals"] is JArray { Count: > 0 }, "screen_request_has_valid_natural_boss_settings");
-            check((bool?)request["keep_old_run"] == true && (bool?)request["settings"]?["reroll"] == false,
-                "screen_resumes_existing_run_and_never_rerolls_opening");
-
-            // A corrupt fixture makes an eager reveal observable. Only a protocol request may open the blob.
-            var config = new InstanceConfiguration(emptyProfile);
-            config.SetValueAndPersist(PcrLabyrinthSettings.Key, natural.Snapshot().ToString(Formatting.None));
-            const string opaque = "invalid-fixture-ciphertext";
-            config.SetValueAndPersist(PcrLabyrinthSettings.CredentialsKey, opaque);
-            var restored = Load(emptyProfile);
-            var restoredRequest = Request(restored);
-            check(restored.UseScreenRoute && restored.Username == "" && restored.Password == ""
-                && !restored.CredentialsStatus.Contains("无法解密") && restoredRequest["credentials"] == null,
-                "persisted_natural_route_leaves_protocol_credentials_unopened");
-            restored.Save();
-            check(InstanceConfiguration.ReadValueFromFile(emptyProfile, PcrLabyrinthSettings.CredentialsKey) == opaque,
-                "saving_natural_settings_preserves_protocol_ciphertext");
-
-            restored.Area3Bosses.First().Selected = true;
-            var filtered = Load(emptyProfile);
-            check(!filtered.UseScreenRoute && filtered.Area3Bosses.First().Selected,
-                "explicit_boss_routes_to_protocol_after_reload");
-            try
-            {
-                Request(filtered);
-                throw new Exception("Filtered request accepted the fixture's missing account ID");
+            foreach (var area in new[] { 3, 5 }) {
+                var saved = fresh.Snapshot();
+                saved["route"]!["mode"] = "value";
+                saved["strategy"]!.Value<JObject>()!.Remove("shop_planning");
+                var first = (area == 3 ? fresh.Area3Bosses : fresh.Area5Bosses).First().Id;
+                saved["route"]![$"area{area}_bosses"] = new JArray(first);
+                var partial = LoadPartial($"existing-filter-{area}", saved);
+                check(!partial.NeedsLoginChoice && (area == 3 ? partial.Area3Bosses : partial.Area5Bosses).First().Selected,
+                    "existing_protocol_boss_selection_retained");
             }
-            catch (InvalidOperationException) { }
-
-            var firstAccount = filtered.SelectedAccount;
-            filtered.AddAccount();
-            check(filtered.SelectedAccount != firstAccount && filtered.UseScreenRoute
-                && Request(filtered)["credentials"] == null, "new_account_has_independent_natural_route");
-            filtered.SelectedAccount = firstAccount;
-            check(!filtered.UseScreenRoute && filtered.Area3Bosses.First().Selected,
-                "switching_back_restores_explicit_boss_filter");
-            filtered.ExpectedPlayerId = "123456789";
-            filtered.Username = "protocol-fixture-user";
-            filtered.Password = "protocol-fixture-password";
-            var protocol = Request(filtered);
-            check(protocol["access_mode"] == null && (long?)protocol["account_id"] == 123456789L
-                && (string?)protocol["credentials"]?["username"] == filtered.Username
-                && (string?)protocol["credentials"]?["password"] == filtered.Password,
-                "filtered_boss_request_keeps_protocol_login_and_player_id");
-
-            Environment.SetEnvironmentVariable(flag, null);
-            check(!Load(emptyProfile).UseScreenRoute, "candidate_deactivation_restores_released_route");
         }
         finally { Environment.SetEnvironmentVariable(flag, previous); }
     }

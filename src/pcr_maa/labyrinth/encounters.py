@@ -86,7 +86,17 @@ def guide_core(optimizer,ids,context):
     strategy=context.encounter
     if strategy is None:return ()
     roles=[optimizer.profiles[uid] for uid in ids];core=[]
-    core.extend(p.id for p in sorted(roles,key=lambda p:p.rating or 0,reverse=True) if p.id in context.effective_ids)
+    # The effect filter is a preference. Leave a second tank available for
+    # mechanism requirements or a short roster without forcing both into battle.
+    has_tank = False
+    for p in sorted(roles, key=lambda p: p.rating or 0, reverse=True):
+        if p.id not in context.effective_ids:
+            continue
+        if p.data.get('roleClass') == '掩护者':
+            if has_tank:
+                continue
+            has_tank = True
+        core.append(p.id)
     for kinds,count,minimum in strategy.requirements:
         covers=lambda p:any((capability(p,k) or 0)>=minimum for k in kinds)
         need=max(0,count-sum(p.id in core and covers(p) for p in roles))
@@ -344,7 +354,9 @@ class MaaEncounter:
         timeout=10 if detail else 5
         if not model:return self._read(batch,page,timeout)
         params=dict(mode='read')
-        if detail:params['model_detail']=True
+        if detail:
+            from .battle_enemy import canonical_name
+            params['model_detail']=True
         with native.bounded(timeout):
             value,receipt=self._read(batch,page,timeout,model=True)
             deadline=native.RUN_DEADLINE.get()
@@ -353,8 +365,10 @@ class MaaEncounter:
                     # Only a missing OCR reading can be replaced. A disagreement is final.
                     if value.get('profile')!={'reason':'enemy_panel_unreadable'}:break
                     guide=BY_ID.get(value.get('encounter_id'))
+                    raw=value.get('raw_name')
                     if (guide not in EX or guide.targets!=(2 if layout=='dual' else 5)
-                            or value.get('raw_name') not in (guide.name,*guide.aliases)):break
+                            or type(raw) is not str
+                            or canonical_name(raw) not in {canonical_name(n) for n in (guide.name,*guide.aliases)}):break
                 elif value.get('layout')==layout and value.get('target')==target:
                     break
                 batch.checkpoint()
@@ -374,7 +388,8 @@ class MaaEncounter:
                 # A changed page or monster invalidates the earlier close guard, even on a late read.
                 if fresh.get('page')!=page:raise BatchStopped('encounter_readback_unknown')
                 if detail and (fresh.get('encounter_id')!=value['encounter_id']
-                               or fresh.get('raw_name')!=value['raw_name']):
+                               or type(fresh.get('raw_name')) is not str
+                               or canonical_name(fresh['raw_name'])!=canonical_name(raw)):
                     raise BatchStopped('encounter_identity_unknown')
                 if native.active_now()>=deadline:break
                 value,receipt=fresh,new_receipt

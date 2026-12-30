@@ -138,7 +138,9 @@ def owner_with_replay(tmp_path, monkeypatch, row, game, configuration):
         path.write_text(json.dumps(row), encoding='utf-8')
     request = OwnedRequest(Settings.parse(configuration), None, dict(serial=BINDING['device']), '', '',
                            keep_old_run=True, access_mode='screen')
-    owner = OwnedRuntime(request, StopSignal(io.StringIO()), lambda _: None, root=tmp_path)
+    from legacy_screen_replay import Replay
+    owner = Replay(request, StopSignal(io.StringIO()), lambda _: None, root=tmp_path)
+    owner.replay_game = game
     owner.database = SimpleNamespace(directory=tmp_path)
     game.read_account_id = lambda: screen_account.read_account_id(game)
     game.restore_after_identity = lambda state, pending: screen_account.restore_after_identity(game, state, pending)

@@ -93,11 +93,11 @@ public static class PcrLabyrinthEventCatalog {
     };
 }
 
-// 单个事件的选项配置：默认“自动（按价值模型）”，可指定该事件的具体选项。
+// 单个事件默认自动选择，手动指定后保存选项 ID，不保存显示文案。
 // 只有多选项事件会创建该配置项；单选事件不显示。修改后自动保存为
 // strategy.event_choice_overrides。
 public partial class PcrLabyrinthEventSetting : ObservableObject {
-    public const string AutoLabel = "自动（按价值模型）";
+    public const string AutoLabel = "自动（按预计收益）";
     private readonly PcrLabyrinthSettings owner;
     private readonly IReadOnlyList<PcrLabyrinthEventChoice> choices;
     public PcrLabyrinthEventSetting(PcrLabyrinthEventInfo info, PcrLabyrinthSettings owner) {
@@ -116,7 +116,7 @@ public partial class PcrLabyrinthEventSetting : ObservableObject {
     public string Hint {
         get {
             var choice=SelectedChoice;
-            return choice is null ? "未单独指定，按价值模型自动选择。" : choice.Description;
+            return choice is null ? "自动比较可用选项的预计收益。" : choice.Description;
         }
     }
     public int? SelectedChoiceId {

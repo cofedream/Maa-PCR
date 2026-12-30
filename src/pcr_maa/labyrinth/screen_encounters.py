@@ -4,8 +4,9 @@ from . import screen_event_choice, screen_free_roles, screen_link_choice, screen
 from .batch import BatchStopped
 from .character_recognition import canonical_id, game_unit_id
 from .game_session import _root
-from .rewards import portrait_offers, portrait_selection
-from .roles import Context, configured_optimizer, strategy_value
+from .rewards import portrait_offers, portrait_selection, ranked_role
+from .screen_replay_state import screen_held, screen_role_forecast, screen_roster
+from .roles import Context, configured_optimizer
 
 
 _CHOICE_HANDLERS = (screen_event_choice, screen_free_roles, screen_link_choice, screen_relic_choice)
@@ -149,26 +150,23 @@ def choose(port, before, progress, decision):
         return actions[0] if len(actions) == 1 else None
     if scene != 'unit_choice' or not actions:
         return None
-    if len(actions) == 3:
+    held = screen_held(before, progress)
+    if len(actions) == 3 and all(a['unit_id'] not in held for a in actions):
         reply = port.suggest(decision, 'unit_choice', {'choices': before['choices']}, before, progress)
         if reply and reply.get('action') == 'select' and type(reply.get('choice_num')) is int:
             return next((a for a in actions if a['choice_num'] == reply['choice_num']), None)
     optimizer = configured_optimizer(port.settings.strategy)
     # Alternate artwork shares a game unit. Its catalog row has no independent rating.
     keys = {game_unit_id(key): key for key in optimizer.profiles if canonical_id(key) == key}
-    available = [a for a in actions if a['unit_id'] in keys]
+    available = [a for a in actions if a['unit_id'] in keys and a['unit_id'] not in held]
     if not available:
         return None
-    owned = progress.get('owned_unit_ids')
-    if isinstance(owned, list) and all(uid in keys for uid in owned):
-        ranked = optimizer.choose_role(tuple(keys[a['unit_id']] for a in available),
-            tuple(keys[uid] for uid in owned), Context(),
-            weights=strategy_value(port.settings.strategy, 'deployment_weights', (1, .35, .2)))
-        if ranked:
-            return next(a for a in available if keys[a['unit_id']] == ranked[0]['character_id'])
-    # A partial inventory cannot support synergy scoring. Use visible cards' own ratings.
-    rated = [a for a in available if optimizer.profiles[keys[a['unit_id']]].rating is not None]
-    return max(rated, key=lambda a: optimizer.profiles[keys[a['unit_id']]].rating, default=None)
+    owned = screen_roster(optimizer, before, progress, keys=keys)
+    # A partial inventory supports only a visible-card rating comparison.
+    role = ranked_role(optimizer, (keys[a['unit_id']] for a in available), owned, Context(),
+                       strategy=port.settings.strategy, free=owned is None,
+                       forecast=screen_role_forecast(port.settings, before, progress, owned))
+    return next((a for a in available if keys[a['unit_id']] == role), None)
 
 
 def _send(port, node):
@@ -186,6 +184,8 @@ def dispatch(port, action, before):
     if action not in before.get('candidate_actions', ()):
         raise BatchStopped('role_reward_offer_changed')
     if before['scene'] == 'unit_choice' and action['type'] == 'select_unit':
+        if action['unit_id'] in screen_held(before, getattr(port, 'progress', None) or {}):
+            raise BatchStopped('role_reward_offer_changed')
         offers, remaining = _role_offers(port)
         if remaining != before['remaining'] or _unit_actions(offers) != before['candidate_actions']:
             raise BatchStopped('role_reward_offer_changed')

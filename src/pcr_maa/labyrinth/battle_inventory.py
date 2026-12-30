@@ -19,8 +19,8 @@ from .readback import single_task_node
 from .relic_recognition import load_catalog
 from .roster import _PAGE, roster_pipeline
 from .scene import _primitive, runtime_resource
-from .screen_inventory import status_tab_selected
-from .screen_inventory_relics import _ANCHOR
+from .inventory_view import status_tab_selected
+from .inventory_view import RELIC_TAB_ANCHOR as _ANCHOR
 
 
 _NAME = 'LabyModelRelics'
@@ -40,7 +40,7 @@ def _nodes():
     for entry in (_OPEN, _CLOSE):
         nodes[entry] = dict(common, action='Click', target=True, max_hit=1)
     # One row, within the text column and away from each card's info button.
-    nodes[_SCROLL] = dict(common, action='Swipe', begin=[676, 502, 1, 1], end=[676, 258, 1, 1],
+    nodes[_SCROLL] = dict(common, action='Swipe', begin=[676, 502, 1, 1], end=[676, 322, 1, 1],
                           duration=450, end_hold=220, max_hit=1)
     return nodes
 

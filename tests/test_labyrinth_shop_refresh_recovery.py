@@ -108,7 +108,7 @@ def test_disabled_refresh_button_is_never_clicked_by_run(monkeypatch, allowed):
     shop = shops.MaaShop.__new__(shops.MaaShop)
     shop.stamp, shop.blocked, shop.pending, shop.spent = stamp, False, None, set()
     shop.observer, shop.timings = NS(), NS()
-    current = shelf(refresh_allowed=allowed, refresh_enabled=False)
+    current = shelf(balance=4790, refresh_allowed=allowed, refresh_enabled=False)
     shop._capture = lambda: (dict(current), {})
     log = []
     shop._refresh = lambda *a: log.append('refresh') or {}
@@ -145,7 +145,7 @@ def test_run_latches_refused_refresh_and_never_reclicks(monkeypatch):
     shop = shops.MaaShop.__new__(shops.MaaShop)
     shop.stamp, shop.blocked, shop.pending, shop.spent = stamp, False, None, set()
     shop.observer, shop.timings = NS(), NS()
-    current = shelf()
+    current = shelf(balance=4790)
     shop._capture = lambda: (dict(current), {})
     calls, log = [], []
     def refused(*args):
@@ -354,14 +354,18 @@ def test_probe_state_budget_deadline_and_stop_semantics(monkeypatch):
 
 
 @pytest.mark.parametrize('delayed', [None, 'quote', 'balance'])
-def test_refused_refresh_still_buys_imprint_instead_of_aborting(monkeypatch, delayed):
+@pytest.mark.parametrize('area', [3, 4, 5])
+def test_random_imprint_precedes_refusal_and_is_never_rebought(monkeypatch, delayed, area):
     batch, stamp = harness(NS(refresh_from_area=5))
     shop = shops.MaaShop.__new__(shops.MaaShop)
     shop.stamp, shop.blocked, shop.pending, shop.spent = stamp, False, None, set()
     shop.observer, shop.timings = NS(), NS()
     imprint = dict(kind='role_imprint', slot=0, item_id='imp1', name='治疗型职能的随机印记',
-        price=780, purchasable=True, choice_imprint=False, box=[233, 320, 100, 40])
-    current = dict(state='shop', items=[dict(imprint)], balance=4790, stock_state='exhausted',
+        price=780, currency='run_coins', verified=True, purchasable=True, choice_imprint=False,
+        box=[233, 320, 100, 40])
+    choice = dict(imprint, slot=1, item_id='imp2', name='治疗型职能的选择印记',
+                  price=1820, choice_imprint=True, box=[618, 320, 100, 40])
+    current = dict(state='shop', items=[choice, dict(imprint)], balance=4790, stock_state='exhausted',
         refresh_allowed=True, refresh_enabled=True, refresh_known=True, refresh_price=600,
         words={'Refresh': [word('用600更新')]})
     phase, log = ['shop'], []
@@ -376,13 +380,15 @@ def test_refused_refresh_still_buys_imprint_instead_of_aborting(monkeypatch, del
         if phase[0] == 'shop': return dict(current), {}
         title = 'confirmation' if phase[0] == 'confirmation' else 'complete'
         verb = '购买' if title == 'confirmation' else '购买了'
-        return dict(state=title, words={'DialogBody': [word(f'要消耗阿尔法金币×780{verb}治疗型职能的随机印记')],
-            'Confirm': [word('确认')]}), {}
+        value = dict(state=title, words={'DialogBody': [word(f'要消耗阿尔法金币×780{verb}治疗型职能的随机印记')],
+            'Confirm': [word('确认')]})
+        return value, value
     def refused(*args):
         log.append('refresh'); return dict(refresh_refused=True)
     def input_once(state, *args, **kwargs):
         log.append(state)
         if state == 'shop':
+            assert kwargs['price'] == 780 and kwargs['name'] == imprint['name']
             phase[0] = 'confirmation'
             if delayed == 'quote':
                 transition_frames.append(dict(state='confirmation',
@@ -391,24 +397,23 @@ def test_refused_refresh_still_buys_imprint_instead_of_aborting(monkeypatch, del
         elif state == 'complete':
             phase[0] = 'shop'
             if delayed == 'balance': transition_frames.append(dict(current, balance=4790))
-            current['items'] = []
+            current['items'] = [choice]
         return {'native_ok': True}
     shop._capture = capture
     shop._input = input_once; shop._refresh = refused
-    shop._imprint_following = lambda *a: []
-    shop.purchase_readback = lambda b, q, c: stamp(operation_id=c['operation_id'], enter_id=q['enter_id'],
-        item_id=q['item_id'], price=q['price'], inventory_added=True, native=capture()[0],
-        input_native=c['input_native'])
+    shop._imprint_following = lambda *a: ['1999']
     monkeypatch.setattr(shops, '_readback', lambda value: value)
     class Runtime:
         observer = NS()
         def observe(self, **kwargs): return Scene('shop', {}, {})
         def perform(self, *a): return {}
-        def wait_for(self, *a, **kw): return Scene('map', {}, {'area': 5})
+        def wait_for(self, *a, **kw): return Scene('map', {}, {'area': area})
     shop.scene = Runtime()
-    actual = shop.run(batch, 1, 50701, stacks=dict.fromkeys(MARKS, 0), area=5,
-        refresh_shop=True, final_shop=True)
+    existing = tuple(str(1000 + i) for i in range(15))
+    actual = shop.run(batch, 1, area*10000+701, stacks=dict.fromkeys(MARKS, 0), area=area,
+        refresh_shop=True, final_shop=area == 5, characters=NS(), owned=existing)
     assert actual['refresh_performed'] is False and len(actual['purchases']) == 1
-    assert log == ['refresh', 'shop', 'confirmation', 'complete']
+    assert actual['roles'] == [*existing, '1999']
+    assert log == ['shop', 'confirmation', 'complete'] + (['refresh'] if area != 4 else [])
     assert current['balance'] == 4010
     assert clock[0] == (101. if delayed else 100.)

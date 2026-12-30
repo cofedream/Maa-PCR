@@ -8,6 +8,7 @@ import pytest
 
 from clan_october_replay import load_calibration as load_october_calibration, october_profile
 from test_clan_battle_native import calibration, calibration_v2, plan
+from test_clan_calculator_master import master
 from test_clan_battle_daily_native import executable, profile
 from pcr_maa import clan_battle_calibration as module, native
 
@@ -538,3 +539,99 @@ def test_optional_execution_dialog_samples_resolve_and_keep_hash_binding(daily_e
     assert path.is_absolute() and path.is_relative_to(root)
     assert path == root / sample['path']
     assert not Path(sample['path']).is_absolute()
+
+
+@pytest.mark.parametrize('phase', ['C', 'D'])
+@pytest.mark.parametrize('boss', range(1, 6))
+def test_layout_accepts_all_five_slots_without_a_per_boss_release(plan, phase, boss):
+    selected = dict(plan, content_version='202612111840', period='2026-12', phase=phase, boss=boss)
+    for mode in ('simulation', 'formal', 'carryover'):
+        profile = module.load_calibration(selected, capability=mode)
+        assert profile['layout_period'] == '2026-12'
+    from pcr_maa.clan_battle_native import require_battle_speed
+    require_battle_speed(profile, selected, 2)
+    for invalid in (1, 4):
+        with pytest.raises(RuntimeError, match='auto_speed_uncalibrated'):
+            require_battle_speed(profile, selected, invalid)
+
+
+def test_future_master_rebinds_labels_levels_and_consent_without_editing_profiles(plan, master, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+    from pcr_maa import clan_calculator_master as cm
+    from pcr_maa.clan_battle_native import _boss_name_pattern, calibration_pipeline
+    from pcr_maa.clan_battle_batch import consumption_file_binding
+    from pcr_maa.clan_battle_daily_native import NativeClanDailyAdapter
+    import re
+    with sqlite3.connect(master) as db:
+        db.execute("UPDATE clan_battle_period SET start_time='2027/01/25 5:00:00', end_time='2027/01/29 23:59:59'")
+    def verified(data_dir, *, version):
+        assert version == '202701141415'
+        return SimpleNamespace(path=master, version=version)
+    monkeypatch.setattr(cm, 'verified_database', verified)
+    future = dict(plan, content_version='202701141415', period='2027-01', phase='D', boss=4)
+    for mode in ('simulation', 'formal', 'carryover'):
+        profile = module.load_calibration(future, capability=mode)
+        assert [r['name'] for r in profile['boss_targets'].values()] == [f'首领{i}' for i in range(1, 6)]
+        assert profile['pages']['boss_detail']['nameplate_levels']['D'] == [401,402,403,404,405]
+        pattern = _boss_name_pattern(profile, [4], phase='D')
+        assert re.fullmatch(pattern, '首领4 等级404')
+        for wrong in ('首领3 等级403', '首领4 等级485', '黄蜂女王 等级485'):
+            assert not re.fullmatch(pattern, wrong)
+        calibration_pipeline(profile, future, capability=mode)
+        if mode != 'simulation':
+            for other in (dict(phase='C', boss=4), dict(phase='D', boss=3)):
+                with pytest.raises(RuntimeError, match='daily_target_changed'):
+                    NativeClanDailyAdapter._require_observed_target(profile, future, other, mode)
+    def bound(version):
+        return consumption_file_binding(dict(slot_plans={str(n): dict(future, content_version=version, boss=n)
+            for n in (1, 2, 3)}))
+    assert bound('202701141415') == bound('202612111840')
+    # A later period can use a database already available during the preceding event.
+    monkeypatch.setattr(cm, 'verified_database', lambda *a, version: SimpleNamespace(path=master, version=version))
+    same_master = module.load_calibration(dict(future, content_version='202612111840'), capability='formal')
+    assert same_master['boss_targets']['4']['name'] == '首领4'
+    assert module.load_calibration(dict(future, period='2026-12', content_version='202612111840'))['boss_targets']['4']['name'] == '黄蜂女王'
+    with pytest.raises(ValueError, match='期次缺失'):
+        module.load_calibration(dict(future, period='2027-02'))
+    with sqlite3.connect(master) as db:
+        db.execute('INSERT INTO clan_battle_period SELECT * FROM clan_battle_period')
+    with pytest.raises(ValueError, match='不唯一'):
+        module.load_calibration(future, capability='formal')
+    monkeypatch.setattr(cm, 'verified_database', lambda *a, **k: None)
+    with pytest.raises(ValueError, match='校验失败'):
+        module.load_calibration(future, capability='formal')
+
+
+@pytest.mark.parametrize('override', [dict(phase='B'), dict(phase='E'), dict(boss=True), dict(boss=0),
+                                      dict(boss=6), dict(period='2026-13'), dict(period='2026-11')])
+def test_layout_still_rejects_unsupported_or_invalid_target(plan, override):
+    job = dict(plan, period='2026-12', phase='D', boss=1, content_version='202612111840')
+    for mode in ('simulation', 'formal', 'carryover'):
+        with pytest.raises(RuntimeError, match='period_invalid|target_uncalibrated'):
+            module.load_calibration({**job, **override}, capability=mode)
+
+
+def test_december_formal_scope_and_return_buttons(plan):
+    from pcr_maa.clan_battle_daily_native import require_daily_execution
+    selected = dict(plan, content_version='202612111840', period='2026-12', phase='C', boss=1)
+    profile = module.load_calibration(selected, capability='formal')
+    for capability in ('formal', 'carryover'):
+        expected = [dict(period='2026-12', phase='C', boss=n) for n in (1, 2, 3, 5)]
+        if capability == 'formal':
+            expected.extend(dict(period='2026-12', phase='D', boss=n) for n in (1, 2, 5))
+        assert profile[capability + '_targets'] == expected
+        assert module.load_calibration(dict(selected, boss=4), capability=capability)['layout_period'] == '2026-12'
+
+    execution = profile['daily']['execution']
+    assert execution['carry_selection']['slots'][0]['time'] == [411, 247, 50, 28]
+    nodes = require_daily_execution(profile, selected)
+    assert nodes['CBDailyPostKillRead']['action'] == 'DoNothing'
+    assert nodes['CBDailyPostKillConfirm']['max_hit'] == 1
+    for name in ('post_kill_reward', 'post_kill_refund'):
+        for index in range(3):
+            assert nodes[f'CBDailyDialog_{name}_{index}']['threshold'] == .94
+        invalid = deepcopy(profile)
+        invalid['daily']['execution'][name]['target'] = [5, 5, 12, 12]
+        with pytest.raises(ValueError, match='dialog_calibration_invalid:' + name):
+            require_daily_execution(invalid, selected)

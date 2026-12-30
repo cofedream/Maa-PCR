@@ -145,7 +145,7 @@ def complete_player_stub(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
-                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py', 'prepare_labyrinth_model.py'])
+                                  'read-clan-trial-proofs.py', 'prepare_labyrinth_model.py'])
 def test_player_script_is_copied_and_required(complete_player_stub, name):
     player, metadata = complete_player_stub
     assert name in builder.PAYLOAD_SCRIPTS
@@ -154,7 +154,7 @@ def test_player_script_is_copied_and_required(complete_player_stub, name):
 
 
 @pytest.mark.parametrize('name', ['read-guide-snapshot.py', 'prepare-clan-guide.py',
-                                  'read-clan-trial-proofs.py', 'install_labyrinth_decision.py', 'prepare_labyrinth_model.py'])
+                                  'read-clan-trial-proofs.py', 'prepare_labyrinth_model.py'])
 def test_player_payload_rejects_missing_script(complete_player_stub, name):
     player, metadata = complete_player_stub
     (player / 'scripts' / name).unlink()
@@ -164,7 +164,10 @@ def test_player_payload_rejects_missing_script(complete_player_stub, name):
 
 
 @pytest.mark.parametrize('module', ['battle_catalog', 'battle_difficulty', 'battle_inference', 'battle_runtime',
-                                    'battle_selection', 'equipment_state', 'score_screening', 'shop_planning'])
+                                    'battle_selection', 'equipment_state', 'score_screening', 'shop_planning',
+                                    'battle_work', 'calculator', 'calculator_inputs', 'calculator_setup',
+                                    'decision', 'goal_statistics', 'home_readback', 'inventory_view',
+                                    'legacy_checkpoint', 'recruitment', 'shop_budget'])
 def test_player_payload_requires_labyrinth_runtime(complete_player_stub, module):
     player, metadata = complete_player_stub
     path = f'src/pcr_maa/labyrinth/{module}.py'

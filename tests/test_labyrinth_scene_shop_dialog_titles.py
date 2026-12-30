@@ -18,7 +18,6 @@ from pcr_maa import native
 from pcr_maa.labyrinth import scene
 from pcr_maa.replay import SavedImages
 from test_labyrinth_recognition_perf_r50 import SceneContext
-from test_labyrinth_screen_port import port
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'assets/resource/image'
@@ -183,27 +182,3 @@ def test_shop_modal_probe_is_not_used_by_action_guard():
     assert result.detail['kind'] == 'shop_complete'
     assert result.detail['payload']['global_scene_complete']
     assert 'LabySceneWord_REST' in context.calls
-
-
-@pytest.mark.parametrize(('pending', 'last', 'hint'), [
-    ('shop_buy_quote', None, 'shop_confirmation'),
-    ('shop_buy_confirm', 'shop_buy_quote', 'shop_complete'),
-    (None, 'shop_leave', 'shop_exit_confirmation'),
-    ('shop_buy_close', 'shop_buy_confirm', None),
-    ('shop_refresh_quote', None, None),
-])
-def test_screen_owner_hints_from_its_shop_action(port, pending, last, hint):
-    owner, writes, current, _ = port
-    calls = []
-
-    def observe(**options):
-        calls.append(options)
-        return current
-
-    owner.runtime.observe = observe
-    owner.set_progress(dict(pending_action={'type': pending} if pending else None,
-                            last_action={'type': last} if last else None))
-    owner.observe()
-    assert len(calls) == 1 and calls[0].get('expect_shop_modal') == hint
-    assert set(calls[0]['probe_kinds']) == set(scene._RULES)
-    assert writes == []

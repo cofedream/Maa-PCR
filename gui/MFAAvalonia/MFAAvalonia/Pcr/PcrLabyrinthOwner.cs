@@ -89,6 +89,10 @@ internal static class PcrLabyrinthOwner
     private static string SettingsStatusFor(string? outcome) => outcome switch {
         "execution_not_qualified"=>"候选尚未完成地图交接、编组和连续执行验收；本次未连接或操作设备。",
         "blocked_in_flight"=>"上次存在结果未知的操作，请先核对原记录；不会自动重发。",
+        "gateway_active_run"=>"重新登录后发现活动局，已保留，请先在游戏内确认。",
+        "gateway_retry_exhausted"=>"开图连续遇网关错误，已停止，请稍后重试。",
+        "score_opening_below_floor"=>"选中路线的预计分低于开打门槛，已保留本图并停止。请先在游戏内确认本局。",
+        "score_opening_unverified"=>"无法确认选中路线的预计分达到开打门槛，已保留本图并停止。请先在游戏内确认本局。",
         "score_time_limit"=>"智能冲分已到本次任务的运行时限。请核对当前进度。",
         "score_ticket_limit"=>"已达本次任务的开图上限，不代表通行证已用完。请先核对游戏进度。",
         "score_filter_ticket_limit"=>"已达开图上限，末图不符合条件。可放宽 Boss 或路线条件，重试会放弃旧局。",
@@ -96,7 +100,7 @@ internal static class PcrLabyrinthOwner
         "score_filter_goals_reserved"=>"余下开图额度需留给后续目标。可放宽 Boss 或路线条件，重试会放弃旧局。",
         "score_filter_kept"=>"开局不符合条件。可放宽 Boss、遗物／事件或最低 EX 限制，重试会放弃旧局。",
         "score_reroll_limit"=>"本次任务已达到重刷上限。可放宽筛图条件后再开始。",
-        "score_budget_unknown"=>"无法确认本次任务已用的开图或重刷额度，已停止。请核对运行记录。",
+        "score_budget_unknown"=>"无法确认本次任务的开图和重刷次数，已停止。请核对运行记录。",
         "score_retire_unknown" or "score_retire_unverified"=>"未确认智能冲分的撤退结果，已停止。请先核对游戏进度，不会重复撤退。",
         "score_old_run_protected"=>"当前局状态无法确认，已停止。请核对游戏进度，账号模式重新开始将放弃旧局。",
         "mid_run_not_supported" or "kept_existing_run"=>"当前状态无法继续，请核对进度。账号模式重新开始将放弃旧局。",
@@ -121,13 +125,17 @@ internal static class PcrLabyrinthOwner
         "network_or_protocol_failed" or "top_invalid"=>"旧局状态或网络请求未确认，本次没有开新局。请检查网络后再次开始核对。",
         "defeated"=>"已确认战败，本次批次结束。", "stopped"=>"已停止本次任务。",
         "account_mismatch"=>"协议账号与期望游戏玩家 ID 不一致，本次已停止。",
-        "screen_account_requires_logged_menu" or "screen_account_unverified"=>"请在所选设备上登录游戏，打开能看到玩家 ID 的菜单，再点「开始黎明界」。",
-        "screen_account_changed" or "screen_checkpoint_binding_changed"=>"当前玩家或设备与上次记录不符。请切回原账号和设备，核对游戏菜单里的玩家 ID 再继续。",
-        "screen_pending_readback_unknown"=>"上次操作的结果仍待核对。请保留游戏画面，核对落点、已加入的角色或商店余额，并导出本次诊断记录。",
-        "screen_observation_unknown"=>"仍无法识别当前画面。请等加载结束，查看游戏是否有弹窗；若画面稳定后仍无法继续，请导出诊断记录和现场截图。",
-        "screen_old_run_result_unknown" or "screen_clear_unknown"=>"上局结算尚待确认。请保留当前画面，核对结算页或黎明界入口的进度，并导出诊断记录。",
-        "screen_no_tickets"=>"黎明界通行证已用完。",
-        "screen_external_clear"=>"接手的黎明界进度已通关。画面未显示所属公会，已单独记录，本批公会目标次数保持原值。",
+        "screen_checkpoint_binding_changed"=>"旧记录的账号或设备不匹配，请切回原账号和设备核对。",
+        "screen_checkpoint_invalid"=>"无法读取旧记录，已保留原件。请导出诊断记录。",
+        "screen_pending_readback_unknown"=>"旧局有待核对的结果。请先在游戏里确认进度，在账号设置中选择只核对旧局。",
+        "legacy_no_pending"=>"没有需要核对的旧记录。本次没有开图。",
+        "legacy_idle_confirmed"=>"已核对旧记录并确认空局。本次没有撤退或开图。",
+        "passport_unverified"=>"未能核实通行证余额，已停止。请在游戏中核对票数和当前进度。",
+        "score_settlement_unverified"=>"本局已通关，未能核实结算分。已停止后续开局，请核对实际得分。",
+        "score_settlement_mismatch"=>"实际得分与末战前核分不符或低于底线，已记录实际结算并停止后续开局。",
+        "score_final_unverified"=>"末战前无法确认胜场或收集数量，已保留当前进度。",
+        "score_final_below_minimum" or "score_restart_limit"=>"未达到结算条件或重打次数已用完，已保留本局。",
+        "score_final_refund_unverified"=>"本渠道尚未验证末战前返票，已保留低于最低分的对局。",
         "runtime_components_missing"=>"黎明界运行组件或依赖缺失，请核对完整候选包。",
         "character_data_missing"=>"角色图鉴与头像尚未初始化。请联网后重新打开程序完成自动初始化，或运行 scripts/init-character-data.py，完成后重新开始。",
         "runtime_resources_timeout"=>"本地识别资源加载超时，本次已停止。请核对完整程序包与本机资源占用。",
@@ -135,8 +143,8 @@ internal static class PcrLabyrinthOwner
         "channel_window_dump_timeout"=>"读取渠道服窗口树超时，请检查游戏启动画面。",
         "channel_window_dump_failed"=>"模拟器未能返回渠道服窗口树，请检查游戏启动画面。",
         "controller_connection_timeout" or "controller_connection_failed"=>"连接所选设备失败或超时，本次已停止。请核对设备与 ADB 目标。",
-        "capture_backend_display_unsupported"=>"所选截图方案无法核对当前游戏屏。请将游戏切到前台，使用流式截图时请切回默认屏，或改用 raw-gzip。",
-        "capture_instance_unverified"=>"无法核对 MuMu 实例或游戏屏。请检查设备和游戏渠道，或改用 raw-gzip。",
+        "capture_backend_display_unsupported"=>"当前截图方式无法核对游戏画面。请将游戏切到前台并使用默认屏，或在连接设置中选择默认截图方式。",
+        "capture_instance_unverified"=>"无法核对 MuMu 实例或游戏屏。请检查设备和游戏渠道，或在连接设置中选择默认截图方式。",
         "content_update_required"=>"游戏资源版本已更新，当前程序需匹配新版数据；本次未开始游戏任务。",
         "protocol_version_invalid"=>"服务器资源版本信息未通过校验，本次未开始游戏任务。请稍后重试或导出诊断记录。",
         "game_version_unavailable"=>"无法核对所选设备上已安装的游戏版本，本次未开始登录。请确认已安装所选渠道的游戏，并核对设备。",
@@ -174,6 +182,7 @@ internal static class PcrLabyrinthOwner
         "mid_run_not_supported" or "kept_existing_run" => SettingsStatusFor("score_old_run_protected"),
         "kept_run_unknown" => "上次操作结果未确认。请先核对游戏进度，不会自动重发操作。",
         "opening_not_matching" => SettingsStatusFor("score_filter_kept"),
+        "score_opening_below_floor" or "score_opening_unverified" => SettingsStatusFor(outcome),
         "failed_max_retry" => "已确认战败，当前设置不允许自动重刷。请先手动处理本局。",
         "screen_display_focus_unknown" or "screen_display_activity_unknown" or "screen_display_viewport_unknown" or "screen_display_read_failed"
             => "无法确认游戏是否在所选设备的前台。请核对模拟器和游戏画面，账号模式重新开始将放弃旧局。",
@@ -182,7 +191,7 @@ internal static class PcrLabyrinthOwner
     };
 
     private static string StatusFor(string? outcome) => outcome switch {
-        "opening_not_matching"=>"当前开局候选不符合路线计划，且未开启“重新开局(REROLL)”，本次已停止。可开启“重新开局”后再次开始。",
+        "opening_not_matching"=>"当前开局不符合路线条件，已停止。可放宽条件或提高刷开局次数上限后再次开始。",
         "reroll_attempt_limit"=>"已达到开局重试次数上限，本次已停止。请放宽路线条件或提高上限后再次开始。",
         "reroll_time_limit"=>"已达到开局重试时间上限，本次已停止。请放宽路线条件或提高上限后再次开始。",
         "opening_slots_invalid" or "opening_identity_required" or "opening_creation_identity_required"=>"开局识别出的可选角色不符合配置，本次已停止。",
@@ -206,7 +215,7 @@ internal static class PcrLabyrinthOwner
         "native_input_not_sent"=>"本次输入没有发出，已停止。",
         "shop_blocked" or "shop_readback_unknown"=>"商店页面未通过校验，本次已停止。",
         "scene_unhandled" or "scene_unknown"=>"出现了程序未处理的界面，本次已停止。请导出黎明界诊断记录。",
-        null or "" or "screen_external_clear"=>SettingsStatusFor(outcome),
+        null or "" or "legacy_idle_confirmed" or "legacy_no_pending"=>SettingsStatusFor(outcome),
         _=>SettingsStatusFor(outcome)+$"（原因代码：{outcome}）" };
 
     // 实时日志面板一行；VM 会再带前缀写一份进共享日志，以便落盘与导出。
@@ -268,10 +277,9 @@ internal static class PcrLabyrinthOwner
             }
         }
         var released=false;
-        var screenMode=(string?)request["access_mode"]=="screen";
-        Trace(vm,screenMode ? "本次按游戏画面运行免协议常规局。"
-            : (string?)request["token_source"]=="device" ? "本次使用账号协议读取黎明界资料；登录令牌从模拟器读取（需要 root）。"
-            : "本次使用账号协议读取黎明界资料。");
+        Trace(vm, (bool?)request["reconcile_legacy"] == true ? "仅登录并核对旧局，不撤退、不开图。"
+            : (string?)request["token_source"]=="device" ? "使用模拟器中的登录令牌读取完整地图。"
+            : "使用账号密码登录并读取完整地图。");
         var cancelled=false;
         var startupTimedOut=false;
         var finished=false;
@@ -323,7 +331,7 @@ internal static class PcrLabyrinthOwner
             var lastLogged=string.Empty;
             var resumeProgress=string.Empty;
             string? lastStage="validating";
-            bool CanRetryCpu() => (request.ContainsKey("credentials") || (string?)request["token_source"]=="device" || (string?)request["access_mode"]=="screen") && !request.Value<bool>("cpu_only")
+            bool CanRetryCpu() => (request.ContainsKey("credentials") || (string?)request["token_source"]=="device") && !request.Value<bool>("cpu_only")
                 && !vm.LabyrinthSettings.IsPaused && !vm.LabyrinthSettings.PausePending;
             async Task RetryCpuAsync(string reason) {
                 vm.IsLabyrinthDeviceConnected=false;
@@ -435,9 +443,9 @@ internal static class PcrLabyrinthOwner
                         "ocr_ready"=>"首次文字识别预热完成。",
                         "authenticating"=>"正在登录协议账号并核对游戏玩家 ID…",
                         "recovering"=>"正在核对上次停止后的旧局状态…",
-                        "retiring"=>"正在放弃旧局，确认结束后开始新局…",
+                        "retiring"=>"正在无报酬撤退，确认返票后开始新局…",
                         "retrying"=>"开局阶段未完成，正在自动重新登录并重试…",
-                        "ready"=>screenMode ? "已从游戏画面核对玩家 ID，正在准备本次任务…" : "协议账号核对完成，正在准备本次任务…",
+                        "ready"=>"协议账号核对完成，正在准备本次任务…",
                         "opening"=>"正在读取和筛选新开局…", "handoff"=>"正在恢复客户端并核对账号、地图…",
                         "playing"=>"正在执行黎明界路线…", "cleared"=>"已确认本局通关。",
                         "moving"=>"正在移动到路线目标…", "team"=>"正在选择并核对队伍…",
@@ -465,7 +473,7 @@ internal static class PcrLabyrinthOwner
                     finished=!string.IsNullOrWhiteSpace(outcome) && outcome!="stopped";
                     vm.LabyrinthSettings.Progress=outcome switch {
                         "complete"=>"目标次数已全部完成。",
-                        "screen_external_clear"=>"已完成接手的这一局。",
+                        "legacy_idle_confirmed" or "legacy_no_pending"=>"旧局核对结束。",
                         _=>"本次任务已停止。" };
                     var smartHint=(string?)request["settings"]?["route"]?["mode"]=="smart_score"
                         ? SmartStopHint(outcome) : null;
@@ -475,7 +483,7 @@ internal static class PcrLabyrinthOwner
                     vm.LabyrinthSettings.Progress=lastLogged;
                     Trace(vm,lastLogged);
                     var reason=smartHint is null ? StatusFor(outcome) : $"{smartHint}（原因代码：{outcome}）";
-                    if (outcome is "complete" or "screen_external_clear") Trace(vm,reason);
+                    if (outcome is "complete" or "legacy_idle_confirmed" or "legacy_no_pending") Trace(vm,reason);
                     else vm.ShowPcrStartError(feedbackRun,reason);
                     break; // Terminal receipt; the owned Job closes descendant pipes in finally.
                 }

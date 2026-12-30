@@ -26,12 +26,12 @@ from pcr_maa import player_maintenance as maintenance
 
 if __package__:
     from .release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
-    from .source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
+    from .source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES, LABYRINTH_REPLAY_ONLY
     from .sync_clan_calibration_index import CALIBRATION_DIR, check_packaged_index, sync as check_clan_calibration_pins
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from release_baselines import BASELINE_HASHES, RELEASE_VERSION, check_release_baseline
-    from source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES
+    from source_delivery import CAPTURE_INPUTS, CAPTURE_WORKER, LOCAL_ONLY_FILES, LABYRINTH_REPLAY_ONLY
     from sync_clan_calibration_index import CALIBRATION_DIR, check_packaged_index, sync as check_clan_calibration_pins
 
 SDK_VERSION = '10.0.101'
@@ -45,7 +45,7 @@ PAYLOAD_SCRIPTS = ('pcr.py', 'validate-alpha-config.py', 'start-alpha-agent.py',
                    'player-maintenance.py', 'player-update.py', 'recover-player-update.ps1',
                    'ocr_benchmark.py', 'ocr_inventory.py',
                    'read-guide-snapshot.py', 'prepare-clan-guide.py', 'read-clan-trial-proofs.py',
-                   'check-labyrinth-network.py', 'install_labyrinth_decision.py',
+                   'check-labyrinth-network.py',
                    'init-character-data.py', 'prepare_labyrinth_model.py')
 IGNORED = {'__pycache__', '.git', '.runtime', '.venv', 'bin', 'obj', 'tests', 'character-pack'}
 
@@ -169,7 +169,7 @@ def copy_tree(source, target, *, ignore=IGNORED, clan_files=None):
     snapshot = {}
     for path in sorted(source.rglob('*')):
         relative = path.relative_to(source)
-        if path.is_relative_to(ROOT) and path.relative_to(ROOT).as_posix() in LOCAL_ONLY_FILES:
+        if path.is_relative_to(ROOT) and path.relative_to(ROOT).as_posix() in (LOCAL_ONLY_FILES | LABYRINTH_REPLAY_ONLY):
             continue
         if (any(part in ignore or part.startswith('.character-pack-')
                 or part.startswith('character-pack.old-') for part in relative.parts)
@@ -342,7 +342,9 @@ def require_payload(player, metadata):
             'battle_inference', 'battle_inventory', 'battle_relics', 'battle_runtime', 'battle_search',
             'battle_selection', 'battle_update', 'equipment_state', 'route_planning', 'run_statistics', 'score_assets',
             'score_budget', 'score_economy', 'score_history', 'score_planning', 'score_returns',
-            'score_run', 'score_screening', 'shop_planning')),
+            'score_run', 'score_screening', 'shop_planning', 'battle_work', 'calculator', 'calculator_inputs',
+            'calculator_setup', 'decision', 'goal_statistics', 'home_readback', 'inventory_view',
+            'legacy_checkpoint', 'recruitment', 'shop_budget')),
         *(('runtime/python/Lib/site-packages/' + name) for name in (
             'onnxruntime/__init__.py', 'onnxruntime/capi/onnxruntime_pybind11_state.pyd',
             'onnxruntime/capi/onnxruntime.dll', 'onnxruntime/LICENSE', 'onnxruntime/ThirdPartyNotices.txt',
@@ -361,7 +363,7 @@ def require_payload(player, metadata):
         'runtime/python/Lib/site-packages/pcr_data-0.4.0.dist-info/licenses/LICENSE',
         'runtime/python/Lib/site-packages/pcr_data-0.4.0.dist-info/licenses/NOTICE',
         'docs/RELEASE_STATUS.md', 'docs/SOURCE_AND_LICENSES.md', 'docs/LABYRINTH_INTEGRATION.md',
-        'docs/LABYRINTH_SOURCES.json',
+        'docs/LABYRINTH_SOURCES.json', 'docs/LABYRINTH_SCORE.md',
         'assets/resource/pipeline/alpha_entry.json', 'assets/resource/model/ocr/det.onnx',
         'assets/resource/model/ocr/rec.onnx', 'assets/resource/model/ocr/keys.txt',
         *(('scripts/' + name) for name in PAYLOAD_SCRIPTS),
@@ -686,6 +688,9 @@ def build(args):
         'native_entry': {'dotnet_search': 'app-relative-then-global', 'relative_runtime': 'runtime/dotnet'},
         'build_dependencies': metadata, 'vc_redist_files': [asset_record(path) for path in crt_paths],
         'blockers': ['offline_and_live_acceptance_pending'], 'files': rows(player)}
+    if args.version in maintenance.SHOP_PREVIEW_VERSIONS:
+        manifest.update(preview_channel=maintenance.SHOP_PREVIEW,
+                        preview_base_sha256=maintenance.SHOP_PREVIEW_BASE)
     save(player / maintenance.MANIFEST, manifest)
     maintenance._verify(player, maintenance._rows(manifest))
     from source_delivery import prepare, pack

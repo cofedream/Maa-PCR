@@ -7,7 +7,7 @@ import json
 import pytest
 
 from pcr_maa.labyrinth.batch import BatchStopped
-from pcr_maa.labyrinth.config import Goal, Settings
+from pcr_maa.labyrinth.config import Goal, Settings, Strategy
 from pcr_maa.labyrinth.owned_runtime import ConfigurationError, parse_request
 from pcr_maa.labyrinth.routes import Policy
 from pcr_maa.labyrinth.screen_run_store import ScreenRunStore
@@ -15,7 +15,8 @@ from pcr_maa.preset_execution import Journal
 
 
 def ordinary_settings():
-    return Settings((Goal(1, 1),), policy=Policy(area3_bosses=(), area5_bosses=()), reroll=False)
+    return Settings((Goal(1, 1),), policy=Policy(area3_bosses=(), area5_bosses=()), reroll=False,
+                    strategy=Strategy(boss_mode='multi', single_boss_retry_count_before_multi=2))
 
 
 def request_body(tmp_path):
@@ -25,11 +26,9 @@ def request_body(tmp_path):
         adb_path=str(adb), serial='127.0.0.1:65530'), settings=ordinary_settings().payload())
 
 
-def test_screen_request_requires_neither_viewer_id_nor_credentials(tmp_path):
-    value = parse_request(request_body(tmp_path))
-    assert value.access_mode == 'screen' and value.account_id is None
-    assert value.keep_old_run is True
-    assert value.username == value.password == ''
+def test_retired_request_is_rejected_before_authentication(tmp_path):
+    with pytest.raises(ConfigurationError):
+        parse_request(request_body(tmp_path))
 
 
 def test_credentials_cannot_be_smuggled_into_screen_request(tmp_path):
@@ -55,63 +54,12 @@ def test_screen_request_rejects_conflicting_options(tmp_path, field):
         parse_request(body)
 
 
-@pytest.mark.parametrize('wrong_account', [False, True])
-@pytest.mark.parametrize('fast', [None, False, True])
-def test_owner_reaches_screen_run_without_authentication_or_forcing_game_restart(tmp_path, monkeypatch, wrong_account, fast):
-    import maa.controller
+def test_retired_owner_cannot_start_a_screen_session(tmp_path, monkeypatch):
     from test_labyrinth_owned_startup import runtime
-    from pcr_maa import sdk_session_store
-    from pcr_maa.device import fixed_config
-    from pcr_maa.labyrinth import protocol, screen_display, screen_port
-    from pcr_maa.labyrinth.decision_client import ScreenDecisionClient
     owner, events, calls = runtime(tmp_path, monkeypatch)
-    body = request_body(tmp_path)
-    if wrong_account:
-        body['account_id'] = 456
-    owner.request = parse_request(body)
-    game = Screen()
-
-    def forbidden(*args, **kwargs):
-        pytest.fail('screen start entered the credential, protocol or client-restart path')
-
-    class ScreenController(maa.controller.AdbController):
-        def __init__(self, *args, config):
-            expected = fixed_config(2, physical, preset_list=True)
-            if fast:
-                expected['command']['ScreencapRawWithGzip'] = ['fixed-reader']
-            assert config == expected
-            calls.append('controller')
-
-    def screen_for(tasker, settings, server, stop, *, timings):
-        assert timings is owner.timings and tasker is owner.tasker and stop is owner.stop
-        return game
-
-    physical = '4619827767814508545'
-    from pcr_maa import mumu_capture
-    monkeypatch.delenv('PCR_MUMU_CAPTURE', raising=False)
-    if fast is not None:
-        monkeypatch.setenv('PCR_MUMU_CAPTURE', '1')
-    def prepare(conn, server, logical, screen):
-        assert fast is not None and (logical, screen) == (2, physical)
-        return ['fixed-reader'] if fast else None
-    monkeypatch.setattr(mumu_capture, 'prepare', prepare)
-    monkeypatch.setattr(screen_display, 'discover_display', lambda connection, server: (2, physical))
-    monkeypatch.setattr(maa.controller, 'AdbController', ScreenController)
-    monkeypatch.setattr(protocol, 'LabyrinthClient', forbidden)
-    monkeypatch.setattr(sdk_session_store, 'SdkSessionStore', forbidden)
-    for method in ('_authenticate', '_prepare_restart', '_prepare_animation_setting', '_run_batch'):
-        monkeypatch.setattr(owner, method, forbidden)
-    monkeypatch.setattr(screen_port, 'ScreenGamePort', screen_for)
-    monkeypatch.setattr(ScreenDecisionClient, 'for_repository', lambda *args, **kwargs: nullcontext(None))
-    result = owner.run()
-    if wrong_account:
-        assert result['outcome'] == 'screen_account_unverified'
-        assert game.identity_steps == ['read'] and game.shop_inputs == 0
-    else:
-        assert result == dict(outcome='complete', batch_complete=True, completed={'1': 1})
-        assert game.identity_steps == ['read', 'restore'] and game.clear_readbacks == 1
-    assert 'authenticating' not in [event.get('stage') for event in events]
-    assert 'native_stop' in calls
+    owner.request.access_mode = 'screen'
+    assert owner.run() == dict(outcome='invalid_configuration', batch_complete=False)
+    assert not calls and not events
 
 
 @pytest.mark.parametrize('case,reason', [
@@ -148,7 +96,7 @@ def test_unsettled_legacy_action_blocks_screen_start_without_altering_original(t
     from test_labyrinth_owned_startup import runtime
     from test_labyrinth_restart_policy import pending
     owner, _, calls = runtime(tmp_path, monkeypatch)
-    owner.request = parse_request(request_body(tmp_path))
+    owner.request.access_mode = "screen"
     directory = tmp_path / '.runtime/labyrinth-work/ledger'
     journal = Journal(directory / 'restart' if recovery else directory)
     pending(journal, 'restart_retire' if recovery else 'purchase',
@@ -156,7 +104,7 @@ def test_unsettled_legacy_action_blocks_screen_start_without_altering_original(t
     original = journal.path.read_bytes()
     result = owner.run()
     assert result['batch_complete'] is False
-    assert result['outcome'] == 'blocked_in_flight'
+    assert result['outcome'] == 'invalid_configuration'
     assert 'client' not in calls and 'controller' not in calls
     assert journal.path.read_bytes() == original
 
@@ -263,12 +211,12 @@ def store(path):
                           ordinary_settings().payload())
 
 
-def play(port, ledger):
+def play(port, ledger, *, settings=None):
     from pcr_maa.labyrinth.screen_run import run_screen_batch
     now = [0.0]
     def sleep(seconds):
         now[0] += seconds
-    return run_screen_batch(port, None, ledger, ordinary_settings(), account_id=123,
+    return run_screen_batch(port, None, ledger, settings or ordinary_settings(), account_id=123,
                             checkpoint=lambda: None, clock=lambda: now[0], sleep=sleep)
 
 
@@ -281,6 +229,60 @@ def test_paid_click_is_reconciled_after_new_owner_then_clear_count_advances_once
     result = play(game, reopened)
     assert result['batch_complete'] and reopened.finished and reopened.completed == {'1': 1}
     assert reopened.pending is None and game.shop_inputs == game.clear_readbacks == 1
+
+
+@pytest.mark.parametrize('seconds,before,after', [(1800, 100, 100), (1, 1, 1), (1800, 100, 1), (30, 5000, 1)])
+def test_legacy_screen_limits_resume_paid_readback_without_replaying_click(tmp_path, seconds, before, after):
+    binding = dict(server='cn-bilibili', device='offline', account_id=123)
+    selected = dict(ordinary_settings().payload(), max_attempts=after)
+    original = dict(selected, max_seconds=seconds, max_attempts=before)
+    old = ScreenRunStore(tmp_path, binding, original)
+    game = Screen(after_click='crash')
+    with pytest.raises(BatchStopped, match='stopped'):
+        play(game, old, settings=Settings.parse(original))
+    raw = old.path.read_bytes()
+    pending = old.pending
+    assert pending and game.shop_inputs == 1
+    reopened = ScreenRunStore(tmp_path, binding, selected, reconcile_joined_only=True)
+    assert reopened.run_id == old.run_id and reopened.revision == old.revision
+    assert reopened.pending == pending and not reopened.reconcile_only and not reopened.goal_switch
+    assert reopened.saved_settings == original and reopened.selected_settings == selected
+    assert old.path.read_bytes() == raw
+    result = play(game, reopened, settings=Settings.parse(selected))
+    assert result['batch_complete'] and reopened.finished and reopened.completed == {'1': 1}
+    assert reopened.pending is None and game.shop_inputs == game.clear_readbacks == 1
+    assert reopened.saved_settings == original
+
+
+@pytest.mark.parametrize('section,key,value', [
+    ('binding', 'account_id', 456), ('binding', 'device', 'other'), ('binding', 'server', 'other'),
+    ('new', 'difficulty', 2), ('goal', 'clears', 2), ('new', 'buy_relics', False),
+    ('old', 'refresh_shop', False), ('old', 'refresh_shop', 1), ('strategy', 'boss_mode', 'single'),
+    ('route', 'area3_bosses', [312505]), ('route', 'mode', 'template'),
+    ('old', 'reroll', True), ('new', 'reroll', True), ('old', 'reroll', None), ('new', 'reroll', None),
+    ('old', 'max_attempts', True), ('old', 'max_attempts', 5001), ('old', 'max_attempts', 0),
+    ('new', 'max_attempts', True), ('new', 'max_attempts', 2), ('new', 'max_attempts', 1.0),
+    ('old', 'max_seconds', None), ('old', 'max_seconds', True), ('old', 'max_seconds', 0),
+    ('old', 'max_seconds', 1801), ('old', 'max_seconds', 1800.0), ('new', 'max_seconds', 1),
+    ('new', 'extra', 'unexpected'),
+])
+def test_legacy_screen_limits_cannot_hide_changed_binding_or_policy(tmp_path, section, key, value):
+    binding = dict(server='cn-bilibili', device='offline', account_id=123)
+    target = binding.copy()
+    original = dict(ordinary_settings().payload(), max_seconds=1800)
+    selected = dict(ordinary_settings().payload(), max_attempts=1)
+    changed = {'binding': target, 'old': original, 'new': selected, 'goal': selected['goals'][0],
+               'strategy': selected['strategy'], 'route': selected['route']}[section]
+    if value is None:
+        del changed[key]
+    else:
+        changed[key] = value
+    old = ScreenRunStore(tmp_path, binding, original)
+    old.begin(dict(type='shop_buy_confirm'), dict(scene='shop'))
+    raw = old.path.read_bytes()
+    with pytest.raises(BatchStopped, match='screen_checkpoint_binding_changed'):
+        ScreenRunStore(tmp_path, target, selected, reconcile_joined_only=True)
+    assert old.path.read_bytes() == raw and old.pending
 
 
 def test_unchanged_purchase_is_preserved_across_restart_without_retry(tmp_path):
@@ -509,7 +511,7 @@ def test_regular_game_can_outlast_the_opening_reroll_budget(tmp_path):
     ledger = store(tmp_path)
     result = run_screen_batch(game, None, ledger, ordinary_settings(), account_id=123,
                               checkpoint=lambda: None, clock=lambda: now[0], sleep=next_observation)
-    assert now[0] == 2160 and now[0] > ordinary_settings().max_seconds
+    assert now[0] == 2160  # Longer than the old 30-minute opening deadline.
     assert result['batch_complete'] and ledger.completed == {'1': 1} and game.fights == 8
 
 

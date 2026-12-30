@@ -321,6 +321,185 @@ def test_initial_boss_detail_only_allows_return_without_inventing_identity(execu
         page.action(context, image, 'open_formal')
 
 
+@pytest.fixture
+def remembered_tab(plan):
+    from pcr_maa.clan_battle_calibration import load_calibration
+    job = dict(plan, content_version='202612111840', period='2026-12', phase='C', boss=1)
+    cal = load_calibration(job, capability='formal')
+    port = NS(pending=None, started=False, battle_start='not_sent')
+    page = daily.ClanBattleDailyExecutionPage(cal, job, port)
+    nodes = daily.require_daily_execution(cal, job)
+    hits = {'CBDaily_boss_detail_labels_0', 'CBDaily_boss_detail_rejects_0', 'CBDailySimulationGuild',
+            'CBDailySimulationWarning', 'CBDailyActionLabel_open_formal', 'CBDailyActionLabel_back_to_lobby'}
+    texts = dict(CBDaily_boss_detail_phase='第3阶段', CBDaily_boss_detail_boss='巨型魔像 等级.230')
+    page.bound = dict(boss=1, phase='C', period='2026-12', round=21, instance_id='bound', formal=True)
+    page.current, page.expected = 'lobby', 'boss_detail'
+    return page, context_for(nodes, texts, hits), np.zeros((720, 1280, 3), np.uint8), hits, texts
+
+
+@pytest.mark.parametrize('case', [
+    'same_frame', 'tall_badge', 'ambiguous', 'other_label', 'outside', 'clipped', 'low_again', 'conflict',
+    'round_unknown', 'stopping', 'changed_box', 'more_lines', 'different_text',
+])
+def test_lobby_defeat_line_must_be_verified_on_same_frame(remembered_tab, case):
+    page, _, image, _, _ = remembered_tab
+    nodes = daily.require_daily_execution(page.calibration, page.plan)
+    primary = 'CBDailyBossDefeated1'
+    box = [119, 213, 89, 33] if case == 'tall_badge' else [121, 216, 88, 30]
+    if case == 'outside':
+        box[0] = 50
+    if case == 'clipped':
+        box[0] = 62
+    candidate = dict(text='已击败！' if case != 'other_label' else '未击败', score=.871789, box=box)
+    labels = [candidate, candidate] if case == 'ambiguous' else [candidate]
+    clips = []
+
+    def recognize(name, frame, pipeline_override=None):
+        assert frame is image
+        if name == primary:
+            assert pipeline_override is None
+            return NS(hit=False, raw_detail=dict(all=labels, best=None, filtered=[]))
+        if name == 'CBDailyBossRound1':
+            return None if case == 'round_unknown' else NS(hit=case == 'conflict')
+        assert name == primary + 'Line'
+        assert nodes[name]['threshold'] == .9 and nodes[name]['only_rec']
+        expected = [116, 210, 95, 39] if case == 'tall_badge' else [118, 213, 94, 36]
+        assert pipeline_override == {name: {'roi': expected}}
+        clips.append(name)
+        word = dict(candidate, score=.89 if case == 'low_again' else .984,
+                    box=box if case == 'changed_box' else pipeline_override[name]['roi'])
+        if case == 'different_text':
+            word['text'] = '已击败'
+        matches = [word, word] if case == 'more_lines' else [word]
+        return NS(hit=True, raw_detail=dict(all=matches, filtered=matches, best=word))
+
+    ctx = NS(tasker=NS(stopping=case == 'stopping'), run_recognition=recognize, get_node_data=nodes.get)
+    if case in ('same_frame', 'tall_badge'):
+        assert page._boss_round(ctx, image, '1') is None
+        assert clips == [primary + 'Line']
+    else:
+        with pytest.raises(RuntimeError):
+            page._boss_round(ctx, image, '1')
+        assert len(clips) == int(case in ('low_again', 'changed_box', 'more_lines', 'different_text'))
+
+
+@pytest.mark.parametrize('boss', [1, 2, 3, 5])
+def test_december_formal_nameplate_keeps_the_whole_level(plan, boss):
+    import re
+    from pcr_maa.clan_battle_calibration import load_calibration
+    job = dict(plan, content_version='202612111840', period='2026-12', phase='C', boss=boss)
+    cal = load_calibration(job, capability='formal')
+    original = deepcopy(cal)
+    nodes = daily.require_daily_execution(cal, job)
+    assert cal == original
+    for page in ('boss_detail', 'target'):
+        name = f'CBDaily_{page}_boss'
+        node = nodes[name]
+        assert node['only_rec'] and node['threshold'] == .9
+        assert node['roi'] == ([406, 352, 259, 30] if boss == 5 else [406, 354, 259, 26])
+        assert daily.box_inside_roi(node['roi'], nodes[name + '_detected']['roi'])
+        if boss == 5:
+            assert re.fullmatch(node['expected'], '摩羯教主等级.250')
+            for text in ('摩羯教主等级.2501', '摩羯教主等级.25', '摩羯教主等级.245', '摩羯教主', '等级.250'):
+                assert not re.fullmatch(node['expected'], text)
+
+
+@pytest.mark.parametrize('case', ['confirmed', 'disagree', 'digit', 'low_score', 'split'])
+def test_c5_nameplate_requires_two_whole_white_text_readings(plan, case):
+    from pcr_maa.clan_battle_calibration import load_calibration
+    job = dict(plan, content_version='202612111840', period='2026-12', phase='C', boss=5)
+    cal = load_calibration(job, capability='formal')
+    page = daily.ClanBattleDailyPage(cal, job)
+    nodes = daily.require_daily_execution(cal, job)
+    field = 'CBDaily_target_boss'
+    image = np.full((720, 1280, 3), 42, np.uint8)
+    image[366, 405:409] = [[255, 255, 255], [160, 160, 160], [190, 130, 190], [210, 210, 210]]
+    image[366, 664:666] = 166
+    original = image.copy()
+    observations = []
+
+    def recognize(name, frame):
+        assert name == field
+        observations.append(frame)
+        assert not np.shares_memory(frame, image)
+        assert frame[366, 405:409, 0].tolist() == [255, 255 if len(observations) == 1 else 0, 0, 255]
+        assert frame[366, 664:666, 0].tolist() == [255 if len(observations) == 1 else 0, 166]
+        text = '摩羯教主等级.250'
+        if len(observations) == 2:
+            text = dict(disagree='摩羯教主等级.505', digit=text+'1', split='摩羯教主').get(case, text)
+        word = dict(text=text, score=.899 if case == 'low_score' else .97, box=nodes[name]['roi'])
+        return NS(hit=True, raw_detail=dict(best=word, filtered=[word]))
+
+    ctx = NS(run_recognition=recognize, get_node_data=nodes.get)
+    roi = cal['daily']['pages']['target']['fields']['boss']
+    if case == 'confirmed':
+        assert page.nameplate(ctx, image, field, roi) == '摩羯教主等级.250'
+    else:
+        with pytest.raises(RuntimeError, match='field_unknown'):
+            page.nameplate(ctx, image, field, roi)
+    assert len(observations) == (1 if case == 'low_score' else 2)
+    assert np.array_equal(image, original)
+
+
+def test_remembered_simulation_allows_only_return_or_bound_tab_change(remembered_tab):
+    page, context, image, hits, _ = remembered_tab
+    actions = page.calibration['daily']['execution']['actions']
+    reading = page.read(context, image, 'boss_detail')
+    assert reading['simulation_tab'] and not {'formal', 'remaining_count', 'cp', 'alive'} & reading.keys()
+    assert page.action(context, image, 'open_formal') == actions['open_formal']['target']
+    # The actual target has to be read *again*, even after a valid tab selection.
+    page.expected = 'target'
+    hits.update({'CBDaily_target_labels_0', 'CBDaily_target_labels_1', 'CBDaily_target_labels_2',
+                 'CBDaily_target_rejects_0', 'CBDailyActionLabel_open_formation'})
+    for name in ('open_formation', 'open_carry_for_target', 'start'):
+        with pytest.raises(RuntimeError, match='page_unknown'):
+            page.action(context, image, name)
+    page.bound = None
+    value = page.read(context, image, 'boss_detail')
+    assert value['navigation_only'] and value['simulation_tab'] and 'boss' not in value
+    assert page.action(context, image, 'back_to_lobby') == actions['back_to_lobby']['target']
+    with pytest.raises(RuntimeError, match='transition_unverified'):
+        page.action(context, image, 'open_formal')
+
+
+@pytest.mark.parametrize('missing', ['CBDaily_boss_detail_labels_0', 'CBDaily_boss_detail_rejects_0',
+    'CBDailySimulationGuild', 'CBDailySimulationWarning', 'CBDailyActionLabel_open_formal'])
+def test_remembered_tab_needs_all_markers(remembered_tab, missing):
+    page, context, image, hits, _ = remembered_tab
+    hits.remove(missing)
+    with pytest.raises(RuntimeError, match='page_unknown'):
+        page.action(context, image, 'open_formal')
+
+
+@pytest.mark.parametrize('conflict', ['CBDaily_boss_detail_labels_1', 'CBDaily_boss_detail_labels_2',
+    'CBDaily_boss_detail_rejects_1', 'CBDaily_boss_detail_rejects_2', 'CBDaily_boss_detail_rejects_3',
+    'CBDaily_boss_detail_rejects_4', 'LabyDisconnect6002Observed'])
+def test_remembered_tab_rejects_conflicting_pages(remembered_tab, conflict):
+    page, context, image, hits, _ = remembered_tab
+    hits.add(conflict)
+    with pytest.raises(RuntimeError, match='page_unknown|disconnected'):
+        page.action(context, image, 'open_formal')
+
+
+@pytest.mark.parametrize('case', ['pending', 'started', 'sent', 'other_boss', 'other_phase', 'unguarded'])
+def test_remembered_tab_needs_same_unstarted_target(remembered_tab, case):
+    page, context, image, hits, texts = remembered_tab
+    if case == 'pending':
+        page.port.pending = {}
+    elif case == 'started':
+        page.port.started = True
+    elif case == 'sent':
+        page.port.battle_start = 'sent'
+    elif case == 'other_boss':
+        texts['CBDaily_boss_detail_boss'] = '骑兵哥布林 等级.235'
+    elif case == 'other_phase':
+        texts.update(CBDaily_boss_detail_phase='第4阶段', CBDaily_boss_detail_boss='巨型魔像 等级.420')
+    else:
+        page.expected = None
+    with pytest.raises(RuntimeError):
+        page.action(context, image, 'open_formal')
+
+
 def test_initial_formation_returns_to_lobby_without_a_reserved_action(executable, plan):
     port = object.__new__(daily.NativeClanDailyAdapter)
     port.calibration, port.plan, port.action = deepcopy(executable), plan, None
@@ -645,6 +824,7 @@ def native_protocol(tmp_path, daily_request, executable, monkeypatch):
     class Protocol(daily.NativeClanDailyAdapter):
         def __init__(self):
             self.state = Port(daily_request)
+            self.sequence = 0
             self.directory = tmp_path / 'native-protocol'
             self.directory.mkdir()
             self.pending, self.action, self.started = None, None, False
@@ -951,17 +1131,36 @@ def test_formal_return_handles_reward_that_appears_after_result_capture(executab
     authority = dict(reserved_intent_id='a'*64,
         preview=dict(kind='regular', **fingerprint),
         authorization_generation=fingerprint['authorization_generation'])
-    pending = dict(intent_id='a'*64, action={'kind': 'regular'},
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 28, 15, tzinfo=timezone.utc)
+    plan = dict(plan, confirmed_for='c'*64)
+    action = dict(kind='regular', start_seconds=90, phase='D', boss=plan['boss'], round=24, instance_id='d1')
+    pending = dict(intent_id='a'*64, action=action, game_day='2026-12-28',
+        observed_at=(now - timedelta(minutes=7)).isoformat(), slot_confirmed_for=plan['confirmed_for'],
         ready={'evidence': {'consumption_authorization': authority}})
-    port = NS(opening_binding=lambda **_: pending, battle_start='sent',
+    port = NS(pending=pending, action=deepcopy(action), started=True, battle_start='sent',
+        now=lambda: now, plan=plan, calibration=value, unsettled_step='return_after_result',
         consumption_binding=lambda: fingerprint)
-    page = daily.ClanBattleDailyExecutionPage(value, plan, port)
+    port.opening_binding = daily.NativeClanDailyAdapter.opening_binding.__get__(port)
+    page = port.page = daily.ClanBattleDailyExecutionPage(value, plan, port)
+    page.bound = dict(action, formal=True, period=plan['period'])
     reader = daily._DailyTeamReader(plan, value, page)
     argv = NS(image=image, custom_recognition_param=json.dumps(nodes[late_reward]['custom_recognition_param']))
 
     page.current = 'battle'
     assert reader.analyze(context, argv) is None
     page.current = 'result'
+    with pytest.raises(RuntimeError, match='opening_binding_changed'):
+        port.opening_binding()
+    port.unsettled_step = 'waiting_for_result'
+    assert reader.analyze(context, argv) is None
+    port.unsettled_step = 'return_after_result'
+    page.bound['round'] += 1
+    assert reader.analyze(context, argv) is None
+    page.bound['round'] -= 1
+    port.battle_start = 'unknown'
+    assert reader.analyze(context, argv) is None
+    port.battle_start = 'sent'
     hits.clear()
     assert reader.analyze(context, argv) is None
     hits.update(f'CBDailyDialog_result_reward_{index}' for index in range(2))
@@ -1050,3 +1249,32 @@ def test_carry_confirmation_keeps_existing_single_intent_authority_guards(execut
     argv=NS(image=np.zeros((720,1280,3),np.uint8),custom_recognition_param=json.dumps({'mode':'formal_start_confirmation'}))
     assert reader.analyze(context,argv) is None
     assert not hasattr(port,'_formal_start_confirmation_token')
+
+
+@pytest.mark.parametrize('stage', ['waiting_for_result', 'return_after_result', 'verify_inventory'])
+def test_interrupted_formal_diagnostics_never_authorize_retry(native_protocol, daily_request, tmp_path, stage):
+    from pcr_maa.clan_battle_batch import execute_batch
+    from pcr_maa.preset_execution import Journal
+    original_wait, original_observe = native_protocol.wait, native_protocol.observe
+
+    def wait(names, **kw):
+        if stage == 'waiting_for_result' and 'CBPage_result' in names:
+            raise RuntimeError('guide_trial_page_timeout')
+        return original_wait(names, **kw)
+
+    def observe(binding, **kw):
+        if kw.get('result_intent') and stage == 'verify_inventory':
+            raise RuntimeError('guide_trial_page_timeout')
+        return original_observe(binding, **kw)
+
+    native_protocol.wait = wait
+    native_protocol.observe = observe
+    native_protocol.return_failure = stage == 'return_after_result'
+    journal = Journal(tmp_path / 'ledger')
+    first = execute_batch(native_protocol, journal, daily_request, now=native_protocol.now(), explicit_start=True)
+    assert first['unsettled_step'] == stage and first['consumption_sent']
+    assert bool(list(native_protocol.directory.glob('result-*.json'))) == (stage != 'waiting_for_result')
+    assert first['regular_settled'] == 0
+    second = execute_batch(native_protocol, journal, daily_request, now=native_protocol.now(), explicit_start=True)
+    assert second['error'] == 'daily_previous_result_unknown'
+    assert native_protocol.calls.count('CBStart') == 1

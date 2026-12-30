@@ -80,7 +80,8 @@ def test_economy_compression_matches_exhaustive_paths_including_shop_boundaries(
         parts = []
         for node in path:
             segment += node.block_type == 7
-            parts.append((node.area, segment, node.block_type))
+            area = node.area if node.block_type in (5, 7) else 0
+            parts.append((area, segment, node.block_type))
         signature = tuple(sorted(parts))
         assert groups.setdefault(signature, simulated) == simulated
     selected, report = planner.plan_score(current, 1, policy, state=state)
@@ -343,6 +344,20 @@ def test_verified_tail_is_evaluated_without_a_fork():
         _, uncertain = planner.plan_score(route, 1, _policy(), offset=offset,
                                           state=dict(state, pending_rewards=True))
         assert not uncertain['map_upper_certified']
+
+
+def test_released_suffix_tables_do_not_consume_the_live_storage_budget(monkeypatch):
+    route = _baseline(_map(((2,),) * 12))
+    expected, report = planner.plan_score(route, 1, _policy())
+    assert report['complete']
+    # One long linear path needs only two adjacent tables at once. The sum
+    # of all historical tables is larger than the live budget.
+    monkeypatch.setattr(planner, '_MAX_CELLS', 80)
+    assert planner.plan_score(route, 1, _policy()) == (expected, report)
+    # A branching graph can still exceed the simultaneous storage limit.
+    wide = _baseline(_map(((2, 3, 7),) * 5))
+    picked, info = planner.plan_score(wide, 1, _policy())
+    assert picked is wide and not info['complete'] and info['reason'] == 'budget_exhausted'
 
 
 @pytest.mark.parametrize('limit', ['_MAX_TRANSITIONS', '_MAX_CELLS', '_MAX_PROJECTIONS'])

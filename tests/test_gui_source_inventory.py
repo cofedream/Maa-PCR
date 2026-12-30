@@ -125,7 +125,8 @@ def test_inventory_includes_the_device_token_readers(listed):
     assert paths <= listed.keys()
 
 
-def test_inventory_includes_the_clan_and_screen_mode_adapters(listed):
+def test_inventory_includes_active_clan_and_labyrinth_adapters(listed):
+    from scripts.source_delivery import LABYRINTH_REPLAY_ONLY
     paths = {
         path.relative_to(ROOT).as_posix()
         for pattern in (
@@ -134,6 +135,11 @@ def test_inventory_includes_the_clan_and_screen_mode_adapters(listed):
         )
         for path in ROOT.glob(pattern)
     }
+    paths.difference_update(LABYRINTH_REPLAY_ONLY)
+    assert not LABYRINTH_REPLAY_ONLY.intersection(listed)
+    assert 'scripts/install_labyrinth_decision.py' not in listed
+    paths.update('src/pcr_maa/labyrinth/' + name + '.py' for name in (
+        'calculator_setup', 'calculator_inputs', 'calculator', 'battle_work', 'decision', 'legacy_checkpoint'))
     index = ROOT / "assets/resource/clan-battle-calibrations/index.json"
     paths.update(row["profile_path"] for row in json.loads(index.read_bytes())["entries"])
     assert paths <= listed.keys()

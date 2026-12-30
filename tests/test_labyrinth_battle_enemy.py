@@ -429,3 +429,63 @@ def test_multi_model_needs_two_complete_distinct_matching_profiles(changes, reas
     case = _multi()
     case.pages[3]['profile'].update(changes)
     assert case.invoke()['reason'] == reason and len(case.saved) == 3
+
+
+def _ruka_variant():
+    case = _multi(5, area=4)
+    rows = case.models.catalog.rows
+    real = 'multi_ruka_shadow'
+    ids = [251600, 250600, 605601, 602901, 264000]
+    for i, level, hp in [(4, 390, 6505993), (5, 400, 13726809)]:
+        qid = 770021201 + i * 100000
+        enemies = list(range(qid, qid+5))
+        rows['quests'][qid] = dict(rows['quests'][101], area=i, quest_id=qid, enemy_ids=enemies)
+        for key, uid in zip(enemies, ids):
+            rows['enemies'][key] = dict(unit_id=uid, name='流夏的暗影' if uid == 605601 else '其他',
+                                        level=level, hp=hp)
+    for p in case.pages[2:4]:
+        p.update(encounter_id=real, raw_name='流夏的暗影')
+        p['profile'].update(name='流夏的暗影', level=400, hp=13726809, hp_current=13726809)
+    return case
+
+
+def test_full_hp_ruka_gives_only_an_r3_sample_not_another_maps_quest():
+    case = _ruka_variant()
+    result = case.invoke()
+    assert result['quest_id'] is result['observed_enemy'] is None
+    assert result['reason'] == 'enemy_stats_mismatch' and len(case.saved) == 3
+    assert result['ex_sample'] == (770421201, 770521201)
+
+
+@pytest.mark.parametrize('fault', ('other_team', 'unknown_hp', 'wounded', 'conflict', 'ambiguous'))
+def test_inconsistent_ex_data_cannot_supply_an_r3_sample(fault):
+    case = _ruka_variant()
+    rows = case.models.catalog.rows
+    if fault == 'other_team':
+        rows['enemies'][770521201]['unit_id'] += 1
+    elif fault == 'unknown_hp':
+        for p in case.pages[2:4]:
+            p['profile'].update(hp=13726800, hp_current=13726800)
+    elif fault == 'wounded':
+        for p in case.pages[2:4]:
+            p['profile']['hp_current'] -= 1
+    elif fault == 'conflict':
+        case.pages[2]['profile']['level'] = 390
+    else:
+        rows['quests'][770321201] = dict(rows['quests'][770521201], area=3, quest_id=770321201)
+    result = case.invoke()
+    assert not result.get('ex_sample') and not result['quest_id']
+
+
+@pytest.mark.parametrize('server', [None, 101, 103])
+def test_only_a_hidden_ex_can_use_an_exact_other_tier_as_a_ranking_sample(monkeypatch, server):
+    case = _case(monkeypatch)
+    for item in case.reads:
+        item[0]['level'] = 390
+    for uid in [101, 102]:
+        case.models.catalog.rows['enemies'][uid]['unit_id'] = 123456
+    node = replace(case.node, quest_id=server)
+    route = replace(case.route, nodes=(node,), full_map=(node,))
+    report = case.invoke(node=node, route=route)
+    assert report.get('ex_sample') == ((101, 102) if server is None else None)
+    assert report['quest_id'] is None and not case.saved

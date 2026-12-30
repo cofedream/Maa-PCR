@@ -96,7 +96,8 @@ def test_smart_score_preserves_opening_and_records_only_chosen_changes(tmp_path)
     raw = path.read_text(encoding='utf-8')
     data = json.loads(raw)
     assert all(s not in raw for s in ('not-public', str(ACCOUNT), str(route.enter_id)))
-    assert data['route_policy']['score_time_limit'] == 1800 and data['route_policy']['score_action'] == 'continuous'
+    assert data['route_policy']['score_action'] == 'continuous'
+    assert not {'score_time_limit', 'score_ticket_limit'}.intersection(data['route_policy'])
     assert data['ex_wins'] == 1 and data['settled_score'] == 11700
     assert data['smart_score']['probability_percent'] == 40 and data['smart_score']['strategy_key'] == KEY
     assert data['estimated_score'] == data['smart_score']['expected_score'] == 11000
@@ -405,7 +406,7 @@ class _ScoredPort(Port):
 
 def test_strict_batch_keeps_an_opening_despite_zero_hits_with_a_wide_interval(tmp_path):
     port = _ScoredPort()
-    settings = Settings((Goal(1, 1),), policy=replace(POLICY, target_score=45000))
+    settings = Settings((Goal(1, 1),), difficulty=1, policy=replace(POLICY, target_score=45000))
     key = strategy_key(settings)
     for i in range(101, 131):
         store(tmp_path, i, outcome='failed', account=port.binding.account_id, strategy=key)
@@ -425,7 +426,7 @@ def test_batch_separates_verified_retirement_from_missing_receipt_and_completion
     port.lose_confirmation = lose_confirmation
     policy = replace(POLICY, target_score=45000, score_screening='normal', score_estimate_filter=True,
                      score_max_rerolls=1, score_ticket_limit=2)
-    settings = Settings((Goal(1, 1, mode='attempts'),), policy=policy)
+    settings = Settings((Goal(1, 1, mode='attempts'),), difficulty=1, policy=policy)
     journal = Journal(tmp_path)
     result = Batch(settings, port, journal, port.binding).run()
     rows = [json.loads(p.read_bytes()) for p in (tmp_path/'statistics').glob('*/*.json')]

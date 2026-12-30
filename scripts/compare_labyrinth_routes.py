@@ -10,8 +10,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from pcr_maa.labyrinth.route_planning import compare_routes, summarize_route
-from pcr_maa.labyrinth.routes import Node, Policy, Route
-from pcr_maa.labyrinth.run_statistics import _MAX_FILE, _replay, _route_node
+from pcr_maa.labyrinth.routes import Node, Policy, Route, RETIRED_SCORE_LIMITS, SMART_MODE
+from pcr_maa.labyrinth.run_statistics import _MAX_FILE, _MAX_REPLAY, _encode, _replay, _route_node
 
 
 def _unique(pairs):
@@ -44,8 +44,17 @@ def _read(path):
         params[field] = tuple(params[field])
     policy = Policy(**params)
     route = Route(1, path_nodes, nodes, 'protocol')
-    if (policy.mode != record['mode'] or _replay(route, policy) !=
-            dict(map_list=record['map_list'], route_policy=record['route_policy'])):
+    replay = _replay(route, policy)
+    if replay is None or policy.mode != record['mode']:
+        raise ValueError('invalid_replay')
+    if policy.mode == SMART_MODE and RETIRED_SCORE_LIMITS.keys() <= params.keys():
+        # Pre-simplification summaries included both caps and both old filter
+        # settings. Policy validated the values. Accept only that full schema.
+        replay['route_policy'].update(score_estimate_filter=policy.score_estimate_filter,
+                                      score_min_probability=policy.score_min_probability,
+                                      **{key: params[key] for key in RETIRED_SCORE_LIMITS})
+    if (len(_encode(replay)) > _MAX_REPLAY
+            or replay != dict(map_list=record['map_list'], route_policy=record['route_policy'])):
         raise ValueError('invalid_replay')
     difficulty = record['difficulty']
     choices = compare_routes(nodes, difficulty, policy)

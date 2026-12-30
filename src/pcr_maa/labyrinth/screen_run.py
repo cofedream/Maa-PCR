@@ -196,10 +196,17 @@ def _advance(saved, action, before, after):
         updated[field] = [*updated.get(field, []), *before['added_relic_ids']]
     if kind == 'move' or (kind in ('shop_leave', 'shop_leave_confirm') and after['scene'] == 'map'):
         updated.pop('shop_refresh_count', None)
+        updated.pop('shop_bottom_floor', None)
+    if kind == 'shop_scroll' and action['target'] == 'top':
+        # Only a reconciled trip back up completes this stock cycle's scan.
+        from .shop_planning import refresh_floor
+        updated['shop_bottom_floor'] = refresh_floor(
+            [i for i in before['shop_reading']['items'] if i.get('verified') is True])
     if kind in ('shop_refresh_quote', 'shop_refresh_confirm') and after.get('shop_state') == 'shop':
         quote = action['quote']
         if after.get('gold') == quote['gold'] - quote['price']:
             updated['shop_refresh_count'] = saved.get('shop_refresh_count', 0) + 1
+            updated.pop('shop_bottom_floor', None)
     if kind == 'shop_buy_confirm':
         quote = action['quote']
         updated['shop_balance_due'] = dict(before=quote['gold'], price=quote['price'])
@@ -215,7 +222,9 @@ def _advance(saved, action, before, after):
     _keep_facts(updated, after)
     if (updated.get('move_target') or {}).get('kind') == 'event':
         from .screen_event_battle import track_event_battle
+        from .screen_replay_state import track_screen_funds
         track_event_battle(saved, action, before, after, updated)
+        track_screen_funds(saved, action, before, after, updated)
     elif (updated.get('move_target') or {}).get('kind') == 'boss':
         from .screen_boss_area_transfer import track_boss_rewards
         track_boss_rewards(saved, action, before, after, updated)
@@ -347,7 +356,7 @@ def run_screen_batch(port, decision, store, settings, *, account_id, checkpoint,
             last_grant_observation = seen
         if stage != last_stage:
             progress(dict(stage=stage, completed=store.completed))
-            # max_seconds belongs to opening rerolls. A normal game may span hours.
+            # The opening retry count does not limit play time.
             # After a long natural fight, allow time to read the genuine result.
             if (last_stage == 'battle' or watching_battle and last_stage == 'unknown') and stage in (
                     'battle_victory', 'boss_summary', 'battle_defeat'):

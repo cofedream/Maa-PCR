@@ -20,7 +20,7 @@ _SCORING = ('score', 'smart_score')
 _REASONS = frozenset((
     'maximize', 'target_met', 'possible', 'upper_unknown', 'probability_unknown',
     'upper_below', 'probability_low', 'estimate_low', 'smart_low', 'within_margin', 'history_support',
-    'incomplete', 'retained', 'reroll_limit',
+    'incomplete', 'retained', 'reroll_limit', 'settlement_low',
     'ticket_limit', 'goals_reserved', 'time_limit', 'kept_old', 'route_changed', 'hard_filter',
     'already_playing', 'selected', 'unchanged', 'same_next', 'insufficient_gain',
     'target_recovered', 'budget_exhausted', 'projection_unavailable', 'lower_probability', 'pace_hold',
@@ -134,14 +134,18 @@ def _replay(route, policy):
                   target_score=policy.target_score if policy.mode in _SCORING else 0)
     if policy.mode == 'smart_score':
         params.update(score_action=policy.score_action, score_screening=policy.score_screening,
-                      score_estimate_filter=policy.score_estimate_filter,
-                      score_min_probability=policy.score_min_probability, score_max_rerolls=policy.score_max_rerolls,
-                      score_time_limit=policy.score_time_limit, score_ticket_limit=policy.score_ticket_limit)
+                      score_max_rerolls=policy.score_max_rerolls)
+        if policy.split_budget:
+            params.update(opening_min_score=policy.opening_min_score, settlement_min_score=policy.settlement_min_score,
+                          score_max_restarts=policy.restart_limit)
+        if policy.score_screening != 'smart':
+            params.update(score_estimate_filter=policy.score_estimate_filter,
+                          score_min_probability=policy.score_min_probability)
     replay = dict(map_list=graph, route_policy=params)
     return replay if len(_encode(replay)) <= _MAX_REPLAY else None
 
 
-def _publish(folder, ended, record):
+def _publish(folder, ended, record, *, key=None):
     data = _encode(record) + b'\n'
     if len(data) > _MAX_FILE and 'map_list' in record:
         del record['map_list'], record['route_policy']
@@ -157,8 +161,8 @@ def _publish(folder, ended, record):
     if not _unlinked(folder):
         return None
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / (ended.strftime('%Y%m%dT%H%M%S%fZ-') + uuid4().hex + '.json')
-    tmp = target.with_suffix('.tmp')
+    target = folder / ((key or ended.strftime('%Y%m%dT%H%M%S%fZ-') + uuid4().hex) + '.json')
+    tmp = target.with_suffix('.' + uuid4().hex + '.tmp' if key else '.tmp')
     stream = tmp.open('xb')
     try:
         with stream:
@@ -201,7 +205,8 @@ def _forecast_fields(report):
     if result['upper_score'] is None:
         result['upper_certified'] = False
     for key, maximum in (('offset', 1000), ('ex_battles', 1000), ('target_score', 999999),
-                         ('samples', 999999), ('rerolls', 5000), ('tickets', 5000)):
+                         # Ten guilds × 999 goals, plus 9,999 rerolls and 9,999 full restarts.
+                         ('samples', 999999), ('rerolls', 9999), ('tickets', 29_988)):
         result[key] = _number(report.get(key), 0, maximum)
         if result[key] is None:
             return None
@@ -213,7 +218,7 @@ def _forecast_fields(report):
                   probability_upper_percent=float(upper) if supported else None)
     # Save the raw forecast for future residuals. The optional personal
     # reference and independent scenarios are not additional observations.
-    for key in ('calibrated_score', 'combat_score', 'event_score'):
+    for key in ('calibrated_score', 'combat_score', 'event_score', 'no_event_score'):
         value = _number(report.get(key), 0)
         if (value is not None and result['conservative_score'] is not None
                 and result['upper_score'] is not None
@@ -222,11 +227,11 @@ def _forecast_fields(report):
     if 'calibrated_score' in result:
         for key in ('calibration_samples', 'calibration_nearby'):
             result[key] = _number(report.get(key), 0, 512) or 0
-        if result['offset'] == 0:
-            for key in ('map_opening_margin', 'map_expected_score', 'map_upper_score'):
-                value = _number(report.get(key), 0)
-                if value is not None:
-                    result[key] = value
+    if result['offset'] == 0:
+        for key in ('map_opening_margin', 'map_expected_score', 'map_upper_score', 'opening_threshold', 'opening_comparisons'):
+            value = _number(report.get(key), 0)
+            if value is not None:
+                result[key] = value
     units, relics = (_number(report.get(k), 0, 999) for k in ('units', 'relics'))
     gold = _number(report.get('gold'), 0, 9_999_999)
     result['inventory_verified'] = report.get('inventory_verified') is True and None not in (units, relics)
@@ -237,10 +242,14 @@ def _forecast_fields(report):
         result.update(gold=gold)
     if result['offset'] and result['inventory_verified'] and result['gold_verified']:
         pace = {k: _number(report.get(k), lo, hi) for k, lo, hi in (
-            ('normal_samples', 2, result['offset']), ('normal_remaining_seconds', 15, 75),
             ('next_shop_block_id', 1, 99999), ('next_shop_gold', 0, 9_999_999),
             ('pace_shop_gold', 0, 9_999_999), ('pace_score', 0, 999999))}
-        if None not in pace.values():
+        for kind in ('normal', 'ex'):
+            samples, seconds = kind + '_samples', kind + '_remaining_seconds'
+            if samples in report or seconds in report:
+                pace[samples] = _number(report.get(samples), 2, result['offset'])
+                pace[seconds] = _number(report.get(seconds), 15, 75)
+        if None not in pace.values() and ('normal_samples' in pace or 'ex_samples' in pace):
             result.update(pace)
             gain = _number(report.get('pace_gain'), -999999, 200)
             if report.get('route_reason') == 'pace_hold' and gain is not None:
@@ -256,7 +265,7 @@ class RunStatistics:
         self._record = None
 
     @_optional
-    def begin(self, directory, account_id, guild_id, difficulty, route, policy, *, summary=None):
+    def begin(self, directory, account_id, guild_id, difficulty, route, policy, *, summary=None, goal=None):
         self._record = None
         if (type(account_id) is not int or account_id <= 0 or not _number(guild_id, 1, 10)
                 or not _number(difficulty, 1, 5) or not _choice(policy.mode, _MODES)
@@ -279,6 +288,10 @@ class RunStatistics:
                             target_score=_number(target) or 0,
                             estimated_score=_number(summary.get('estimated_score')) if type(summary) is dict else None,
                             battles=0, ex_wins=0, retries=0, route=nodes, events=[], events_truncated=False)
+        if goal:
+            self._record.update(goal_id=goal['goal_id'], attempt=goal['played'],
+                                settlement_min_score=policy.settlement_min_score,
+                                opening_min_score=policy.opening_min_score)
         if policy.mode == 'smart_score':
             self._route = route
             self._visited = 0
@@ -385,12 +398,41 @@ class RunStatistics:
                                        candidates=_number(fields.get('candidates'), 0, 100000),
                                        decision_ms=_number(fields.get('decision_ms'), 0, 120000))
                         if selection == 'model':
-                            details['identity'] = _choice(fields.get('identity'), ('panels_only', 'protocol_and_panels'))
+                            details['identity'] = _choice(fields.get('identity'), (
+                                'panels_only', 'protocol_and_panels', 'normal_pool', 'ex_pool', 'protocol_wave', 'protocol_retry'))
+                            simulation = _choice(fields.get('simulation'), (
+                                'adopted', 'no_win', 'warming', 'busy', 'timeout', 'failed', 'frontline', 'enhancements', 'unavailable', 'partial'))
+                            if simulation:
+                                details.update(simulation=simulation, precomputed=fields.get('precomputed') is True)
+                                for name in ('simulated', 'trials', 'wins', 'samples', 'coins', 'gear'):
+                                    if name in fields:
+                                        details[name] = _number(fields[name], 0)
+                                for name in ('remaining', 'deviation'):
+                                    value = fields.get(name)
+                                    if type(value) in (float, int) and 0 <= value <= 300:
+                                        details[name] = round(value, 2)
                         else:
                             details['fallback'] = _choice(fields.get('fallback'), (
                                 'disabled', 'not_installed', 'unreadable', 'database', 'runtime', 'inventory',
                                 'enemy', 'effective', 'unsupported', 'timeout', 'selection'))
                     self._append('formation', block_id=block, teams=[list(team) for team in teams], **details)
+            elif kind == 'battle_income':
+                income = _number(fields.get('income'))
+                if not income or self._types[block] not in (2, 3, 8):
+                    return
+                seconds = _number(fields.get('inferred_seconds'), 0, 90)
+                team = _number(fields.get('inferred_team'), 1, 3)
+                prediction = next((row for row in reversed(self._record['events'])
+                                   if row['block_id'] == block and row['kind'] == 'formation'), {})
+                errors = {}
+                if prediction.get('simulation') == 'adopted':
+                    if 'coins' in prediction:
+                        errors['gold_error'] = income - prediction['coins']
+                    if ('remaining' in prediction and seconds is not None
+                            and (self._types[block] != 8 or team == 1)):
+                        errors['time_error'] = round(seconds - prediction['remaining'], 2)
+                self._append(kind, block_id=block, income=income, inferred_seconds=seconds,
+                             inferred_team=team, **errors)
             elif kind == 'equipment':
                 result = _choice(fields.get('result'), ('confirmed', 'unchanged', 'skipped', 'reused'))
                 if result:
@@ -451,8 +493,12 @@ class RunStatistics:
             if value % RATES[self._record['difficulty'] - 1] == 0:
                 self._scores.add(value)
 
+    def settled_score(self):
+        return next(iter(self._scores)) if self._record and len(self._scores) == 1 else None
+
     @_optional
     def finish(self, outcome):
+        score = self.settled_score() if outcome == 'cleared' else None
         record, self._record = self._record, None
         if record is None:
             return None
@@ -462,7 +508,6 @@ class RunStatistics:
         duration = _number(round((self.clock() - self._start) * 1000), 0, _MAX_DURATION)
         if duration is None:
             return None
-        score = next(iter(self._scores)) if outcome == 'cleared' and len(self._scores) == 1 else None
         record.update(outcome=outcome, settled_score=score, duration_ms=duration,
                       ended_at=ended.strftime('%Y-%m-%dT%H:%M:%S.%fZ'))
         path = _publish(self._folder, ended, record)

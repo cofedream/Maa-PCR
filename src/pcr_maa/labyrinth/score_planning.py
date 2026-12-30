@@ -3,15 +3,17 @@
 Scores are conditional on clearing the route. A scenario estimate alone cannot
 prove that a target is impossible. Only the caller can decide to end a run.
 """
+from collections import Counter
 from dataclasses import replace
+from operator import itemgetter
 
 from .route_geometry import can_move
-from .route_planning import BOSS, EX, SHOP, START, _layout
-from .routes import BOSSES, Node, Policy, Route, select_route
+from .route_planning import BOSS, EVENT, EX, SHOP, _layout
+from .routes import BOSSES, SMART_MODE, Node, Policy, Route, select_route
 from .run_statistics import _MIN_SAMPLES
-from .score_economy import project_score
+from .score_economy import OpeningProjections, project_score
 from .score_history import _wilson_upper
-from .score_screening import advise, calibration, potential
+from .score_screening import advise, calibration, competitive_floor, opening_floor, potential, qualifying_score, route_floor
 
 
 # Bound both work on the DAG and the number of economic projections. Reaching
@@ -20,6 +22,7 @@ _MAX_TRANSITIONS = 150_000
 _MAX_PROJECTIONS = 12_000
 _MAX_CELLS = 4_000_000
 _SCORE_FIELDS = ('confirmed_score', 'conservative_score', 'expected_score', 'upper_score')
+_scores = itemgetter(*_SCORE_FIELDS)
 
 
 class _BudgetExceeded(Exception):
@@ -91,33 +94,45 @@ def _forward(route, difficulty, policy, offset):
 def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node], edges, roots):
     """One representative per distinct economic outcome, never per complete path.
 
-    project_score only observes type counts within a floor between shops. Keep
-    all START and SHOP boundaries, including consecutive ones. A digit per node
-    type in base (map size + 1) encodes those counts without carries or hashing.
-    The prefix, including its actual inventory, is shared by every alternative.
+    Between shops, battle income and guaranteed drops depend only on counts.
+    Events depend on their area, shops on both area and order. Encode counts
+    in base (map size + 1) so distinct wallets cannot collide.
     """
-    weights = tuple((len(nodes) + 1) ** kind for kind in range(BOSS + 1))
+    weights = tuple((len(nodes) + 1) ** kind for kind in range(BOSS + 6))
     states = {None: {(0,): ()}}
+    # Each parent copies its child tails into new tuples. Drop a child table
+    # after its last consumer, keeping the roots for the ordered final pass.
+    consumers = Counter(child for children in edges.values() for child in children)
+    consumers.update(roots)
+    # Charge the storage limit only for tables still in memory. The
+    # transition and projection limits independently bound total work.
+    table_cells = {None: 0}
     transitions = cells = 0
     for uid in reversed(edges):  # _forward inserts the live subgraph in topological order
         node = nodes[uid]
         kind = node.block_type
+        boundary = (0, -node.area) if kind == SHOP else None
+        delta = weights[BOSS + node.area if kind == EVENT else kind]
         result = {}
+        size = 0
         for child in edges[uid]:
             transitions += len(states[child])
             if transitions > _MAX_TRANSITIONS:
                 raise _BudgetExceeded
             for key, tail in states[child].items():
-                if kind in (START, SHOP):
-                    new_key = (0, -kind) + key
-                else:
-                    new_key = (key[0] + weights[kind],) + key[1:]
+                new_key = boundary + key if boundary else (key[0] + delta,) + key[1:]
                 if new_key not in result:
-                    cells += len(new_key) + len(tail) + 1
-                    if cells > _MAX_CELLS:
+                    size += len(new_key) + len(tail) + 1
+                    if cells + size > _MAX_CELLS:
                         raise _BudgetExceeded
                     result[new_key] = (node,) + tail
+            consumers[child] -= 1
+            if not consumers[child]:
+                del states[child]
+                cells -= table_cells.pop(child)
         states[uid] = result
+        table_cells[uid] = size
+        cells += size
 
     prefix = route.nodes[:offset]
     needed = minimum - sum(n.block_type == EX for n in prefix)
@@ -129,7 +144,7 @@ def _candidates(route: Route, offset: int, minimum: int, nodes: dict[int, Node],
             seen.add(key)
             if len(seen) > _MAX_PROJECTIONS:
                 raise _BudgetExceeded
-            yield replace(route, nodes=prefix + suffix)
+            yield Route(route.enter_id, prefix + suffix, route.full_map, route.source)
 
 
 def _assess(history, expected, ex, offset, target, *, clear_only=False):
@@ -177,9 +192,11 @@ def _impossible(row, target):
     return row['upper_certified'] and row['upper_score'] < target
 
 
-def _compare(rows, difficulty, policy, active_target):
+def _compare(rows, difficulty, policy, active_target, *, minimum_expected=0):
     """Retain one leader per kind of evidence, without storing every shop simulation."""
     smart = policy.score_screening == 'smart'
+    relative = (policy.split_budget and not policy.opening_min_score
+                and 0 < minimum_expected < opening_floor(policy.target_score))
 
     def rank(row, odds, clears):
         expected = row['calibrated_score'] if smart else row['expected_score']
@@ -195,7 +212,13 @@ def _compare(rows, difficulty, policy, active_target):
         # This risk adjustment is for ranking only. Publish the original
         # conditional score separately from the observed clear rate.
         adjusted = expected * row['clear_percent'] if clears else expected
-        return (not _impossible(row, active_target), not screened, chance, adjusted, expected,
+        # Apply the raw floor before any statistical adjustment, both inside
+        # a cohort and when comparing its leader with the other cohorts.
+        # If no route qualifies, preserve the previous ranking for the report.
+        value = qualifying_score(row, adaptive=policy.split_budget and not policy.opening_min_score)
+        floor = route_floor(row, policy.target_score, minimum_expected) if relative else minimum_expected
+        return (value >= floor,
+                not _impossible(row, active_target), not screened, chance, adjusted, expected,
                 difficulty == 5 and row['ex_battles'] >= 6, row['conservative_score'],
                 -row.get('risk', 0), row['upper_score'])
 
@@ -276,7 +299,7 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
         history = None
     target = policy.target_score
     smart = policy.score_screening == 'smart'
-    if smart and (state is None or isinstance(state, dict)):
+    if smart and (state is None or isinstance(state, dict) and not state.get("smart_scenarios")):
         state = dict(state or {}, smart_scenarios=True)
     assessments = {}
     evidence = {}
@@ -289,10 +312,15 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
 
     def project(candidate):
         row = project_score(candidate, difficulty, offset, state)
-        points = tuple(row[k] for k in _SCORE_FIELDS)
-        if (any(type(v) is not int or v < 0 for v in points) or points != tuple(sorted(points))
+        earned, low, expected, high = _scores(row)
+        if not offset and getattr(state, 'last_nodes', None) is candidate.nodes:
+            ex_count = state.last_kinds.count(EX)
+        else:
+            ex_count = sum(n.block_type == EX for n in candidate.nodes)
+        if (type(earned) is not int or type(low) is not int or type(expected) is not int or type(high) is not int
+                or not 0 <= earned <= low <= expected <= high
                 or type(row['upper_certified']) is not bool or type(row['ex_battles']) is not int
-                or row['ex_battles'] != sum(n.block_type == EX for n in candidate.nodes)):
+                or row['ex_battles'] != ex_count):
             raise ValueError('invalid_score_projection')
         clear_only = _clear_reaches_target(row, target)
         key = row['expected_score'], row['ex_battles'], clear_only
@@ -305,7 +333,8 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
                 evidence[ex] = calibration(history, offset, ex)
             advise(row, evidence[ex], offset)
         report['evaluated'] += 1
-        return {**row, **assessments[key]}
+        row.update(assessments[key])
+        return row
 
     def forecasts(old):
         yield route, old
@@ -315,16 +344,25 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
 
     old = {}
     try:
+        if not offset and not isinstance(state, OpeningProjections) and (state is None or isinstance(state, dict)):
+            state = OpeningProjections(state)
         old = project(route)
         active = target if old['confirmed_score'] < target else 0
-        best, forecast, bounds = _compare(forecasts(old), difficulty, policy, active)
+        minimum_expected = policy.opening_min_score if not offset else 0
+        if (not minimum_expected and not offset and policy.mode == SMART_MODE and smart
+                and policy.score_action in ('opening', 'continuous') and policy.score_max_rerolls > 0
+                and state.get('allow_opening_reroll', True) is True):
+            minimum_expected = competitive_floor(target, state.get('opening_peers'),
+                                                 selective=state.get('selective_opening', False))
+        best, forecast, bounds = _compare(forecasts(old), difficulty, policy, active,
+                                          minimum_expected=minimum_expected)
     except _BudgetExceeded:
         return route, dict(report, **old, reason='budget_exhausted')
     except (LookupError, OSError, TypeError, ValueError, ArithmeticError):
         return route, dict(report, **old, reason='projection_unavailable')
 
     changed, reason = _decision(route, old, best, forecast, offset, active, len(roots) > 1)
-    if offset and isinstance(state, dict) and state.get('normal_samples'):
+    if offset and isinstance(state, dict) and (state.get('normal_samples') or state.get('ex_samples')):
         from .score_returns import preview
         # A wallet projection is a secondary check only. It cannot trigger a
         # switch, undo recovery of a certified target, or change the odds.
@@ -338,6 +376,34 @@ def plan_score(route: Route, difficulty: int, policy: Policy, *, offset: int = 0
                     report['pace_gain'] = gain
         report.update(reference)
     report.update(forecast if changed else old)
+    if not offset and minimum_expected and state.get("opening_peers") is not None:
+        report.update(opening_threshold=route_floor(report, target, minimum_expected),
+                      opening_comparisons=len(state['opening_peers']))
+    if not offset and getattr(state, 'last_nodes', None) is not None:
+        # The caller owns its explanation, including the two nested ledgers.
+        from copy import deepcopy
+        for key in ('economy', 'upper_economy'):
+            if key in report:
+                report[key] = deepcopy(report[key])
+        state.last_nodes = None
     report.update(complete=True, changed=changed, reason=reason,
                   gain=report['expected_score'] - old['expected_score'], **bounds)
+    # Reroll maps stay on the original economic fast path. Once an actual
+    # fork is reached, recover any equal-score paths with different known
+    # enemies that the economic key did not need to distinguish.
+    if (offset and smart and policy.mode == SMART_MODE and not changed and len(roots) > 1
+            and isinstance(state, dict) and 'route_battle' in state
+            and reason in ('unchanged', 'same_next', 'insufficient_gain')):
+        from .route_battle import refine_fork
+        alternative, details = refine_fork(route, offset, difficulty, state, nodes, edges, roots)
+        if alternative is not route:
+            try:
+                comparison = project(alternative)
+            except (LookupError, OSError, TypeError, ValueError, ArithmeticError):
+                comparison = None
+            if comparison == old:
+                report.update(details, changed=True, reason='battle_advantage')
+                return alternative, report
+            details = dict(route_battle_reason='economy_changed')
+        report.update(details)
     return best if changed else route, report

@@ -280,6 +280,30 @@ def test_battle_defeat_never_counts_a_clear(wrapped,tmp_path):
     assert result['outcome']=='defeated' and result['clear_verified'] is False
     assert not result['terminal_clear_observed'] and runtime.inputs==['challenge','start_battle']
 
+@pytest.mark.parametrize('direct', [True, False])
+def test_boss_first_confirmed_defeat_switches_to_full_party_on_the_next_attempt(tmp_path, direct):
+    from pcr_maa.labyrinth.autoplay import retry_plan
+    from pcr_maa.labyrinth.config import Strategy
+    route = route_for([1,8])
+    retry = [('battle_defeat', dict(controls={'RETRY': {}}))]
+    if not direct:
+        retry.append(('boss_challenge', {}))
+    pages = sequence([1,8])
+    runner, batch, runtime, _, a = make(tmp_path, route, pages[:3] + retry + pages[2:])
+    assert batch.settings.strategy.boss_mode == Strategy.parse({}).boss_mode == 'single'
+    assert batch.settings.strategy.single_boss_retry_count_before_multi == 0
+    a.force_multi_blocks, a.failed_teams, a.last_failed_team, a.retry_numbers = set(), {}, {}, {}
+    starts = []
+    a.prepare_team = lambda route, node, boss: starts.append((boss, node.block_id in a.force_multi_blocks))
+    result = runner.play(route, batch)
+    assert result['outcome'] == 'cleared' and starts == [(True, False), (True, True)]
+    assert runtime.inputs.count('retry_battle') == 1 and runtime.inputs.count('start_battle') == 2
+    assert retry_plan(batch.settings.strategy, True, True, 0) == (1, False)
+    legacy = Strategy.parse(dict(boss_mode='single', single_boss_retry_count_before_multi=2))
+    assert [retry_plan(legacy, True, False, i) for i in range(3)] == [(1, False), (2, False), (0, True)]
+    assert Strategy.parse(dict(boss_mode='multi')).boss_mode == 'multi'
+
+
 def test_result_without_independent_clear_stops(tmp_path):
     route=route_for([1,8])
     runner,batch,_,_,_=make(tmp_path,route,

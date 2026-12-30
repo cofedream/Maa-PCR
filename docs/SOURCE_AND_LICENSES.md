@@ -44,7 +44,9 @@ CPython 的原始许可证汇编保留在 `runtime/python/LICENSE.txt`，第三�
 
 ## 黎明界移植
 
-公会战试刀调用国服兼容的 PCRCalculator v2.11.0。黎明界识屏候选调用 Lanly109 的 PCR Labyrinth Decision System。两者作为本机独立程序运行。计算器采用 MZQ 非商业与源码共享许可证，决策器采用 AGPL-3.0。固定版本源码、原始许可证和校验值见[独立组件清单](../licenses/local-services/SOURCES.json)。适配器源码随 Maa-PCR 相同版本的源码包提供。各上游所用模型和游戏素材沿用各自的许可与来源说明。
+公会战试刀和黎明界精算可调用国服兼容的 [PCRCalculator v2.11.0](https://github.com/cc004/PCRCalculator/releases/tag/v2.11.0)，采用 MZQ 非商业与源码共享许可证。由玩家选择安装，程序和素材单独管理，适配器随 Maa-PCR 对应的源码包提供。黎明界只保留协议入口，旧免协议决策器不随运行包提供。历史回放保留 Lanly109 的 PCR Labyrinth Decision System 对接记录和 AGPL-3.0 许可。固定版本、原始许可证和校验值见[独立组件清单](../licenses/local-services/SOURCES.json)。各上游模型及游戏素材沿用各自的许可与来源说明。
+
+本轮另对照了[新龙娘的开局评估](https://github.com/bwxnQAQ/xinlongniang-pcr/blob/ef567e5dfa53b54ae7deec995322d033a2e8950d/longniang_pcr/judge/opening.py)和[商店规划](https://github.com/bwxnQAQ/xinlongniang-pcr/blob/ef567e5dfa53b54ae7deec995322d033a2e8950d/longniang_pcr/maze/shopplan.py)。Maa-PCR 自行实现选路、预算和购买逻辑，未引入该项目代码、数据或运行服务。
 
 上游 `wbero/limingjie-assistant` 固定版本与逐文件关联见 `docs/LABYRINTH_SOURCES.json`。其移植代码保留 CC BY-NC-SA 4.0；协议客户端、Maa、角色数据与各资源保留各自条款，不统一改授 MIT。当前集成供本机候选验证，许可文本与来源记录不推定整体公共分发授权。
 

@@ -4,7 +4,7 @@ import http.client
 import json
 import math
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from queue import Empty, Queue
 import re
@@ -40,6 +40,10 @@ _RANDOM_FIELDS = frozenset('UseFixedRandomSeed RandomSeed ForceCritical_player F
 
 
 class CalculatorError(RuntimeError):
+    pass
+
+
+class CacheBusy(CalculatorError):
     pass
 
 
@@ -226,7 +230,9 @@ def _exchange(process, ready, payload, count, deadline):
         watchdog.join()
 
 
-def _run_server(cache, executable, version_settings, payload, count, deadline):
+@contextmanager
+def server_process(cache, executable, version_settings, deadline):
+    """Own one verified local process. Its caller holds the shared cache lock."""
     directory = tempfile.TemporaryDirectory(prefix='.maa-sim-', dir=cache)
     try:
         stage = Path(directory.name)
@@ -239,7 +245,7 @@ def _run_server(cache, executable, version_settings, payload, count, deadline):
         try:
             with kill_on_parent_exit(process):
                 reader.start()
-                return _exchange(process, ready, payload, count, deadline)
+                yield process, ready
         finally:
             if process.poll() is None:
                 process.kill()
@@ -257,6 +263,11 @@ def _run_server(cache, executable, version_settings, payload, count, deadline):
             except PermissionError as exc:
                 if delay == 1 or getattr(exc, 'winerror', None) not in (5, 32, 33):
                     raise
+
+
+def _run_server(cache, executable, version_settings, payload, count, deadline):
+    with server_process(cache, executable, version_settings, deadline) as (process, ready):
+        return _exchange(process, ready, payload, count, deadline)
 
 
 def run_batch(executable: Path, cache_dir: Path, version: str, requests: list[dict], *,

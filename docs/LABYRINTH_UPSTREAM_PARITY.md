@@ -1,5 +1,7 @@
 # 黎明界上游差距补齐
 
+本文记录历史版本的移植过程。当前版本的协议入口、通行证核对与选队策略见[黎明界集成说明](LABYRINTH_INTEGRATION.md)。
+
 本轮按上游固定提交 `b809b196988b019571caf5679ccf8d7ebb7f072d` 补齐 11 组差距，覆盖复活后继、商店规则及下述九项。当前为本地源码改动，尚未发布，也没有覆盖现用安装。上游 Android 的交互按 Windows 与 Maa 的运行方式适配。
 
 ## 遗物复活后继
@@ -78,6 +80,12 @@ python -X utf8 -B scripts/init-character-data.py --status   # 只读查看本地
 上游的 roster override 是软收窄：只有全库 coarse 第一与名单内第一相差小于 0.08 才收窄。本地改为硬收窄的依据是 2026-11-01 实跑——EX 编组加入带助战角标的 1215 时，点击确认帧里名单外的若菜(冬日) 1387 以 0.5376 对 1215 的 0.4931（差 0.0445，低于 0.045）压过真卡，点击没有发出，整批以 `native_input_not_sent` 停止；同一局名单人数与编组页卡数在 3/3、7/7、14/14、15/15 四个时点一致。coarse 仍按全图鉴计算，属性过滤、稳定排序、变体合并、置信度与对手分差阈值均未改。
 
 公开回归与保存帧回放见 [LABYRINTH_ROSTER_MATCHING.md](LABYRINTH_ROSTER_MATCHING.md)；回放不代替实机验收。
+
+## 群测 2 的开局候选
+
+对照 Flysky701/LimingjieDesktop `6271e88f` 的[破晓之星](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthOpeningRosterPolicy.kt#L157-L167)和[伊丽莎白牧场](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthOpeningRosterPolicy.kt#L219-L225)，破晓之星第二槽在 1088 后增加 1002，伊丽莎白牧场改为 1033 / 1026 / 1038。其余八个公会、拉比林斯的赠送角色和玩家保存的自定义候选保持原样。国服角色名单、回显与两种开局模式共用的默认配置见[公会成员预置名单](LABYRINTH_GUILD_ROSTERS.md)。
+
+下列 2026-11-13 记录保留当时同步的原阵容。此前的通关记录只覆盖当时使用的配置。
 
 ## 2026-11-13 新增 6–10 号公会默认开局候选（上游同步）
 

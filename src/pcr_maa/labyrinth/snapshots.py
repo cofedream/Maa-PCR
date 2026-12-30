@@ -70,13 +70,7 @@ class OpeningSnapshot:
         if allow_initial:
             start=cls(account_id,enter_id,guild,difficulty,nodes).initial_start_block_id
             if block not in (None,0,start):raise ValueError("mid_run_not_supported")
-        route=select_route(enter_id,nodes,difficulty,Policy(perfect_start=False,allowance=3,area3_bosses=(),area5_bosses=()),
-                           enforce_allowance=False,require_terminal_boss=True)
-        for area in (3,) if difficulty==1 else (3,5):
-            last=max(n.column for n in nodes if n.area==area)
-            if not any(n.area==area and n.column==last and n.block_type==8 and n.quest_id for n in nodes):
-                raise ValueError('boss_map_incomplete')
-        if route is None: raise ValueError('map_unreachable')
+        validate_opening_graph(enter_id,nodes,difficulty,require_start=allow_initial)
         return cls(account_id,enter_id,guild,difficulty,nodes,block,"protocol_resume")
 
     @property
@@ -98,3 +92,21 @@ class OpeningSnapshot:
                     protocol_current_block_source=self.protocol_current_block_source,
                     initial_start_block_id=self.initial_start_block_id,
                     source='protocol',complete=True,map_list=[n.payload() for n in self.nodes],map_sha256=self.fingerprint)
+
+
+def validate_opening_graph(enter_id, nodes, difficulty, *, require_start=True):
+    """Validate the graph independently of the player filters and movement cursor.
+
+    A damaged or disconnected map is never an ordinary reroll candidate.
+    No position or permission to play is inferred from an ENTER response.
+    """
+    starts=[n for n in nodes if n.area==1 and n.column==1]
+    if require_start and (len(starts)!=1 or starts[0].block_type!=1):
+        raise ValueError('initial_start_unknown')
+    route=select_route(enter_id,nodes,difficulty,Policy(perfect_start=False,allowance=3,area3_bosses=(),area5_bosses=()),
+                       enforce_allowance=False,require_terminal_boss=True)
+    for area in (3,) if difficulty==1 else (3,5):
+        last=max(n.column for n in nodes if n.area==area)
+        if not any(n.area==area and n.column==last and n.block_type==8 and n.quest_id for n in nodes):
+            raise ValueError('boss_map_incomplete')
+    if route is None: raise ValueError('map_unreachable')

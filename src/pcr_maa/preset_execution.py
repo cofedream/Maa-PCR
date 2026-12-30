@@ -189,6 +189,9 @@ class Journal:
         if scope == 'guide_trial_user_exit':
             from .guide_trial import is_user_exit_history
             return is_user_exit_history(event, intent)
+        if scope == 'clan_battle_first_regular_interruption':
+            from .clan_battle_interruption import is_review
+            return is_review(event, intent)
         if scope == 'clan_battle_simulation_user_exit':
             from .clan_battle import is_simulation_user_exit_history
             return is_simulation_user_exit_history(event, intent)

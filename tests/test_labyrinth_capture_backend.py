@@ -41,7 +41,8 @@ def test_capture_fields_default_to_the_product_scheme(tmp_path):
 
 
 @pytest.mark.parametrize('backend,mask', [
-    ('raw-gzip', 6), ('encode', 2), ('raw-netcat', 8), ('minicap-stream', 32)])
+    ('raw-gzip', 6), ('raw-gzip-only', 4), ('encode', 2), ('raw-netcat', 8), ('minicap-stream', 32),
+    ('encode-pull', 1), ('minicap-direct', 16)])
 def test_owner_accepts_every_known_capture_scheme(tmp_path, backend, mask):
     parsed = parse(request(tmp_path) | {'capture_backend': backend})
     assert parsed.capture_backend == backend
@@ -147,7 +148,8 @@ def runtime_case(tmp_path, monkeypatch, **kwargs):
     return runtime(tmp_path, monkeypatch, **kwargs)
 
 
-@pytest.mark.parametrize('backend,mask', [('encode', 2), ('raw-netcat', 8), ('minicap-stream', 32)])
+@pytest.mark.parametrize('backend,mask', [('raw-gzip-only', 4), ('encode', 2), ('raw-netcat', 8), ('minicap-stream', 32),
+    ('encode-pull', 1), ('minicap-direct', 16)])
 def test_runtime_requests_only_the_selected_adb_method(tmp_path, monkeypatch, backend, mask):
     owned, events, calls = runtime_case(tmp_path, monkeypatch, capture_backend=backend, expected_mask=mask,
                                         display=(0, '0'))
@@ -156,7 +158,8 @@ def test_runtime_requests_only_the_selected_adb_method(tmp_path, monkeypatch, ba
     assert [value['stage'] for value in events].index('connecting') < len(events)
 
 
-@pytest.mark.parametrize('backend,mask', [('minicap-stream', 32), ('raw-netcat', 8)])
+@pytest.mark.parametrize('backend,mask', [('minicap-stream', 32), ('raw-netcat', 8),
+                                         ('encode-pull', 1), ('minicap-direct', 16)])
 def test_runtime_rejects_a_non_default_display_for_single_display_schemes(tmp_path, monkeypatch, backend, mask):
     owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend=backend, expected_mask=mask)
     assert owned.request.access_mode == 'protocol'
@@ -166,12 +169,10 @@ def test_runtime_rejects_a_non_default_display_for_single_display_schemes(tmp_pa
     assert 'controller' not in calls
 
 
-def test_runtime_screen_mode_rejects_a_non_default_display_for_single_display_schemes(tmp_path, monkeypatch):
+def test_retired_screen_mode_cannot_start_capture(tmp_path, monkeypatch):
     owned, _, calls = runtime_case(tmp_path, monkeypatch, capture_backend='minicap-stream', expected_mask=32)
     owned.request.access_mode = 'screen'
-    from pcr_maa.labyrinth import screen_display
-    monkeypatch.setattr(screen_display, 'discover_display', lambda *args: (1, '42'))
-    assert owned.run() == dict(outcome='capture_backend_display_unsupported', batch_complete=False)
+    assert owned.run() == dict(outcome='invalid_configuration', batch_complete=False)
     assert 'controller' not in calls
 
 

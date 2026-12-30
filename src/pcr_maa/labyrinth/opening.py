@@ -36,6 +36,54 @@ def _guild_units(settings,guild_id):
     if type(value) not in (tuple,list) or not value:return None
     return tuple(value)
 
+def automatic_slots(optimizer, route, guild_id, roster, visible, mode):
+    """Shortlist complete trios, never treating a forecast as a recruited unit."""
+    from itertools import combinations
+    from .decision import Decision, DecisionPolicy
+    from .roles import Context
+    from .strategies import GRANTED, opening_roster
+
+    if mode not in ('smart_score', 'fast', 'stable') or not roster or route is None:
+        return None
+    granted = GRANTED.get(guild_id, ())
+    default = opening_roster(guild_id, roster)
+    if not default or not all(uid in optimizer.profiles for uid in default + granted):
+        return None
+    cases = [n.block_type for n in route.nodes if n.area <= 2 and n.block_type in (2, 3)][:3]
+    if not cases:
+        return None
+    # The first normal and EX quests are usually hidden. Cover packs and
+    # single targets without assigning an invented quest ID or win rate.
+    single, group = Context(targets=1), Context(targets=3)
+    available = [u for u in roster if u not in granted and u in optimizer.profiles
+                 and optimizer.profiles[u].position is not None]
+    if len(available) < 3 or not set(default) <= set(available):
+        return None
+    leaders = sorted(available, key=lambda u: max(
+        optimizer.priority(optimizer.profiles[u], c) for c in (single, group)), reverse=True)
+    pool = tuple(dict.fromkeys(default + tuple(leaders[:9])))
+    trios = [default] + [row for row in combinations(pool, 3) if row != default]
+    scored = []
+    for trio in trios:
+        members = trio + granted
+        one, many = (optimizer.score(members, c) for c in (single, group))
+        # Use the same personal ratings and survival settings as live parties.
+        value = sum(many.score if kind == 2 else one.score for kind in cases) / len(cases)
+        ready = min(one.frontline, many.frontline) >= optimizer.cfg('minimumReliableVanguard')
+        scored.append((ready, Decision(trio, points=value, fit=min(one.score, many.score),
+                                       cost=len(set(trio) - visible))))
+    safe = [d for ready, d in scored if ready] or [d for _, d in scored]
+    if mode == 'fast':
+        # Among the stronger candidates prefer those ready on this page.
+        safe = sorted(safe, key=lambda row: row.points, reverse=True)[:3]
+        safe = [d for d in safe if d.cost == min(row.cost for row in safe)]
+    chosen = DecisionPolicy.decide(mode, safe, 'opening', 3).action
+    if set(chosen) == set(default):
+        return None
+    # Order only affects paging. CharacterNavigation still verifies every card.
+    return tuple((uid,) for uid in sorted(chosen, key=lambda key: key not in visible))
+
+
 class MaaOpening:
     def __init__(self,tasker,stamp,*,timings=None,characters=None):
         self.tasker,self.stamp=tasker,stamp
@@ -77,6 +125,7 @@ class MaaOpening:
         from .roles import configured_optimizer
         if type(enter_id) is not int or enter_id<=0 or not valid_guild_id(guild_id):
             raise BatchStopped('opening_identity_required')
+        automatic = slots is None
         if slots is None:
             # All ten departure guilds carry upstream defaults.  A guild without
             # one must never borrow another guild's picks: stop and let the GUI
@@ -101,6 +150,14 @@ class MaaOpening:
         characters=self.characters;nav=CharacterNavigation(characters,self.stamp,expected_roster=roster);selected=[]
         observation,_=characters.read(batch,'opening',expected_roster=roster)
         if observation['count']!=0 or observation['selected']:raise BatchStopped('opening_selection_unknown')
+        if automatic:
+            route = getattr(batch, 'opening_route', None)
+            if route is not None and route.enter_id == enter_id:
+                visible = {c['character_id'] for c in observation['cards'] if c['trusted']}
+                chosen = automatic_slots(optimizer, route, guild_id, roster, visible, batch.settings.policy.mode)
+                if chosen:
+                    slots = chosen
+                    batch.emit_log('按前两区战斗和公会预置角色选择出发三人，逐张核对邀请。')
         for row in slots:
             attrs=tuple(dict.fromkeys(optimizer.profiles[key].data.get('attribute') for key in row if optimizer.profiles[key].data.get('attribute')))
             observation,matches=nav.seek(batch,enter_id,'opening',observation,row,filters=attrs)

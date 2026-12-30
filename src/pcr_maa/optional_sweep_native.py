@@ -46,7 +46,7 @@ class NativeOptionalSweep:
             raise ValueError('invalid_investigation_stage')
         self.tasker, self.module, self.stage = tasker, module, stage
         self.game_day = current_game_day() if game_day is None else game_day
-        self._entered = False
+        self._counters = None
         self._offered = self._dispatched = None
 
     @staticmethod
@@ -104,10 +104,10 @@ class NativeOptionalSweep:
 
     def read(self):
         from .optional_sweep_navigation import navigate
-        if self._entered:
-            return self.read_stage()
-        reading = navigate(self)
-        self._entered = reading.get('state') == 'ready'
+        reading = self.read_stage() if self._counters is not None else navigate(self)
+        # Keep only the comparison baseline. Never reuse a frame or click target.
+        self._counters = ((reading['remaining'], reading['limit'])
+                          if reading.get('state') == 'ready' else None)
         return reading
 
     def read_stage(self):
@@ -116,9 +116,9 @@ class NativeOptionalSweep:
 
     def quote(self, count):
         from .optional_sweep_quote import quote
-        if not self._entered or self._offered is not None or type(count) is not int or count <= 0:
+        if self._counters is None or self._offered is not None or type(count) is not int or count <= 0:
             raise ValueError('optional_sweep_quote_not_available')
-        offered = quote(self, count)
+        offered = quote(self, count, *self._counters)
         self._offered = deepcopy(offered)
         return offered
 

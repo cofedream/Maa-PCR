@@ -200,15 +200,15 @@ def crt_build_inputs(tmp_path, monkeypatch):
                  'scripts/init-character-data.py', 'src/pcr_maa/character/dataset.py',
                  'src/pcr_maa/character/overrides.json',
                  'scripts/prepare-clan-guide.py', 'scripts/read-clan-trial-proofs.py',
-                 'scripts/install_labyrinth_decision.py', 'scripts/prepare_labyrinth_model.py',
+                 'scripts/prepare_labyrinth_model.py',
                  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/REUSE.md',
-                 'docs/CLAN_CALCULATOR.md', 'docs/LABYRINTH_INTEGRATION.md',
+                 'docs/CLAN_CALCULATOR.md', 'docs/LABYRINTH_INTEGRATION.md', 'docs/LABYRINTH_SCORE.md',
                  'docs/SOURCE_AND_LICENSES.md',
                  'licenses/local-services/SOURCES.json', 'licenses/local-services/PCRCalculator-LICENSE.txt',
                  'licenses/local-services/PCR_Labyrinth_Decision_System-LICENSE.txt',
                  'assets/labyrinth/labyrinth-role-decision.json',
                  'src/pcr_maa/clan_trial_proof.py', 'src/pcr_maa/clan_calculator.py',
-                 'src/pcr_maa/labyrinth/screen_run.py', 'src/pcr_maa/labyrinth/decision_client.py',
+                 'src/pcr_maa/labyrinth/legacy_checkpoint.py', 'src/pcr_maa/labyrinth/screen_inventory_gold.py',
                  'docs/PLAYER_GUIDE.md', 'docs/OFFLINE_UPDATES.md', 'gui/MFAAvalonia/LICENSE',
                  'docs/licenses/synthetic.txt', 'src/pcr_maa/agent_entry.py', 'src/pcr_maa/player_maintenance.py',
                  'assets/resource/pipeline/alpha_entry.json',
@@ -436,13 +436,16 @@ def test_local_service_bridges_resources_and_terms_match_source(crt_build_inputs
     app, output, crt = crt_build_inputs
     report = candidate.build(app, output, vc_redist=crt)
     inventory = {row['path']: row['sha256'] for row in report['files']}
+    from scripts.source_delivery import LABYRINTH_REPLAY_ONLY
+    assert not LABYRINTH_REPLAY_ONLY.intersection(inventory)
+    assert 'scripts/install_labyrinth_decision.py' not in inventory
     for name in ('scripts/read-clan-trial-proofs.py', 'scripts/prepare-clan-guide.py',
                  'scripts/read-guide-snapshot.py', 'scripts/start-labyrinth-owned-agent.py',
-                 'scripts/install_labyrinth_decision.py', 'scripts/prepare_labyrinth_model.py',
+                 'scripts/prepare_labyrinth_model.py',
                  'src/pcr_maa/clan_trial_proof.py', 'src/pcr_maa/clan_calculator.py',
-                 'src/pcr_maa/labyrinth/screen_run.py', 'src/pcr_maa/labyrinth/decision_client.py',
+                 'src/pcr_maa/labyrinth/legacy_checkpoint.py', 'src/pcr_maa/labyrinth/screen_inventory_gold.py',
                  'assets/labyrinth/labyrinth-role-decision.json', 'docs/CLAN_CALCULATOR.md',
-                 'docs/LABYRINTH_INTEGRATION.md', 'docs/SOURCE_AND_LICENSES.md',
+                 'docs/LABYRINTH_INTEGRATION.md', 'docs/LABYRINTH_SCORE.md', 'docs/SOURCE_AND_LICENSES.md',
                  'licenses/local-services/SOURCES.json',
                  'licenses/local-services/PCRCalculator-LICENSE.txt',
                  'licenses/local-services/PCR_Labyrinth_Decision_System-LICENSE.txt'):

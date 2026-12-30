@@ -99,6 +99,44 @@ def test_consensus_still_requires_two_reads_and_both_receipts(monkeypatch, secon
     assert [o['native'] for o in observations]==([{'first':receipt(1),'second':receipt(2)}] if expected else [])
 
 
+@pytest.mark.parametrize('name,count,mark,expected', [
+    ('回生杖×1', 9, 4, True), ('阿尔法金币×3000', 9, 4, False),
+    ('回生杖×1', 8, 4, False), ('回生杖×1', 9, 5, False),
+    ('回生杖×2', 9, 4, False), ('回生杖×1', None, 4, False),
+])
+def test_event_relic_needs_result_count_and_two_matching_map_marks(monkeypatch,name,count,mark,expected):
+    from pcr_maa.labyrinth.battle_runtime import BattlePlanner, Support
+    route=route_for([1,5,3], [3,3,3])
+    start,event,_=route.nodes
+    actor=autoplay.MaaRunActions.__new__(autoplay.MaaRunActions)
+    actor.tasker=object()
+    actor.batch=NS(timings=None,observation=lambda value,**kw:None)
+    actor.stamp=lambda **fields:fields
+    actor.owned=[str(1001+i) for i in range(19)]
+    actor.map_read_nodes=set()
+    actor.stacks={'守备':3}
+    actor.stack_sources={'守备':'choice'}
+    actor.stack_conflicts=set()
+    actor.owned_relic_ids=set()
+    actor.item_results_seen={(route.enter_id,event.block_id,('获得道具',name))}
+    actor.score_assets_enabled=True
+    actor.score_observation=((route.enter_id,start.block_id),dict(relics=8))
+    facts={15001:dict(name='回生杖',relic_mark_id=5,relic_mark_count=1)}
+    models=NS(catalog=NS(rows={'relics':facts}))
+    actor.battle_planner=BattlePlanner(actor,Support(models=models))
+    def read(n):
+        proof=receipt(n)
+        proof['nodes'][0]['name']='LabyRelicBusinessMap'
+        return dict(native=proof,values={'守备':mark},same_frame=True,status='observed',
+                    score_assets=dict(unit_count=19,relic_count=count,gold=10320))
+    replies=iter([read(1),read(2)])
+    monkeypatch.setattr(relics,'read_map_relic_stacks',lambda *a,**kw:next(replies))
+    actor.calibrate_map(route,event)
+    assert actor.stacks['守备']==(4 if expected else 3)
+    assert actor.owned_relic_ids==({15001} if expected else set())
+    assert actor.stack_conflicts==(set() if expected else {'守备'})
+
+
 def test_runner_reuses_only_the_scoped_read_and_preserves_every_input(tmp_path):
     types=[1,2,8]
     route=route_for(types)

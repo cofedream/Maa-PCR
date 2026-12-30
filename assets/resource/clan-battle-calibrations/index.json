@@ -25,9 +25,11 @@
         720
       ],
       "profile_path": "assets/resource/clan-battle-calibrations/cn-bilibili-202612111840/profile.json",
-      "profile_sha256": "61ec67dcece51dcaa95d30c7280bc4b7f495f20751d5bb355af1bceb3638ce91",
+      "profile_sha256": "a833a7ae81c107c1b3bd321c9598b40831ee7394891e9de7ce49b75040c0b4cc",
       "capabilities": [
-        "simulation"
+        "simulation",
+        "formal",
+        "carryover"
       ]
     }
   ]

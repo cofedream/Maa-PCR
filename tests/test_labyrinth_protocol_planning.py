@@ -14,7 +14,7 @@ from pcr_maa.labyrinth.routes import Policy
 from pcr_maa.preset_execution import Journal
 from test_labyrinth import Port
 from test_labyrinth_autoplay import make, route_for, sequence
-from test_labyrinth_screen_run import request_body
+from test_labyrinth_legacy_checkpoint import request_body
 
 
 def summaries(folder):
@@ -69,7 +69,7 @@ def test_shop_planning_does_not_coerce_untrusted_options(option):
 
 def test_score_reference_is_never_retirement_consent(tmp_path):
     port, lines = Port(), []
-    settings = Settings((Goal(1, 2),), policy=Policy(mode='score', target_score=999999))
+    settings = Settings((Goal(1, 2),), difficulty=1, policy=Policy(mode='score', target_score=999999))
     result = Batch(settings, port, Journal(tmp_path), port.binding, log=lines.append).run()
     assert result['batch_complete'] and result['completed'] == {1: 2}
     assert (port.enters, port.retires) == (2, 0)
@@ -85,7 +85,7 @@ def test_compare_the_same_anonymous_map_in_play_and_offline(tmp_path, capsys):
     from scripts.compare_labyrinth_routes import main
 
     port = Port()
-    settings = Settings((Goal(1, 1),), policy=Policy(mode='stable'))
+    settings = Settings((Goal(1, 1),), difficulty=1, policy=Policy(mode='stable'))
     assert Batch(settings, port, Journal(tmp_path), port.binding).run()['batch_complete']
     row, = summaries(tmp_path)
     file, = (tmp_path / 'statistics').glob('*/*.json')
@@ -106,7 +106,7 @@ def test_compare_rejects_untrusted_or_partial_summaries(tmp_path, capsys, fault)
     from scripts.compare_labyrinth_routes import main
 
     port = Port()
-    Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     if fault == 'no_map':
         del row['map_list']
@@ -146,7 +146,7 @@ def test_unavailable_comparison_is_not_a_game_error(tmp_path, monkeypatch):
 
     monkeypatch.setattr(route_planning, 'compare_routes', unavailable)
     port = Port()
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     assert result['batch_complete'] and row['outcome'] == 'cleared'
     assert 'route_estimates' not in row and row['estimated_score'] > 0
@@ -154,7 +154,7 @@ def test_unavailable_comparison_is_not_a_game_error(tmp_path, monkeypatch):
 
 def test_ex_filter_explains_rejection_and_honours_disabled_reroll(tmp_path):
     port, lines = Port(), []
-    settings = Settings((Goal(1, 1),), policy=Policy(mode='score', min_ex_battles=1), reroll=False)
+    settings = Settings((Goal(1, 1),), difficulty=1, policy=Policy(mode='score', min_ex_battles=1), reroll=False)
     result = Batch(settings, port, Journal(tmp_path), port.binding, log=lines.append).run()
     assert result['outcome'] == 'opening_not_matching' and port.retires == 0
     assert any('最多有 0 场 EX' in line for line in lines)
@@ -168,7 +168,7 @@ def test_terminal_score_is_never_authority_for_settlement(tmp_path):
             return dict(super().play(route, batch), clear_verified=False)
 
     port = IncompletePort()
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     assert result['completed'] == {1: 0} and result['outcome'] == 'clear_unknown'
     assert row['outcome'] == 'unknown' and row['settled_score'] is None
@@ -184,7 +184,7 @@ def test_confirmed_defeat_has_its_own_record_and_preserves_legacy_attempts(tmp_p
             assert enter_id == self.enter_id
 
     port = DefeatedPort()
-    result = Batch(Settings((Goal(1, 1, 'attempts'),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1, 'attempts'),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     row, = summaries(tmp_path)
     assert result['batch_complete'] and row['outcome'] == 'failed' and row['settled_score'] is None
     assert (port.enters, port.retires) == (1, 1)
@@ -193,7 +193,7 @@ def test_confirmed_defeat_has_its_own_record_and_preserves_legacy_attempts(tmp_p
 def test_summary_storage_failure_does_not_block_confirmed_clear(tmp_path):
     (tmp_path / 'statistics').write_text('occupied', encoding='utf8')
     port = Port()
-    result = Batch(Settings((Goal(1, 1),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 1),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     assert result['batch_complete'] and result['completed'] == {1: 1}
     assert (tmp_path / 'statistics').read_text(encoding='utf8') == 'occupied'
 
@@ -205,14 +205,14 @@ def test_selected_path_only_supplies_remaining_shop_count():
 
 
 @pytest.mark.parametrize('areas,refresh,start,expected', [
-    ((3, 4, 5), True, 5, 1), ((3, 4, 5), True, 4, 2),
-    ((3, 4, 5), False, 3, 1), ((3, 4), False, 5, 1),
-    ((3, 4, 4, 5), True, 5, 1), ((3, 4, 4), True, 5, 1),
+    ((3, 4, 5), True, 5, 2), ((3, 4, 5), True, 4, 2),
+    ((3, 4, 5), False, 3, 2), ((3, 4), False, 5, 1),
+    ((3, 4, 4, 5), True, 5, 3), ((3, 4, 4), True, 5, 2),
     ((3, 5), False, 5, 1), ((3,), True, 5, 0),
 ])
-def test_budget_only_reserves_for_shops_that_can_trade(areas, refresh, start, expected):
+def test_each_shop_counts_even_on_area_four_without_equal_wallet_reserve(areas, refresh, start, expected):
     from pcr_maa.labyrinth.config import Strategy
-    from pcr_maa.labyrinth.shop_planning import ShopBudget
+    from pcr_maa.labyrinth.shop_planning import choose_shop
 
     settings = Settings((Goal(1, 1),), difficulty=5, refresh_shop=refresh,
                         strategy=Strategy(shop_planning='adaptive', refresh_from_area=start))
@@ -220,15 +220,15 @@ def test_budget_only_reserves_for_shops_that_can_trade(areas, refresh, start, ex
     route = SimpleNamespace(nodes=nodes)
     remaining = remaining_shops_in_route(route, nodes[0], settings=settings)
     assert remaining == expected
-    assert 2400 - ShopBudget(2400, remaining).reserve == 2400 // (1 + expected)
+    offer = dict(kind='relic', rarity=2, price=1820)
+    assert choose_shop(area=areas[0], balance=2400, offers=[offer], final_shop=not remaining).offer is offer
     assert remaining_shops_in_route(route, nodes[-1], settings=settings) == 0
 
 
 def test_only_observed_inventory_ids_reach_the_next_shop(monkeypatch):
     from pcr_maa.labyrinth import shop_execution
     from pcr_maa.labyrinth.config import Strategy
-    from pcr_maa.labyrinth.shop_planning import ShopBudget
-    from test_labyrinth_shop_planning import decision, relic
+    from pcr_maa.labyrinth.shop_planning import choose_shop
 
     received = []
 
@@ -239,10 +239,10 @@ def test_only_observed_inventory_ids_reach_the_next_shop(monkeypatch):
         def run(self, batch, enter_id, block_id, **options):
             received.append((options['remaining_shops'], options['final_shop'], options['owned_relic_ids']))
             if options['area'] == 3:
-                # At 2,400 coins, a false reserve for area 4 would leave only 800.
-                budget = ShopBudget(2400, options['remaining_shops'])
-                assert budget.reserve == 1200
-                assert decision(budget, 2400, [relic(0, 900)]).action == 'buy'
+                # The two later shops used to reduce this visit to 800 coins.
+                assert options['remaining_shops'] == 2
+                offer = dict(kind='relic', rarity=1, price=1170)
+                assert choose_shop(area=3, balance=2400, offers=[offer]).offer is offer
             return {'purchases': [{'inventory_added': True, 'relic_id': 21004},
                                   {'inventory_added': False, 'relic_id': 21003}]}
 
@@ -258,8 +258,9 @@ def test_only_observed_inventory_ids_reach_the_next_shop(monkeypatch):
     for relic_id in (21001, '21002', None, True, -1, 0):
         actions._remember_relic({'inventory_added': True, 'relic_id': relic_id})
     actions.shop(route, route.nodes[1])
+    actions.shop(route, route.nodes[2])
     actions.shop(route, route.nodes[3])
-    assert received == [(1, False, (21001,)), (0, True, (21001, 21004))]
+    assert received == [(2, False, (21001,)), (1, False, (21001, 21004)), (0, True, (21001, 21004))]
 
 
 @pytest.mark.parametrize('event', [1105, 1109, 1113, 1117])

@@ -51,7 +51,7 @@ class Support:
         # The statistics index separately includes guild and difficulty. Do
         # not pool results from different game databases or old selection code.
         digest = getattr(self.database, 'sha256', 'unverified')
-        return f'r3-cn-{digest}-v2' + (f'-{self.revision}' if self.revision else '')
+        return f'r3-cn-{digest}-v3' + (f'-{self.revision}' if self.revision else '')
 
 
 def _load():
@@ -132,6 +132,8 @@ def support(batch):
             batch.checkpoint()
         status = batch._battle_support
         if status.models:
+            if work := getattr(batch, 'battle_work', None):
+                work.prime(status.models)
             version = getattr(status.database, 'version', '')
             source = {'bundled': '内置', 'updated': f'更新版 {status.revision[:8]} '}.get(status.model_source, '本地')
             if status.recovered:
@@ -188,6 +190,8 @@ class BattlePlanner:
         self.actions = actions
         self.status = status
         self.models = status.models
+        self.work = getattr(actions.batch, 'battle_work', None)
+        self.previous = ()
         self.known_relics = frozenset()
         self.losses = {}
         self.used_revive = False
@@ -195,6 +199,8 @@ class BattlePlanner:
 
     def reset(self):
         self.node = self.enemy = self.inventory = self.selector = None
+        self.partial = None
+        self.estimate = ''
         self.fallback = self.status.fallback or 'unsupported'
         self.summary = {}
 
@@ -220,6 +226,31 @@ class BattlePlanner:
                 or self.pause != getattr(b.stopped, 'paused_seconds', 0.)):
             raise BatchStopped('battle_model_context_changed')
 
+    def reconcile_event_relic(self, route, node, totals, marks):
+        """A named event reward needs both the inventory increment and the mark delta."""
+        a = self.actions
+        prior = a.score_observation
+        if (not self.models or route.source != 'protocol' or node.block_type != 5 or not prior
+                or prior[0][0] != route.enter_id or 'relics' not in prior[1]
+                or totals.get('relics') != prior[1]['relics'] + 1):
+            return
+        rows = [s for enter, block, s in a.item_results_seen if (enter, block) == (route.enter_id, node.block_id)]
+        if len(rows) != 1 or len(rows[0]) != 2 or rows[0][0] != '获得道具':
+            return
+        facts = [(rid, r) for rid, r in self.models.catalog.rows['relics'].items()
+                 if rows[0][1] == r['name'] + '×1']
+        if len(facts) != 1:
+            return
+        rid, relic = facts[0]
+        slot = relic['relic_mark_id']
+        if not 1 <= slot <= len(_MARKS) or rid in self.known_relics or rid in a.owned_relic_ids:
+            return
+        mark = _MARKS[slot - 1]
+        if mark not in a.stack_conflicts and marks.get(mark) == a.stacks[mark] + relic['relic_mark_count']:
+            a.owned_relic_ids.add(rid)
+            a.stacks[mark] = marks[mark]
+            a.stack_sources[mark] = 'acquisition'
+
     def _relics_valid(self, relics):
         a = self.actions
         if (type(relics) not in (list, tuple) or len(relics) != self.counts[1]
@@ -234,11 +265,39 @@ class BattlePlanner:
     def before_move(self, runner, route, current, target):
         """Return True if the viewport might have moved and needs a new location."""
         self.reset()
-        if self.models is None or route.source != 'protocol' or target.block_type not in (3, 8):
+        if self.models is None or route.source != 'protocol':
+            return False
+        if self.work and target.block_type in (4, 5):
+            from .event_context import protocol_forecast
+            from .roles import configured_optimizer
+            forecast = protocol_forecast(self.actions, route, target)
+            if forecast.battle.get('models') and forecast.wallet is not None:
+                profiles = configured_optimizer(self.actions.batch.settings.strategy).profiles
+                self.work.prepare_recruits(profiles, forecast, target.block_type == 4)
+        if target.block_type not in (2, 3, 8) and not (self.work and target.block_type == 5):
             return False
         from .battle_enemy import unsupported_reason
-        if unsupported_reason(target, self.models, self.actions.batch.settings.difficulty):
-            return False
+        from .battle_work import ordinary_pool
+        difficulty = self.actions.batch.settings.difficulty
+        self.pool = ()
+        self.wave = False
+        self.kind = {2:'NORMAL', 3:'EX', 8:'BOSS'}.get(target.block_type)
+        if target.block_type == 2:
+            if not self.work:
+                return False
+            self.pool = ordinary_pool(self.models, target.area)
+            if not self.pool:
+                return False
+            if target.quest_id is not None:
+                quest = self.models.catalog.rows['quests'].get(target.quest_id)
+                if not quest or quest['area'] != target.area or quest['quest_type'] != 1:
+                    return False
+                self.pool = (target.quest_id,)
+        elif target.block_type != 5:
+            reason = unsupported_reason(target, self.models, difficulty)
+            self.wave = bool(self.work and target.block_type == 8 and reason == 'enemy_multiple_targets')
+            if reason and not self.wave:
+                return False
         a = self.actions
         b = a.batch
         self.handle = b.game_session(route)
@@ -259,21 +318,21 @@ class BattlePlanner:
         self.fallback = 'inventory'
         self.counts = _counts(a, route, current)
         self.roster = _roles(a)
-        if (not self.counts or self.counts[0] != len(self.roster) or a.stack_conflicts
+        if (not 5 <= len(self.roster) <= 64 or (self.counts and self.counts[0] != len(self.roster))
                 or any(int(uid)*100+1 not in self.models.catalog.rows['units'] for uid in self.roster)):
             return False
-        if (target.block_type == 8 and self.settings.strategy.boss_mode == 'multi'
+        if (not self.work and target.block_type == 8 and self.settings.strategy.boss_mode == 'multi'
                 and len(self.roster) < 15):
             self.fallback = 'unsupported'
             return False
         # Only monotone acquisitions can extend the previous fully observed
         # inventory. Absolute HUD counts and the five mark totals must still agree.
         relics = tuple(sorted(self.known_relics.union(a.owned_relic_ids)))
-        visited = not self._relics_valid(relics)
+        from .battle_relics import can_scan_guild
+        complete = self.counts and self._relics_valid(relics)
+        visited = bool(not complete and self.counts and not a.stack_conflicts and target.block_type != 5
+                       and can_scan_guild(self.models, self.handle.guild_id))
         if visited:
-            from .battle_relics import can_scan_guild
-            if not can_scan_guild(self.models, self.handle.guild_id):
-                return False
             from .battle_inventory import read_relics
 
             def inventory_guard(operation, fields):
@@ -287,12 +346,113 @@ class BattlePlanner:
                 relics = read_relics(a, route, current, self.models,
                                      expected_count=self.counts[1], check_owner=check_owner)
             check_owner()
-            if not relics or not self._relics_valid(relics):
-                return True
-        self.known_relics = frozenset(relics)
-        self.inventory = tuple(sorted(relics))
+            complete = relics and self._relics_valid(relics)
+        if complete:
+            self.known_relics = frozenset(relics)
+            self.inventory = tuple(sorted(relics))
+        elif self.work:
+            self.partial = self._known_assets()
+            if self.partial is None:
+                return visited
+            self.inventory = self.partial[0]
+            self.estimate = 'inventory'
+        else:
+            return visited
         self.fallback = 'enemy'
+        if self.work and self.kind and (self.pool or target.quest_id):
+            self._prepare(target.quest_id or self.pool[len(self.pool)//2])
         return visited
+
+    def _known_assets(self):
+        """A conservative R3 input. Never promote it to a confirmed inventory."""
+        a = self.actions
+        state = map_assets(a, self.route, self.base)
+        if state.get('units') != len(self.roster):
+            return None
+        ids = self.known_relics.union(a.owned_relic_ids)
+        total = state.get('relics')
+        if (len(ids) > 32 or type(total) is int and len(ids) > total
+                or not ids <= self.models.catalog.rows['relics'].keys()):
+            return None
+        gold = state.get('gold') if state.get('gold_verified') and not state.get('conflict') else None
+        return (tuple(sorted(ids)), gold, tuple(a.stacks.get(k) for k in _MARKS), frozenset(a.stack_conflicts),
+                total, state.get('inventory_verified'))
+
+    def _context(self, quest):
+        a = self.actions
+        marks = (self.models.mark_stacks_for_relics(list(self.inventory))
+                 if self.partial else [a.stacks[k] for k in _MARKS])
+        return dict(db_version=self.models.catalog.version, area=self.node.area, difficulty=self.handle.difficulty,
+                    owned_unit_ids=sorted(int(uid)*100+1 for uid in self.roster),
+                    quest_id=quest, alpha_rupee=(self.partial[1] or 0) if self.partial else self.counts[2],
+                    relic_ids=list(self.inventory), mark_stacks=marks,
+                    revive_available=50002 in self.inventory and not self.used_revive)
+
+    def _match(self, ctx, requested, rejected, effective=(), current=()):
+        from .battle_work import Match
+        from .equipment_state import applies
+        a, h, b = self.actions, self.handle, self.actions.batch
+        kind = self.kind
+        s = self.settings.strategy
+        scope = (h.run_id, h.binding.account_id, h.creation_operation_id, h.protocol_map_sha256,
+                 h.route.enter_id, self.node.block_id, h.guild_id, self.pause,
+                 self.status.history_key,
+                 s.special_equipment_mode, tuple(s.special_equipment_battles))
+        shops = ()
+        nodes = b.port.battle_enhancements(self.route.enter_id)
+        if kind == 'NORMAL' and not self.estimate:
+            from .event_context import protocol_boundary
+            from .shop_planning import future_stops
+            forecast = protocol_boundary(a, self.route, self.node)
+            stops = future_stops(forecast)
+            if stops:
+                percent = 100 - 25 * (21 in (nodes or ())) - 10 * (h.guild_id == 3 or 40003 in self.inventory)
+                shops = stops, percent, s.refresh_min_balance
+        if self.estimate == 'ex_sample':
+            # Only the detached R3 input uses the observed tier. Route, owner,
+            # current snapshot and the real challenge stay on the original map.
+            sample = self.enemy['observed_enemy']['sample_quest_id']
+            ctx = dict(ctx, quest_id=sample, area=self.models.catalog.rows['quests'][sample]['area'])
+        # C(12,5)=792. Below the 1024-team budget the search is exhaustive
+        # and effective-role seeding cannot change any lineup or score.
+        return Match(scope, ctx, kind, h.guild_id, nodes, self.settings.policy.mode, requested, rejected,
+                     effective if requested == 1 and len(self.roster) > 12 else (), current, self.pool, shops,
+                     getattr(b, 'formation_edit_seconds', 0.) if current else 0., applies(s, kind),
+                     a.retry_numbers.get(self.node.block_id, 0), self.estimate)
+
+    def _prepare(self, quest):
+        from .battle_selection import _losses
+        a = self.actions
+        ctx = self._context(quest)
+        node = self.node
+        multi = (self.settings.strategy.boss_mode == 'multi'
+                 or node.block_id in getattr(a, 'force_multi_blocks', ()))
+        requested = 3 if node.block_type == 8 and multi else 1
+        excluded = _losses(self.losses.get(node.block_id, ()), set(ctx['owned_unit_ids']))
+        current = self.previous if self.kind == 'NORMAL' and not excluded else ()
+        effective = tuple(int(u)*100+1 for u in a.effective_ids) if excluded else ()
+        self.work.prepare(self.models, self._match(ctx, requested, excluded, effective, current))
+
+    def during_battle(self, node):
+        """A possible retry is useful only after this exact team loses and the enemy is re-read."""
+        from dataclasses import replace
+        from .autoplay import retry_plan
+        from .battle_selection import _losses
+
+        if self.node is not node or self.summary.get('selection') != 'model':
+            return
+        match = self.selector.active_match
+        switched = node.block_id in self.actions.force_multi_blocks
+        plan = retry_plan(self.settings.strategy, match.kind == 'BOSS', switched, match.retry)
+        if not plan:
+            return
+        retry, multi = plan
+        owned = set(match.context['owned_unit_ids'])
+        failed = _losses([t for t in self.selector.last['teams'] if len(t) == 5], owned)
+        candidate = replace(match, retry=retry, rejected=match.rejected | failed,
+                            current=(), swap_seconds=0., requested=3 if multi else match.requested,
+                            effective=() if multi else match.effective)
+        self.work.prepare(self.models, candidate)
 
     def observe(self, scene, node, *, detail=None):
         if self.inventory is None or node is not self.node:
@@ -300,16 +460,73 @@ class BattlePlanner:
         from .battle_enemy import capture_enemy
         self._check()
         self.enemy = None
-        if scene.kind != ('ex_challenge' if node.block_type == 3 else 'boss_challenge'):
-            return
         a = self.actions
-        result = capture_enemy(a.tasker, a.stamp, a.batch, self.route, node, scene, self.models,
-                               timings=a.batch.timings, detail=detail)
+        event = node.block_type == 5
+        self.estimate = 'inventory' if self.partial else ''
+        if event:
+            from .battle_work import ordinary_pool
+            self.kind = {'normal_challenge':'NORMAL', 'ex_challenge':'EX'}.get(scene.kind)
+            if not self.kind:
+                return
+            self.pool = ordinary_pool(self.models, node.area) if self.kind == 'NORMAL' else ()
+            self.estimate = 'event'
+        elif scene.kind != {2:'normal_challenge', 3:'ex_challenge', 8:'boss_challenge'}[node.block_type]:
+            return
+
+        def wave(qid, identity):
+            return dict(quest_id=qid, observed_enemy=dict(identity=identity, enter_id=self.route.enter_id,
+                        block_id=node.block_id, server_quest_id=node.quest_id, challenge=scene.kind))
+
+        if self.kind == 'NORMAL':
+            if not self.pool:
+                return
+            result = wave(node.quest_id or self.pool[len(self.pool)//2],
+                          'protocol_wave' if node.quest_id else 'normal_pool')
+        elif self.wave:
+            result = wave(node.quest_id, 'protocol_wave')
+        else:
+            self.pool = ()
+            result = ({} if event else capture_enemy(a.tasker, a.stamp, a.batch, self.route, node, scene,
+                                                       self.models, timings=a.batch.timings, detail=detail))
+            if self.work and result.get('ex_sample'):
+                local, sample = result['ex_sample']
+                self.estimate = 'ex_sample'
+                result = wave(local, 'ex_pool')
+                result['observed_enemy']['sample_quest_id'] = sample
+            # Missing details may still leave a matching EX guide or a protocol boss ID.
+            elif self.work and (event or result.get('reason') in (
+                    'enemy_panel_unreadable', 'enemy_detail_unverified', 'enemy_duplicate_frame',
+                    'enemy_panel_layout', 'enemy_reader_unavailable', 'enemy_invalid_panel')):
+                self.estimate = self.estimate or 'enemy'
+                if self.kind == 'BOSS':
+                    result = wave(node.quest_id, 'protocol_wave')
+                else:
+                    from .battle_enemy import ex_pool
+                    self.pool = ex_pool(self.models.catalog.rows, node.area, a.encounter,
+                                        a.encounter_targets, node.quest_id)
+                    if self.pool:
+                        result = wave(self.pool[len(self.pool)//2], 'ex_pool')
         self._check()
         if result.get('observed_enemy') and result.get('quest_id'):
             self.enemy = result
             self.retry = a.retry_numbers.get(node.block_id, 0)
             self.observed_at = monotonic()
+            if self.work:
+                self._prepare(result['quest_id'])
+
+    def observe_boss_retry(self, route, node):
+        """The owned retry may return directly to formation, with no challenge panel."""
+        if (not self.work or self.inventory is None or self.node is not node or route is not self.route
+                or node.block_type != 8 or not node.quest_id or not self.losses.get(node.block_id)):
+            return
+        self._check()
+        self.estimate = 'inventory' if self.partial else ''
+        self.enemy = dict(quest_id=node.quest_id, observed_enemy=dict(identity='protocol_retry',
+                          enter_id=route.enter_id, block_id=node.block_id,
+                          server_quest_id=node.quest_id, challenge='team'))
+        self.retry = self.actions.retry_numbers.get(node.block_id, 0)
+        self.observed_at = monotonic()
+        self._prepare(node.quest_id)
 
     def _current(self):
         self._check()
@@ -318,24 +535,22 @@ class BattlePlanner:
                 or getattr(a, 'battle_planner', None) is not self
                 or self.retry != a.retry_numbers.get(node.block_id, 0)
                 or self.roster != _roles(a) or self.counts != _counts(a, self.route, self.base)
-                or not self._relics_valid(self.inventory)
+                or (self.partial != self._known_assets() if self.partial else not self._relics_valid(self.inventory))
                 or not 0 <= monotonic() - self.selection_start <= 300):
             raise BatchStopped('battle_model_context_changed')
-        data = dict(db_version=self.models.catalog.version, area=node.area, difficulty=self.handle.difficulty,
-                    owned_unit_ids=sorted(int(uid)*100+1 for uid in self.roster),
-                    quest_id=self.enemy['quest_id'], alpha_rupee=self.counts[2],
-                    relic_ids=list(self.inventory), mark_stacks=[a.stacks[k] for k in _MARKS],
-                    revive_available=50002 in self.inventory and not self.used_revive)
+        data = self._context(self.enemy['quest_id'])
         return dict(verified=True, enter_id=self.route.enter_id, block_id=node.block_id, context=data,
                     observed_enemy=self.enemy['observed_enemy'], effective_ids=tuple(a.effective_ids),
-                    roster=self.roster, retry_number=self.retry,
+                    enhancements=a.batch.port.battle_enhancements(self.route.enter_id) if self.work else None,
+                    roster=self.roster, retry_number=self.retry, estimate=self.estimate,
+                    partial_defense=a.stacks.get('守备') if self.partial else None,
                     failed_teams=tuple(a.failed_teams.get(node.block_id, ())),
                     prior_losses=tuple(self.losses.get(node.block_id, ())))
 
     def bind(self, route, node, kind):
         self.summary = {}
         self.selector = None
-        if kind not in ('EX', 'BOSS') or node is not self.node or self.enemy is None:
+        if kind not in ('NORMAL', 'EX', 'BOSS') or node is not self.node or self.enemy is None:
             return None
         if route is not self.route:
             raise BatchStopped('battle_model_context_changed')
@@ -352,6 +567,8 @@ class BattlePlanner:
             return None
         from .battle_selection import BattleSelector
         self.selector = BattleSelector(self.models, self._current)
+        if self.work:
+            self.selector.work, self.selector.match = self.work, self._match
         return self.selector
 
     @contextmanager
@@ -388,7 +605,10 @@ class BattlePlanner:
             yield
 
     def prepared(self, node, receipt):
-        if node.block_type not in (3, 8):
+        if node.block_type != 8:
+            team = receipt.get('team') or ()
+            self.previous = tuple(sorted(int(uid)*100+1 for uid in team)) if len(team) == 5 else ()
+        if node.block_type not in (3, 8) and not (self.work and node.block_type in (2, 5)):
             return
         d = self.selector.last if self.selector is not None else {}
         info = dict(selection=d.get('source', 'rules'))
@@ -400,8 +620,12 @@ class BattlePlanner:
             if teams != d['teams']:
                 raise BatchStopped('battle_model_context_changed')
             info.update(candidates=d['candidates'], identity=d['identity'])
-            source = '战前画面匹配，协议无关卡编号' if d['identity'] == 'panels_only' else '协议与画面一致'
-            detail = f"战斗模型选队，比较 {d['candidates']} 个候选，计算 {info['decision_ms']} 毫秒，{source}"
+            source = {'normal_pool':'普通关卡按本区三组代表敌人估算', 'protocol_wave':'已核对协议波次和挑战页',
+                      'protocol_retry':'战败后直接返回编队，沿用本场协议首领',
+                      'ex_pool':'按本区 EX 挑战特征估算', 'panels_only':'战前画面匹配，协议无关卡编号'}.get(d['identity'], '协议与画面一致')
+            if self.estimate == 'ex_sample':
+                source = '按画面等级和满血值匹配同阵容 EX 样本'
+            detail = f"R3 战斗模型选队，比较 {d['candidates']} 个候选，前台选队 {info['decision_ms']} 毫秒，{source}"
         else:
             reason = self.fallback
             if d:
@@ -409,14 +633,42 @@ class BattlePlanner:
             # Keep the history category readable by existing clients. The live log
             # below retains the specific repair instructions for the bundled files.
             info['fallback'] = 'runtime' if reason == 'bundled_model_invalid' else reason
-            detail = f'{_REASONS[reason]}，按原规则选队'
+            size = len(receipt.get('team') or ())
+            if reason == 'inventory' and 0 < size < 5 and size == len(self.actions.owned):
+                detail = f'只有 {size} 名角色，全部上阵'
+            else:
+                detail = f'{_REASONS[reason]}，按原规则选队'
+        if d.get('simulation'):
+            for field in ('simulation', 'precomputed', 'simulated', 'trials', 'wins', 'samples',
+                          'remaining', 'deviation', 'coins', 'gear'):
+                if field in d:
+                    info[field] = d[field]
+            if d.get('precomputed'):
+                detail += '，采用后台预计算'
+            if d['simulation'] == 'partial':
+                missing = {'inventory':'遗物、印记或金币未核全', 'enemy':'敌方详情未核全',
+                           'event':'事件战按本区敌人估算', 'ex_sample':'本区敌方数值与画面不同'}[self.estimate]
+                detail += f'，{missing}，仅用已知资料进行 R3 估算'
+            elif d['simulation'] == 'adopted':
+                detail += (f"，精算首队 {d['wins']}/{d['samples']} 胜，胜场平均剩 {d['remaining']} 秒"
+                           f"，预计胜利金币 {d['coins']}")
+                if d.get('gear'):
+                    detail += f"，按自动穿戴 {d['gear']} 件五星装备估算"
+            else:
+                reason = {'frontline':'首队前排不合格', 'warming':'素材准备中', 'busy':'服务正忙', 'failed':'请求或输入无效', 'timeout':'等待超时',
+                          'enhancements':'缺少完整强化', 'no_win':'没有模拟胜场'}.get(d['simulation'], '未启用')
+                detail += f'，精算{reason}，采用 R3'
         self.summary = info
         self.actions.batch.emit_log(f'地块 {node.block_id} · {detail}。已读回编队，尚未开战。')
 
     def finish(self, node, result):
+        if self.work and result.get('outcome') != 'defeated':
+            self.work.discard()
         if result.get('outcome') == 'revived':
             self.used_revive = True
         if self.node is node:
             self.enemy = self.selector = None
+            if result.get('outcome') == 'defeated':
+                self.started = monotonic()
             if self.inventory:
                 self.fallback = 'enemy'

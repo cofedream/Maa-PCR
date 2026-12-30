@@ -293,7 +293,9 @@ def test_retry_requires_a_start_sent_and_observed_by_this_worker(tmp_path, succe
     from pcr_maa.labyrinth.screen_run_store import ScreenRunStore
 
     binding = dict(server='cn', device='test-device', account_id=123)
-    settings = Settings.parse(dict(version=1, difficulty=5, goals=[dict(guild_id=1, clears=1)]))
+    # Recorded boss starts include three teams from the old multi-team setting.
+    settings = Settings.parse(dict(version=1, difficulty=5, goals=[dict(guild_id=1, clears=1)],
+                                   strategy=dict(boss_mode='multi', single_boss_retry_count_before_multi=2)))
     store = ScreenRunStore(tmp_path, binding, settings.payload())
     progress = _owned_encounter(kind)
     start_action = progress['last_action']

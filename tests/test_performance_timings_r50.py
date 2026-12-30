@@ -67,6 +67,7 @@ def test_business_phase_transitions_reuse_one_scalar_collector(monkeypatch):
     (asyncio.CancelledError(), 'unknown')])
 def test_protocol_measurement_never_logs_fields_or_changes_send_count(error, outcome):
     client = LabyrinthClient.__new__(LabyrinthClient)
+    client.request_sequence = 0
     client.timings = timing.Timings()
     calls = []
     async def wire(endpoint, fields):
@@ -81,6 +82,7 @@ def test_protocol_measurement_never_logs_fields_or_changes_send_count(error, out
         with pytest.raises(type(error)):
             asyncio.run(client._request_locked(Endpoint.ENTER, fields))
     assert calls == [(Endpoint.ENTER, fields)]
+    assert client.request_sequence == 1
     encoded = json.dumps(client.timings.payload())
     assert 'synthetic-password' not in encoded and 'synthetic-access-key' not in encoded
     assert client.timings.payload()['protocol_request']['labels']['labyrinth/enter']['outcomes'] == {outcome: 1}

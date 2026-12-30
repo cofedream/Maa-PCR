@@ -4,7 +4,7 @@ import json,sys
 import pytest
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'src'))
 from pcr_maa.labyrinth.config import Strategy
-from pcr_maa.labyrinth.events import CHAIN_DECISIONS,CHAIN_POLICIES,Choice,Planner
+from pcr_maa.labyrinth.events import CHAIN_DECISIONS,CHAIN_POLICIES,Choice,Planner,EventForecast,Evaluation
 from pcr_maa.labyrinth.strategies import MARKS
 
 CHAINS=((2315,23151,23152),(3315,33151,33152),(2316,23161,23162),(3316,33161,33162))
@@ -13,13 +13,14 @@ def button(choice_id,slot,enabled=1.0):return Choice(choice_id,slot,(0,0,20,20),
 
 def planner(policy,utilities):
     value=Planner(object(),chain_policy=policy)
-    value.utilities=lambda ids,*a,**k:{choice_id:utilities[choice_id] for choice_id in ids}
+    value.evaluations=lambda ids,*a,**k:{uid:Evaluation(utilities[uid],0,0,'fixture') for uid in ids}
     return value
 
 @pytest.mark.parametrize('event,continue_id,stop_id',CHAINS)
 @pytest.mark.parametrize('policy',CHAIN_POLICIES)
 def test_chain_policy_selects_the_configured_branch(event,continue_id,stop_id,policy):
-    decision=planner(policy,{stop_id:5,continue_id:3}).decide(event,[button(stop_id,0),button(continue_id,1)],(),object(),dict.fromkeys(MARKS,0),trusted=True)
+    decision=planner(policy,{stop_id:5,continue_id:3}).decide(event,[button(stop_id,0),button(continue_id,1)],(),object(),dict.fromkeys(MARKS,0),trusted=True,
+        forecast=EventForecast(state=dict(gold=6000, gold_verified=True)))
     expected=continue_id if policy=='continue' else stop_id
     assert decision.action_safe is True and decision.choice.choice_id==expected
 

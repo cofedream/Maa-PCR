@@ -111,16 +111,19 @@ def test_receipts_distinguish_http_suggestion_from_dispatched_choice(tmp_path):
     from types import SimpleNamespace
     from pcr_maa.labyrinth.decision_receipts import DecisionReceipts
     from pcr_maa.labyrinth.screen_port import ScreenGamePort
-    from pcr_maa.labyrinth import screen_relic_choice
+    from pcr_maa.labyrinth import screen_link_choice
 
-    observation = dict(scene='relic_choice', handler='encounters', frame='f' * 64,
-                       choices=relics()['choices'], candidate_actions=[
-                           dict(type='select_relic', choice_num=1, relic_id=40001)])
+    # Free relics now use the verified local tier. LINK tickets still request
+    # and dispatch the external recommendation, exercising the full receipt path.
+    tickets = dict(choices=[dict(choice_num=1, ticket_id=40001, count=1, token='never_send')])
+    observation = dict(scene='ticket_choice', handler='encounters', frame='f' * 64,
+                       choices=tickets['choices'], candidate_actions=[
+                           dict(type='select_ticket', choice_num=1, ticket_id=40001)])
     game = object.__new__(ScreenGamePort)
     game._latest = observation
     game._checkpoint = lambda: None
     game.runtime = SimpleNamespace(timings=SimpleNamespace(measure=lambda _: nullcontext()))
-    game._prepare = lambda name: SimpleNamespace(choose=screen_relic_choice.choose,
+    game._prepare = lambda name: SimpleNamespace(choose=screen_link_choice.choose,
                                                  dispatch=lambda *_: 'clicked')
     calls = []
     def reply(request):
@@ -133,7 +136,7 @@ def test_receipts_distinguish_http_suggestion_from_dispatched_choice(tmp_path):
     with ScreenDecisionClient(component(reply, calls), receipts=DecisionReceipts(tmp_path)) as client:
         progress = dict(state(), actual_difficulty=5)
         client.begin_frame(observation['frame'])
-        assert game.suggest(client, 'relic_choice', relics(), observation,
+        assert game.suggest(client, 'ticket_choice', tickets, observation,
                             dict(progress, owned_unit_ids=None)) is None
         assert not calls
         action = game.choose_action(observation, progress, client)

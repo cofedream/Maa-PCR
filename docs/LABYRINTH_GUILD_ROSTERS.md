@@ -3,11 +3,20 @@
 GUI 的「各公会开局三人候选」按公会内嵌展示：第一行是公会名和三个槽位，下一行是该公会可选角色（头像+名称），已选角色高亮并标注槽位号；点角色加入空槽位，再点一次移除。
 本文件记录预置名单的来源与内容；实际数据在 `gui/MFAAvalonia/MFAAvalonia/Pcr/labyrinth-guilds.json`（GUI 内嵌资源，按人物分组，`units` 为角色图鉴 ID）。
 
+## 群测 2 的开局阵容
+
+三个槽位都留空的公会会跟随新默认。已自定义的公会保留原有三个槽位和各槽候选的先后顺序。要恢复默认，请清空该公会的全部三个槽位。
+
+- **破晓之星**第二槽优先选 1088 优衣（新年），同一画面没有可靠的 1088 时可选 1002 优衣。第三槽仍为 1003、1801、1225，保留原来的不可选提示。
+- **伊丽莎白牧场**默认依次选 1033 真阳、1026 铃、1038 栞。要继续使用原阵容，可以手动填写 1038 栞、1026 铃、1128 真阳（游骑兵）。
+
+两处调整参考 [Flysky701 的开局配置](https://github.com/Flysky701/LimingjieDesktop/blob/6271e88f03948c622f64126cbc16b37b24d50bc3/desktop/core/src/main/kotlin/com/landosol/toolbox/labyrinth/LabyrinthOpeningRosterPolicy.kt#L145-L225)，已核对国服 `202612111840` 的公会归属、迷宫单位和本地可选名单。两个公会的新默认都还需要实机确认。
+
 ## 来源
 
 - 1–5 号公会来自 2026-10-17 游戏内「角色选择」截图，按顺序对应：美食殿堂、破晓之星、咲恋救济院、王宫骑士团、拉比林斯。
 - 6–10 号公会（慈乐之音、恶魔伪王国军、伊丽莎白牧场、墨丘利财团、暮光流星群）是 2026-11-13 游戏内容更新后新增的出发公会，名单由 B服 11.7.2 masterdata 的「单位公会归属」（`unit_profile` 表）推导：取该公会全部已上线变体，排除 `18xx` 公主／特殊形态与未实装单位；`persons` 分组按人物推导，组内按图鉴 ID 升序排列。
-- 6–10 号公会的**默认开局三人候选**来自上游项目的后续提交：`SatenRuiko10032/limingjie-assistant` 的 `sync/10087-batches` 分支 `a9ac22e67d3b6dc4ff4a90cd1d40089bdaef90a6`（2026-11-13，「新增5个公会与开局角色配置」）。上游把 `guild_id` 6–10 标为占位；本地协议同样按序号 1–10 使用。同步范围与缺口见 `LABYRINTH_UPSTREAM_PARITY.md`；默认候选本身仍待 6–10 号公会的实机开局验证。
+- 6–10 号公会的**初版默认开局三人候选**来自上游项目的后续提交：`SatenRuiko10032/limingjie-assistant` 的 `sync/10087-batches` 分支 `a9ac22e67d3b6dc4ff4a90cd1d40089bdaef90a6`（2026-11-13，「新增5个公会与开局角色配置」）。上游把 `guild_id` 6–10 标为占位；本地协议同样按序号 1–10 使用。初版同步范围与后续通关记录见 `LABYRINTH_UPSTREAM_PARITY.md`。
 - GUI 的「各公会开局三人候选」会逐槽回显内置默认：未自定义时显示「使用内置默认」并列出三个槽位实际会用的角色；5 号公会另显示「公会附赠（不可编辑）：1068 菈比莉斯塔」。默认候选若不在本公会可选名单里（如破晓之星的 1801 公主形态），回显时标注「（当前公会不可选）」，不改变上游原始优先级。切换账号后方案标签和默认名单会按新账号重新刷新。显示数据写在 `labyrinth-guilds.json` 的 `defaults` / `granted`，仅供回显；实际执行仍由 Python 的 `UPSTREAM_OPENING_SLOTS`（`strategies.py`）决定，两者由 `tests/test_labyrinth_guild_range.py` 校验完全一致。
 - 2026-11-13 用游戏内「角色选择」截图逐张核对全部 5 个新增公会（慈乐之音／恶魔伪王国军／伊丽莎白牧场／墨丘利财团／暮光流星群）：人物、每人变体数量与元素（火水风光暗）全部与预设一致，未发现预设外角色。游戏内列表按玩家选择的「拼音顺序」排序，与这里的推导顺序不同，不影响名单数据。
 - 截图中的卡片名与头像用客户端初始化的 `assets/character-pack` 图鉴/头像逐个核对；1–5 号公会的顺序为游戏里的显示顺序，6–10 号公会为推导顺序。
@@ -15,7 +24,7 @@ GUI 的「各公会开局三人候选」按公会内嵌展示：第一行是公�
 - 名单共 142 个图鉴单位（1–5 号 70 个，6–10 号 72 个）。公主系列、霸瞳天星、阿斯特赖亚、真龙、新年静流/璃乃等未出现的形态仍未列入。
 - 角色 ID、名称、别名、头像来自 `assets/character-pack/characters.json` 与 `icons.json`（由 `scripts/init-character-data.py` 初始化），不复制数据。
 - 选择器逻辑：`gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthCharacters.cs`、`PcrLabyrinthRoster.cs`、`PcrLabyrinthSettings.cs`。
-- 保存格式不变：`opening_rosters` 仍是 `公会 → 三个槽位 → 每槽角色 ID 列表`；三个槽位都留空 = 沿用上游默认（`src/pcr_maa/labyrinth/strategies.py` 的 `UPSTREAM_OPENING_SLOTS`，`opening.py` 复用同一份）。1–5 号默认沿用固定上游；6–10 号默认候选 2026-11-13 从上游新增提交同步（见「来源」）。GUI 不需要为 6–10 号公会强制选人；只选了一部分槽位时仍需补满三个。旧配置里同一槽位的多候选优先级仍会按原顺序读取，可在界面上逐个点掉。
+- 保存格式不变：`opening_rosters` 仍是 `公会 → 三个槽位 → 每槽角色 ID 列表`；三个槽位都留空 = 沿用上游默认（`src/pcr_maa/labyrinth/strategies.py` 的 `UPSTREAM_OPENING_SLOTS`，`opening.py` 复用同一份）。本次调整只涉及破晓之星和伊丽莎白牧场。GUI 不需要为 6–10 号公会强制选人；只选了一部分槽位时仍需补满三个。旧配置里同一槽位的多候选优先级仍会按原顺序读取，可在界面上逐个点掉。
 
 ## 名单
 
@@ -127,9 +136,7 @@ GUI 的「各公会开局三人候选」按公会内嵌展示：第一行是公�
   仍按原路径识别。
 - Python `MaaOpening.invite` 读取该公会的 `guild_units`，作为 `expected_roster` 传给
   `read` / `CharacterNavigation` / `ToggleOnce` / `InviteOnce`。
-- 6–10 号公会的三人候选：`opening_rosters` 没有这三个槽位时沿用同步来的上游默认
-  （2026-11-13 上游提交，见「来源」）；GUI 未自定义时会逐槽回显这份默认，也可以显式
-  覆盖。1–5 号公会缺省仍使用同一张默认表。`MaaOpening.invite` 与旧的
+- `opening_rosters` 中没有某个公会的条目时，账号协议和免协议模式都使用该公会的内置默认，GUI 会逐槽回显。`MaaOpening.invite` 与旧的
   `opening_roster` / `next_opening_role` 辅助函数共用 `strategies.py` 的
   `UPSTREAM_OPENING_SLOTS`（1–10 号公会），不会出现两套默认。没有默认候选的公会
   仍以 `opening_roster_required` 停止，不会借用其他公会的候选。

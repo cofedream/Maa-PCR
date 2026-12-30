@@ -93,6 +93,10 @@ def parse_index(root, data):
     return index
 
 
+def valid_period(value):
+    return type(value) is str and re.fullmatch(r'[0-9]{4}-(?:0[1-9]|1[0-2])', value) is not None
+
+
 def read_profile(root, entry):
     _, data = _read(root, entry['profile_path'], entry['profile_sha256'], limit=4 * 1024 * 1024)
     calibration = _json(data)
@@ -100,7 +104,7 @@ def read_profile(root, entry):
     profile_keys = PROFILE_KEYS
     if type(calibration) is dict and calibration.get('version') == 2:
         profile_options |= {'boss_targets', 'phase_labels', 'daily', 'support_modes', 'auto_battle',
-                            'simulation_targets', 'formal_targets', 'carryover_targets'}
+                            'simulation_targets', 'formal_targets', 'carryover_targets', 'layout_period'}
         if calibration.get('support_modes') == ['none']:
             profile_keys = PROFILE_KEYS - {'support'}
             profile_options.add('support')
@@ -111,6 +115,10 @@ def read_profile(root, entry):
             or calibration.get('server') != entry['server']
             or calibration.get('frame_size') != entry['frame_size']):
         raise ValueError('clan_battle_calibration_not_reviewed_device_profile')
+    if 'layout_period' in calibration and (not valid_period(calibration['layout_period'])
+            or not calibration.get('pages', {}).get('boss_detail', {}).get('nameplate_levels')
+            or calibration.get('support_modes') != ['none']):
+        raise ValueError('clan_battle_layout_invalid')
     return calibration
 
 
@@ -135,7 +143,8 @@ def resolve_profile_files(root, calibration, capabilities):
             if type(daily['execution']) is not dict:
                 raise ValueError('clan_battle_daily_execution_calibration_missing')
             sample_sections.append(daily['execution'])
-            for name in ('start_confirmation', 'carry_start_confirmation', 'result_reward'):
+            for name in ('start_confirmation', 'carry_start_confirmation', 'result_reward',
+                         'post_kill_reward', 'post_kill_refund'):
                 if name in daily['execution']:
                     if type(daily['execution'][name]) is not dict:
                         raise ValueError('clan_battle_daily_dialog_calibration_invalid:' + name)

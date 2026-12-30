@@ -211,6 +211,17 @@ def _target_rows(calibration, capability):
 
 def _require_target_scope(calibration, plan, capability):
     reviewed = _target_rows(calibration, capability)
+    if 'layout_period' in calibration:
+        from .clan_battle_calibration_data import valid_period
+        period, boss, phase = plan.get('period'), plan.get('boss'), plan.get('phase')
+        if valid_period(period) and period >= calibration['layout_period'] and type(boss) is int and 1 <= boss <= 5:
+            levels = calibration['pages']['boss_detail']['nameplate_levels']
+            phases = (calibration['actions']['select_difficulty']['choices'] if capability == 'simulation'
+                      else calibration['phase_labels'].values())
+            for candidate in ('B', 'C') if phase == 'BC' else (phase,):
+                if candidate in phases and candidate in levels:
+                    return candidate
+        raise RuntimeError('clan_battle_' + capability + '_target_uncalibrated')
     if reviewed is None:
         return None
     if type(plan.get('boss')) is not int:
@@ -228,7 +239,7 @@ def _difficulty_phase(calibration, plan):
             or any(type(row) is not dict or set(row) != {'label', 'selected'} for row in choices.values())):
         raise ValueError('clan_battle_calibration_difficulty_invalid')
     allowed = ('B', 'C') if plan['phase'] == 'BC' else (plan['phase'],)
-    if 'simulation_targets' in calibration:
+    if 'simulation_targets' in calibration or 'layout_period' in calibration:
         return _require_target_scope(calibration, plan, 'simulation')
     phase = next((phase for phase in allowed if phase in choices), None)
     if phase is None:
@@ -351,9 +362,10 @@ def require_battle_speed(calibration, plan, battle_speed):
         raise ValueError('clan_battle_speed_invalid')
     if battle_speed != 1 and (plan.get('switches') or battle_speed not in calibration.get('auto_battle', {}).get('speeds', [])):
         raise RuntimeError('clan_battle_auto_speed_uncalibrated')
-    if 'simulation_targets' in calibration:
+    if 'simulation_targets' in calibration or 'layout_period' in calibration:
         phase = _difficulty_phase(calibration, plan)
-        speeds = _target_rows(calibration, 'simulation')[(plan['period'], phase, plan['boss'])]
+        rows = _target_rows(calibration, 'simulation') or {}
+        speeds = rows.get((plan['period'], phase, plan['boss']), (2,))
         if speeds is not None and battle_speed not in speeds:
             raise RuntimeError('clan_battle_auto_speed_uncalibrated')
 
@@ -600,7 +612,7 @@ def calibration_pipeline(calibration, plan, *, capability='simulation'):
         for mode in ('simulation', 'formal', 'carryover'):
             if mode + '_targets' in calibration:
                 raise ValueError('clan_battle_' + mode + '_targets_invalid')
-    if capability in ('formal', 'carryover'):
+    if capability in ('formal', 'carryover') or 'layout_period' in calibration:
         _require_target_scope(calibration, plan, capability)
     support_scope = calibration.get('support_modes')
     if 'support_modes' in calibration and (not modern or support_scope != ['none']):
@@ -879,8 +891,8 @@ class ClanPageFields:
 class ClanBattlePage(ClanPageFields, CustomRecognition):
     def __init__(self, plan, calibration, support_unit_id=None):
         super().__init__()
-        if 'simulation_targets' in calibration:
-            # Every inherited identity, including a resumed formation, must use the reviewed stage.
+        if 'simulation_targets' in calibration or 'layout_period' in calibration:
+            # Keep resumed formations bound to the same selected stage.
             plan = dict(plan, phase=_difficulty_phase(calibration, plan))
         self.plan, self.calibration, self.support_unit_id = plan, calibration, support_unit_id
         self.modern = calibration.get('version') == 2
@@ -1167,7 +1179,7 @@ def _detail(receipt):
         raise RuntimeError('clan_battle_native_detail_unknown') from None
 
 
-def _static_simulation_result_tail(directory, after, through, started_ns, ended_ns):
+def _result_timeout_tail(directory, after, through, started_ns, ended_ns):
     """Look only at this wait's saved observations. No new capture or game input."""
     # At most 32 consecutive unknown-page observations, spanning at least 20 s.
     # File times delimit saved observations, not the emulator's capture clock.
@@ -1175,6 +1187,7 @@ def _static_simulation_result_tail(directory, after, through, started_ns, ended_
     if through - after < count:
         return False
     reference, newest, later, tasks = None, None, ended_ns, set()
+    header, moving = None, False
     try:
         for number in range(through, through - count, -1):
             stem = directory / f'{number:03d}-GTChoose'
@@ -1197,16 +1210,26 @@ def _static_simulation_result_tail(directory, after, through, started_ns, ended_
                 return False
             tasks.add(task)
             data = frame.read_bytes()
+            if not data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x05\x00\x00\x00\x02\xd0'):
+                return False
             if reference is None:
-                # Check the 1280x720 PNG header before decoding one representative.
-                if not data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x05\x00\x00\x00\x02\xd0'):
-                    return False
-                native.read_image(frame)
+                header = native.read_image(frame)[:88].copy()
                 reference, newest = data, stamp
             elif data != reference:
-                return False
+                # The portraits and skill effects can keep moving after combat stalls.
+                # Compare the complete normalized HUD strip, never infer a result or
+                # the cause of a timeout from it. Ignore empty bars / blank frames.
+                if not moving:
+                    for region in (header[44:81, 20:225], header[52:86, 704:937], header[16:52, 1040:1128]):
+                        if region.min() == region.max():
+                            return False
+                if not (native.read_image(frame)[:88] == header).all():
+                    return False
+                moving = True
             later = stamp
-        return newest - later >= 20 * second
+        if newest - later < 20 * second:
+            return False
+        return 'header_static' if moving else 'static'
     except Exception:
         # Missing, unreadable or malformed evidence must not mask the timeout.
         return False
@@ -1315,6 +1338,20 @@ class NativeClanBattle(NativeGuideTrial):
             if str(exc).startswith('guide_trial_disconnected_6002:'):
                 raise RuntimeError('clan_battle_disconnected_6002:battle_start=' + self.battle_start) from exc
             raise
+
+    def _wait_for_battle_result(self, names, *, formal):
+        """Classify only a full result wait timeout, never retry the start."""
+        after, started_ns = self.sequence, time.time_ns()
+        try:
+            return self.wait(names, seconds=360)
+        except RuntimeError as exc:
+            if type(exc) is not RuntimeError or exc.args != ('guide_trial_page_timeout',):
+                raise
+            tail = _result_timeout_tail(self.directory, after, self.sequence, started_ns, time.time_ns())
+            if formal and not tail:
+                raise
+            mode = 'daily' if formal else 'simulation'
+            raise RuntimeError(f"clan_battle_{mode}_result_{tail or 'timeout'}") from exc
 
     def wait(self, names, *, seconds=30):
         budget = getattr(self, '_simulation_navigation_budget', None)
@@ -1747,7 +1784,7 @@ class NativeClanBattle(NativeGuideTrial):
                 if detail['boss'] != plan['boss'] or detail['simulation'] is not True:
                     raise RuntimeError('clan_battle_simulation_navigation_changed')
                 detail, _ = self.read_page('boss_detail')
-                if 'simulation_targets' in self.calibration:
+                if 'simulation_targets' in self.calibration or 'layout_period' in self.calibration:
                     phases = (_difficulty_phase(self.calibration, plan),)
                 else:
                     phases = ('B', 'C') if plan['phase'] == 'BC' else (plan['phase'],)
@@ -2403,15 +2440,7 @@ class NativeClanBattle(NativeGuideTrial):
         elif (self.calibration and self.calibration.get('auto_battle') and not plan['switches']
                 and opening.get('opening_direct') is True):
             settings['battle_speed'] = self.battle_speed
-        after, started_ns = self.sequence, time.time_ns()
-        try:
-            self.wait(['CBPage_result'], seconds=360)
-        except RuntimeError as exc:
-            if type(exc) is not RuntimeError or exc.args != ('guide_trial_page_timeout',):
-                raise
-            static = _static_simulation_result_tail(self.directory, after, self.sequence, started_ns, time.time_ns())
-            raise RuntimeError('clan_battle_simulation_result_static' if static
-                else 'clan_battle_simulation_result_timeout') from exc
+        self._wait_for_battle_result(['CBPage_result'], formal=False)
         result_receipt = self.last_receipt
         result = _result_detail(result_receipt)
         require_target_identity(plan, result)

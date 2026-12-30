@@ -9,11 +9,12 @@ from pcr_maa import native
 from pcr_maa.labyrinth.batch import BatchStopped
 from pcr_maa.labyrinth.config import Strategy
 from pcr_maa.labyrinth.scene import Scene
-from pcr_maa.labyrinth.strategies import MARKS, Relic, shop_relic
+from pcr_maa.labyrinth.strategies import MARKS
+from pcr_maa.labyrinth.shop_planning import choose_shop
 from test_labyrinth_reward_shop_upstream import harness
 
 
-def shelf(*, state='exhausted', known=True, allowed=True, balance=1000):
+def shelf(*, state='exhausted', known=True, allowed=True, balance=3000):
     return dict(state='shop', items=[], balance=balance, stock_state=state,
         refresh_known=known, refresh_allowed=allowed, words={'Refresh':[dict(text='用600更新')] if known else []})
 
@@ -52,7 +53,10 @@ def make_shop(monkeypatch, states, *, area=5, start=5, refresh=True, stop=False,
     return run, log, reads, clock, shop
 
 
-@pytest.mark.parametrize('balance,minimum,expected', [(800, 0, True), (800, 500, False), (1100, 500, True)])
+@pytest.mark.parametrize('balance,minimum,expected', [
+    (800, 0, False), (1799, 0, False), (1800, 0, True),
+    (1800, 1201, False), (1801, 1201, True),
+])
 @pytest.mark.parametrize('final_shop', [False, True])
 def test_refresh_budget_for_each_shop(monkeypatch, balance, minimum, expected, final_shop):
     run, actions, _, _, _ = make_shop(monkeypatch, [shelf(balance=balance)],
@@ -70,9 +74,10 @@ def test_refresh_minimum_balance_legacy_and_roundtrip():
             Strategy.parse(dict(refresh_min_balance=invalid))
 
 
-def test_area3_shop_stops_after_two_confirmed_refreshes(monkeypatch):
+@pytest.mark.parametrize('area', [3, 5])
+def test_shop_stops_after_two_confirmed_refreshes_even_with_legacy_start(monkeypatch, area):
     states = [shelf(balance=7000), shelf(balance=6400), shelf(known=False, balance=5800)]
-    run, actions, reads, _, shop = make_shop(monkeypatch, states, area=3, start=3,
+    run, actions, reads, _, shop = make_shop(monkeypatch, states, area=area, start=5,
         minimum_balance=5000, shop_refresh_limit=2)
     shop._refresh = lambda *args: actions.append('refresh')
     assert run()['refresh_performed']
@@ -80,24 +85,40 @@ def test_area3_shop_stops_after_two_confirmed_refreshes(monkeypatch):
     assert reads == states
 
 
-@pytest.mark.parametrize('rarity', [None, 2])
-def test_area3_shop_skips_relic_below_the_verified_rarity_minimum(monkeypatch, rarity):
+@pytest.mark.parametrize('rarity', [None, 3])
+def test_area3_does_not_buy_unknown_or_three_star_relic(monkeypatch, rarity):
     current = shelf(state='ready')
-    current['items'] = [dict(kind='relic', currency='run_coins', price=300, verified=True,
-        purchasable=True, current_stacks=0, rarity=rarity, relic=dict(relic_id='candidate', mark='加速', bonus=2))]
+    current['items'] = [dict(kind='relic', currency='run_coins', price=2470, verified=True,
+        slot=0, name='候选遗物', box=[233, 320, 100, 40], purchasable=True, current_stacks=0,
+        rarity=rarity, relic=dict(relic_id='candidate', mark='加速', bonus=3))]
     run, actions, _, _, _ = make_shop(monkeypatch, [current], area=3, refresh=False,
         area3_shop_min_relic_rarity=3)
     assert run()['purchases'] == []
     assert actions == ['leave_shop']
 
 
-@pytest.mark.parametrize('start', [1, 4])
-def test_area4_explicit_refresh_allows_relic_selection_and_shop_refresh(monkeypatch, start):
-    offer = dict(verified=True, kind='relic', currency='run_coins', price=100,
-        purchasable=True, relic=Relic('observed', '加速', 1))
-    assert shop_relic({}, [offer], balance=1000, area=4, allow_area4=True) is offer
-    run, log, _, _, _ = make_shop(monkeypatch, [shelf()], area=4, start=start)
-    assert run()['refresh_performed'] and log == ['refresh', 'leave_shop']
+@pytest.mark.parametrize('area', [1, 2, 4])
+@pytest.mark.parametrize('start', [1, 4, 5])
+def test_legacy_refresh_start_never_enables_other_areas(monkeypatch, area, start):
+    run, log, _, _, _ = make_shop(monkeypatch, [shelf()], area=area, start=start)
+    assert not run()['refresh_performed'] and log == ['leave_shop']
+
+
+@pytest.mark.parametrize('area', [3, 5])
+def test_refresh_switch_disables_both_refresh_areas(monkeypatch, area):
+    run, log, _, _, _ = make_shop(monkeypatch, [shelf()], area=area, start=1, refresh=False)
+    assert not run()['refresh_performed'] and log == ['leave_shop']
+
+
+@pytest.mark.parametrize('final_shop', [True, False])
+def test_area4_rejects_all_relic_tiers_and_choice_even_with_surplus(final_shop):
+    choice = dict(kind='role_imprint', price=1820, choice_imprint=True)
+    random = dict(kind='role_imprint', price=780, choice_imprint=False)
+    for rarity in (1, 2, 3):
+        relic = dict(kind='relic', price=1170, rarity=rarity)
+        visit = dict(area=4, balance=10000, refresh_price=300, final_shop=final_shop)
+        assert choose_shop(offers=[relic, choice], **visit).action == 'leave'
+        assert choose_shop(offers=[relic, choice, random], **visit).offer is random
 
 
 @pytest.mark.parametrize('start,refresh', [(5, True), (4, False)])
@@ -165,9 +186,11 @@ def test_parent_deadline_is_shorter_and_restored_after_unknown_stock(monkeypatch
         native.RUN_DEADLINE.reset(token)
 
 
-def test_imprint_category_can_prove_stock_exhausted_without_purchase_quote():
+def test_only_excluded_imprints_can_be_skipped_without_purchase_quotes():
     words = {f'Name{slot}':[dict(text='攻击型职能的随机印记')] for slot in range(3)}
     buttons = {slot:dict(enabled=True) for slot in range(3)}
+    assert shops._stock_state(words, buttons, []) == 'unknown'
+    words = {f'Name{slot}':[dict(text='攻击型职能的选择印记')] for slot in range(3)}
     assert shops._stock_state(words, buttons, []) == 'exhausted'
     words['Name2'] = [dict(text='未确定商品')]
     assert shops._stock_state(words, buttons, []) == 'unknown'

@@ -34,6 +34,9 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
     [ObservableProperty] private bool expanded;
     [ObservableProperty] private bool reading;
     [ObservableProperty] private string summary = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasGoals))] private string goalSummary = "";
+    [ObservableProperty] private string goalDetails = "";
+    public bool HasGoals => GoalSummary.Length > 0;
     [ObservableProperty] private IReadOnlyList<PcrLabyrinthRunStatistics> rows = [];
 
     internal void Clear() => Expanded = false;
@@ -46,7 +49,7 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
         pending?.Cancel();
         pending = null;
         Reading = false;
-        Summary = "";
+        Summary = GoalSummary = GoalDetails = "";
         Rows = [];
     }
 
@@ -54,6 +57,7 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
     private async Task RefreshAsync()
     {
         if (Reading || !Expanded) return;
+        GoalSummary = GoalDetails = "";
         Rows = [];
         if (!owner.CanReadStatistics || !long.TryParse(owner.ExpectedPlayerId, NumberStyles.None,
                 CultureInfo.InvariantCulture, out var player) || player <= 0) {
@@ -67,8 +71,9 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
         Reading = true;
         Summary = "正在读取本机记录…";
         try {
-            var (entries, skipped) = await Task.Run(() => Read(root, server, player, request.Token), request.Token);
+            var (entries, skipped, goals) = await Task.Run(() => Read(root, server, player, request.Token), request.Token);
             if (!ReferenceEquals(pending, request)) return;
+            (GoalSummary, GoalDetails) = goals;
             var cleared = entries.Count(row => row.Outcome == "cleared");
             var failed = entries.Count(row => row.Outcome == "failed");
             var retired = entries.Count(row => row.Outcome == "score_retired");
@@ -112,7 +117,7 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
         }
     }
 
-    private static (List<Entry>, int) Read(string root, string server, long player, CancellationToken token)
+    private static (List<Entry>, int, (string, string)) Read(string root, string server, long player, CancellationToken token)
     {
         if (!Path.IsPathFullyQualified(root)) throw new InvalidDataException();
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
@@ -123,7 +128,7 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             : [".runtime", "labyrinth-work", "servers", server, "ledger", "statistics", key];
         foreach (var component in parts) {
             path = Path.Combine(path, component);
-            if (!Directory.Exists(path)) return ([], 0);
+            if (!Directory.Exists(path)) return ([], 0, ("", ""));
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
         }
         var entries = new List<Entry>();
@@ -144,7 +149,8 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
                 skipped++;
             }
         }
-        return (entries, skipped);
+        var goals = Goals(path, token, ref skipped);
+        return (entries, skipped, goals);
     }
 
     private static string ActivitySummary(JsonElement data)
@@ -152,6 +158,10 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
         if (!data.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array) return "";
         int confirmed = 0, unchanged = 0, skipped = 0, reused = 0, bought = 0, refreshed = 0, priced = 0;
         int model = 0, timed = 0, rules = 0;
+        int ready = 0, simulated = 0, adopted = 0, trials = 0;
+        int payments = 0, earned = 0, bossTeam = 0;
+        var errors = new List<int>();
+        var fallbackReasons = new Dictionary<string, int>();
         long spent = 0, selectionMs = 0;
         var reasons = new Dictionary<string, int>();
         foreach (var item in events.EnumerateArray()) {
@@ -163,6 +173,21 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
                 && selection.ValueKind == JsonValueKind.String) {
                 if (selection.GetString() == "model") {
                     model++;
+                    if (item.TryGetProperty("precomputed", out var hit) && hit.ValueKind == JsonValueKind.True) ready++;
+                    if (item.TryGetProperty("simulation", out var sim) && sim.ValueKind == JsonValueKind.String) {
+                        var label = sim.GetString() switch {
+                            "adopted" => "", "warming" => "准备素材", "busy" => "计算器忙", "no_win" => "无模拟胜场",
+                            "timeout" => "超时", "failed" => "输入或计算异常", "frontline" => "前排不合格",
+                            "enhancements" => "强化不全", "unavailable" => "精算未启用或不可用", _ => null
+                        };
+                        if (label != null) {
+                            simulated++;
+                            if (label == "") adopted++;
+                            else fallbackReasons[label] = fallbackReasons.GetValueOrDefault(label) + 1;
+                            if (item.TryGetProperty("trials", out var n) && n.ValueKind == JsonValueKind.Number
+                                && n.TryGetInt32(out var count) && count is >= 1 and <= 256) trials += count;
+                        }
+                    }
                     if (item.TryGetProperty("decision_ms", out var ms) && ms.ValueKind == JsonValueKind.Number
                         && ms.TryGetInt32(out var elapsed) && elapsed is >= 0 and <= 120000) {
                         timed++;
@@ -189,6 +214,15 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
                     case "skipped": skipped++; break;
                     case "reused": reused++; break;
                 }
+            } else if (type == "battle_income" && item.TryGetProperty("income", out var income)
+                       && income.ValueKind == JsonValueKind.Number && income.TryGetInt32(out var gain)
+                       && gain is > 0 and <= 5000) {
+                payments++;
+                earned += gain;
+                if (item.TryGetProperty("inferred_team", out var killer) && killer.ValueKind == JsonValueKind.Number
+                    && killer.TryGetInt32(out var team) && team is >= 1 and <= 3) bossTeam = team;
+                if (item.TryGetProperty("gold_error", out var error) && error.ValueKind == JsonValueKind.Number
+                    && error.TryGetInt32(out var diff) && diff is >= -5000 and <= 5000) errors.Add(Math.Abs(diff));
             } else if (type is "purchase" or "refresh") {
                 if (type == "purchase") bought++;
                 else refreshed++;
@@ -201,6 +235,14 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
         }
         var details = new List<string>();
         if (model > 0) details.Add($"模型选队 {model} 次" + (timed == model ? $"（共 {selectionMs:N0} 毫秒）" : ""));
+        if (simulated > 0) {
+            details.Add($"后台命中 {ready}/{simulated} · 有效试算 {trials} 场 · 采用精算 {adopted}/{simulated}");
+            if (fallbackReasons.Count > 0)
+                details.Add("沿用 R3（" + string.Join("、", fallbackReasons.Select(p => $"{p.Key} {p.Value} 次")) + "）");
+        }
+        if (payments > 0) details.Add($"核实 {payments} 场战斗实收 {earned:N0} 金币");
+        if (bossTeam > 0) details.Add($"按实收推算第 3 区首领由第 {bossTeam} 队击杀");
+        if (errors.Count > 0) details.Add($"{errors.Count} 场精算与实收平均相差 {errors.Average():N0} 金币");
         if (rules > 0) {
             var why = string.Join("、", reasons.Select(pair => pair.Value == rules ? pair.Key : $"{pair.Key} {pair.Value} 次"));
             details.Add($"规则选队 {rules} 次" + (why.Length > 0 ? $"（{why}）" : ""));
@@ -271,6 +313,10 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             : samples is < 30 ? $"达标概率未知（仅 {samples} 局，样本不足）" : "达标概率未知"));
         var reason = latest.TryGetProperty("reason", out var why) && why.ValueKind == JsonValueKind.String ? why.GetString() : null;
         var margin = Count(opening, "map_opening_margin", 6000);
+        // Earlier runs used a 2,000-point floor margin. Keep their original decision.
+        var floor = Count(data, "opening_min_score") is > 0 and var minimum
+            ? minimum : Count(opening, "opening_threshold", target) ?? Math.Max(0, target - margin.GetValueOrDefault());
+        var usesRouteFloor = margin is PcrLabyrinthSettings.OpeningScoreMargin or 2000 && target > 0 && initial > 0;
         var explanation = reason switch {
             "maximize" => "不限目标", "target_met" when !ended => "已达目标",
             "possible" when !ended => "当时仍有机会达标",
@@ -278,9 +324,12 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             "probability_low" when supported => "达标概率上界低于设置值",
             "estimate_low" => "开局估分留出 4,200 分余量后仍低于目标",
             "smart_low" when margin >= 4200 => $"全图乐观估分不足，最高预计加 {margin:N0} 分仍低于目标",
-            "within_margin" => "考虑开局低估，保留本图",
+            "smart_low" when usesRouteFloor && initial < floor => $"选中路线的开局预计分低于 {floor:N0} 分门槛",
+            "within_margin" when usesRouteFloor && initial >= floor && initial < target => $"选中路线的开局预计分达到 {floor:N0} 分门槛",
+            "within_margin" when margin is null or >= 4200 => "考虑开局低估，保留本图",
             "goals_reserved" => "为剩余目标保留开图额度",
             "history_support" => "可比通关记录支持保留本图",
+            "settlement_low" => "最终 Boss 战前核分低于结算门槛",
             "incomplete" or "projection_unavailable" => "估分依据不足",
             "retained" or "unchanged" or "same_next" => "保留原路线",
             "reroll_limit" => "已达重刷上限", "ticket_limit" => "开图额度已用完", "time_limit" => "已到任务时限",
@@ -289,8 +338,8 @@ public sealed partial class PcrLabyrinthStatistics(PcrLabyrinthSettings owner) :
             "target_recovered" => "改线后目标可达", _ => ""
         };
         if (explanation.Length > 0) decision.Add(explanation);
-        if (Count(latest, "rerolls", 5000) is { } rerolls) decision.Add($"累计重刷 {rerolls} 次");
-        if (Count(latest, "tickets", 5000) is { } tickets) decision.Add($"已预留 {tickets} 张券");
+        if (Count(latest, "rerolls", 9999) is { } rerolls) decision.Add($"累计重刷 {rerolls} 次");
+        if (Count(latest, "tickets", 29_988) is { } tickets) decision.Add($"累计开图 {tickets} 次");
         var text = string.Join("\n", new[] { string.Join(" · ", scores), string.Join(" · ", decision) }
             .Where(line => line.Length > 0));
         return (text, Count(latest, "theoretical_score"));

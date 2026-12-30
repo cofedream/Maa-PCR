@@ -17,6 +17,9 @@ from .guide_trial_native import NativeGuideTrial
 from .frame_recognition import same_frame_context
 
 
+POST_KILL_DIALOGS = ('post_kill_reward', 'post_kill_refund')
+
+
 PAGE_FIELDS = {
     'lobby': {'remaining_count', 'carry_count', 'cp'},
     'target': {'remaining_count', 'cp', 'health', 'boss', 'phase'},
@@ -196,6 +199,15 @@ def _formal_damage_nodes(calibration, plan, spec):
     return {name: _node({'roi': roi}, expected=PATTERNS['damage'])}
 
 
+def _white_nameplate_roi(calibration, plan, roi):
+    # C5's moving claw can look like a final "1" or "V". Keep the entire
+    # calibrated width and include the two missing rows above and below.
+    if (calibration.get('calibration_id') == 'cn-bilibili-202612111840-clan-simulation'
+            and plan.get('phase') == 'C' and plan.get('boss') == 5 and roi == [406, 354, 259, 26]):
+        return [406, 352, 259, 30]
+    return None
+
+
 def daily_pipeline(calibration, plan):
     daily = validate_daily_calibration(calibration)
     nodes = {}
@@ -211,6 +223,7 @@ def daily_pipeline(calibration, plan):
             expected = PATTERNS.get(field)
             if field == 'boss' and 'nameplate_levels' in calibration.get('pages', {}).get('boss_detail', {}):
                 name = f'CBDaily_{page}_{field}'
+                roi = _white_nameplate_roi(calibration, plan, roi) or roi
                 nodes[name] = _boss_name_node(calibration, roi, [plan['boss']])
                 detector_roi = daily.get('execution', {}).get('nameplate_detection_roi')
                 if detector_roi is not None:
@@ -238,7 +251,21 @@ class ClanBattleDailyPage(ClanPageFields, CustomRecognition):
         super().__init__()
         self.calibration, self.plan = calibration, plan
 
-    def nameplate(self, context, image, name):
+    def nameplate(self, context, image, name, roi):
+        white = _white_nameplate_roi(self.calibration, self.plan, roi)
+        if white:
+            x, y, w, h = white
+            source = image[y:y+h, x:x+w]
+            # Require both readings of the complete name and level to agree.
+            # Never strip an unexpected digit or join separate OCR fragments.
+            readings = []
+            for lower in (145, 190):
+                frame = image.copy()
+                frame[y:y+h, x:x+w] = (source >= lower).all(axis=2, keepdims=True) * 255
+                readings.append(self.word(context, frame, name))
+            if readings[0] != readings[1]:
+                raise RuntimeError('clan_battle_page_field_unknown:' + name)
+            return readings[0]
         try:
             return self.word(context, image, name)
         except RuntimeError as exc:
@@ -253,6 +280,12 @@ class ClanBattleDailyPage(ClanPageFields, CustomRecognition):
             raise RuntimeError('clan_battle_page_field_unknown:' + name)
         return text
 
+    def _page_markers(self, context, image, page, spec):
+        if (any(self.hit(context, image, f'CBDaily_{page}_rejects_{i}') for i in range(len(spec['rejects'])))
+                or not all(self.hit(context, image, f'CBDaily_{page}_labels_{i}') for i in range(len(spec['labels'])))):
+            raise RuntimeError('clan_battle_daily_page_unknown:' + page)
+        return {}
+
     def read(self, context, image, page, *, labels_only=False):
         pages = dict(self.calibration['daily']['pages'])
         pages.update(self.calibration['daily'].get('execution', {}).get('pages', {}))
@@ -262,15 +295,12 @@ class ClanBattleDailyPage(ClanPageFields, CustomRecognition):
         if self.hit(context, image, 'LabyDisconnect6002Observed'):
             raise RuntimeError('clan_battle_disconnected_6002')
         spec = pages[page]
-        if (any(self.hit(context, image, f'CBDaily_{page}_rejects_{i}') for i in range(len(spec['rejects'])))
-                or not all(self.hit(context, image, f'CBDaily_{page}_labels_{i}') for i in range(len(spec['labels'])))):
-            raise RuntimeError('clan_battle_daily_page_unknown:' + page)
-        values = {'page': page}
+        values = dict(page=page, **self._page_markers(context, image, page, spec))
         fields = () if labels_only else spec['fields']
         boss_text = None
         for field in fields:
             name = f'CBDaily_{page}_{field}'
-            text = self.nameplate(context, image, name) if field == 'boss' else self.word(context, image, name)
+            text = self.nameplate(context, image, name, spec['fields'][field]) if field == 'boss' else self.word(context, image, name)
             if field == 'boss':
                 boss_text = text
                 values[field] = self.plan['boss']
@@ -348,6 +378,23 @@ class NativeClanDailyPages(NativeGuideTrial):
         return _detail(receipt), receipt
 
 
+def _simulation_tab_guards(calibration):
+    # Only profiles that identify the same simulation warning on both routes
+    # can use it for navigation. The formal target still rejects that warning.
+    pages = calibration.get('daily', {}).get('execution', {}).get('pages', {})
+    detail = pages.get('boss_detail', {})
+    labels, rejects = detail.get('labels', []), detail.get('rejects', [])
+    simulation = calibration.get('pages', {}).get('target', {}).get('labels', [])
+    if (len(labels) < 3 or len(rejects) < 2 or len(simulation) != 4
+            or labels[0].get('expected') != '^魔物详情$'
+            or simulation[1].get('expected') != '^行会模式$'
+            or rejects[0].get('expected') != '^设定为模拟战[。.]?$'
+            or simulation[-1].get('expected') != rejects[0]['expected']
+            or rejects[0] not in calibration['daily']['pages']['target']['rejects']):
+        return {}
+    return {'CBDailySimulationGuild': simulation[1], 'CBDailySimulationWarning': simulation[-1]}
+
+
 def require_daily_execution(calibration, plan, *, require_scope=True, capability='formal', require_carry_pages=False):
     """A read-only daily profile never qualifies as an executable formal profile."""
     if capability not in ('simulation', 'formal', 'carryover'):
@@ -360,7 +407,7 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
     personal = type(execution) is dict and 'used_units' in execution
     keys = {'pages', 'actions', 'carry_slots', 'boss_slots', 'formation_owner', 'formation_mode', 'speed_one', 'samples', 'opening'} | ({'used_units'} if personal else set())
     if type(execution) is dict:
-        keys |= set(execution) & {'start_confirmation', 'carry_start_confirmation', 'result_reward', 'carry_selection', 'nameplate_detection_roi'}
+        keys |= set(execution) & {'start_confirmation', 'carry_start_confirmation', 'result_reward', 'carry_selection', 'nameplate_detection_roi', *POST_KILL_DIALOGS}
     page_fields = {page: fields for page, fields in EXECUTION_FIELDS.items() if personal or page != 'used_units'}
     action_pages = {name: page for name, page in ACTION_PAGES.items() if personal or name not in ('open_used', 'close_used')}
     selection = type(execution) is dict and 'carry_selection' in execution
@@ -408,7 +455,10 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
         if not path.is_absolute() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != sample['sha256']:
             raise ValueError('clan_battle_daily_execution_sample_changed')
     nodes = daily_pipeline(calibration, plan)
-    for name, count in (('start_confirmation', 3), ('carry_start_confirmation', 3), ('result_reward', 2)):
+    for name, label in _simulation_tab_guards(calibration).items():
+        nodes[name] = _node(label)
+    for name, count in (('start_confirmation', 3), ('carry_start_confirmation', 3), ('result_reward', 2),
+                        ('post_kill_reward', 3), ('post_kill_refund', 3)):
         if name not in execution:
             continue
         dialog = execution[name]
@@ -427,6 +477,19 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
         if (not path.is_absolute() or not path.is_file()
                 or hashlib.sha256(path.read_bytes()).hexdigest() != sample['sha256']):
             raise ValueError('clan_battle_daily_dialog_sample_changed:' + name)
+        if name in POST_KILL_DIALOGS:
+            # The three independently pinned templates cover title, message and button.
+            if (any(label.get('recognition') != 'TemplateMatch' for label in dialog['labels'])
+                    or not box_inside_roi(dialog['target'], dialog['labels'][2]['roi'])):
+                raise ValueError('clan_battle_daily_dialog_calibration_invalid:' + name)
+            for index in range(3):
+                nodes[f'CBDailyDialog_{name}_{index}']['threshold'] = .94
+            for suffix, click in (('Read', False), ('Confirm', True)):
+                nodes[f'CBDailyPostKill{suffix}'] = dict(recognition='Custom', custom_recognition='ClanBattleDailyPage',
+                    custom_recognition_param=dict(post_kill=suffix), action='Click' if click else 'DoNothing',
+                    target=True, next=[], timeout=1500, rate_limit=1, pre_delay=0, post_delay=450 if click else 0)
+            nodes['CBDailyPostKillConfirm']['max_hit'] = 1
+            continue
         start_dialog = name in ('start_confirmation', 'carry_start_confirmation')
         modes = [('CBDailyStartConfirmation', 'formal_start_confirmation', True)] if start_dialog else [
             ('CBDailyResultRewardObserved', 'result_reward_observed', False), ('CBDailyResultRewardConfirm', 'result_reward_confirm', True)]
@@ -484,6 +547,8 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
             raise ValueError('clan_battle_daily_boss_slot_invalid')
         nodes['CBDailyBossRound' + boss] = _node({'roi': spec['round']}, expected=r'^第\s*[1-9][0-9]*\s*轮$')
         nodes['CBDailyBossDefeated' + boss] = _node(spec['defeated'])
+        if spec['defeated'].get('recognition', 'OCR') == 'OCR':
+            nodes['CBDailyBossDefeated' + boss + 'Line'] = dict(_node(spec['defeated']), only_rec=True)
     def members(layout, prefix, size):
         if (type(layout) is not dict or set(layout) != {'slots', 'empty', 'borrowed'}
                 or any(type(layout[key]) is not list or len(layout[key]) != size for key in layout)):
@@ -551,6 +616,18 @@ def require_daily_execution(calibration, plan, *, require_scope=True, capability
     return nodes
 
 
+def _authorized_dialog(port, pending):
+    authorization = pending['ready']['evidence'].get('consumption_authorization')
+    if (type(authorization) is not dict or authorization.get('reserved_intent_id') != pending['intent_id']
+            or type(authorization.get('preview')) is not dict
+            or authorization['preview'].get('kind') != pending['action']['kind']):
+        return False
+    fingerprint = port.consumption_binding()
+    return (authorization.get('authorization_generation') == fingerprint.get('authorization_generation')
+        and all(authorization['preview'].get(key) == fingerprint.get(key)
+                for key in ('source_sha256', 'calibration_sha256', 'owner_core_sha256')))
+
+
 class ClanBattleDailyExecutionPage(ClanBattleDailyPage):
     def __init__(self, calibration, plan, port):
         super().__init__(calibration, plan)
@@ -584,19 +661,73 @@ class ClanBattleDailyExecutionPage(ClanBattleDailyPage):
             raise RuntimeError('clan_battle_daily_units_unknown')
         return units, support
 
+    def _page_markers(self, context, image, page, spec):
+        # The game remembers the tab selected in the previous simulation.
+        # A positive simulation frame can only lead to Cancel or the formal tab.
+        if (page != 'boss_detail' or not _simulation_tab_guards(self.calibration)
+                or not self.hit(context, image, 'CBDaily_boss_detail_rejects_0')):
+            return super()._page_markers(context, image, page, spec)
+        if (self.port.pending is not None or self.port.started or self.port.battle_start != 'not_sent'
+                or any(self.hit(context, image, f'CBDaily_boss_detail_rejects_{i}') for i in range(1, len(spec['rejects'])))
+                or any(self.hit(context, image, f'CBDaily_boss_detail_labels_{i}') for i in range(1, len(spec['labels'])))
+                or not all(self.hit(context, image, node) for node in ('CBDaily_boss_detail_labels_0',
+                    'CBDailySimulationGuild', 'CBDailySimulationWarning', 'CBDailyActionLabel_open_formal'))):
+            raise RuntimeError('clan_battle_daily_page_unknown:boss_detail')
+        return {'simulation_tab': True}
+
+    def _boss_round(self, context, image, boss):
+        name = 'CBDailyBossDefeated' + boss
+        badge = context.run_recognition(name, image)
+        number = 'CBDailyBossRound' + boss
+        current = context.run_recognition(number, image)
+        error = 'clan_battle_daily_boss_state_unknown:' + boss
+        if (type(getattr(badge, 'hit', None)) is not bool or type(getattr(current, 'hit', None)) is not bool
+                or context.tasker.stopping or badge.hit and current.hit):
+            raise RuntimeError(error)
+        if badge.hit:
+            return None
+        if current.hit:
+            return int(re.sub(r'\D', '', self._checked_word(context, number, current)['text']))
+
+        # The moving chest can clip the edge of a detected line. Use its box only
+        # to locate a second reading, never as proof that the boss is defeated.
+        spec = self.calibration['daily']['execution']['boss_slots'][boss]['defeated']
+        raw = getattr(badge, 'raw_detail', None)
+        words = raw.get('all') if type(raw) is dict else None
+        if (spec.get('expected') != '^已击败[!！]?$' or spec.get('recognition', 'OCR') != 'OCR'
+                or type(words) is not list or len(words) != 1 or type(words[0]) is not dict
+                or words[0].get('text') not in ('已击败', '已击败!', '已击败！')
+                or not box_inside_roi(words[0].get('box'), spec['roi'])):
+            raise RuntimeError(error)
+        x, y, w, h = words[0]['box']
+        roi = [x - 3, y - 3, w + 6, h + 6]
+        if not box_inside_roi(roi, spec['roi']):
+            raise RuntimeError(error)
+        line = name + 'Line'
+        seen = context.run_recognition(line, image, {line: {'roi': roi}})
+        word = self._checked_word(context, line, seen)
+        if (word['box'] != roi or word['text'] != words[0]['text']
+                or seen.raw_detail.get('all') != [word] or context.tasker.stopping):
+            raise RuntimeError(error)
+        return None
+
     def read(self, context, image, page):
         if not self.bound and page in ('formation', 'boss_detail'):
             return dict(super().read(context, image, page, labels_only=True), navigation_only=True)
         value = super().read(context, image, page)
         execution = self.calibration['daily']['execution']
+        if value.get('simulation_tab'):
+            if (not self.bound or self.bound.get('formal') is not True
+                    or 'boss_detail' not in (self.current, self.expected)
+                    or any(value[key] != self.bound[key] for key in ('boss', 'phase'))):
+                raise RuntimeError('clan_battle_daily_target_changed')
         if page == 'lobby':
             if value['period'] != self.plan['period'] or value['phase'] is None:
                 raise RuntimeError('clan_battle_daily_period_or_phase_unknown')
             bosses = []
             for boss in range(1, 6):
-                dead = self.hit(context, image, 'CBDailyBossDefeated' + str(boss))
-                round_ = None if dead else int(re.sub(r'\D', '', self.word(context, image, 'CBDailyBossRound' + str(boss))))
-                bosses.append(dict(boss=boss, round=round_, phase=value['phase'], available=not dead))
+                round_ = self._boss_round(context, image, str(boss))
+                bosses.append(dict(boss=boss, round=round_, phase=value['phase'], available=round_ is not None))
             value['bosses'] = bosses
         elif page == 'used_units':
             value['used_unit'], _ = self.members(context, image, execution['used_units'], 'CBDailyUsed')
@@ -609,7 +740,7 @@ class ClanBattleDailyExecutionPage(ClanBattleDailyPage):
                 if set(spec['members']) == {'slots'}:
                     units, support = [], None
                     for roi in spec['members']['slots']:
-                        hits = [uid for uid in self.port.all_units if self.port.catalogue.match_carry(image, uid, roi)]
+                        hits = self.port.catalogue.carry_candidates(image, roi)
                         if len(hits) != 1:
                             raise RuntimeError('clan_battle_daily_units_unknown')
                         units.append(hits[0])
@@ -672,6 +803,44 @@ class ClanBattleDailyExecutionPage(ClanBattleDailyPage):
         self.current, self.expected = page, None
         return value
 
+    def _post_kill(self, context, image, mode):
+        from .game_day import current_game_day
+        port = self.port
+        gate = getattr(port, '_post_kill_gate', None)
+        if not gate or context.tasker.stopping or image is None or image.shape != (720, 1280, 3):
+            return None
+        intent, seen, expected = gate
+        action = intent['action']
+        if (port.pending != intent or not port.started or port.battle_start != 'sent'
+                or self.plan['boss'] != action['boss']
+                or port.action != action or action['kind'] not in ('regular', 'carryover')
+                or current_game_day(port.now()) != intent['game_day']
+                or intent['slot_confirmed_for'] != self.plan['confirmed_for']
+                or self.current != 'result' or self.expected != 'lobby' or not self.bound
+                or self.bound.get('formal') is not True or self.bound.get('period') != self.plan['period']
+                or any(self.bound.get(k) != action[k] for k in ('boss', 'phase', 'round', 'instance_id'))
+                or not port.account_binding_valid(self.plan)
+                or self.hit(context, image, 'LabyDisconnect6002Observed')):
+            return None
+        execution = self.calibration['daily']['execution']
+        matches = [name for name in POST_KILL_DIALOGS if name in execution
+            and all(self.hit(context, image, f'CBDailyDialog_{name}_{i}') for i in range(3))]
+        if len(matches) != 1 or context.tasker.stopping:
+            return None
+        name = matches[0]
+        if name in seen or name == 'post_kill_refund' and action['kind'] != 'regular':
+            return None
+        if mode == 'Confirm' and expected == name:
+            if not _authorized_dialog(port, intent) or context.tasker.stopping:
+                return None
+            seen.add(name)
+            box = execution[name]['target']
+        elif mode == 'Read' and expected is None:
+            box = [0, 0, 1, 1]
+        else:
+            return None
+        return self.AnalyzeResult(box=box, detail=dict(page=name, intent_id=intent['intent_id']))
+
     def require_team(self, reading):
         plan, bound = self.plan, self.bound
         if (not bound or any(reading.get(key) != value for key, value in bound.items())
@@ -687,6 +856,8 @@ class ClanBattleDailyExecutionPage(ClanBattleDailyPage):
         spec = self.calibration['daily']['execution']['actions'][name]
         value = self.read(context, image, spec['page'])
         if value.get('navigation_only') and name not in ('cancel_formation', 'back_to_lobby'):
+            raise RuntimeError('clan_battle_daily_transition_unverified')
+        if value.get('simulation_tab') and name not in ('back_to_lobby', 'open_formal'):
             raise RuntimeError('clan_battle_daily_transition_unverified')
         if not self.hit(context, image, 'CBDailyActionLabel_' + name):
             raise RuntimeError('clan_battle_daily_action_unknown:' + name)
@@ -748,6 +919,8 @@ class ClanBattleDailyExecutionPage(ClanBattleDailyPage):
     def analyze(self, context, argv):
         try:
             params = json.loads(argv.custom_recognition_param)
+            if set(params) == {'post_kill'}:
+                return self._post_kill(same_frame_context(context, argv.image), argv.image, params['post_kill'])
             if set(params) - {'page', 'action'}:
                 return None
             context = same_frame_context(context, argv.image)
@@ -838,7 +1011,8 @@ class _DailyTeamReader(ClanBattleCharacters):
                 mode = params['mode']
                 start_confirmation = mode == 'formal_start_confirmation'
                 port = self.page.port
-                pending = port.opening_binding(pausing=start_confirmation)
+                pending = port.opening_binding(pausing=start_confirmation,
+                    late_reward=mode == 'late_result_reward_confirm')
                 name, count = (('carry_start_confirmation' if pending['action']['kind'] == 'carryover' else 'start_confirmation'), 3) if start_confirmation else ('result_reward', 2)
                 spec = self.calibration['daily']['execution'].get(name)
                 if spec is None or not all(self.page.hit(context, argv.image, f'CBDailyDialog_{name}_{i}') for i in range(count)):
@@ -847,14 +1021,7 @@ class _DailyTeamReader(ClanBattleCharacters):
                 if (pending['action']['kind'] not in ('regular', 'carryover') or self.page.hit(context, argv.image, 'LabyDisconnect6002Observed')
                         or not start_confirmation and (port.battle_start != 'sent' or self.page.current != reward_source)):
                     return None
-                authorization = pending['ready']['evidence'].get('consumption_authorization')
-                if (type(authorization) is not dict or authorization.get('reserved_intent_id') != pending['intent_id']
-                        or type(authorization.get('preview')) is not dict or authorization['preview'].get('kind') != pending['action']['kind']):
-                    return None
-                fingerprint = port.consumption_binding()
-                if (authorization.get('authorization_generation') != fingerprint.get('authorization_generation')
-                        or any(authorization['preview'].get(key) != fingerprint.get(key)
-                            for key in ('source_sha256', 'calibration_sha256', 'owner_core_sha256'))):
+                if not _authorized_dialog(port, pending):
                     return None
                 attempted = '_formal_start_confirmation_token' if start_confirmation else '_result_reward_confirmation_token'
                 if mode != 'result_reward_observed':
@@ -1045,7 +1212,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
                     and 'carry_selection' in self.calibration['daily']['execution'] else DESTINATIONS[action])
         return receipt
 
-    def opening_binding(self, *, pausing=False):
+    def opening_binding(self, *, pausing=False, late_reward=False):
         from .clan_battle_batch import _timestamp
         from .game_day import current_game_day
         pending, now = self.pending, self.now()
@@ -1063,8 +1230,16 @@ class NativeClanDailyAdapter(NativeClanBattle):
                 or (now - _timestamp(observed_at)).total_seconds() < 0
                 or pausing and self.action['kind'] != 'carryover' and (now - _timestamp(observed_at)).total_seconds() > 60
                 or not self.page.bound or self.page.bound.get('formal') is not True
-                or any(self.page.bound.get(key) != self.action[key] for key in ('boss', 'phase', 'round', 'instance_id'))
-                or not (self.page.current == 'battle' or self.page.current == 'formation' and self.page.expected == 'battle')):
+                or any(self.page.bound.get(key) != self.action[key] for key in ('boss', 'phase', 'round', 'instance_id'))):
+            raise RuntimeError('clan_battle_daily_opening_binding_changed')
+        # Reading the result moves the page out of battle. Only the reward
+        # dismissal after the damage receipt was saved can use that state.
+        if late_reward:
+            if (pausing or self.unsettled_step != 'return_after_result' or self.battle_start != 'sent'
+                    or self.page.current != 'result' or self.page.expected is not None
+                    or self.page.bound.get('period') != self.plan['period'] or self.action['boss'] != self.plan['boss']):
+                raise RuntimeError('clan_battle_daily_result_binding_mismatch')
+        elif not (self.page.current == 'battle' or self.page.current == 'formation' and self.page.expected == 'battle'):
             raise RuntimeError('clan_battle_daily_opening_binding_changed')
         return pending
 
@@ -1411,7 +1586,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
 
     @staticmethod
     def _require_observed_target(calibration, job, target, capability):
-        if capability + '_targets' not in calibration:
+        if capability + '_targets' not in calibration and 'layout_period' not in calibration:
             return
         from .clan_battle_native import _require_target_scope
         phase = target['phase']
@@ -1428,7 +1603,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
             job = request['slot_plans'][str(grant['source_slot'])]
             try:
                 calibration = load_calibration(job, capability='carryover')
-                if 'carryover_targets' in calibration:
+                if 'carryover_targets' in calibration or 'layout_period' in calibration:
                     observed = self.last_bosses.get(job['boss'])
                     if observed and _target(job, [observed]) is not None:
                         self._require_observed_target(calibration, job, observed, 'carryover')
@@ -1515,8 +1690,35 @@ class NativeClanDailyAdapter(NativeClanBattle):
             self._regular_prepared = (retained_before, deepcopy(ready))
         return ready
 
+    def _return_after_result(self, intent):
+        execution = self.calibration.get('daily', {}).get('execution', {})
+        available = set(POST_KILL_DIALOGS).intersection(execution)
+        if not available:
+            self.wait(['CBPage_lobby'], seconds=15)
+            return []
+        seen, receipts = set(), []
+        try:
+            for _ in range(len(available) + 1):
+                self._post_kill_gate = (intent, seen, None)
+                page = self.wait(['CBDailyPostKillRead', 'CBPage_lobby'], seconds=20)
+                if page == 'CBPage_lobby':
+                    return receipts
+                detail = _detail(self.last_receipt)
+                name = detail.get('page')
+                if (page != 'CBDailyPostKillRead' or detail.get('intent_id') != intent['intent_id']
+                        or name not in available or name in seen):
+                    raise RuntimeError('clan_battle_post_kill_unverified')
+                self._post_kill_gate = (intent, seen, name)
+                receipts.append(self.run('CBDailyPostKillConfirm', click=True))
+                if name not in seen:
+                    raise RuntimeError('clan_battle_post_kill_unverified')
+            raise RuntimeError('clan_battle_post_kill_return_unverified')
+        finally:
+            self._post_kill_gate = None
+
     def execute(self, intent, job):
         from .clan_battle_recovery import ClanDisconnected, recover_disconnect
+        self.unsettled_step = None
         try:
             return self._execute_once(intent, job)
         except ClanDisconnected as error:
@@ -1556,11 +1758,12 @@ class NativeClanDailyAdapter(NativeClanBattle):
         if not self.opening_paused and opening.get('opening_direct') is not True:
             raise RuntimeError('clan_battle_opening_not_verified')
         settings = self.configure_opening(job, start)
+        self.unsettled_step = 'waiting_for_result'
         result_pages = ['CBPage_result']
         reward_configured = 'result_reward' in self.calibration.get('daily', {}).get('execution', {})
         if reward_configured:
             result_pages.append('CBDailyResultRewardObserved')
-        if self.wait(result_pages, seconds=360) == 'CBDailyResultRewardObserved':
+        if self._wait_for_battle_result(result_pages, formal=True) == 'CBDailyResultRewardObserved':
             self.run('CBDailyResultRewardConfirm', click=True)
             self.wait(['CBPage_result'], seconds=20)
         result_receipt = self.last_receipt
@@ -1571,11 +1774,15 @@ class NativeClanDailyAdapter(NativeClanBattle):
         # Preserve known damage before any return/navigation, even if consumption remains unresolved.
         _atomic_json(self.directory / ('result-' + intent['intent_id'] + '.json'), dict(intent_id=intent['intent_id'],
             damage=result['damage'], result_evidence=result_receipt, settings_evidence=settings, start=start))
+        self.unsettled_step = 'return_after_result'
         exit_node = 'CBDailyResultExit' if reward_configured else 'CBAction_return_to_lobby'
         self.run(exit_node, click=True)
-        self.wait(['CBPage_lobby'], seconds=15)
+        notices = self._return_after_result(intent)
+        self.unsettled_step = 'verify_inventory'
         binding = {key: intent[key] for key in BINDING_KEYS}
         after = self.observe(binding, result_intent=intent)
+        if notices:
+            after['reset_evidence']['post_kill_notices'] = notices
         regular = intent['action']['kind'] == 'regular'
         earned = after['cp'] // 300 - intent['before']['cp'] // 300
         if (after['cp'] < intent['before']['cp']
@@ -1600,6 +1807,7 @@ class NativeClanDailyAdapter(NativeClanBattle):
                 issued_at=self.stock_observed_at, evidence=dict(inventory=after['reset_evidence']['inventory'],
                     issuance_bound='new_stock_readback_after_reserved_battle'))
         self.pending = None
+        self.unsettled_step = None
         return dict(ready=deepcopy(intent['ready']), result_verified=True, consumption_verified=True,
             damage=result['damage'], settings_verified=True, settings_evidence=settings,
             result_evidence=result_receipt, grant=grant, after=after, return_verified=True)

@@ -69,6 +69,7 @@ def file_set_sha256(root, paths):
 
 
 def validate_clan_preview(value):
+    review = type(value) is dict and value.get('kind') == 'interrupted_regular_review'
     keys = {'server', 'account_id', 'period', 'game_day', 'batch_id', 'source_sha256',
         'calibration_sha256', 'owner_core_sha256', 'kind', 'max_count', 'observed_at', 'remaining_count', 'cp', 'actions'}
     action_keys = {'kind', 'slot', 'stock_index', 'boss', 'round', 'phase', 'instance_id', 'start_seconds',
@@ -81,11 +82,14 @@ def validate_clan_preview(value):
                 for key in ('batch_id', 'source_sha256', 'calibration_sha256', 'owner_core_sha256'))
             or type(value['remaining_count']) is not int or not 0 <= value['remaining_count'] <= 3
             or type(value['cp']) is not int or not 0 <= value['cp'] <= 900
-            or value['kind'] not in ('regular', 'carryover', 'external_regular_baseline') or type(value['max_count']) is not int
+            or value['kind'] not in ('regular', 'carryover', 'external_regular_baseline', 'interrupted_regular_review')
+            or type(value['max_count']) is not int
             or type(value['actions']) is not list
             or (value['kind'] == 'external_regular_baseline' and (value['max_count'] != 1
                 or len(value['actions']) != 3 or value['cp'] != 900 or value['remaining_count'] != 2))
-            or (value['kind'] != 'external_regular_baseline' and not 1 <= value['max_count'] == len(value['actions']) <= 3)
+            or (review and (value['max_count'] != 0 or len(value['actions']) != 1
+                or value['cp'] != 900 or value['remaining_count'] != 3))
+            or (value['kind'] in ('regular', 'carryover') and not 1 <= value['max_count'] == len(value['actions']) <= 3)
             or value['kind'] == 'carryover' and value['max_count'] != 1
             or value['kind'] == 'regular' and value['max_count'] > value['remaining_count']):
         raise ValueError('clan_consumption_preview_invalid')
@@ -96,12 +100,14 @@ def validate_clan_preview(value):
         if type(action) is not dict or set(action) != action_keys:
             raise ValueError('clan_consumption_preview_invalid')
         _action({key: action[key] for key in ACTION_KEYS})
-        if (action['kind'] != ('regular' if value['kind'] == 'external_regular_baseline' else value['kind']) or action['slot'] in seen
+        if (action['kind'] != ('regular' if review or value['kind'] == 'external_regular_baseline' else value['kind']) or action['slot'] in seen
                 or type(action['using_unit']) is not list or len(action['using_unit']) != 5
                 or any(type(uid) is not int or uid <= 0 for uid in action['using_unit'])
                 or len(set(action['using_unit'])) != 5 or action['support_unit'] is not None
                 or action['support_owner_viewer_id'] is not None
-                or action['kind'] == 'regular' and (action['source_intent_id'] is not None or action['source_instance_id'] is not None)
+                or review and (type(action['source_intent_id']) is not str
+                    or not re.fullmatch('[0-9a-f]{64}', action['source_intent_id']) or action['source_instance_id'] is not None)
+                or not review and action['kind'] == 'regular' and (action['source_intent_id'] is not None or action['source_instance_id'] is not None)
                 or action['kind'] == 'carryover' and (type(action['source_intent_id']) is not str
                     or re.fullmatch('[0-9a-f]{64}', action['source_intent_id']) is None
                     or type(action['source_instance_id']) is not str or not action['source_instance_id'])):

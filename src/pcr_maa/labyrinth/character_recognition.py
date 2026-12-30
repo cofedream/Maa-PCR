@@ -228,14 +228,14 @@ class IconMatcher:
                 best[candidate.character_id]=candidate
         return best
 
-    def refine(self,frame,box,initial,*,fallback=None,_prepared=None,**kwargs):
+    def refine(self,frame,box,initial,*,fallback=None,extra=(),_prepared=None,**kwargs):
         if _prepared is None:_prepared=dict(frame=frame)
         if type(_prepared) is not dict or _prepared.get('frame') is not frame:
             raise BatchStopped('character_frame_unknown')
-        if initial.trusted and fallback is None:return initial
-        # A failed border crop retains the existing fixed-strip hint. Every
-        # crop's rivals still compete under the original confidence floors.
-        rects=[fallback] if fallback is not None else []
+        if initial.trusted and fallback is None and not extra:return initial
+        # Rivals across all crops compete under the same confidence floors.
+        rects=list(extra)
+        if fallback is not None:rects.append(fallback)
         if not initial.trusted:
             for x,y,w,h in (box,) + ((fallback,) if fallback is not None else ()):
                 radius=max(1,min(3,int(_round(w/90))))
@@ -919,12 +919,12 @@ class CharacterRecognizer:
             for box,icon,attribute,match in samples:
                 # A collision defeats the first crop's confidence margin.
                 if counts[match.character_id]>1:match=replace(match,trusted=False)
-                if not match.trusted:
-                    hx,hy,hw,hh=min(member_hints,key=lambda b:abs(b[0]-box[0]),default=box)
-                    # Tight crops can cut off face detail that separates similar portraits.
-                    fallback=(hx+3,hy+3,hw-6,hw-6)
-                    match=self.matcher.refine(frame,icon,match,fallback=fallback,
-                        mask=mask,attribute=attribute,roster=roster,_prepared=prepared)
+                # A narrow crop can confidently match the wrong portrait. Compare
+                # the full face at both the detected border and the same fixed slot.
+                x,y,w,_=box
+                hx,hy,hw,_=next((b for b in member_hints if abs(b[0]-x)<w//2),box)
+                match=self.matcher.refine(frame,icon,match,fallback=(hx+3,hy+3,hw-6,hw-6),
+                    extra=((x+3,y+3,w-6,w-6),),mask=mask,attribute=attribute,roster=roster,_prepared=prepared)
 
                 item=dict(box=list(box),icon_box=list(icon),selected=True,**asdict(match))
                 item['candidates']=[asdict(candidate) for candidate in match.candidates];members.append(item)

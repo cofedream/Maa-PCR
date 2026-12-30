@@ -424,6 +424,16 @@ def _external_candidates(request, observation, *, snapshot_at=None):
     return candidates
 
 
+def _intent_id(binding, action, events):
+    value = dict(binding=binding, action=action)
+    # The same boss instance may still be available. A reviewed interruption
+    # must never share a start token or result file with a subsequent attack.
+    if (len(events) >= 2 and events[1].get('state') == 'historical_unknown'
+            and events[0].get('action') == action):
+        value['after_interruption'] = events[1]['recovery']['approval']['request_id']
+    return _hash(value)
+
+
 def _history(events, request, binding, *, request_versions=None):
     regular, grants, consumed, external = {}, {}, set(), {}
     previous_after = None
@@ -448,7 +458,7 @@ def _history(events, request, binding, *, request_versions=None):
                 or type(intent.get('intent_id')) is not str or not re.fullmatch(r'[0-9a-f]{64}', intent['intent_id'])
                 or type(intent.get('action')) is not dict or set(intent['action']) != ACTION_KEYS
                 or intent['operation'] != 'clan_battle_' + intent['action']['kind']
-                or intent['intent_id'] != _hash(dict(binding=original_binding, action=intent['action']))
+                or intent['intent_id'] != _intent_id(original_binding, intent['action'], events[:index * 2])
                 or intent['slot_confirmed_for'] != original['slot_plans'][str(intent['action']['slot'])]['confirmed_for']):
             raise ValueError('daily_ledger_invalid')
         _ready(intent.get('ready'), intent['action'], original, original_binding, snapshot_at=_timestamp(intent['observed_at']))
@@ -473,6 +483,12 @@ def _history(events, request, binding, *, request_versions=None):
         if index * 2 + 1 >= len(events):
             return regular, grants, consumed, True, external
         settled = events[index * 2 + 1]
+        if settled.get('state') == 'historical_unknown':
+            from .clan_battle_interruption import is_review
+            if index or external or not is_review(settled, intent):
+                raise ValueError('daily_previous_result_unknown')
+            previous_after = settled['recovery']['after']
+            continue
         if _not_sent(settled, intent):
             previous_after = before
             continue
@@ -573,14 +589,12 @@ def choose_action(request, binding, observation, regular, grants, consumed, *, b
 
 def consumption_file_binding(request, *, root=None):
     from .alpha_owner import file_set_sha256
-    from .clan_battle_calibration import INDEX_PATH, INDEX_SHA256, _read, _json
+    from .clan_battle_calibration import INDEX_PATH, INDEX_SHA256, _read, _json, select_entry
     root = Path(root).resolve() if root is not None else Path(__file__).resolve().parents[2]
     _, data = _read(root, INDEX_PATH, INDEX_SHA256, limit=1024 * 1024)
     index, paths = _json(data), {INDEX_PATH}
     wanted = {(job['server'], job['content_version']) for job in request['slot_plans'].values()}
-    entries = [entry for entry in index['entries'] if (entry['server'], entry['content_version']) in wanted]
-    if len(entries) != len(wanted):
-        raise ValueError('clan_consumption_calibration_binding_missing')
+    entries = [(select_entry(index, server, version), version) for server, version in wanted]
     def verified(relative, digest, limit):
         _read(root, relative, digest, limit=limit)
         paths.add(relative)
@@ -603,9 +617,11 @@ def consumption_file_binding(request, *, root=None):
         elif type(value) is list:
             for child in value:
                 collect(child)
-    for entry in entries:
+    for entry, requested_version in entries:
         verified(entry['profile_path'], entry['profile_sha256'], 4 * 1024 * 1024)
         profile = _json((root / entry['profile_path']).read_bytes())
+        if entry['content_version'] != requested_version and not profile.get('layout_period'):
+            raise ValueError('clan_consumption_calibration_binding_missing')
         collect(profile)
         if 'timed' in entry.get('capabilities', []):
             measured = profile['timing_measurements']
@@ -707,7 +723,13 @@ def execute_batch(port, journal, request, *, now=None, explicit_start=False):
             versions = _request_versions(frozen_path, events, request, binding, now)
             regular, grants, consumed, pending, external = _history(events, request, binding, request_versions=versions)
             if pending:
-                raise ValueError('daily_previous_result_unknown')
+                if len(events) != 1 or events[0]['daily_plan_hash'] != request['confirmed_for']:
+                    raise ValueError('daily_previous_result_unknown')
+                from .clan_battle_interruption import review
+                review(port, day_journal, events[0], binding)
+                # A review is always a separate task and cannot authorize a battle.
+                report.update(outcome='interruption_reviewed', remaining_count=3, cp=900)
+                return report
             report.update(regular_settled=len(regular), external_regular_observed=len(external), carryover_settled=len(consumed))
             last_observed = (_timestamp(events[-1]['result']['after']['observed_at'] if 'result' in events[-1]
                 else events[-1].get('recovery', events[-1])['observed_at']) if events else None)
@@ -865,7 +887,7 @@ def execute_batch(port, journal, request, *, now=None, explicit_start=False):
                         raise ValueError('daily_prepared_observation_changed')
                 else:
                     _observation(fresh, binding, final_now)
-                intent_id = _hash(dict(binding=binding, action=action))
+                intent_id = _intent_id(binding, action, events)
                 if permission is not None:
                     current_authority = port.consumption_binding()
                     if current_authority != authorization_binding:
@@ -912,6 +934,10 @@ def execute_batch(port, journal, request, *, now=None, explicit_start=False):
                             and exc.receipt.get('input_execution') == 'not_sent'):
                         day_journal.append_not_sent(intent, exc.receipt)
                         report['consumption_sent'] = previously_sent
+                    elif getattr(port, 'unsettled_step', None) in (
+                            'waiting_for_result', 'return_after_result', 'verify_inventory'):
+                        # Diagnostic only. Never settle or retry based on the last screen.
+                        report['unsettled_step'] = port.unsettled_step
                     raise
                 result_now = fresh_now if not callable(getattr(port, 'now', None)) else _now(port.now())
                 result = _result(value, intent, request, binding, now=result_now)

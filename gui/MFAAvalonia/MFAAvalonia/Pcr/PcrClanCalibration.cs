@@ -16,6 +16,11 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
     public const string IndexSha256 = PcrClanCalibrationPin.IndexSha256;
     private static readonly string[] Names = { "simulation", "timed", "formal", "carryover" };
     private static readonly string[] Labels = { "模拟战", "秒数轴", "正式三刀", "补偿刀" };
+    internal string? LayoutVersion { get; private init; }
+    internal string? LayoutPeriod { get; private init; }
+    private IReadOnlySet<string> Stages { get; init; } = new HashSet<string>();
+    private IReadOnlySet<string> SimulationStages { get; init; } = new HashSet<string>();
+    private static bool ValidPeriod(string period) => Regex.IsMatch(period, @"\A[0-9]{4}-(?:0[1-9]|1[0-2])\z");
     private string? SimulationError { get; init; }
     private string? FormalResultError { get; init; }
     private sealed record TargetScope(Dictionary<(string Period, string Phase, int Boss), IReadOnlySet<int>?> Targets, string? Error = null)
@@ -38,7 +43,8 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
         : string.Join("；", Names.Select((name, i) => Labels[i] + "：" + (Supports(name)
             ? name == "timed" ? "测量资料齐全，开始前核对时限" : Version == 1 && name == "simulation" ? "校准资料已登记（仅全程 AUTO、无切换）" : "校准资料已登记" : UnavailableReason(name) ?? "缺少校准"))))
         + (Error == null ? "。资料校验通过不代表当前阶段已通过正常 Start 全程验收。" : "")
-        + string.Concat(TargetScopes.Where(s => Supports(s.Key)).Select(s => $" 可{TargetLabel(s.Key)}目标为 {s.Value.Description}。"))
+        + (LayoutPeriod == null ? string.Concat(TargetScopes.Where(s => Supports(s.Key)).Select(s => $" 可{TargetLabel(s.Key)}目标为 {s.Value.Description}。"))
+            : $" {string.Join("、", Stages.Order())} 阶段均可选 1 至 5 号首领。跨期使用账号对应的国服数据库核对首领名称和等级。")
         + (OwnUnitsOnly ? "仅全自有队伍可用；借人身份尚未校准。" : "")
         + (AccountStars ? " 出战星级使用24小时内的已确认账号资料，调整后须重新同步。" : "");
     public string AutoBattleSummary => AutoBattleSpeeds == null ? "开场设置与倍速：缺少校准。"
@@ -85,6 +91,11 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
                 if ((string?)entry["content_version"] == contentVersion) selected = entry;
             }
             if (contentVersion == null) throw new InvalidDataException("请先选用有效账号资料");
+            if (selected == null && version == 2 && entries.Count > 0 && Regex.IsMatch(contentVersion, @"\A[1-9][0-9]{11}\z"))
+            {
+                var latest = entries.OfType<JObject>().OrderBy(e => (string)e["content_version"]!, StringComparer.Ordinal).Last();
+                if (string.CompareOrdinal(contentVersion, (string)latest["content_version"]!) > 0) selected = latest;
+            }
             if (selected == null) throw new InvalidDataException("当前内容版本缺少随包校准。[clan_battle_calibration_missing]");
             var profile = Json(ReadVerified(root, (string)selected["profile_path"]!, (string)selected["profile_sha256"]!, 4 * 1024 * 1024));
             var capabilities = (version == 1 ? new[] { "simulation" } : selected["capabilities"]!.Values<string>()).ToHashSet(StringComparer.Ordinal);
@@ -100,6 +111,23 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
             var starSource = profile["formation"]?["star_source"];
             if (starSource != null && ((int?)profile["version"] != 2 || !ownUnitsOnly || (string?)starSource != "account_snapshot"))
                 throw new InvalidDataException("星级资料来源无效。[clan_battle_calibration_star_source_invalid]");
+            var layoutVersion = (string)selected["content_version"]!;
+            var layoutPeriod = (string?)profile["layout_period"];
+            if (profile.ContainsKey("layout_period") && (profile["layout_period"]?.Type != JTokenType.String
+                    || layoutPeriod == null || !ValidPeriod(layoutPeriod) || !ownUnitsOnly || (int)profile["version"]! != 2
+                    || profile["pages"]?["boss_detail"]?["nameplate_levels"] is not JObject { Count: > 0 }))
+                throw new InvalidDataException("首领名牌配置无效。[clan_battle_layout_invalid]");
+            if (layoutVersion != contentVersion && layoutPeriod == null)
+                throw new InvalidDataException("当前内容版本缺少随包校准。[clan_battle_calibration_missing]");
+            var stages = new HashSet<string>();
+            var simulationStages = new HashSet<string>();
+            if (layoutPeriod != null && profile["phase_labels"] is JObject labels)
+                foreach (var stage in labels.Properties().Select(p => (string?)p.Value))
+                    if (stage is "B" or "C" or "D" or "E" && profile["pages"]!["boss_detail"]!["nameplate_levels"]![stage] is JArray { Count: 5 })
+                    {
+                        stages.Add(stage);
+                        if (profile["actions"]?["select_difficulty"]?["choices"]?[stage] is JObject) simulationStages.Add(stage);
+                    }
             var scopes = ReadTargetScopes(profile);
             var execution = (profile["daily"] as JObject)?["execution"] as JObject;
             var formalReady = !capabilities.Contains("formal") || HasDamageLine(profile, contentVersion, execution, formal: true);
@@ -111,7 +139,8 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
                 profile["auto_battle"] is JObject autoBattle ? autoBattle["speeds"]!.Values<int>().ToHashSet() : null,
                 profile["auto_battle"]?["inheritance"] is JObject, profile["daily"]?["execution"]?["opening"] is JObject)
             {
-                TargetScopes = scopes,
+                TargetScopes = scopes, LayoutVersion = layoutVersion, LayoutPeriod = layoutPeriod,
+                Stages = stages, SimulationStages = simulationStages,
                 FormalResultError = formalReady ? null : "正式结算缺少已核验的伤害行和正式结果截图。[clan_battle_result_damage_uncalibrated]",
                 SimulationError = capabilities.Contains("simulation") && (int)profile["version"]! == 2 && !HasDamageLine(profile, contentVersion, profile, formal: false)
                     ? "模拟战结算伤害行缺少已核验的截图或识别范围。[clan_battle_result_damage_uncalibrated]" : null
@@ -177,22 +206,38 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
 
     internal (string? Target, string? Error) CheckTarget(string capability, JToken? periodValue, JToken? phaseValue, JToken? bossValue, int battleSpeed)
     {
-        if (!TargetScopes.TryGetValue(capability, out var scope) || scope.Error != null) return (null, scope?.Error);
+        TargetScopes.TryGetValue(capability, out var scope);
+        if (scope?.Error != null) return (null, scope.Error);
+        var generic = LayoutPeriod != null && TargetCapabilities.Contains(capability);
+        if (!generic && scope == null) return (null, null);
         if (periodValue is JValue { Value: string period } && phaseValue is JValue { Value: string phase }
             && TryBoss(bossValue, out var boss))
         {
-            // Shared B/C guides use the first calibrated phase in B, C order.
             foreach (var candidate in phase == "BC" ? new[] { "B", "C" } : new[] { phase })
-                if (scope.Targets.TryGetValue((period, candidate, boss), out var speeds))
+            {
+                IReadOnlySet<int>? speeds = null;
+                bool listed = scope?.Targets.TryGetValue((period, candidate, boss), out speeds) == true;
+                if (generic)
                 {
-                    var target = $"{period} {candidate}{boss}";
-                    if (speeds != null && !speeds.Contains(battleSpeed))
-                        return (target, $"{target} 可用 {string.Join("／", speeds.Order())} 倍速。[clan_battle_auto_speed_uncalibrated]");
-                    return (target, null);
+                    var stages = capability == "simulation" ? SimulationStages : Stages;
+                    if (!ValidPeriod(period) || string.CompareOrdinal(period, LayoutPeriod) < 0 || !stages.Contains(candidate)) continue;
+                    if (!listed && capability == "simulation") speeds = new HashSet<int> { 2 };
                 }
+                else if (!listed) continue;
+                var target = $"{period} {candidate}{boss}";
+                if (speeds != null && !speeds.Contains(battleSpeed))
+                    return (target, $"{target} 可用 {string.Join("／", speeds.Order())} 倍速。[clan_battle_auto_speed_uncalibrated]");
+                return (target, null);
+            }
         }
-        return (null, $"当前作业与可{TargetLabel(capability)}目标不符。可选目标为 {scope.Description}。[clan_battle_{capability}_target_uncalibrated]");
+        var message = generic ? "请核对作业期次、阶段和首领编号，当前页面不支持这个目标。"
+            : $"当前作业与可{TargetLabel(capability)}目标不符。可选目标为 {scope!.Description}。";
+        return (null, $"{message}[clan_battle_{capability}_target_uncalibrated]");
     }
+
+    internal bool HasTargetRecord(string capability, string target) =>
+        TargetScopes.TryGetValue(capability, out var scope) &&
+        scope.Targets.Keys.Any(key => $"{key.Period} {key.Phase}{key.Boss}" == target);
 
     public void Require(JObject plan, string capability, int battleSpeed = 1)
     {
@@ -423,7 +468,7 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
                 throw new InvalidDataException("正式开场及继承校准缺失。[clan_battle_daily_opening_calibration_missing]");
             var personal = execution.ContainsKey("used_units");
             var executionKeys = new[] { "pages", "actions", "carry_slots", "boss_slots", "formation_owner", "formation_mode", "speed_one", "opening", "samples" };
-            var optional = new[] { "start_confirmation", "carry_start_confirmation", "result_reward" }.Where(execution.ContainsKey).ToArray();
+            var optional = new[] { "start_confirmation", "carry_start_confirmation", "result_reward", "post_kill_reward", "post_kill_refund" }.Where(execution.ContainsKey).ToArray();
             if (!Keys(execution, executionKeys.Concat(personal ? new[] { "used_units" } : Array.Empty<string>())
                 .Concat(new[] { "carry_selection", "nameplate_detection_roi" }.Where(execution.ContainsKey)).Concat(optional).ToArray()))
                 throw new InvalidDataException("正式执行校准字段不完整。[clan_battle_daily_execution_calibration_missing]");
@@ -441,6 +486,9 @@ public sealed record PcrClanCalibration(int Version, IReadOnlySet<string> Capabi
                 if (execution[name] is not JObject overlay || !Keys(overlay, "labels", "target", "samples")
                     || overlay["labels"] is not JArray labels || labels.Count != (name == "result_reward" ? 2 : 3)
                     || !labels.All(DailyNode) || !Roi(overlay["target"])
+                    || (name is "post_kill_reward" or "post_kill_refund")
+                        && (!labels.All(label => (string?)label["recognition"] == "TemplateMatch")
+                            || !ContainsRoi(labels[2]!["roi"], overlay["target"]))
                     || overlay["samples"] is not JArray { Count: 1 } overlaySamples || overlaySamples[0] is not JObject sample
                     || sample["page"]?.Type != JTokenType.String || (string?)sample["page"] != name)
                     throw new InvalidDataException("正式确认或奖励页校准无效。[clan_battle_daily_overlay_calibration_invalid:" + name + "]");

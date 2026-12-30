@@ -67,6 +67,7 @@ class OwnedRequest:
     cpu_only: bool = False
     webgpu: bool = False
     access_mode: str = 'protocol'
+    reconcile_legacy: bool = False
     # 'password' keeps the existing encrypted credentials; 'device' reads the
     # signed-in client's token from the emulator (root required) and carries
     # no password at all.  Bilibili reads its SDK database; 应用宝 exchanges
@@ -91,7 +92,7 @@ def parse_request(value):
     has_credentials = type(value) is dict and 'credentials' in value
     credentials = value.pop('credentials', None) if type(value) is dict else None
     try:
-        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'token_source', 'capture_backend', 'capture_extras'}
+        if (type(value) is not dict or set(value) - {'version', 'settings', 'account_id', 'connection', 'keep_old_run', 'server', 'cpu_only', 'webgpu', 'skip_join_animation_setup', 'access_mode', 'reconcile_legacy', 'token_source', 'capture_backend', 'capture_extras'}
                 or not {'version', 'settings', 'connection'} <= set(value)
                 or type(value['version']) is not int or value['version'] != 1):
             raise ConfigurationError('invalid_configuration')
@@ -100,11 +101,11 @@ def parse_request(value):
         if type(token_source) is not str or token_source not in ('password', 'device'):
             raise ConfigurationError('invalid_configuration')
         account = value.get('account_id')
-        if access_mode not in ('screen', 'protocol') or not (
-                (type(account) is int and 0 < account <= 2**63-1)
-                or (access_mode == 'screen' and 'account_id' not in value)):
+        reconcile = value.get('reconcile_legacy', False)
+        if (access_mode != 'protocol' or type(reconcile) is not bool
+                or type(account) is not int or not 0 < account <= 2**63-1):
             raise ConfigurationError('invalid_configuration')
-        keep_old_run = value.get('keep_old_run', access_mode == 'screen')
+        keep_old_run = value.get('keep_old_run', False)
         cpu_only = value.get('cpu_only', False)
         webgpu = value.get('webgpu', False)
         # Accept legacy booleans without allowing them to bypass the check.
@@ -122,15 +123,6 @@ def parse_request(value):
         capture_backend = capture_scheme.validate(value.get('capture_backend', capture_scheme.DEFAULT))
         capture_extras = capture_scheme.validate_extras(capture_backend, value.get('capture_extras'),
                                                         package=get_server(server).package)
-        if access_mode == 'screen':
-            if (has_credentials or token_source != 'password' or settings.reroll or not keep_old_run
-                    or settings.policy.area3_bosses or settings.policy.area5_bosses
-                    or settings.policy.mode in ('stable', 'fast', 'score', SMART_MODE)
-                    or settings.strategy.shop_planning == 'adaptive'):
-                raise ConfigurationError('invalid_configuration')
-            return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
-                                access_mode='screen',
-                                capture_backend=capture_backend, capture_extras=capture_extras)
         keep_old_run = False  # Account mode never adopts an existing run.
         if token_source == 'device':
             # Every non-Bilibili channel uses the device-token path, and a
@@ -139,7 +131,7 @@ def parse_request(value):
                 raise ConfigurationError('invalid_configuration')
             return OwnedRequest(settings, account, connection, '', '', keep_old_run, server, cpu_only, webgpu,
                                 token_source='device',
-                                capture_backend=capture_backend, capture_extras=capture_extras)
+                                capture_backend=capture_backend, capture_extras=capture_extras, reconcile_legacy=reconcile)
         if 'account_password' not in allowed_modes(server):
             # Only channels configured for account/password login accept it.
             raise ConfigurationError('invalid_configuration')
@@ -151,7 +143,7 @@ def parse_request(value):
             raise ConfigurationError('invalid_configuration')
         return OwnedRequest(settings, value['account_id'], connection,
                             credentials['username'], credentials['password'], keep_old_run, server, cpu_only, webgpu,
-                            capture_backend=capture_backend, capture_extras=capture_extras)
+                            capture_backend=capture_backend, capture_extras=capture_extras, reconcile_legacy=reconcile)
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError('invalid_configuration') from None
     finally:
@@ -542,18 +534,55 @@ class OwnedRuntime:
             self.emit(result)
 
     def _authenticate(self,binding):
-        self.port._run(self.client.login,binding.account_id)
+        load = self.port._run(self.client.login, binding.account_id)
+        strategy = self.request.settings.strategy
+        if not strategy.use_battle_model or not strategy.fine_simulation or self.request.reconcile_legacy:
+            return
+        from .calculator_setup import location
+        exe = location(self.root)
+        if not exe.is_file():
+            self._log('未安装 PCRCalculator，本次使用战斗模型和规则。')
+            return
+        import sqlite3
+        try:
+            from ..database import DATABASE_SNAPSHOT
+            from .calculator_inputs import Training
+            from .calculator import Calculator
+            database = DATABASE_SNAPSHOT.get()
+            training = Training.capture(load, binding.account_id, database, self.client.auth.content_version)
+            calculator = self.port.calculator = Calculator(self.root, exe, database, training)
+            def refresh(current):
+                try:
+                    calculator.training = Training.capture(current, binding.account_id, database,
+                                                           self.client.auth.content_version)
+                except (AttributeError, LookupError, OSError, TypeError, ValueError, RuntimeError, sqlite3.Error):
+                    calculator.training = None
+                    self._log('重新登录后的练度无法核对，本轮使用战斗模型和规则。')
+            self.client.refresh_training = refresh
+            self._log('精算按账号练度和国服借用标准估算。自动穿戴按可用五星装备预估，不计未确认的词条。')
+            if training.notes:
+                self._log('精算资料提示，' + '，'.join(training.notes))
+        except (ImportError, AttributeError, LookupError, OSError, TypeError, ValueError, RuntimeError, sqlite3.Error):
+            self._log('计算器练度或资源版本无法核对，本次使用战斗模型和规则。')
 
     def _run_batch(self, binding, journal):
         from .batch import Batch
         if self.request.settings.policy.mode == SMART_MODE:
             self.port.score_started_at = self._score_started_at
             self.port.score_started_utc = self._score_started_utc
-        return Batch(self.request.settings,self.port,journal,binding,
-                     stopped=self.stop,progress=self._progress,log=self._log,resume=True,
+        batch = Batch(self.request.settings,self.port,journal,binding,
+                      stopped=self.stop,progress=self._progress,log=self._log,resume=True,
                       clock=self.stop.now if hasattr(self.stop,'now') else time.monotonic,
-                     keep_old_run=False,require_fresh_start=True,
-                     animation_setting_off=self.animation_setting_status in ('already_off','fixed')).run()
+                      keep_old_run=False,require_fresh_start=True,
+                      animation_setting_off=self.animation_setting_status in ('already_off','fixed'))
+        if not self.request.settings.strategy.use_battle_model:
+            return batch.run()
+        from .battle_work import BattleWork
+        batch.battle_work = BattleWork(getattr(self.port, 'calculator', None))
+        try:
+            return batch.run()
+        finally:
+            batch.battle_work.close()
 
     # Only a transient failure before the game client takes over can be retried
     # inside the same Start. Retiring/opening still belong to the exclusive
@@ -586,7 +615,10 @@ class OwnedRuntime:
         completed = result.get('completed')
         if type(completed) is dict and any(type(v) is int and v > 0 for v in completed.values()):
             return False
-        if self._action_started:
+        # Once a real ENTER was attempted, its result and remaining retries
+        # belong to this batch. A new outer attempt would reset the count or
+        # retire an active run whose response was lost at the gateway.
+        if self._action_started or getattr(self.port, 'entry_started', False) is True:
             return False
         if reached:
             # Batch has not reported its first opening stage yet: only read-only
@@ -648,6 +680,10 @@ class OwnedRuntime:
             self._authenticate(binding)
             self._checkpoint()
             self._progress(dict(stage='recovering'))
+            if self.request.reconcile_legacy:
+                from .legacy_checkpoint import reconcile_idle
+                reconcile_idle(server, self.port, self._legacy)
+                return dict(outcome='legacy_idle_confirmed', batch_complete=False), True
             self._prepare_restart(journal)
             self._checkpoint()
             self._progress(dict(stage='ready'))
@@ -684,7 +720,6 @@ class OwnedRuntime:
         """
         from .restart import RestartTarget
         settings = self.request.settings
-        started = time.monotonic()
         attempts = 0
         self._retry_target = RestartTarget()
         try:
@@ -696,8 +731,7 @@ class OwnedRuntime:
                 if self.stop() or not self._retryable(result, reached):
                     return result
                 outcome = result.get('outcome')
-                if (attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts
-                        or time.monotonic() - started >= settings.max_seconds):
+                if attempts >= self._RETRY_LIMIT or attempts >= settings.max_attempts:
                     return result
                 if not self._retry_ledger_reconcilable(journal):
                     return result
@@ -705,8 +739,6 @@ class OwnedRuntime:
                     + f'），{self._RETRY_WAIT_SECONDS:g} 秒后自动重试（第 {attempts} 次）。')
                 self._progress(dict(stage='retrying'))
                 if not self._wait_retry():
-                    return result
-                if time.monotonic() - started >= settings.max_seconds:
                     return result
         finally:
             self._retry_target = None
@@ -722,146 +754,6 @@ class OwnedRuntime:
         binding = Binding(self.request.account_id, self.request.connection['serial'])
         return retry_ledger_reconcilable(journal, binding,
             reconcile_pending=not self.request.keep_old_run)
-
-    def _run_screen(self, server, area):
-        from .batch import BatchStopped
-        from .screen_port import ScreenGamePort
-        from .screen_run import run_screen_batch, store_directory
-        from .screen_run_store import ScreenRunStore
-        from .decision_client import ScreenDecisionClient
-        settings = self.request.settings
-        expected_id = str(self.request.account_id is not None).lower()
-        self._log(f'运行请求 access_mode=screen, has_credentials=false, has_expected_account_id={expected_id}')
-        self._progress(dict(stage='recovering'))
-        screen = ScreenGamePort(self.tasker, settings, server, self.stop, timings=self.timings)
-        try:
-            from .screen_link_navigation import prepare_identity_navigation
-            from .screen_event_navigation import prepare_event_identity_navigation
-            from .screen_relic_offer_resume import read_context as read_relic_offer_context
-            from .screen_relic_reward_navigation import prepare_relic_identity_navigation
-            serial = self.request.connection['serial']
-            directory = store_directory(area, server, serial)
-            link_navigation = prepare_identity_navigation(screen, directory, server, serial, self._checkpoint)
-            event_navigation = prepare_event_identity_navigation(screen, directory, server, serial,
-                                                                self._checkpoint, app_root=self.root)
-            relic_navigation = prepare_relic_identity_navigation(screen, directory, server, serial, self._checkpoint)
-            screen.relic_offer_context = read_relic_offer_context(directory, server, serial)
-            from .screen_account import read_formation_continuation
-            continuation = read_formation_continuation(screen, self.root, directory, server, serial)
-            account = continuation['binding']['account_id'] if continuation else screen.read_account_id()
-            if (type(account) is not int or not 0 < account <= 2**63-1
-                    or self.request.account_id is not None and self.request.account_id != account):
-                raise BatchStopped('screen_account_unverified')
-            binding = dict(server=server, device=serial, account_id=account)
-            store = ScreenRunStore(directory, binding, settings.payload(),
-                                   reconcile_joined_only=True)
-            if continuation and (continuation['binding'] != store.binding or continuation['run_id'] != store.run_id
-                    or continuation['revision'] != store.revision or store.finished
-                    or (store.pending or {}).get('id') != continuation['operation_id']
-                    or store.reconcile_only or store.goal_switch):
-                raise BatchStopped('screen_old_run_resume_unknown')
-            if store.reconcile_only or store.goal_switch:
-                from .screen_goal_switch import goal_switch_evidence_ready, switch_after_manual_exit
-                if goal_switch_evidence_ready(self.root, store):
-                    self._log('已核对玩家 ID，正在用原运行记录核对加入角色和无报酬撤退结果。')
-                    self._progress(dict(stage='recovering'))
-                    switch_after_manual_exit(screen, store, binding, app_root=self.root,
-                                             checkpoint=self._checkpoint)
-                    self._log('已核对原局无报酬撤退和返还的通行证，原局已归档，将按本次公会和难度开始。')
-                elif store.goal_switch:
-                    raise BatchStopped('screen_other_goal_active')
-            if store.reconcile_only:
-                from .config import Settings
-                settings = Settings.parse(store.saved_settings)
-                screen.settings = settings
-            paid_home = None
-            move_home = None
-            joined_home = None
-            grant_home = None
-            link_home = None
-            event_home = None
-            relic_home = None
-            relic_reward_home = None
-            shop_exit_home = None
-            inventory_home = None
-            unissued_move_trace = None
-            if not store.finished:
-                restore_map_history = getattr(screen, 'restore_map_history', None)
-                if restore_map_history is not None:
-                    restore_map_history(self.root, store, self._checkpoint)
-                recovery = None
-                if not continuation:
-                    from .screen_move_resume import validate_unissued_move_home
-
-                    if store.stopped_move_recovery_ready():
-                        from .screen_unissued_move_trace import read_stopped_move
-
-                        unissued_move_trace = read_stopped_move(self.root, store, binding, checkpoint=self._checkpoint)
-                    restore_options = {'stopped_move': True} if unissued_move_trace is not None else {}
-                    recovery = screen.restore_after_identity(store.state, store.pending, **restore_options)
-                if recovery is not None and 'paid_departure_home' in recovery:
-                    paid_home = recovery['paid_departure_home']
-                elif recovery is not None and 'restored_move_home' in recovery:
-                    move_home = recovery['restored_move_home']
-                    if (unissued_move_trace is None
-                            and validate_unissued_move_home(store.state, store.pending, move_home)):
-                        from .screen_unissued_move_trace import read_unissued_move
-                        unissued_move_trace = read_unissued_move(self.root, store, binding, checkpoint=self._checkpoint)
-                elif recovery is not None and 'joined_home' in recovery:
-                    joined_home = recovery['joined_home']
-                elif recovery is not None and 'grant_home' in recovery:
-                    grant_home = recovery['grant_home']
-                elif recovery is not None and 'link_home' in recovery:
-                    link_home = recovery['link_home']
-                elif recovery is not None and 'event_home' in recovery:
-                    event_home = recovery['event_home']
-                elif recovery is not None and 'relic_home' in recovery:
-                    relic_home = recovery['relic_home']
-                elif recovery is not None and 'relic_reward_home' in recovery:
-                    relic_reward_home = recovery['relic_reward_home']
-                elif recovery is not None and 'shop_exit_home' in recovery:
-                    shop_exit_home = recovery['shop_exit_home']
-                elif recovery is not None and 'inventory_home' in recovery:
-                    inventory_home = recovery['inventory_home']
-                elif recovery is not None and 'difficulty_home' in recovery:
-                    from .screen_guild_resume import reconcile_reopened_difficulty
-                    reconcile_reopened_difficulty(store, recovery)
-                    self._log('已核对通行证和公会列表，难度仍是上次看到的数值，将重新打开难度选择。')
-                elif recovery is not None:
-                    from .screen_guild_resume import reconcile_reopened_guild
-                    resolution = reconcile_reopened_guild(store, recovery)
-                    if resolution == 'observed_progress':
-                        self._log('重新打开公会列表后已看到上次翻页的方向进展，通行证数量与原账一致。')
-                    else:
-                        self._log('重新打开的公会列表已归位，通行证数量与原账一致，将从当前可见公会重新定位。')
-            run_directory = area / 'runs' / self.run_id
-            observe_frame = None
-            if os.environ.get('PCR_LABYRINTH_SCREEN_FRAMES') == '1':
-                from .screen_frames import ScreenFrames
-                observe_frame = ScreenFrames(run_directory/'screen-frames', self.controller, self._log).observe
-            with ScreenDecisionClient.for_repository(self.root, run_directory=run_directory,
-                    refresh_min_balance=settings.strategy.refresh_min_balance) as decision:
-                self._log('已接回上一进程核对过的原局，继续当前任务。' if continuation else
-                          '开始免协议常规局，已核对游戏内玩家 ID 和本机原账。')
-                self._progress(dict(stage='ready'))
-                return run_screen_batch(screen, decision, store, settings, account_id=account,
-                    checkpoint=self._checkpoint, clock=self.stop.now, progress=self._progress, log=self._log,
-                    sleep=self.timings.screen_wait,
-                    observe_frame=observe_frame, paid_departure_home=paid_home,
-                    restored_move_home=move_home, current_binding=binding,
-                    restored_joined_home=joined_home, restored_grant_home=grant_home,
-                    link_navigation=link_navigation, restored_link_home=link_home,
-                    event_navigation=event_navigation, restored_event_home=event_home,
-                    restored_relic_home=relic_home, restored_shop_exit_home=shop_exit_home,
-                    relic_navigation=relic_navigation, restored_relic_reward_home=relic_reward_home,
-                    restored_inventory_home=inventory_home, unissued_move_trace=unissued_move_trace,
-                    reconcile_only=store.reconcile_only, initial_map=(continuation or {}).get('observed'),
-                    **({'event_join_followup': continuation['event_join_followup']}
-                       if continuation and 'event_join_followup' in continuation else {}))
-        finally:
-            close = getattr(screen, 'close', None)
-            if close is not None:
-                close()
 
     def _prepare_ocr(self):
         """Run the first inference before login or any business wait/input."""
@@ -952,14 +844,15 @@ class OwnedRuntime:
             self._log('已从模拟器读取登录令牌；本次任务只使用该令牌登录，不会使用已保存的账号密码，也不会把令牌保存到本机。')
 
     def run(self):
-        if self.stop():return dict(outcome='stopped',batch_complete=False)
+        stopped = self.stop()
+        if stopped or self.request.access_mode != 'protocol':
+            self.request.clear()
+            return dict(outcome='stopped' if stopped else 'invalid_configuration', batch_complete=False)
         if self.request.settings.policy.mode == SMART_MODE:
-            if self.request.access_mode != 'protocol':
-                return dict(outcome='invalid_configuration',batch_complete=False)
             self._score_started_utc = datetime.now(timezone.utc)
             self._score_started_at = getattr(self.stop, 'now', time.monotonic)()
         self._progress(dict(stage='dependencies'))
-        from .batch import Binding, BatchStopped
+        from .batch import BatchStopped
         from ..preset_execution import Journal
         from .timing import NativeTimings
         from .. import native, player_log
@@ -979,32 +872,24 @@ class OwnedRuntime:
         try:
             with lease.locked(), contextlib.ExitStack() as options:
                 self._checkpoint()
-                recovery = Journal(journal.directory/'restart')
-                if self.request.access_mode == 'screen':
-                    from .screen_run import check_protocol_journal
+                from .legacy_checkpoint import pending_checkpoint, store_directory
+                serial = self.request.connection['serial']
+                self._legacy = pending_checkpoint(store_directory(area, server, serial), server, serial,
+                                                  self.request.account_id)
+                if self._legacy and not self.request.reconcile_legacy:
+                    raise BatchStopped('screen_pending_readback_unknown')
+                if self.request.reconcile_legacy and not self._legacy:
+                    raise BatchStopped('legacy_no_pending')
+                if self.request.keep_old_run:
+                    from .batch import Binding
+                    from .restart import pending_intent
+                    target = Binding(self.request.account_id, serial)
+                    recovery = Journal(journal.directory/'restart')
                     with journal.locked(), recovery.locked():
-                        check_protocol_journal(journal)
-                        check_protocol_journal(recovery)
-                else:
-                    from .screen_run import store_directory
-                    from .screen_run_store import screen_in_flight
-                    serial = self.request.connection['serial']
-                    if screen_in_flight(store_directory(area, server, serial)):
-                        raise BatchStopped('screen_pending_readback_unknown')
-                    # Without keep_old_run the player discards the old run, so old
-                    # ledger records cannot veto the start; prepare_restart handles
-                    # them after authentication. Only keep_old_run needs them here.
-                    # The preflight streams the records so this check never keeps
-                    # the decoded ledger for a start that will drop it anyway.
-                    if self.request.keep_old_run:
-                        with journal.locked():
-                            from .restart import pending_intent
-                            target_binding = Binding(self.request.account_id, serial)
-                            pending_intent(journal, target_binding, preflight=True)
-                        with recovery.locked():
-                            retiring = pending_intent(recovery, target_binding, preflight=True)
-                            if retiring is not None and retiring['operation'] != 'restart_retire':
-                                raise BatchStopped('restart_records_invalid')
+                        pending_intent(journal, target, preflight=True)
+                        retiring = pending_intent(recovery, target, preflight=True)
+                        if retiring is not None and retiring['operation'] != 'restart_retire':
+                            raise BatchStopped('restart_records_invalid')
                 # Import the complete adapter before allocating a device/client.
                 # A partially assembled checkout reports a missing component.
                 self._checkpoint()
@@ -1014,13 +899,13 @@ class OwnedRuntime:
                 if not callable(getattr(MaaSceneRuntime,'observe',None)) or not callable(getattr(AutoplayRunner,'play',None)):
                     raise BatchStopped('runtime_components_missing')
                 self._checkpoint()
-                if self.request.access_mode == 'protocol' and self.request.capture_backend == 'emulator-extras':
+                if self.request.capture_backend == 'emulator-extras':
                     from .client_capture import prepare_direct_adb
                     prepare_direct_adb(self.request, self._checkpoint)
-                if self.request.access_mode != 'screen':
-                    if self.request.token_source == 'device':
-                        self._progress(dict(stage='token_probe'))
-                        self._prepare_device_token(get_server(server))
+                if self.request.token_source == 'device':
+                    self._progress(dict(stage='token_probe'))
+                    self._prepare_device_token(get_server(server))
+                if not self.request.reconcile_legacy:
                     self._progress(dict(stage='animation_probe'))
                     self._prepare_animation_setting(get_server(server))
                 self._checkpoint()
@@ -1089,11 +974,6 @@ class OwnedRuntime:
                 if self.exclusive_process:
                     from ..frame_recognition import outer_frame_diagnostics
                     options.enter_context(outer_frame_diagnostics(self.tasker))
-                if self.request.access_mode == 'screen':
-                    result = self._run_screen(server, area)
-                    self.ocr_success = result.get('batch_complete') is True
-                    self._finish_timings()
-                    return result
                 self._enable_protocol_history_limit()
                 result = self._protocol_retry_loop(server, journal, resource)
                 self.ocr_success=result.get('batch_complete') is True
@@ -1108,10 +988,9 @@ class OwnedRuntime:
                 player_log.text(f'黎明界组件导入失败（阶段 {self.timings.phase[0]}）。')
             return dict(outcome='runtime_components_missing',batch_complete=False)
         except Exception as error:
-            if self.request.access_mode == 'protocol':
-                from .protocol import ProtocolFailure
-                if isinstance(error, ProtocolFailure):
-                    return dict(outcome=str(error),batch_complete=False)
+            from .protocol import ProtocolFailure
+            if isinstance(error, ProtocolFailure):
+                return dict(outcome=str(error),batch_complete=False)
             kind=type(error).__name__
             if self.timings.phase and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',kind):
                 player_log.text(f'黎明界组件异常（阶段 {self.timings.phase[0]}，异常类型 {kind}）。')
@@ -1152,9 +1031,7 @@ class OwnedRuntime:
                     self.timing_collection = 'incomplete'
                 try:self.native_timings.close()
                 except Exception:self.timing_collection = 'incomplete'
-            if (self._startup_controller is not None
-                    or (self.request.access_mode == 'screen'
-                        and getattr(self.request, 'capture_backend', None) == 'emulator-extras')):
+            if self._startup_controller is not None:
                 if self.controller is not None:
                     self.controller.close()
             try:

@@ -71,6 +71,7 @@ def test_link_close_waits_for_a_different_business_successor(tmp_path, monkeypat
     actions = a.MaaRunActions.__new__(a.MaaRunActions)
     actions.batch, actions.tasker, actions.stamp = batch, reward.tasker, stamp
     actions.link, actions.runtime = reward, runtime
+    actions.owned, actions.role_pending = [], []
     actions.item_scene = lambda scene, *args, **kwargs: scene
     clock = [0.0]
     monkeypatch.setattr(s, 'time', NS(monotonic=lambda: clock[0]))
@@ -97,7 +98,7 @@ def test_attempt_completion_is_not_displayed_as_confirmed_clears(tmp_path):
     from pcr_maa.preset_execution import Journal
     from test_labyrinth_outer_coverage import TerminalPort
     port = TerminalPort(10)
-    result = Batch(Settings((Goal(1, 2, 'attempts'),)), port, Journal(tmp_path), port.binding).run()
+    result = Batch(Settings((Goal(1, 2, 'attempts'),), difficulty=1), port, Journal(tmp_path), port.binding).run()
     assert result['batch_complete'] and result['completed'] == {1: 2} and port.retires == 2
     text = (Path(__file__).resolve().parents[1] / 'gui/MFAAvalonia/MFAAvalonia/Pcr/PcrLabyrinthOwner.cs').read_text(encoding='utf-8')
     assert '（已确认通关 {done}/{total} 次）' not in text

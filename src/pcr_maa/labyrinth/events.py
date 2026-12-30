@@ -1,26 +1,16 @@
-"""CC BY-NC-SA 4.0 port of LabyrinthEventChoicePlanner's utility model.
+"""Public event decision surface. Input authority stays with the Maa executor.
 
-Recommendations never authorize input by themselves: a stable event identity,
-current enabled button, and fresh result are required by the Maa executor.
+The branch model uses the CN data and the continuation design of
+Flysky701/LimingjieDesktop 6271e88f (CC BY-NC-SA 4.0).
 """
-from collections import OrderedDict
 from dataclasses import dataclass
-from .strategies import MARKS,relic_focus
 
-ROLE_CLASSES=('掩护者','治疗者','增幅者','增益者','减益者','妨碍者','攻击者','破防者')
-ROLE_OPTIONS=dict(zip((11011,11012,11021,11022,11031,11032,11041,11042),ROLE_CLASSES))
-BATTLES={11051:(True,200),11052:(False,300),11091:(True,300),11092:(False,450),
-         11131:(True,400),11132:(False,600),11171:(True,500),11172:(False,750)}
-CONTINUATIONS={2314:(23141,),3314:(33141,),2315:(23152,23151),3315:(33152,33151),
-               2316:(23162,23161),3316:(33162,33161)}
-# Two-option chain tails: Continue enters the next chained event and Stop takes
-# the immediate reward. Single-option chain events have no decision and are not
-# listed here; the configured policy only reorders these listed branches.
-CHAIN_DECISIONS={2315:{'continue':(23151,),'stop':(23152,)},
-                 3315:{'continue':(33151,),'stop':(33152,)},
-                 2316:{'continue':(23161,),'stop':(23162,)},
-                 3316:{'continue':(33161,),'stop':(33162,)}}
-CHAIN_POLICIES=('auto','continue','stop')
+from .event_forecast import EventForecast
+from .event_outcomes import (BATTLES, CHAIN_DECISIONS, CHAIN_POLICIES, OPTIONS, PRINCIPAL,
+                             ROLE_CLASSES, ROLE_OPTIONS, preferred)
+from .event_planning import Evaluation, evaluate
+from .strategies import MARKS
+
 
 @dataclass(frozen=True)
 class Choice:
@@ -40,38 +30,34 @@ class Decision:
     utility: float
     action_safe: bool
     reason: str
+    explanation: str = ''
+    reaches: float = 0.
+    seconds: float = 0.
+
 
 class Planner:
-    def __init__(self,optimizer,*,normal_win_rate=95,extreme_win_rate=70,chain_policy='auto',event_choice_overrides=None,area=None,locked_focus=None,baseline_last_area=3,baseline_target=4,debuff_pivot_minimum=12,debuff_pivot_tolerance=2,priority=(),route_mode='value'):
-        if any(type(v) is not int or not 0<=v<=100 for v in (normal_win_rate,extreme_win_rate)):
+    def __init__(self, optimizer, *, normal_win_rate=95, extreme_win_rate=70, chain_policy='auto',
+                 event_choice_overrides=None, area=None, route_mode='value', locked_focus=None,
+                 baseline_last_area=3, baseline_target=4, debuff_pivot_minimum=12,
+                 debuff_pivot_tolerance=2, priority=()):
+        # Legacy strategy kwargs remain readable. Stack thresholds and focus
+        # preferences never create extra score or a cash conversion rate.
+        if any(type(v) is not int or not 0 <= v <= 100 for v in (normal_win_rate, extreme_win_rate)):
             raise ValueError('invalid_event_win_rate')
-        if type(chain_policy) is not str or chain_policy not in CHAIN_POLICIES:raise ValueError('invalid_event_chain_policy')
-        try:overrides={int(key):int(value) for key,value in dict(event_choice_overrides or {}).items()}
-        except (TypeError,ValueError):raise ValueError('invalid_event_choice_overrides')
-        self.optimizer=optimizer;self.normal=normal_win_rate/100;self.extreme=extreme_win_rate/100
-        self.cache=OrderedDict();self.area=area;self.locked_focus=locked_focus;self.baseline_last_area=baseline_last_area;self.baseline_target=baseline_target
-        self.priority=tuple(priority);self.focus_policy=dict(debuff_pivot_minimum=debuff_pivot_minimum,debuff_pivot_tolerance=debuff_pivot_tolerance)
-        self.chain_policy=chain_policy;self.event_choice_overrides=overrides
-        self.route_mode=route_mode
+        if type(chain_policy) is not str or chain_policy not in CHAIN_POLICIES:
+            raise ValueError('invalid_event_chain_policy')
+        try:
+            overrides = {int(k): int(v) for k, v in dict(event_choice_overrides or {}).items()}
+        except (TypeError, ValueError):
+            raise ValueError('invalid_event_choice_overrides') from None
+        self.optimizer = optimizer
+        self.normal, self.extreme = normal_win_rate, extreme_win_rate
+        self.area = area
+        self.chain_policy = chain_policy
+        self.event_choice_overrides = overrides
+        self.route_mode = route_mode
 
-    def relic_utility(self,mark,rarity,stacks):
-        stacks={m:stacks.get(m,0) for m in MARKS}
-        baseline=all(stacks[m]>=self.baseline_target for m in MARKS[:3]) or self.area is not None and self.area>self.baseline_last_area
-        focus,_=relic_focus(stacks,locked_focus=self.locked_focus,priority=self.priority,**self.focus_policy)
-        priority_bonus=(len(self.priority)-self.priority.index(mark))*1.2 if mark in self.priority else 0
-        current=stacks[mark];value=0
-        for _ in range(rarity):
-            value+=8 if not baseline and mark in MARKS[:3] and current<self.baseline_target else 2.5 if not baseline else 6 if mark==focus else 3
-            if current<15:value+=priority_bonus
-            if current<15<=current+1:value+=16 if mark=='弱体' else 10
-            current+=1
-        return value
-
-    def random_relic(self,rarity,stacks):
-        return sum(self.relic_utility(m,rarity,stacks) for m in MARKS)/len(MARKS)
-    def coins(self,amount,stacks):
-        return amount/1800*max(2.5,max(self.relic_utility(m,1,stacks) for m in MARKS))
-
+    # Retained for standalone team analysis. It is never on the event click path.
     def margins(self,owned,context):
         from copy import deepcopy
         from functools import lru_cache
@@ -99,90 +85,59 @@ class Planner:
             values[uid]=max(0,first+.35*after-1.35*before)
         return values
 
-    def utilities(self,ids,owned,context,stacks):
-        # Compute expensive roster margins only when an event can award roles.
-        role_ids=set(ROLE_OPTIONS)|{11072,11081,11122,13151,23152,23151,33152,33151}
-        margins=self.margins(owned,context) if set(ids)&role_ids else {}
-        pools={role:sorted((v for uid,v in margins.items() if self.optimizer.profiles[uid].data.get('roleClass')==role),reverse=True)
-               for role in ROLE_CLASSES}
-        all_values=sorted(margins.values(),reverse=True)
-        average=lambda xs:sum(xs)/len(xs) if xs else 0
-        random_roles=lambda count:count*average([average(v) for v in pools.values() if v])
-        class_select=lambda count:average([sum(v[:count]) for v in pools.values() if v])
-        coin=lambda n:self.coins(n,stacks)
-        relic=lambda n:self.random_relic(n,stacks)
-        def continuation(event,visiting):
-            if event in visiting:return 0
-            return max((utility(x,visiting|{event}) for x in CONTINUATIONS.get(event,())),default=0)
-        def utility(uid,visiting=frozenset()):
-            if uid in ROLE_OPTIONS:return average(pools[ROLE_OPTIONS[uid]])*2+coin(200)
-            if uid in BATTLES:
-                normal,reward=BATTLES[uid];return coin(reward)*(self.normal if normal else self.extreme)
-            if uid==11073:return coin(1750)
-            if uid==11072:return .5*class_select(1)+.5*sum(all_values[:1])
-            if uid==11071:return .5*relic(2)+.5*relic(3)
-            if uid==11082:return coin(1000)
-            if uid==11081:return .5*relic(1)+.5*random_roles(2)
-            if uid in (11101,11102,11103):return coin(5000//3)
-            if uid in (11111,11121):return coin(2000)
-            if uid==11112:return sum(relic(n) for n in (1,2,3))/3
-            if uid==11122:
-                specific=max((v for x,v in margins.items() if self.optimizer.profiles[x].data.get('displayName')=='纯'),default=0)
-                return specific+average(all_values)*3
-            if uid==13141:return .5*(relic(1)+continuation(2314,visiting))+.5*coin(500)
-            if uid==23141:return .25*(relic(2)+continuation(3314,visiting))+.75*coin(500)
-            if uid==33141:return .1*relic(3)+.9*coin(500)
-            if uid==13151:return .5*continuation(2315,visiting)+.5*coin(500)
-            if uid==23152:return random_roles(2)
-            if uid==23151:return .5*continuation(3315,visiting)+.5*coin(500)
-            if uid==33152:return class_select(2)
-            if uid==33151:return .5*sum(all_values[:2])+.5*coin(500)
-            if uid==13161:return .5*(coin(2000)+continuation(2316,visiting))+.5*coin(500)
-            if uid in (23162,33162):return 0
-            if uid==23161:return .5*(coin(4000)+continuation(3316,visiting))+.5*coin(500)
-            if uid==33161:return .5*coin(8000)+.5*coin(500)
-            return 0
-        return {x:utility(x) for x in ids}
+    def evaluations(self, ids, owned, *, forecast=None):
+        forecast = forecast or EventForecast(area=self.area)
+        return evaluate(tuple(ids), forecast, getattr(self.optimizer, 'profiles', {}), frozenset(owned),
+                        self.event_choice_overrides, self.chain_policy, self.normal, self.extreme)
 
-    def decide(self,event_id,choices,owned,context,stacks,*,trusted=False,rejected=frozenset()):
-        if not choices or len({c.choice_id for c in choices})!=len(choices):return None
-        if set(stacks)-set(MARKS) or any(type(v) is not int or v<0 for v in stacks.values()):
+    def utilities(self, ids, owned, context, stacks, *, forecast=None):
+        """Numeric view for offline comparisons. It cannot authorize a button."""
+        return {k: result.score for k, result in self.evaluations(ids, owned, forecast=forecast).items()}
+
+    def decide(self, event_id, choices, owned, context, stacks, *, trusted=False,
+               rejected=frozenset(), forecast=None):
+        if (event_id not in OPTIONS or not choices or len({c.choice_id for c in choices}) != len(choices)
+                or any(c.choice_id not in OPTIONS[event_id] for c in choices)):
+            return None
+        if set(stacks) - set(MARKS) or any(type(v) is not int or v < 0 for v in stacks.values()):
             raise ValueError('invalid_relic_stacks')
-        owned=frozenset(owned);ids=tuple(c.choice_id for c in choices)
-        if len(ids)==1:
-            # No comparison is possible. Scoring every potential recruit for a
-            # later event can exhaust the current button's dispatch deadline.
-            # Keep the same rejection, confidence and profile checks below.
-            values={ids[0]:0.0}
-        else:
-            key=(event_id,ids,tuple(sorted(owned)),context,tuple(stacks.get(m,0) for m in MARKS))
-            if key not in self.cache:
-                self.cache[key]=self.utilities(ids,owned,context,stacks)
-                if len(self.cache)>12:self.cache.popitem(last=False)
-            self.cache.move_to_end(key);values=self.cache[key]
-        choices=[c for c in choices if c.choice_id not in rejected]
-        if not choices:return None
-        preferred=None
-        override=self.event_choice_overrides.get(event_id)
-        if override is not None and any(c.choice_id==override and c.enabled_confidence>=.35 for c in choices):
-            preferred={override}
-        elif (self.route_mode in ('stable','fast') and len(ids)==2 and
-                set(ids)=={event_id*10+1,event_id*10+2} and all(uid in BATTLES for uid in ids)):
-            # Arena only. Use the player's event estimates, not a predicted win rate.
-            # A rejected or disabled button never becomes selectable here.
-            ordinary = self.normal>=self.extreme if self.route_mode=='stable' else self.normal>0 or self.extreme==0
-            preferred={c.choice_id for c in choices if BATTLES[c.choice_id][0]==ordinary}
-        elif self.chain_policy!='auto' and event_id in CHAIN_DECISIONS:
-            chain=set(CHAIN_DECISIONS[event_id][self.chain_policy])
-            if any(c.choice_id in chain for c in choices):preferred=chain
-        if preferred is not None:
-            values=dict(values)
-            floor=max((values.get(c.choice_id,0) for c in choices),default=0)+1
-            for c in choices:
-                if c.choice_id in preferred:values[c.choice_id]=floor
-        ranked=sorted(choices,key=lambda c:(-values[c.choice_id],c.slot))
-        choice=next((c for c in ranked if c.enabled_confidence>=.35),ranked[0])
-        missing=any(x not in self.optimizer.profiles for x in owned)
-        reason=('event_unstable' if trusted is not True else 'button_disabled' if choice.enabled_confidence<.35
-                else 'owned_profile_missing' if choice.choice_id in ROLE_OPTIONS and missing else 'ready')
-        return Decision(choice,values[choice.choice_id],reason=='ready',reason)
+        available = [c for c in choices if c.choice_id not in rejected]
+        if not available:
+            return None
+        forecast = forecast or EventForecast(area=self.area)
+        if trusted is not True:
+            return Decision(available[0], 0., False, 'event_unstable')
+        enabled = [c for c in available if c.enabled_confidence >= .35]
+        if not enabled:
+            return Decision(available[0], 0., False, 'button_disabled')
+        eligible = {c.choice_id: c for c in enabled
+                    if PRINCIPAL.get(c.choice_id, 0) <= forecast.spendable}
+        if not eligible:
+            return Decision(enabled[0], 0., False, 'event_funds_unknown')
+        manual = self.event_choice_overrides.get(event_id)
+        uid = preferred(event_id, eligible, self.event_choice_overrides, self.chain_policy)
+        if uid is not None:
+            why = '按玩家指定选项' if manual == uid else '按玩家连续事件策略'
+        elif len(eligible) == 1:
+            uid = next(iter(eligible))
+            why = '仅此选项可用'
+        elif self.route_mode in ('stable', 'fast') and all(i in BATTLES for i in eligible):
+            # These are explicit user modes; the score mode assesses both opponents.
+            ordinary = (self.normal >= self.extreme if self.route_mode == 'stable'
+                        else self.normal > 0 or self.extreme == 0)
+            uid = next(i for i in eligible if BATTLES[i][0] == ordinary)
+            why = '按稳妥路线的胜率设置' if self.route_mode == 'stable' else '按快速路线设置'
+        result = Evaluation(0., 0., 0., '')
+        if uid is None:
+            rows = self.evaluations(eligible, owned, forecast=forecast)
+            from .decision import DecisionPolicy, Decision as Proposal
+            proposals = [Proposal(i, row.score, row.win_gain if i in ROLE_OPTIONS else row.clear,
+                                  row.seconds, row.reaches, row.fit,
+                                  PRINCIPAL.get(i, 0)) for i, row in sorted(rows.items())]
+            uid = DecisionPolicy.decide(self.route_mode, proposals, 'event', forecast.spendable).action
+            result = rows[uid]
+            why = f'{result.source}，预计增益 {result.score:+.0f} 分'
+        missing = (uid in ROLE_OPTIONS
+                   and any(x not in getattr(self.optimizer, 'profiles', {}) for x in owned))
+        return Decision(eligible[uid], result.score, not missing, 'owned_profile_missing' if missing else 'ready',
+                        why, result.reaches, result.seconds)

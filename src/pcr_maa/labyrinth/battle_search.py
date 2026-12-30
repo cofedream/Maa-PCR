@@ -65,6 +65,11 @@ def _swaps(seed, order, count):
             yield tuple(active.difference(outgoing).union(incoming))
 
 
+def extra_tanks(team, units):
+    # CN role 7 is a defender, even when the character also buffs or debuffs.
+    return max(0, sum(units.get(u, {}).get('role_id') == 7 for u in team) - 1)
+
+
 def _dual_score(a, b):
     # Both views share the same weights. This is an ordering key, never a confidence interval.
     return (min(a['p_win'], b['p_win']), -max(a['p_win_epistemic_std'], b['p_win_epistemic_std']),
@@ -215,6 +220,7 @@ class ModelPair:
     def _search(self, context, rejected, effective, budget, deadline):
         _check_time(deadline)
         units = sorted(context['owned_unit_ids'])
+        quest_type = self.catalog.rows.get('quests', {}).get(context['quest_id'], {}).get('quest_type')
         total = comb(len(units), 5)
         legal = total - len(rejected)
         _require(legal > 0, 'no_distinct_team')
@@ -258,7 +264,10 @@ class ModelPair:
             def ordered(i):
                 return sorted(units, key=lambda u: (-sum(x[u][i] for x in anchors), u))
             order, speed = ordered(0), ordered(1)
-            collect(_seeds(order, speed, self.catalog.rows['units'], effective), min(maximum, max(192, budget // 4)))
+            # The effective filter only seeded one fast team per visible unit.
+            # With a known opponent, seed every joined unit without scrolling the UI.
+            anchors_for_speed = units if not effective and quest_type in (2, 3) else effective
+            collect(_seeds(order, speed, self.catalog.rows['units'], anchors_for_speed), min(maximum, max(192, budget // 4)))
             for step in range(2):
                 left = maximum - len(scores)
                 if not left:
@@ -279,6 +288,16 @@ class ModelPair:
         covered = len(set().union(*scores))
         _require(maximum == legal or covered == len(units), 'incomplete_roster_coverage')
         winner = max(scores, key=priority)
+        roster = self.catalog.rows['units']
+        # Preserve a materially higher survival estimate and retry diversity.
+        # Within two percentage points, free the second tank slot for damage.
+        floor = priority(winner)[1] - .02
+        diversity = priority(winner)[0]
+        balanced = [t for t in scores if not extra_tanks(t, roster)
+                    and min(x['p_win'] for x in scores[t]) >= floor
+                    and (not losses or priority(t)[0] == diversity)]
+        if extra_tanks(winner, roster) and balanced:
+            winner = max(balanced, key=priority)
         a, b = scores[winner]
         # A batched candidate may have occupied non-leading roster slots. Confirm
         # it independently with the same candidate-first layout as the golden data.
@@ -288,10 +307,24 @@ class ModelPair:
                          for k in ('p_win', 'p_win_epistemic_std', 'damage_ratio')),
                      'prediction_readback_changed')
         _check_time(deadline)
+        # One calculator batch holds 32 trials. EX and Boss have one known
+        # wave (10 teams x 3 seeds), ordinary battles use three (3 x 3 x 3).
+        limit = 10 if quest_type in (2, 3) else 3
+        ordered_teams = sorted(scores, key=priority, reverse=True)
+        finalists = list(dict.fromkeys([winner, *ordered_teams[:limit]]))[:limit]
+        if quest_type == 1:
+            # Give a fast ordinary team a place in the simulation, as long
+            # as both estimates are close to the strongest team's odds.
+            floor = min(.95, min(a['p_win'], b['p_win']))
+            safe = [t for t in (balanced or scores) if min(v['p_win'] for v in scores[t]) >= floor]
+            fastest = max(safe or [winner], key=lambda t: min(v['win_remaining_seconds'] for v in scores[t]))
+            if fastest not in finalists:
+                finalists[-1] = fastest
         return winner, dict(
             candidates=len(scores), eligible=legal, excluded=len(rejected), exhaustive=len(scores) == legal,
             roster_covered=covered,
             changed_from_nearest_loss=min((5 - len(x.intersection(winner)) for x in losses), default=None),
             rank_value=min(a['p_win'], b['p_win']), append_score=a['p_win'], refresh_score=b['p_win'],
             estimated_only=True, candidates_scored=tuple(scores),
+            finalists=tuple(finalists),
         )

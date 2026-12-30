@@ -13,9 +13,14 @@ from test_labyrinth_shop_refresh114 import row_words
 
 def observe(readings, *, guard=None, stopped=None):
     frame = np.full((720, 1280, 3), 200, np.uint8)
+    # The wallet fixture has no scroll bar. A grey track without a thumb
+    # is an unresolved viewport and cannot authorize even a funded purchase.
+    frame[151:567, 1218:1223, :] = 245
     calls, receipts = [], []
     fields = {'Currency': '持有阿尔法金币', 'Refresh': '用300更新',
-              'Name0': '攻击型职能的随机印记', 'Price0': '780', 'Buy0': '购买'}
+              'Name0': '攻击型职能的随机印记', 'Price0': '780', 'Buy0': '购买',
+              'Name1': '治疗型职能的选择印记', 'Price1': '1820', 'Buy1': '购买',
+              'Name2': '攻击型职能的选择印记', 'Price2': '1820', 'Buy2': '购买'}
 
     def recognize(name, image, override=None):
         key = name.removeprefix('LabyShopRead_')

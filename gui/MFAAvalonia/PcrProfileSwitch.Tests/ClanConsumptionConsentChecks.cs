@@ -43,6 +43,7 @@ internal static class ClanConsumptionConsentChecks
         Reject(() => Invoke(codeType, "Local", fixtureRoot, "../outside.py"), "source_path_escape");
         var coreHash = (string)Invoke(codeType, "CoreHash"); Check(coreHash.Length == 64, "loaded_Core_has_independent_digest");
         var code = Activator.CreateInstance(codeType, new object[] { new string('a', 64), new string('b', 64), new string('c', 64) })!;
+        var carryCapability = codeType.GetProperty("SupportsCarry", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var plans = new JObject();
         for (var slot = 1; slot <= 3; slot++) plans[slot.ToString()] = new JObject
         {
@@ -52,6 +53,12 @@ internal static class ClanConsumptionConsentChecks
         };
         var actualCalibrationHash = (string)Invoke(codeType, "CalibrationHash", sourceRoot, plans);
         Check(actualCalibrationHash.Length == 64, "actual_calibration_files_verified_before_hash");
+        var newerPlans = (JObject)plans.DeepClone();
+        foreach (var slot in newerPlans.Properties()) slot.Value["content_version"] = "202701141415";
+        var newestHash = (string)Invoke(codeType, "CalibrationHash", sourceRoot, newerPlans);
+        foreach (var slot in newerPlans.Properties()) slot.Value["content_version"] = "202612111840";
+        Check(newestHash == (string)Invoke(codeType, "CalibrationHash", sourceRoot, newerPlans), "newer_master_binds_actual_layout");
+        Console.WriteLine("future_clan_layout_sha256=" + newestHash);
         var mixedPlans = (JObject)plans.DeepClone();
         mixedPlans["3"]!["content_version"] = "202610141448";
         Reject(() => Invoke(codeType, "CalibrationHash", sourceRoot, mixedPlans), "archived_calibration_cannot_bind_new_batch");
@@ -92,6 +99,9 @@ internal static class ClanConsumptionConsentChecks
         var regular = Request(); var regularDescription = Description(Describe(regular));
         Check(regularDescription.Contains("3 次普通挑战") && regularDescription.Contains("instance-1") && regularDescription.Contains("instance-3")
             && regularDescription.Contains("当前普通剩余 3 次") && regularDescription.Contains("补偿另行确认"), "regular_preview_lists_exact_instances_and_budget");
+        Check(Invoke(consentType, "CarryOption", Describe(regular)) == null, "no_permission_ui_without_capability");
+        carryCapability.SetValue(code, true);
+        Check(Invoke(consentType, "CarryOption", Describe(Request(true))) == null, "no_opt_in_on_carry_prompt");
         var ownJob = (JObject)plans["1"]!; var originalJob = (JObject)ownJob.DeepClone();
         ownJob["support_mode"] = "qsjs";
         var ownSnapshot = new JObject
@@ -128,6 +138,42 @@ internal static class ClanConsumptionConsentChecks
         stopButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
         Check(stoppedFromDialog == 1 && clickedConsent == false, "modal_dialog_keeps_explicit_Stop_without_authorizing");
         Check(buttons.Children.OfType<Avalonia.Controls.Button>().All(button => !button.IsDefault), "no_default_keypress_authorizes_consumption");
+        JObject ReviewRequest()
+        {
+            var request = Request(); var preview = (JObject)request["preview"]!;
+            preview["kind"] = "interrupted_regular_review"; preview["max_count"] = 0;
+            var action = (JObject)preview["actions"]![0]!.DeepClone();
+            var binding = new JObject(new[] { "server", "account_id", "period", "game_day", "batch_id" }
+                .Select(k => new JProperty(k, preview[k]!.DeepClone())));
+            binding["daily_plan_hash"] = dailyHash;
+            binding["slot_confirmations"] = new JObject(plans.Properties().Select(p => new JProperty(p.Name, p.Value["confirmed_for"]!.DeepClone())));
+            var original = (JObject)action.DeepClone();
+            foreach (var key in new[] { "using_unit", "support_unit", "support_owner_viewer_id", "source_intent_id", "source_instance_id" })
+                original.Remove(key);
+            action["source_intent_id"] = PcrClanGuide.Fingerprint(new JObject { ["binding"] = binding, ["action"] = original });
+            preview["actions"] = new JArray(action);
+            return request;
+        }
+        var review = Describe(ReviewRequest());
+        Check(Description(review).Contains("个人记录") && Description(review).Contains("不授权出刀")
+            && (int)previewType.GetProperty("Count")!.GetValue(review)! == 0, "interruption_review_has_no_budget");
+        var reviewButtons = (Avalonia.Controls.StackPanel)Invoke(consentType, "Buttons", review,
+            new Action<bool>(value => clickedConsent = value), new Action(() => stoppedFromDialog++));
+        Check(reviewButtons.Children.OfType<Avalonia.Controls.Button>().All(b => !b.IsDefault)
+            && reviewButtons.Children.OfType<Avalonia.Controls.Button>().Select(b => (string?)b.Content)
+                .SequenceEqual(new[] { "停止任务", "取消核对", "已重启并确认今日无实战记录" }), "review_requires_explicit_attestation");
+        foreach (var mutation in new (string Name, Action<JObject> Change)[]
+        {
+            ("spend", v => v["max_count"] = 1), ("debit", v => v["remaining_count"] = 2), ("cp", v => v["cp"] = 899),
+            ("new_start", v => v["actions"]![0]!["source_intent_id"] = new string('1', 64)),
+            ("wrong_instance", v => v["actions"]![0]!["instance_id"] = "other"),
+            ("not_a_review", v => v["kind"] = "regular"),
+            ("carry", v => v["actions"]![0]!["stock_index"] = 2)
+        })
+        {
+            var request = ReviewRequest(); mutation.Change((JObject)request["preview"]!);
+            Reject(() => Describe(request), "interruption_" + mutation.Name);
+        }
         var external = ExternalRequest(); var externalPreview = Describe(external); var externalDescription = Description(externalPreview);
         Check(externalDescription.Contains("仅登记今天程序外已用队伍") && externalDescription.Contains("不授权消费")
             && externalDescription.Contains("不记为程序结算") && externalDescription.Contains("后续普通挑战仍需单独确认")
@@ -191,15 +237,56 @@ internal static class ClanConsumptionConsentChecks
         Reject(() => Describe(wrongSource), "carryover_requires_new_instance");
         Reject(() => Invoke(consentType, "Parse", "{\"kind\":1,\"kind\":2}"), "duplicate_wire_keys");
         Reject(() => Invoke(consentType, "Parse", "{} {}"), "trailing_wire_document");
+        var permissions = new HashSet<string>(StringComparer.Ordinal);
         Task<JObject> Authorize(JObject request, Func<bool> sourceCurrent, Func<object, CancellationToken, Task<bool>> callback, CancellationToken cancel = default)
         {
             var adapter = typeof(ClanConsumptionConsentChecks).GetMethod(nameof(Confirm), flags)!.MakeGenericMethod(previewType).Invoke(null, new object[] { callback })!;
-            return (Task<JObject>)Invoke(consentType, "AuthorizeAsync", request, config, code, sourceCurrent, adapter, cancel);
+            return (Task<JObject>)Invoke(consentType, "AuthorizeAsync", request, config, code, sourceCurrent, adapter, cancel, permissions);
         }
         var approved = Authorize(regular, () => true, (_, _) => Task.FromResult(true)).GetAwaiter().GetResult();
         var expected = (JObject)regular.DeepClone(); expected["ok"] = true;
         Check(JToken.DeepEquals(approved, expected) && !regular.ContainsKey("ok"), "approval_is_exact_echo_and_does_not_mutate_preview");
         Check((bool?)Authorize(Request(), () => true, (_, _) => Task.FromResult(false)).GetAwaiter().GetResult()["ok"] == false, "cancel_does_not_authorize");
+        var include = previewType.GetProperty("IncludeCarry", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Check(permissions.Count == 0 && !(bool)include.GetValue(Describe(regular))!, "carry_requires_explicit_opt_in");
+        Task<bool> OptIn(object preview, CancellationToken token)
+        {
+            var option = (Avalonia.Controls.CheckBox)Invoke(consentType, "CarryOption", preview);
+            Check(option.IsChecked == false, "checkbox_defaults_off");
+            option.IsChecked = true;
+            Check((bool)include.GetValue(preview)!, "checkbox_updates_preview");
+            option.IsChecked = false;
+            Check(!(bool)include.GetValue(preview)!, "uncheck_removes_opt_in");
+            option.IsChecked = true;
+            return Task.FromResult(true);
+        }
+        var nextRequest = Request(true);
+        nextRequest["invocation_id"] = regular["invocation_id"]!.DeepClone();
+        var nextAction = (JObject)nextRequest["preview"]!["actions"]![0]!;
+        nextAction["source_intent_id"] = ReviewRequest()["preview"]!["actions"]![0]!["source_intent_id"]!.DeepClone();
+        nextAction["source_instance_id"] = "instance-1";
+        nextAction["round"] = 24;
+        nextAction["instance_id"] = PcrClanGuide.Fingerprint(new JObject { ["period"] = "2026-11", ["phase"] = "D", ["boss"] = 1, ["round"] = 24 });
+        var asked = 0;
+        bool WithoutNewConsent(JObject value) => (bool)Authorize(value, () => true,
+            (_, _) => { asked++; return Task.FromResult(false); }).GetAwaiter().GetResult()["ok"]!;
+        Check(!WithoutNewConsent(nextRequest) && asked == 1, "default_carry_still_prompts");
+        Check((bool)Authorize(regular, () => true, OptIn).GetAwaiter().GetResult()["ok"]! && permissions.Count == 3, "one_permission_per_regular");
+        foreach (var field in new[] { "source_intent_id", "source_instance_id", "round", "instance_id", "invocation_id", "controller_uuid" })
+        {
+            var changed = (JObject)nextRequest.DeepClone();
+            if (field == "invocation_id") changed[field] = Guid.NewGuid().ToString("N");
+            else if (field == "controller_uuid") changed[field] = "different-controller";
+            else changed["preview"]!["actions"]![0]![field] = field == "round" ? new JValue(25) : new JValue(new string('f', 64));
+            Check(!WithoutNewConsent(changed) && permissions.Count == 3, "carry_change_requires_confirmation_" + field);
+        }
+        var priorPrompts = asked;
+        Check(WithoutNewConsent(nextRequest) && asked == priorPrompts && permissions.Count == 2, "exact_next_carry_no_extra_prompt");
+        Check(!WithoutNewConsent(nextRequest) && asked == priorPrompts + 1, "carry_not_reusable");
+        Check(!WithoutNewConsent(regular) && permissions.Count == 0, "new_regular_requires_consent_and_clears_old_choice");
+        var checks = 0;
+        Check(!(bool)Authorize(regular, () => ++checks == 1, OptIn).GetAwaiter().GetResult()["ok"]!
+            && permissions.Count == 0, "changed_source_never_records_opt_in");
         var externalApproved = Authorize(external, () => true, (preview, _) =>
         {
             selectedProperty.SetValue(preview, 3); return Task.FromResult(true);

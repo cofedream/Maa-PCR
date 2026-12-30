@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from pcr_maa import native
-from pcr_maa.labyrinth import screen_shop, shop_execution as shop
+from pcr_maa.labyrinth import shop_execution as shop
 from pcr_maa.labyrinth.batch import BatchStopped
 
 NAME = '攻击型职能的选择印记'
@@ -105,7 +105,6 @@ def test_interrupted_dialog_cannot_be_observed_clicked_or_settled(state, extra):
         shop.confirmation_terms(value)
     if state == 'complete':
         assert not shop.paid_details_match(value, QUOTE, require_all=True)
-        assert not screen_shop.paid_receipt_matches(screen_shop.observed_fields(value), QUOTE)
 
 
 @pytest.mark.parametrize('state', TITLES)
@@ -116,7 +115,6 @@ def test_currency_6002_and_calendar_numbers_do_not_prove_an_interruption(state):
     assert recognize(value, click=True).box is not None
     if state == 'complete':
         assert shop.paid_details_match(value, QUOTE, require_all=True)
-        assert screen_shop.paid_receipt_matches(screen_shop.observed_fields(value), QUOTE)
 
 
 @pytest.mark.parametrize('title', ['错误提示', '通信错误', '日期变更'])
@@ -136,7 +134,6 @@ def test_pay_guard_and_receipt_reconciliation_check_their_own_frame(error):
     assert recognize(reading('confirmation', (error,)), click=True).box is None
     value = reading('complete', (error,))
     assert not shop.paid_details_match(value, QUOTE, require_all=True)
-    assert not screen_shop.paid_receipt_matches(screen_shop.observed_fields(value), QUOTE)
     assert recognize(value, click=True).box is None
 
 
