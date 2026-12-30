@@ -122,6 +122,20 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
  fields=('max_hit','repeat','threshold','action','target','next','on_error')
  for filename,expected in baseline.items():
   pipeline=json.loads((native.RESOURCE/'pipeline'/filename).read_text(encoding='utf-8'))
+  if filename=='labyrinth.json':
+   # CN 12.6.1 adds an inert alternative. Keep hashing the original map guard.
+   compact=['LabyCompactChallenge'+k for k in ('Map','Skip','Text','Header')]
+   assert pipeline['LabyNormalChallengeMap']==dict(recognition='Or',
+       any_of=['LabyClassicChallengeMap','LabyCompactChallengeFooter'],action='DoNothing',next=[])
+   assert pipeline.pop('LabyCompactChallengeFooter')==dict(
+       recognition='And',all_of=compact,action='DoNothing',next=[])
+   for key in compact:
+    node=pipeline.pop(key)
+    assert node['recognition']=='OCR' and node['threshold']==.85
+    assert node['action']=='DoNothing' and node['next']==[]
+    assert not {'on_error','target','repeat','max_hit'}.intersection(node)
+   pipeline['LabyNormalChallengeMap']=pipeline.pop('LabyClassicChallengeMap')
+   assert pipeline['LabyNormalChallengeMap']['expected']=='^查看地图$'
   # Only terminal observations may follow the original guards.
   if filename in ('schedule.json','return_home.json'):
    if filename=='schedule.json':
