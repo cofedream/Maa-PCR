@@ -137,6 +137,40 @@ def test_public_shards_prefer_recorded_module_durations(tmp_path):
                       "public-tests-1": ["test_b.py", "test_c.py"]}
 
 
+def test_new_worktree_borrows_only_successful_same_environment_timings(tmp_path, monkeypatch):
+    root, peer = tmp_path / "new", tmp_path / "other checkout"
+    root.mkdir()
+    (root / ".git").touch()
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw:
+                        f"worktree {root}\0HEAD a\0\0worktree {peer}\0HEAD b\0\0")
+
+    def record(base, stamp, seconds, **overrides):
+        folder = base / ".runtime/verification" / stamp
+        folder.mkdir(parents=True)
+        receipt = dict(scope="public", status="passed", python=sys.version, executable=sys.executable)
+        (folder / "result.json").write_text(json.dumps(receipt | overrides), encoding="utf-8")
+        (folder / "public-tests.xml").write_text(
+            f'<testsuite><testcase classname="tests.test_slow" time="{seconds}"/></testsuite>',
+            encoding="utf-8")
+
+    record(peer, "01", 1)
+    record(peer, "02", 20)
+    record(peer, "03", 30, status="failed")
+    record(peer, "04", 40, executable="other")
+    record(peer, "05", 50, python="older")
+    assert verify.recorded_test_seconds(root) == {"test_slow": 20}
+    record(root, "00", 10)
+    assert verify.recorded_test_seconds(root) == {"test_slow": 10}
+
+
+def test_worktree_without_git_can_still_use_file_size(tmp_path, monkeypatch):
+    (tmp_path / ".git").touch()
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(subprocess, "check_output", unavailable)
+    assert verify.recorded_test_seconds(tmp_path) == {}
+
+
 def test_public_shards_estimate_files_missing_from_the_record(tmp_path):
     """New or fully filtered modules use the record's seconds-per-byte rate."""
     tests = tmp_path / "tests"

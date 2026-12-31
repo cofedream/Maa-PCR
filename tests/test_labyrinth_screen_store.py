@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from pcr_maa.labyrinth.batch import BatchStopped
+from pcr_maa.labyrinth.legacy_checkpoint import pending_checkpoint
 from pcr_maa.labyrinth.screen_run_store import ScreenRunStore, existing_screen_context, screen_in_flight, screen_pending
 
 
@@ -136,6 +137,9 @@ def test_cross_mode_waits_for_multiscreen_readback_after_click_settled(tmp_path,
     assert screen_in_flight(tmp_path)
     store.settle({'scene': 'confirmation', field: details})
     assert screen_pending(tmp_path) is None
+    original = store.path.read_bytes()
+    assert pending_checkpoint(tmp_path, **BINDING)[0]['state'][field] == details
+    assert store.path.read_bytes() == original
     assert screen_in_flight(tmp_path, dict(BINDING, account_id=999))
     assert not screen_in_flight(tmp_path, dict(BINDING, device='other'))
     with pytest.raises(BatchStopped, match='pending_unresolved'):
@@ -143,6 +147,7 @@ def test_cross_mode_waits_for_multiscreen_readback_after_click_settled(tmp_path,
     recovered = ScreenRunStore(tmp_path, BINDING, SETTINGS)
     recovered.update({'scene': 'map'})
     assert not screen_in_flight(tmp_path)
+    assert pending_checkpoint(tmp_path, **BINDING) is None
 
 
 def test_finish_recovery_and_next_explicit_start_count_clear_once(tmp_path):

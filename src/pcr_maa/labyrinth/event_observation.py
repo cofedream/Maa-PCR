@@ -4,12 +4,14 @@ All OCR and button samples use the same Maa image. Scores are similarity and
 pixel fractions, never probabilities. The event catalogue cannot prove a
 reward was added; the subsequent page must be processed independently.
 """
+from bisect import bisect_left
 from collections import Counter
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
-import hashlib,json,re
+import json,re
 from time import perf_counter
 from maa.custom_recognition import CustomRecognition
+from ..frame_recognition import frame_pixel_sha256
 from .batch import BatchStopped
 
 NODE='LabyEventObserved';NAME='LabyrinthEvent'
@@ -28,33 +30,64 @@ def event_pipeline():
        NODE:dict(recognition='Custom',custom_recognition=NAME,roi=[0,0,1280,720],action='DoNothing',next=[],timeout=5000,pre_delay=0,post_delay=0)}
 
 def normalized(value):return ''.join(c for c in value.lower() if c.isalnum())
-def contained(target,observed):
-    if not target:return 0
-    if target in observed:return 1
-    previous=[0]*(len(observed)+1)
-    for left in target:
-        current=[0]*(len(observed)+1)
-        for i,right in enumerate(observed):current[i+1]=previous[i]+1 if left==right else max(current[i],previous[i+1])
-        previous=current
-    lcs=previous[-1]/len(target);dice=0
-    if len(target)>=2 and len(observed)>=2:
-        pairs=Counter(target[i:i+2] for i in range(len(target)-1));width=min(len(target)+4,len(observed));step=max(1,len(target)//8)
-        for start in range(0,len(observed)-width+1,step):
-            window=observed[start:start+width];other=Counter(window[i:i+2] for i in range(len(window)-1));den=sum(pairs.values())+sum(other.values())
-            if den:dice=max(dice,2*sum(min(n,other[k]) for k,n in pairs.items())/den)
-    return lcs*.55+dice*.45
+
+
+def _text_matcher(observed):
+    """Share scores and sliding windows only within the current OCR result."""
+    positions = {}
+    for i, char in enumerate(observed):
+        positions.setdefault(char, []).append(i)
+    bigrams = [observed[i:i+2] for i in range(len(observed)-1)]
+    present = set(bigrams)
+
+    @cache
+    def windows(width, step):
+        return [Counter(bigrams[start:start+width-1])
+                for start in range(0, len(observed)-width+1, step)]
+
+    @cache
+    def score(target):
+        if not target:
+            return 0
+        if target in observed:
+            return 1
+
+        # LCS via increasing positions. Visit matches backwards so each
+        # character in the target extends the subsequence at most once.
+        ends = []
+        for char in target:
+            for pos in reversed(positions.get(char, ())):
+                i = bisect_left(ends, pos)
+                if i == len(ends):
+                    ends.append(pos)
+                else:
+                    ends[i] = pos
+        lcs = len(ends) / len(target)
+        pairs = Counter(target[i:i+2] for i in range(len(target)-1))
+        if present.isdisjoint(pairs):
+            return lcs * .55
+
+        width = min(len(target)+4, len(observed))
+        step = max(1, len(target)//8)
+        overlap = max((pairs & other).total() for other in windows(width, step))
+        dice = 2 * overlap / (len(target) + width - 2)
+        return lcs * .55 + dice * .45
+
+    return score
+
 
 def recognize_event(text):
     observed=normalized(text)
     if len(observed)<12:return None
+    match = _text_matcher(observed)
     actual = set(re.findall('[0-9]+', observed))
     ranked=[]
     for event in catalogue()['events']:
-        title=contained(normalized(event['name']),observed);choices=[]
+        title=match(normalized(event['name']));choices=[]
         for c in event['choices']:
             name,desc=normalized(c['name']),normalized(c['description']);nums=set(re.findall('[0-9]+',name+desc))
             digits=len(nums&actual)/len(nums) if nums else 1
-            choices.append(contained(name,observed)*.48+contained(desc,observed)*.37+digits*.15)
+            choices.append(match(name)*.48+match(desc)*.37+digits*.15)
         choice=sum(choices)/len(choices);ranked.append((title*.35+choice*.65,title,choice,event))
     ranked.sort(key=lambda v:(-v[0],int(v[3]['id'])))
     score,title,choice,event=ranked[0];margin=score-ranked[1][0]
@@ -131,7 +164,7 @@ class EventRecognition(CustomRecognition):
             if present<BUTTON_PRESENCE:return finish(None,dict(status='unknown',reason='event_button_absent',words=words,match=match),'event_button_absent')
             choices.append(dict(choice_id=int(choice['id']),slot=choice['slot']-1,box=box,label=choice['name'],button_confidence=present,enabled_confidence=enabled))
         self.stable=self.stable+1 if self.last==match['event_id'] else 1;self.last=match['event_id']
-        frame=hashlib.sha256(argv.image.tobytes()).hexdigest()
+        frame=frame_pixel_sha256(argv.image)
         if match['text_trusted'] and self.stable>=2 and len(choices)==2:
             from .screen_event_gold import attach_event_offer_ocr
             def read_card(rect):

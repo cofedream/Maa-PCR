@@ -448,7 +448,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             Status="保存的黎明界账号库无法读取，原内容已保留："+ex.Message;
             CredentialsStatus="未加载账号凭据，请保留原配置并导出诊断记录。";
         }
-        foreach (var g in Goals) g.PropertyChanged+=(_,_)=>SaveCore(automatic:true);
         ready=true;
         FlushRelicPriorityMigration();
     }
@@ -509,12 +508,11 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             relicPriorityMigrated=false;
             saved=account.Settings.Count==0 ? null : account.Settings.ToString(Formatting.None);
             AccountName=account.Name; Server=account.Server;
-            foreach (var goal in Goals) {
-                foreach (var slot in goal.Slots) { slot.ClearLoaded(); slot.Refresh(); }
-                goal.RosterWarning=""; goal.RosterHint="";
-            }
             ReconcileLegacy = false;
             var d = account.Settings;
+            var rosters=(d["strategy"] as JObject)?["opening_rosters"] as JObject;
+            foreach (var goal in Goals)
+                goal.LoadOpeningRoster(rosters?[goal.GuildId.ToString(CultureInfo.InvariantCulture)] as JArray);
             // Old builds selected screen play outside the saved profile. A legacy
             // natural-boss route cannot prove which login the player intended.
             var route = d["route"] as JObject;
@@ -532,9 +530,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
                 var fallback=channel?.Modes.FirstOrDefault()?.Id;
                 if (!string.IsNullOrEmpty(fallback)) LoginMode=fallback;
             }
-            // 新账号可能没有某个公会的 opening_rosters；槽位已在上方清空，这里统一刷新
-            // 方案标签与默认名单，避免界面停在上一账号的「已自定义」。
-            foreach (var goal in Goals) goal.RefreshOpeningPlan();
             ExpectedPlayerId=Username=Password="";
             credentialsDirty=false;
             credentialsDeferred = NeedsLoginChoice && !string.IsNullOrEmpty(account.Credentials);
@@ -643,7 +638,6 @@ public partial class PcrLabyrinthSettings : ObservableObject {
             ExtremeWinRate=strategy["extreme_win_rate"]?.ToString() ?? "70";
             EventChainPolicy=(string?)strategy["event_chain_policy"] switch { "continue"=>EventChainPolicies[1],"stop"=>EventChainPolicies[2],_=>EventChainPolicies[0] };
             savedEventChoiceOverrides=strategy["event_choice_overrides"] is JObject overrides ? (JObject)overrides.DeepClone() : new JObject();
-            if (strategy["opening_rosters"] is JObject rosters) foreach (var goal in Goals) if (rosters[goal.GuildId.ToString(CultureInfo.InvariantCulture)] is JArray slots) goal.LoadOpeningRoster(slots);
             BossMode=(string?)strategy["boss_mode"]=="multi" ? BossModes[0] : BossModes[1];
             DeploymentWeights=strategy["deployment_weights"] is JArray weights ? string.Join(",",weights.Select(x=>x.ToString(Formatting.None))) : "1,0.35,0.2";
             var scores=strategy["scoring_overrides"];
@@ -748,11 +742,7 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     }
     internal PcrLabyrinthCharacter PlaceholderCharacter(string id) =>
         new(id, $"未列入预置名单（{id}）", PcrLabyrinthCharacterCatalog.Normalize(id), null, placeholder:true);
-    internal void RosterEdited() {
-        if (!ready) return;
-        vm.NotifyPcrSelectionChanged();
-        SaveCore(automatic:true);
-    }
+    internal void GoalEdited() => SaveCore(automatic:true);
     protected override void OnPropertyChanged(PropertyChangedEventArgs e) {
         base.OnPropertyChanged(e);
         if (!ready || e.PropertyName is nameof(ShowCredentials) or nameof(CredentialMask) or nameof(CredentialsVisibilityText) or nameof(CredentialsStatus)
@@ -925,12 +915,8 @@ public partial class PcrLabyrinthSettings : ObservableObject {
     private JObject OpeningRostersSnapshot() {
         var rosters=new JObject();
         foreach (var goal in Goals) {
-            var filled=goal.Slots.Where(slot=>slot.Candidates.Count>0).ToArray();
-            if (filled.Length==0) {
-                // 三个槽位留空时由运行端按公会名单选人。
-                continue;
-            }
-            if (filled.Length!=goal.Slots.Count)
+            if (!goal.HasCustomRoster) continue;
+            if (goal.Slots.Any(slot=>slot.IsEmpty))
                 throw new InvalidOperationException($"{goal.Name}的开局候选需要三个槽位都至少选择一个角色；若要自动选人，请把三个槽位都清空。");
             var roles=goal.Slots.SelectMany(slot=>slot.Candidates.Select(character=>character.Id)).ToArray();
             if (roles.Any(id=>!System.Text.RegularExpressions.Regex.IsMatch(id,@"^[0-9]{4,6}$")) || roles.Distinct().Count()!=roles.Length)

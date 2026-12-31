@@ -514,7 +514,8 @@ def test_attested_completed_rows_skipped_and_confirmation_not_inherited(resource
 
 
 @pytest.mark.parametrize('failed_first', [False, True])
-def test_attested_native_guard_cannot_be_rearmed(resource, monkeypatch, authorized, failed_first):
+def test_attested_native_guard_cannot_be_rearmed(synthetic_guard_resource, monkeypatch, authorized, failed_first):
+    resource = synthetic_guard_resource
     import pcr_maa.schedule_onekey as module
     tasker, controller = attested_controller(resource, monkeypatch, pending=('memorial_rewards',))
     controller.stage = 1
@@ -721,7 +722,8 @@ def test_player_managed_pending_scope_blocks_before_consumer_intent(resource, mo
     assert len(controller.clicks) == 1
 
 
-def test_player_managed_native_guard_rejects_legacy_settings_attestation(resource, monkeypatch, authorized):
+def test_player_managed_native_guard_rejects_legacy_settings_attestation(synthetic_guard_resource, monkeypatch, authorized):
+    resource = synthetic_guard_resource
     import pcr_maa.schedule_onekey as module
     tasker, controller = state_first_controller(resource, monkeypatch, pending=module.ITEMS)
     controller.stage = 1
@@ -1092,7 +1094,8 @@ def test_date_roi_existing_native_node_contract_on_synthetic_pixels(resource):
 
 
 @pytest.mark.parametrize('failed_first', [False, True])
-def test_date_roi_native_fallback_and_guard_no_resend(resource, monkeypatch, failed_first):
+def test_date_roi_native_fallback_and_guard_no_resend(synthetic_guard_resource, monkeypatch, failed_first):
+    resource = synthetic_guard_resource
     import cv2
     import numpy as np
     from datetime import datetime, timezone, timedelta

@@ -50,11 +50,35 @@ def public_test_files(root: Path) -> list[Path]:
     return sorted(files)
 
 
+def _timing_records(root: Path):
+    """Prefer this checkout. A new worktree can borrow timings, never test results."""
+    yield from sorted((root / ".runtime/verification").glob("*/public-tests.xml"),
+                      key=lambda path: path.stat().st_mtime, reverse=True)
+    if not (root / ".git").is_file():
+        return
+    try:
+        listing = subprocess.check_output(
+            ["git", "worktree", "list", "--porcelain", "-z"], cwd=root,
+            stderr=subprocess.DEVNULL, timeout=5, encoding="utf-8")
+    except (OSError, subprocess.SubprocessError):
+        return
+    peers = (Path(field.removeprefix("worktree ")) for field in listing.split("\0") if field.startswith("worktree "))
+    records = (path for peer in peers if peer != root
+               for path in (peer / ".runtime/verification").glob("*/public-tests.xml"))
+    # Verification directories use UTC timestamps, sortable across worktrees.
+    for path in sorted(records, key=lambda p: p.parent.name, reverse=True):
+        try:
+            run = json.loads(path.with_name("result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(run, dict) and run.get("scope") == "public" and run.get("status") == "passed"
+                and run.get("python") == sys.version and run.get("executable") == sys.executable):
+            yield path
+
+
 def recorded_test_seconds(root: Path) -> dict[str, float]:
-    """Per test module seconds from the newest local public JUnit record."""
-    candidates = sorted((root / ".runtime/verification").glob("*/public-tests.xml"),
-                        key=lambda path: path.stat().st_mtime, reverse=True)
-    for path in candidates:
+    """Per-module durations from the first usable public JUnit record."""
+    for path in _timing_records(root):
         try:
             tree = ET.parse(path)
         except (OSError, ET.ParseError):
@@ -79,7 +103,7 @@ def public_shards(root: Path, output: Path, jobs: int) -> list[tuple[str, list[s
 
     The shards run the same selection and policy as the serial command, so the
     merged record covers every collected test file exactly once. Greedy packing
-    keeps the shards roughly level. The newest local JUnit record provides the
+    keeps the shards roughly level. The selected JUnit record provides the
     per-module durations; files it does not cover (new or fully filtered
     modules) are estimated from its seconds-per-byte rate, and file size is the
     fallback when there is no record at all. One large module remains the lower

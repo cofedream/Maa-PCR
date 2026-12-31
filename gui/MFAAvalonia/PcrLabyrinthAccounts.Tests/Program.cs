@@ -86,6 +86,29 @@ try {
     Require(previousAccount.IsSmartScoreRoute && previousAccount.ScoreMaxRerolls=="0"
         && (bool?)previousAccount.Snapshot()["reroll"]==false,
         "existing_credential_only_account_does_not_grant_opening_screening");
+    PcrLabyrinthSettings ReadRoster() => new(Owner(new InstanceConfiguration("pcr-roster-edit")));
+    var rosterSettings=ReadRoster();
+    var edits=0;
+    rosterSettings.PropertyChanged+=(_,e)=>{ if (e.PropertyName==nameof(PcrLabyrinthSettings.Overview)) edits++; };
+    var secondGuild=rosterSettings.Goals[1];
+    secondGuild.Enabled=true;
+    secondGuild.Clears="4";
+    secondGuild.UsesLegacyAttemptTarget=true;
+    Require(edits==3 && ReadRoster().Goals[1] is { Enabled:true, Clears:"4", UsesLegacyAttemptTarget:true },
+        "each_goal_field_autosaves_once");
+    secondGuild.SwitchToClearTargetCommand.Execute(null);
+    Require(edits==4 && !ReadRoster().Goals[1].UsesLegacyAttemptTarget, "switch_to_clear_target_autosaves_once");
+    var firstGuild=rosterSettings.Goals[0];
+    var picks=firstGuild.Pool.Take(4).ToArray();
+    edits=0;
+    foreach (var pick in picks.Take(3)) pick.ToggleCommand!.Execute(null);
+    Require(edits==3 && ReadRoster().Goals[0].Slots.Select(s=>s.Candidates.Single().Id).SequenceEqual(picks.Take(3).Select(c=>c.Id)),
+        "roster_add_refreshes_once_per_pick_and_saves_complete_slots");
+    picks[3].ToggleCommand!.Execute(null);
+    Require(firstGuild.HasRosterHint && edits==3,"full_roster_hint_does_not_autosave");
+    foreach (var pick in picks.Take(3)) pick.ToggleCommand!.Execute(null);
+    Require(edits==6 && !firstGuild.HasRosterHint && !ReadRoster().Goals[0].HasCustomRoster,
+        "roster_remove_refreshes_once_per_pick_and_persists_empty_plan");
     const string justCreatedId="pcr-new-account-opening-roundtrip";
     var justCreated=new PcrLabyrinthSettings(Owner(new InstanceConfiguration(justCreatedId)));
     justCreated.Username=loginA;
@@ -785,13 +808,14 @@ try {
         guiSettings.AddAccountCommand.Execute(null);
         Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
         Require(!guildOne.HasCustomRoster && guildOne.PlanLabel=="自动选人 · 备用阵容"
-            && !string.IsNullOrEmpty(guildOne.DefaultPlanText),
+            && !string.IsNullOrEmpty(guildOne.DefaultPlanText) && guildOne.Pool.All(c=>!c.IsSelected && c.Badge==""),
             "account_switch_refreshes_builtin_plan: "+guildOne.PlanLabel);
         Require(guildOneTexts.Any(node=>node.Text=="自动选人 · 备用阵容"),
             "account_switch_updates_bound_plan_label: "+string.Join("|",guildOneTexts.Select(node=>node.Text)));
         guiSettings.SelectedAccount=guiSettings.Accounts[0];
         Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
-        Require(guildOne.HasCustomRoster && guildOneTexts.Any(node=>node.Text=="已自定义"),
+        Require(guildOne.HasCustomRoster && guildOneTexts.Any(node=>node.Text=="已自定义")
+            && guildOne.Pool.Take(3).All(c=>c.IsSelected) && guildOne.Pool.Take(3).Select(c=>c.Badge).SequenceEqual(new[]{"1","2","3"}),
             "account_switch_back_restores_custom_plan_label");
         openingPanel.IsExpanded=false;
         var serverSelector=view.GetLogicalDescendants().OfType<ComboBox>().Single(control=>control.Name=="ServerSelector");

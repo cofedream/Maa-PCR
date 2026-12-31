@@ -8,7 +8,7 @@ from pcr_maa import native
 from pcr_maa.replay import SavedImages
 from pcr_maa.labyrinth.scene import MaaSceneRuntime
 from pcr_maa.labyrinth.shop_execution import MaaEvent
-from pcr_maa.labyrinth.event_observation import recognize_event,button_fraction,catalogue
+from pcr_maa.labyrinth.event_observation import button_fraction
 from pcr_maa.labyrinth.batch import Batch,Binding,BatchStopped
 U=ROOT.parent/'upstream/snapshot/android/app/src/test/resources/labyrinth'
 FISH=U/'event-single-choice-fishing-20260911.png';RECRUIT=U/'event-guild-tank-healer-20260913.png';EMPTY=U/'event-no-reward-over-map-20260918.jpg';DEFEAT=U/'event-no-reward-confirm-20260917.png'
@@ -75,9 +75,3 @@ def test_wrong_page_stop_defeat_overlay_and_disabled_pixel_never_choose(tmp_path
         assert not c.clicks and not batch.journal.events()
         gray=np.full((720,1280,3),(173,101,82),np.uint8);assert button_fraction(gray,[10,10,100,40],enabled=True)==0
     finally:finish(t,token)
-def test_catalogue_shared_title_and_numeric_variants_are_not_randomly_collapsed(tmp_path):
-    assert recognize_event('这里是公会管理协会！请问要找什么样的伙伴？') is None
-    event=next(e for e in catalogue()['events'] if e['id']=='1117')
-    text=event['name']+''.join(c['name']+c['description'] for c in event['choices'])
-    actual=recognize_event(text);assert actual['event_id']==1117 and actual['text_trusted'] is True
-    assert recognize_event('与事件无关的角色主菜单资料') is None

@@ -23,7 +23,6 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SukiUI.Dialogs;
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -2193,7 +2192,8 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 if (_isDisposed != 0 || IsConnected
                     || count != Volatile.Read(ref _liveViewImageNewestCount))
                     return;
-                LiveViewImage = null;
+                if (LiveViewImage != null)
+                    ClearLiveViewImage();
                 LiveViewFps = 0;
             }
             if (Dispatcher.UIThread.CheckAccess())
@@ -4233,8 +4233,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 // requires an existing, ready controller and a completed job.
                 var hadLiveFrame = LiveViewImage != null;
                 var state = Processor.PostScreencapPipelined(out var generation);
-                if (_lastLiveViewGeneration != generation)
-                    _ = UpdateLiveViewImageAsync(null);
+                var generationChanged = _lastLiveViewGeneration != generation;
                 if (ShouldLogLiveViewPending(state, generation, DateTime.UtcNow))
                     LoggerHelper.Warning("实时画面首帧仍在处理中；截图任务未报告终态，继续等待且不重复提交。");
                 if (state != _lastLiveViewCaptureState)
@@ -4254,9 +4253,12 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                         if (PcrAlphaPolicy.Enabled)
                             PcrDiscoveryStatus = "设备画面连接已断开；请确认模拟器已启动并重新连接。";
                     }
-                    _ = UpdateLiveViewImageAsync(null, generation);
+                    else if (hadLiveFrame)
+                        _ = UpdateLiveViewImageAsync(null, generation);
                     return;
                 }
+                if (generationChanged && hadLiveFrame)
+                    _ = UpdateLiveViewImageAsync(null, generation);
                 if (state == MaaProcessor.LiveViewCaptureState.Failed)
                 {
                     if (Processor.HandleScreencapStatus(MaaJobStatus.Failed))
@@ -4316,7 +4318,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                     _ = UpdateLiveViewImageAsync(buffer, generation);
                 }
             }
-            else
+            else if (LiveViewImage != null)
             {
                 _ = UpdateLiveViewImageAsync(null);
             }
@@ -4375,7 +4377,6 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty] private Bitmap? _liveViewImage;
     [ObservableProperty] private bool _isLiveViewExpanded = true;
-    private WriteableBitmap? _liveViewWriteableBitmap;
     [ObservableProperty] private double _liveViewFps;
     private DateTime _liveViewFpsWindowStart = DateTime.UtcNow;
     private int _liveViewFrameCount;
@@ -4463,8 +4464,6 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
             if (buffer != null && (!IsConnected || !EnableLiveView))
                 return;
             var count = Interlocked.Increment(ref _liveViewImageCount);
-            var index = count % _liveViewImageCache.Length;
-
             if (buffer == null)
             {
                 await Dispatcher.UIThread.InvokeAsync(() =>
@@ -4473,36 +4472,19 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                         return;
                     if (generation.HasValue && !Processor.IsLiveViewGenerationCurrent(generation.Value))
                         return;
-                    LiveViewImage = null;
-                    DisposeLiveViewBitmaps();
+                    ClearLiveViewImage();
                     Interlocked.Exchange(ref _liveViewImageNewestCount, count);
                 });
                 return;
             }
 
-            if (!buffer.TryGetRawData(out var rawData, out var width, out var height, out _))
-            {
+            if (!buffer.TryGetRawData(out var rawData, out var width, out var height, out _)
+                || rawData == IntPtr.Zero || width <= 0 || height <= 0 || buffer.Channels is not (3 or 4)
+                || count <= Volatile.Read(ref _liveViewImageNewestCount))
                 return;
-            }
-
-            if (rawData == IntPtr.Zero || width <= 0 || height <= 0)
-            {
-                return;
-            }
-
-            if (buffer.Channels is not (3 or 4))
-            {
-                return;
-            }
-
-            if (count <= _liveViewImageNewestCount)
-            {
-                return;
-            }
 
             var frameApplied = false;
-            // 关键修复：在 UI 线程调用中使用 buffer，确保在使用期间不会被释放
-            // 使用 Invoke 而不是 InvokeAsync，确保同步执行完成后再释放 buffer
+            // Keep the native buffer alive until the UI has finished copying its pixels.
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (Volatile.Read(ref _isDisposed) != 0 || !IsConnected || !EnableLiveView)
@@ -4512,21 +4494,11 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
                 if (generation.HasValue && !Processor.IsLiveViewGenerationCurrent(generation.Value))
                     return;
 
-                try
-                {
-                    // 再次验证指针有效性（防止在等待期间失效）
-                    if (rawData != IntPtr.Zero && width > 0 && height > 0)
-                    {
-                        _liveViewImageCache[index] = WriteBgrToBitmap(rawData, width, height, buffer.Channels, _liveViewImageCache[index]);
-                        LiveViewImage = _liveViewImageCache[index];
-                        Interlocked.Exchange(ref _liveViewImageNewestCount, count);
-                        frameApplied = true;
-                    }
-                }
-                catch (Exception ex)
-                {
-            LoggerHelper.Warning($"实时画面写入位图失败：{ex.Message}");
-                }
+                var index = count % _liveViewImageCache.Length;
+                _liveViewImageCache[index] = WriteBgrToBitmap(rawData, width, height, buffer.Channels, _liveViewImageCache[index]);
+                LiveViewImage = _liveViewImageCache[index];
+                Interlocked.Exchange(ref _liveViewImageNewestCount, count);
+                frameApplied = true;
             });
 
             if (!frameApplied)
@@ -4558,20 +4530,8 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
     }
 
 
-    private static WriteableBitmap WriteBgrToBitmap(IntPtr bgrData, int width, int height, int channels, WriteableBitmap? targetBitmap)
+    private static unsafe WriteableBitmap WriteBgrToBitmap(IntPtr bgrData, int width, int height, int channels, WriteableBitmap? targetBitmap)
     {
-        const int dstBytesPerPixel = 4;
-
-        if (width <= 0 || height <= 0)
-        {
-            return targetBitmap
-                ?? new WriteableBitmap(
-                    new PixelSize(1, 1),
-                    new Vector(96, 96),
-                    PixelFormat.Bgra8888,
-                    AlphaFormat.Premul);
-        }
-
         if (targetBitmap == null
             || targetBitmap.PixelSize.Width != width
             || targetBitmap.PixelSize.Height != height)
@@ -4585,65 +4545,32 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         }
 
         using var framebuffer = targetBitmap.Lock();
-        unsafe
+        var stride = framebuffer.RowBytes;
+        var rowBytes = checked(width * 4);
+        if (stride < rowBytes)
+            throw new InvalidOperationException("实时画面位图行宽不足。");
+
+        var src = (byte*)bgrData;
+        var row = (byte*)framebuffer.Address;
+        for (var y = 0; y < height; y++, row += stride)
         {
-            var dstStride = framebuffer.RowBytes;
-            if (dstStride <= 0)
-            {
-                return targetBitmap;
-            }
-
-            var dstPtr = (byte*)framebuffer.Address;
-
             if (channels == 4)
             {
-                var srcStride = width * dstBytesPerPixel;
-                var rowCopy = Math.Min(srcStride, dstStride);
-                var srcPtr = (byte*)bgrData;
-                for (var y = 0; y < height; y++)
-                {
-                    Buffer.MemoryCopy(srcPtr + y * srcStride, dstPtr + y * dstStride, dstStride, rowCopy);
-                }
-
-                return targetBitmap;
+                Buffer.MemoryCopy(src, row, stride, rowBytes);
+                src += rowBytes;
+                continue;
             }
 
-            if (channels == 3)
+            // Maa supplies packed BGR. The locked bitmap can have row padding.
+            var dst = row;
+            for (var x = 0; x < width; x++)
             {
-                var srcStride = width * 3;
-                var rowBuffer = ArrayPool<byte>.Shared.Rent(width * dstBytesPerPixel);
-                try
-                {
-                    var srcPtr = (byte*)bgrData;
-                    var rowCopy = Math.Min(width * dstBytesPerPixel, dstStride);
-                    for (var y = 0; y < height; y++)
-                    {
-                        var srcRow = srcPtr + y * srcStride;
-                        for (var x = 0; x < width; x++)
-                        {
-                            var srcIndex = x * 3;
-                            var dstIndex = x * dstBytesPerPixel;
-                            rowBuffer[dstIndex] = srcRow[srcIndex];
-                            rowBuffer[dstIndex + 1] = srcRow[srcIndex + 1];
-                            rowBuffer[dstIndex + 2] = srcRow[srcIndex + 2];
-                            rowBuffer[dstIndex + 3] = 255;
-                        }
-
-                        fixed (byte* rowPtr = rowBuffer)
-                        {
-                            Buffer.MemoryCopy(rowPtr, dstPtr + y * dstStride, dstStride, rowCopy);
-                        }
-                    }
-                }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(rowBuffer);
-                }
-
-                return targetBitmap;
+                *dst++ = *src++;
+                *dst++ = *src++;
+                *dst++ = *src++;
+                *dst++ = 255;
             }
         }
-
         return targetBitmap;
     }
 
@@ -4663,19 +4590,12 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         SetOptionRequested?.Invoke(item, value);
     }
 
-    private void DisposeLiveViewBitmaps()
+    private void ClearLiveViewImage()
     {
-        var activeBitmap = _liveViewWriteableBitmap;
-        _liveViewWriteableBitmap = null;
-
+        LiveViewImage = null;
         foreach (var bitmap in _liveViewImageCache)
-        {
-            if (bitmap != null && !ReferenceEquals(bitmap, activeBitmap))
-                bitmap.Dispose();
-        }
-
-        Array.Fill(_liveViewImageCache, null);
-        activeBitmap?.Dispose();
+            bitmap?.Dispose();
+        Array.Clear(_liveViewImageCache);
     }
 
     public void Dispose()
@@ -4699,8 +4619,7 @@ public partial class TaskQueueViewModel : ViewModelBase, IDisposable
         _refreshCancellationTokenSource?.Dispose();
         _refreshCancellationTokenSource = null;
 
-        LiveViewImage = null;
-        DisposeLiveViewBitmaps();
+        ClearLiveViewImage();
         LiveViewRefreshRateChanged = null;
         SetOptionRequested = null;
 

@@ -32,6 +32,9 @@ public partial class PcrLabyrinthGoal : ObservableObject {
     [ObservableProperty] private bool enabled;
     [ObservableProperty] private string clears = "1";
     [ObservableProperty] private bool usesLegacyAttemptTarget;
+    partial void OnEnabledChanged(bool value) => owner.GoalEdited();
+    partial void OnClearsChanged(string value) => owner.GoalEdited();
+    partial void OnUsesLegacyAttemptTargetChanged(bool value) => owner.GoalEdited();
     internal string Mode => UsesLegacyAttemptTarget ? "attempts" : "clears";
     [RelayCommand] private void SwitchToClearTarget() => owner.SwitchToClearTarget(this);
     [ObservableProperty]
@@ -81,9 +84,13 @@ public partial class PcrLabyrinthGoal : ObservableObject {
         OnPropertyChanged(nameof(UsingBuiltInPlan));
         OnPropertyChanged(nameof(PlanLabel));
     }
-    // 账号切换后槽位会被清空/换人；即使新账号没有 opening_rosters 条目，
-    // 也要刷新方案标签和默认名单，避免界面停在上一账号的「已自定义」。
-    internal void RefreshOpeningPlan() {
+    // 切换到未保存阵容的账号时，也要清空上个账号的槽位和选中标记。
+    internal void LoadOpeningRoster(JArray? rows) {
+        RosterHint=RosterWarning="";
+        foreach (var slot in Slots) slot.Candidates.Clear();
+        if (rows is not null) LoadCandidates(rows);
+        foreach (var slot in Slots) slot.Refresh();
+        RefreshPool();
         EnsureDefaultPlan();
         NotifyPlanChanged();
         OnPropertyChanged(nameof(DefaultPlanText));
@@ -91,33 +98,34 @@ public partial class PcrLabyrinthGoal : ObservableObject {
         OnPropertyChanged(nameof(HasGrantedText));
     }
     public void Toggle(PcrLabyrinthCharacter character) {
-        var selected=Slots.FirstOrDefault(slot=>slot.Contains(character));
-        if (selected is not null) {
-            selected.Remove(character);
+        var slot=Slots.FirstOrDefault(item=>item.Contains(character));
+        if (slot is not null) {
+            slot.Candidates.Remove(character);
         } else {
             if (character.IsPlaceholder) return;
-            var empty=Slots.FirstOrDefault(slot=>slot.IsEmpty);
-            if (empty is null) { RosterHint="三个槽位都已选满；点击上方已选角色可移除。" ; return; }
-            empty.Add(character);
+            slot=Slots.FirstOrDefault(item=>item.IsEmpty);
+            if (slot is null) { RosterHint="三个槽位都已选满；点击上方已选角色可移除。"; return; }
+            slot.Candidates.Add(character);
         }
-        RosterHint="";
+        RosterHint=RosterWarning="";
+        slot.Refresh();
         RefreshPool();
         NotifyPlanChanged();
-        RosterEdited();
+        owner.GoalEdited();
     }
-    internal void RefreshPool() {
+    private void RefreshPool() {
         if (pool is null) return;
-        for (var index=0; index<Slots.Count; index++)
-            foreach (var character in Slots[index].Candidates) {
+        var selected=new HashSet<PcrLabyrinthCharacter>();
+        foreach (var slot in Slots)
+            foreach (var character in slot.Candidates) {
+                selected.Add(character);
                 character.IsSelected=true;
-                character.Badge=(index+1).ToString();
+                character.Badge=slot.Index.ToString();
             }
-        var selected=Slots.SelectMany(slot=>slot.Candidates).ToHashSet();
         foreach (var character in pool)
             if (!selected.Contains(character)) { character.IsSelected=false; character.Badge=""; }
     }
-    internal void LoadOpeningRoster(JArray rows) {
-        foreach (var slot in Slots) slot.ClearLoaded();
+    private void LoadCandidates(JArray rows) {
         try {
             if (rows.Count!=3) throw new InvalidOperationException();
             var roster=owner.TryCharacterCatalog()?.ForGuild(GuildId);
@@ -129,20 +137,13 @@ public partial class PcrLabyrinthGoal : ObservableObject {
                     if (!Regex.IsMatch(id, @"^[0-9]{4,6}$") || !seen.Add(id)) throw new InvalidOperationException();
                     var character=roster?.Characters.FirstOrDefault(item=>item.Id==id) ?? owner.PlaceholderCharacter(id);
                     character.ToggleCommand=new RelayCommand(()=>Toggle(character));
-                    Slots[index].Load(character);
+                    Slots[index].Candidates.Add(character);
                 }
             }
         } catch {
-            foreach (var slot in Slots) slot.ClearLoaded();
+            foreach (var slot in Slots) slot.Candidates.Clear();
             RosterWarning="保存的开局候选无法读取，请重新选择。";
         }
-        foreach (var slot in Slots) slot.Refresh();
-        RefreshPool();
-        NotifyPlanChanged();
-    }
-    internal void RosterEdited() {
-        RosterWarning="";
-        owner.RosterEdited();
     }
 }
 
@@ -152,10 +153,9 @@ public sealed record PcrLabyrinthDefaultSlot(int Index, string Text) {
 }
 
 public sealed partial class PcrLabyrinthSlot : ObservableObject {
-    private readonly PcrLabyrinthGoal goal;
-    public PcrLabyrinthSlot(int index, PcrLabyrinthGoal goal) { Index=index; this.goal=goal; }
+    public PcrLabyrinthSlot(int index, PcrLabyrinthGoal goal) { Index=index; Goal=goal; }
     public int Index { get; }
-    public PcrLabyrinthGoal Goal => goal;
+    public PcrLabyrinthGoal Goal { get; }
     public string Title => $"槽位 {Index}";
     public ObservableCollection<PcrLabyrinthCharacter> Candidates { get; } = new();
     public bool IsEmpty => Candidates.Count==0;
@@ -163,20 +163,8 @@ public sealed partial class PcrLabyrinthSlot : ObservableObject {
         ? "未选"
         : string.Join(" → ", Candidates.Select(character=>character.Name));
     public bool Contains(PcrLabyrinthCharacter character) => Candidates.Contains(character);
-    internal void Add(PcrLabyrinthCharacter character) {
-        if (Contains(character)) return;
-        Candidates.Add(character);
-        Refresh();
-    }
-    internal void Remove(PcrLabyrinthCharacter character) {
-        if (!Candidates.Remove(character)) return;
-        Refresh();
-    }
-    internal void Load(PcrLabyrinthCharacter character) => Candidates.Add(character);
-    internal void ClearLoaded() => Candidates.Clear();
     internal void Refresh() {
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(HeaderText));
-        goal.RefreshPool();
     }
 }

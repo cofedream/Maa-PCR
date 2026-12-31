@@ -93,9 +93,27 @@ internal static class LiveViewChecks
             Set(vm, "_isLiveViewExpanded", true);
             Set(vm, "_enableLiveView", false);
             Tick();
-            Check(fake.Captures == captures, "disabled_preview_does_not_capture");
+            void CheckIdle(string state)
+            {
+                var serial = (int)Get(vm, "_liveViewImageCount")!;
+                for (var i = 0; i < 100; i++) Tick();
+                Check(fake.Captures == captures && vm.LiveViewImage == null
+                    && (int)Get(vm, "_liveViewImageCount")! == serial
+                    && Array.TrueForAll((WriteableBitmap?[])Get(vm, "_liveViewImageCache")!, image => image == null),
+                    state + "_clears_cache_once_without_capture");
+            }
+            CheckIdle("disabled_preview");
             Set(vm, "_enableLiveView", true);
-            typeof(TaskQueueViewModel).GetMethod("DisposeLiveViewBitmaps", Hidden)!.Invoke(vm, null);
+            Set(vm, "_lastCachedLiveViewFrameAt", Environment.TickCount64 - 201);
+            Tick();
+            Check(vm.LiveViewImage != null, "reenabled_preview_renders_again");
+            vm.SetConnected(false);
+            CheckIdle("disconnected_preview");
+            vm.SetConnected(true);
+            Tick();
+            Check(vm.LiveViewImage != null && fake.Captures == captures, "reconnected_preview_renders_first_frame");
+            vm.SetConnected(false);
+            CheckPreviewPixels(Check);
 
             Check(processor.PostScreencap() == MaaJobStatus.Succeeded && fake.Captures == ++captures,
                 "explicit_screenshot_remains_fresh_during_active_run");
@@ -176,6 +194,32 @@ internal static class LiveViewChecks
             tasker.Stop().Wait();
             PlatformControllerFactory.Create = previousFactory;
             processor.MaaTasker = null;
+        }
+    }
+
+    private static void CheckPreviewPixels(Action<bool, string> check)
+    {
+        var write = typeof(TaskQueueViewModel).GetMethod("WriteBgrToBitmap", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var channels in new[] { 3, 4 })
+        {
+            var bytes = new byte[3 * 2 * channels];
+            for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)(i + 1);
+            var pixels = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            try
+            {
+                using var image = (WriteableBitmap)write.Invoke(null, [pixels.AddrOfPinnedObject(), 3, 2, channels, null])!;
+                using var frame = image.Lock();
+                for (var i = 0; i < 6; i++)
+                {
+                    var offset = (i / 3) * frame.RowBytes + (i % 3) * 4;
+                    for (var c = 0; c < 4; c++)
+                    {
+                        var expected = c == 3 && channels == 3 ? 255 : bytes[i * channels + c];
+                        check(Marshal.ReadByte(frame.Address, offset + c) == expected, "preview_bgra_" + channels);
+                    }
+                }
+            }
+            finally { pixels.Free(); }
         }
     }
 

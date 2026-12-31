@@ -65,3 +65,22 @@ def test_unknown_layout_falls_back_to_ocr(monkeypatch):
     ctx = SceneContext([])
     read(ctx, np.zeros((720, 1280, 3), np.uint8), probe_kinds=['event'])
     assert 'LabyEventWords' in ctx.calls
+
+
+def test_catalogue_shared_title_and_numeric_variants_are_not_randomly_collapsed():
+    assert event.recognize_event('这里是公会管理协会！请问要找什么样的伙伴？') is None
+    row = next(e for e in event.catalogue()['events'] if e['id'] == '1117')
+    text = row['name'] + ''.join(c['name'] + c['description'] for c in row['choices'])
+    actual = event.recognize_event(text)
+    assert actual['event_id'] == 1117 and actual['text_trusted'] is True
+    assert event.recognize_event('与事件无关的角色主菜单资料') is None
+
+
+def test_event_text_uses_order_and_bounded_pair_counts_per_observation():
+    match = event._text_matcher('甲乙甲乙')
+    assert match('甲甲甲') == pytest.approx(.55 * 2/3)
+    assert match('乙甲乙甲') == pytest.approx(.55 * 3/4 + .45 * 4/6)
+    assert match('甲乙') == 1
+    assert event._text_matcher('丙丁丙丁')('甲乙') == 0
+    # The best window is at the end. Earlier noise must not dilute the score.
+    assert event._text_matcher('杂' * 20 + '甲乙丙')('甲乙丁') == pytest.approx(.55 * 2/3 + .45 * 2/8)

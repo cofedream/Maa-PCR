@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -210,6 +211,32 @@ def test_drift_cannot_silently_relabel_weights(failure):
         old['units'][160101]['static_feats'][7] = .1
     with pytest.raises(base.EstimationError):
         inference._CatalogView(old, new, 'append')
+
+
+@pytest.mark.parametrize('mode', ['append', 'refresh'])
+def test_shared_relic_effects_preserve_each_teams_front_unit_and_reset_per_batch(mode):
+    catalog = inference._CatalogView(*catalogs(), mode)
+    view = inference._View(model(), catalog, mode)
+    catalog.rows['units'][UNITS[0]].update(panel_def=400, panel_magic_def=200)
+    catalog.rows['units'][UNITS[1]].update(panel_def=800, panel_magic_def=600)
+    catalog.rows['relics'][401].update(front_pdef_to_atk_mult=.25, gold_scaling=True)
+    catalog.rows['relics'][50002].update(front_pdef_to_atk_mult=.25, front_mdef_to_atk_mult=.5,
+                                       owned_unit_scaling=True, element_bonus_amp=.3)
+    context = dict(CONTEXT, relic_ids=[401, 50002], alpha_rupee=3500)
+    with patch.object(base, '_relic_effects', wraps=base._relic_effects) as aggregate:
+        first, batch = view._encode_batch(context, TEAMS * 32)
+        aggregate.assert_called_once()
+    for i, team in enumerate(TEAMS):
+        single, features = catalog.encode(dict(context, team_unit_ids=team), for_selection=True)
+        if i == 0:
+            for key in first:
+                np.testing.assert_array_equal(first[key], single[key])
+        for key in ('team_synergy', 'team_pos_matrix', 'team_slot_mask'):
+            np.testing.assert_array_equal(batch[key][i::2], np.repeat(features[key], 32, axis=0))
+    np.testing.assert_allclose(batch['team_synergy'][:2, -5:], [
+        [.2, .1, .35, 6 / 25, .3], [.4, .3, .35, 6 / 25, .3]])
+    _, empty = view._encode_batch(dict(context, relic_ids=[], mark_stacks=[0] * 5), TEAMS)
+    assert not empty['team_synergy'][:, -5:].any()
 
 
 def test_unknown_embeddings_stay_in_roster_and_batch_positions_follow_seed(view):

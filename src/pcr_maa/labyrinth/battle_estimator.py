@@ -108,7 +108,19 @@ def _counts(records, field, width):
     return [totals[i] for i in range(1, width + 1)]
 
 
-def _team_features(team, relics, gold, owned):
+def _relic_effects(relics, gold, owned):
+    """Sum one inventory per batch. Apply each team's own front-unit defenses later."""
+    effects = Counter()
+    for relic in relics:
+        for key in ('front_pdef_to_atk_mult', 'front_mdef_to_atk_mult', 'gold_scaling',
+                    'owned_unit_scaling', 'element_bonus_amp'):
+            effects[key] += relic[key]
+    effects['gold_scaling'] *= gold
+    effects['owned_unit_scaling'] *= owned
+    return effects
+
+
+def _team_features(team, roster_positions, effects):
     """Five slots are ordered by distance from the front, then unit ID."""
     count = len(team)
     positions = np.array([u['search_area_width'] for u in team])
@@ -118,11 +130,6 @@ def _team_features(team, relics, gold, owned):
         (delta / 1000, abs(delta) <= 300, abs(delta) <= 400), axis=2)
     talents = _counts(team, 'talent_id', 5)
     largest = max(talents)
-    effects = Counter()
-    for relic in relics:
-        for key in ('front_pdef_to_atk_mult', 'front_mdef_to_atk_mult', 'gold_scaling',
-                    'owned_unit_scaling', 'element_bonus_amp'):
-            effects[key] += relic[key]
     synergy = [
         count / 5, *(n / 5 for n in talents), largest / 5,
         (0, 0, .08, .16, .25, .75)[largest], largest == 5,
@@ -131,12 +138,10 @@ def _team_features(team, relics, gold, owned):
         delta[0, 1] / 1000 if count > 1 else 0,
         team[0]['panel_def'] * effects['front_pdef_to_atk_mult'] / 1000,
         team[0]['panel_magic_def'] * effects['front_mdef_to_atk_mult'] / 1000,
-        gold * effects['gold_scaling'], owned * effects['owned_unit_scaling'],
-        effects['element_bonus_amp'],
+        effects['gold_scaling'], effects['owned_unit_scaling'], effects['element_bonus_amp'],
     ]
-    # The candidate occupies the leading slots of Tower A's roster.
     return {
-        'team_roster_pos': np.array([list(range(count)) + [0] * (5 - count)], np.int64),
+        'team_roster_pos': np.array([roster_positions + [0] * (5 - count)], np.int64),
         'team_slot_mask': np.arange(5)[None, :] < count,
         'team_pos_matrix': geometry,
         'team_synergy': np.array([synergy], np.float32),
@@ -172,6 +177,11 @@ class _Catalog:
         tensors[mask] = tokens != 0
 
     def encode(self, row, *, golden=False, for_selection=False):
+        first, second, _, _ = self.encode_seed(row, golden=golden, for_selection=for_selection)
+        return first, second
+
+    def encode_seed(self, row, *, golden=False, for_selection=False):
+        """The first team sets Tower A's roster order and the batch's shared relic effects."""
         if type(row) is not dict or row.keys() != SAMPLE_FIELDS:
             raise EstimationError('unexpected_or_missing_sample_fields')
         if row['db_version'] != self.version:
@@ -233,8 +243,9 @@ class _Catalog:
         self._add_group(first, 'enemies', 'enemy', quest['enemy_ids'] if quest else [], 5, 14, 'enemy_mask')
         self._add_group(first, 'units', 'roster_unit', roster, 64, 49, 'roster_mask')
         self._add_group(first, 'relics', 'relic', items, 32, 24, 'relic_mask')
-        second = _team_features(records[:len(chosen)], [self.rows['relics'][i] for i in items], gold, owned)
-        return first, second
+        effects = _relic_effects((self.rows['relics'][i] for i in items), gold, owned)
+        second = _team_features(records[:len(chosen)], list(range(len(chosen))), effects)
+        return first, second, roster, effects
 
 
 def _compare(values, reference, tolerance):

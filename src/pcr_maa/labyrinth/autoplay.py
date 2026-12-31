@@ -7,12 +7,12 @@ Source: wbero/limingjie-assistant (CC BY-NC-SA 4.0); see source manifest.
 """
 from contextlib import nullcontext
 from dataclasses import dataclass
-from hashlib import sha256
 import json
 import math
 import time
 from maa.custom_recognition import CustomRecognition
 from .. import native, player_log
+from ..frame_recognition import frame_pixel_sha256
 from .batch import BatchStopped
 from . import equipment_state
 from .direct_positioning import locate_fixed
@@ -364,7 +364,7 @@ class RouteTargetRecognition(CustomRecognition):
                         view=route_viewport(self.route,self.current,columns)
                 bound=view['target']
             detail=dict(status='target_observed' if bound else 'target_not_visible',area=self.current.area,
-                frame_pixel_sha256=sha256(argv.image.tobytes()).hexdigest(),columns=columns,target=bound,
+                frame_pixel_sha256=frame_pixel_sha256(argv.image),columns=columns,target=bound,
                 viewport=view,scan='fixed_slot' if fixed is not None else 'full_scan',
                 fixed_slot=fixed.get('slot') if fixed is not None else None)
             if mode=='read' and params.get('read_marks') is True:

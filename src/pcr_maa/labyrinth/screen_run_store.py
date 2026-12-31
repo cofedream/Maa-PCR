@@ -7,26 +7,16 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
-import re
 from time import sleep
 from uuid import uuid4
 
 from ..preset_execution import Journal
 from .batch import BatchStopped
+from .legacy_checkpoint import (
+    _binding_valid, _exit_receipt_matches, _goal_changed, _in_flight,
+    _joined_operation, _read, _targets, _valid_id,
+)
 from .records import _same_settings
-
-
-def _valid_id(value):
-    return type(value) is str and re.fullmatch('[0-9a-f]{32}', value) is not None
-
-
-def _targets(settings):
-    return {str(goal['guild_id']): goal['clears'] for goal in settings['goals']}
-
-
-def _binding_valid(binding):
-    return type(binding) is dict and all(isinstance(binding.get(key), str) and binding[key]
-                                         for key in ('server', 'device'))
 
 
 def _reward_roster_matches(saved, updated, proof, *, already_applied):
@@ -81,24 +71,6 @@ def _reward_roster_matches(saved, updated, proof, *, already_applied):
             and same_members(updated.get('known_unit_ids'), known))
 
 
-def _joined_operation(row):
-    state = row['state']
-    evidence = state.get('joined_receipt')
-    if not isinstance(evidence, dict):
-        return None
-    ident = evidence.get('operation_id')
-    history = row.get('joined_receipts')
-    entry = history.get(ident) if _valid_id(ident) and isinstance(history, dict) else None
-    if not isinstance(entry, dict) or entry.get('evidence') != evidence:
-        return None
-    original = entry.get('original')
-    if (not isinstance(original, dict) or original.get('id') != ident
-            or not isinstance(original.get('action'), dict) or original['action'].get('type') != 'close_joined'
-            or state.get('last_action') != original['action'] or state.get('last_before') != original.get('before')):
-        return None
-    return ident
-
-
 def _legacy_screen_limits_only(saved, selected):
     # A screen batch never rerolls. Old snapshots retained the inactive
     # attempt count; the current GUI writes one initial attempt and no timer.
@@ -116,61 +88,6 @@ def _legacy_screen_limits_only(saved, selected):
     # In particular a numeric 1 must not match a true purchase permission.
     expected['max_seconds'] = saved['max_seconds']
     return json.dumps(saved, sort_keys=True) == json.dumps(expected, sort_keys=True)
-
-
-def _goal_changed(old, new):
-    return any(old.get(k) != new.get(k) for k in ('goals', 'difficulty'))
-
-
-def _exit_receipt_matches(row, receipt):
-    if not isinstance(receipt, dict):
-        return False
-    frames = receipt.get('live_idle_frames')
-    active, idle = receipt.get('active_tickets'), receipt.get('idle_tickets')
-    return (not _in_flight(row)
-            and receipt.get('resolution') == 'manual_retreat_without_reward'
-            and receipt.get('run_id') == row['run_id'] and _valid_id(receipt.get('joined_operation_id'))
-            and receipt['joined_operation_id'] == _joined_operation(row)
-            and type(receipt.get('guild_id')) is int and receipt['guild_id'] == row['state'].get('actual_guild_id')
-            and type(receipt.get('difficulty')) is int and receipt['difficulty'] == row['state'].get('actual_difficulty')
-            and type(active) is int and type(idle) is int and 0 <= active < idle == active + 1 <= 99
-            and isinstance(frames, list) and len(frames) == 2
-            and all(type(v) is str and re.fullmatch('[0-9a-f]{64}', v) for v in frames))
-
-
-def _read(path):
-    try:
-        with path.open(encoding='utf-8') as stream:
-            row = json.load(stream)
-    except FileNotFoundError:
-        return None
-    except (ValueError, UnicodeError) as error:
-        raise BatchStopped('screen_checkpoint_invalid') from error
-    try:
-        counts, pending = row['completed'], row['pending']
-        targets = _targets(row['settings'])
-        closed = row.get('terminal_status') == 'closed_without_clear'
-        if closed:
-            successor = row['next_batch']
-            closed = (row['finished'] is True and _valid_id(successor['run_id']) and successor['run_id'] != row['run_id']
-                      and _goal_changed(row['settings'], successor['settings'])
-                      and _exit_receipt_matches(row, row['goal_switch_receipt']))
-        valid = (type(row['version']) is int and row['version'] == 1 and _valid_id(row['run_id'])
-                 and type(row['revision']) is int and row['revision'] >= 0
-                 and _binding_valid(row['binding']) and type(row['state']) is dict
-                 and type(row['finished']) is bool and type(counts) is dict
-                 and counts.keys() == targets.keys()
-                 and all(type(v) is int and 0 <= v <= targets[k] for k, v in counts.items())
-                 and (row.get('terminal_status') is None or closed)
-                 and (not row['finished'] or counts == targets or closed)
-                 and (pending is None or (not row['finished'] and type(pending) is dict
-                      and _valid_id(pending['id']) and type(pending['action']) is dict
-                      and type(pending['before']) is dict)))
-    except (AttributeError, KeyError, TypeError):
-        valid = False
-    if not valid:
-        raise BatchStopped('screen_checkpoint_invalid')
-    return row
 
 
 def _write(path, row):
@@ -217,12 +134,6 @@ def screen_pending(directory, binding=None):
     """Return the unsatisfied dispatch intent without creating a checkpoint."""
     row = _checkpoint_for(directory, binding)
     return row['pending'] if row is not None else None
-
-
-def _in_flight(row):
-    # Navigation/confirmation may take several screens after the initial click.
-    return (row['pending'] is not None or row['state'].get('shop_balance_due') is not None
-            or row['state'].get('move_target') is not None)
 
 
 def screen_in_flight(directory, binding=None):

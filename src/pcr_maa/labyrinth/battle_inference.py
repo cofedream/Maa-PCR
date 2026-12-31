@@ -193,29 +193,24 @@ class _View:
             raise EstimationError('invalid_batch_size')
         if any(not isinstance(t, (list, tuple)) or len(t) != 5 for t in teams):
             raise EstimationError('invalid_team_size')
-        groups = [list(t) for t in teams]
-        first, seed = self._catalog.encode({**context, 'team_unit_ids': groups[0]}, for_selection=True)
+        first, seed, roster, effects = self._catalog.encode_seed(
+            {**context, 'team_unit_ids': list(teams[0])}, for_selection=True)
         if self.mark_stacks_for_relics(context['relic_ids']) != context['mark_stacks']:
             raise EstimationError('mark_stacks_mismatch')
         if context['revive_available'] and 50002 not in context['relic_ids']:
             raise EstimationError('revive_without_relic')
-        members = set(context['owned_unit_ids'])
-        units = self._catalog.rows['units']
+        if len(teams) == 1:
+            return first, seed
 
-        roster = self._catalog.order_units(groups[0], members)
+        units = self._catalog.rows['units']
         positions = {uid: i for i, uid in enumerate(roster)}
-        relics = [self._catalog.rows['relics'][i] for i in context['relic_ids']]
-        gold = min(context['alpha_rupee'], 10000) / 10000
-        owned = min(len(members), 25) / 25
         rows = [seed]
-        for team in groups[1:]:
-            if (any(type(uid) is not int for uid in team) or len(set(team)) != 5
-                    or not set(team) <= members):
+        for team in teams[1:]:
+            if any(type(uid) is not int or uid not in positions for uid in team) or len(set(team)) != 5:
                 raise EstimationError('invalid_roster_or_team')
             ordered = self._catalog.order_units(team)
-            second = base._team_features([units[uid] for uid in ordered], relics, gold, owned)
-            second['team_roster_pos'] = np.array([[positions[uid] for uid in ordered]], np.int64)
-            rows.append(second)
+            rows.append(base._team_features([units[uid] for uid in ordered],
+                                            [positions[uid] for uid in ordered], effects))
         return first, {k: np.concatenate([row[k] for row in rows], axis=0) for k in rows[0]}
 
     def affinity(self, context, units):
