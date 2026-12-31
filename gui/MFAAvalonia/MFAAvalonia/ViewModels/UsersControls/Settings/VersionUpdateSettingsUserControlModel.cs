@@ -36,6 +36,14 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
         None
     }
 
+    /// <summary>How online patch downloads use GitHub acceleration mirrors.</summary>
+    public enum UpdateAccelerateMode
+    {
+        Auto,
+        Always,
+        Never
+    }
+
     protected override void Initialize()
     {
         try
@@ -51,6 +59,7 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
         ConfigurationManager.ConfigurationSwitched += OnConfigurationSwitched;
         RefreshDebugActionsVisibility();
         StopCountdownTimer();
+        AcceleratePreferred = PcrSoftwareUpdateService.PreferredAccelerateLabel();
         base.Initialize();
     }
 
@@ -58,6 +67,7 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
     {
         RefreshDebugActionsVisibility();
         PcrCheckStableUpdates = ConfigurationManager.Current.GetValue(PcrSoftwareUpdateService.CheckSetting, true);
+        AcceleratePreferred = PcrSoftwareUpdateService.PreferredAccelerateLabel();
         RefreshPcrUpdateAvailability();
     }
 
@@ -342,6 +352,67 @@ public partial class VersionUpdateSettingsUserControlModel : ViewModelBase
     partial void OnProxyAddressChanged(string value) => HandlePropertyChanged(ConfigurationKeys.ProxyAddress, value);
 
     partial void OnProxyTypeChanged(UpdateProxyType value) => HandlePropertyChanged(ConfigurationKeys.ProxyType, value.ToString());
+
+    [ObservableProperty] private UpdateAccelerateMode _accelerateMode = LoadAccelerateMode();
+    [ObservableProperty] private string _acceleratePrefixesInput = LoadAcceleratePrefixes();
+    [ObservableProperty] private string _acceleratePrefixes = LoadNormalizedAcceleratePrefixes();
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAcceleratePrefixError))]
+    private string _acceleratePrefixError = PcrSoftwareUpdateService.ValidateAcceleratePrefixes(LoadAcceleratePrefixes()) ?? string.Empty;
+    [ObservableProperty] private string _acceleratePreferred = PcrSoftwareUpdateService.PreferredAccelerateLabel();
+
+    public bool HasAcceleratePrefixError => !string.IsNullOrWhiteSpace(AcceleratePrefixError);
+
+    /// <summary>Saved mode; defaults to automatic acceleration.</summary>
+    internal static UpdateAccelerateMode LoadAccelerateMode()
+    {
+        var configured = ConfigurationManager.Current.GetValue(ConfigurationKeys.UpdateAccelerateMode, string.Empty);
+        return Enum.TryParse<UpdateAccelerateMode>(configured, true, out var mode) && Enum.IsDefined(mode)
+            ? mode
+            : UpdateAccelerateMode.Auto;
+    }
+
+    internal static string LoadAcceleratePrefixes() =>
+        ConfigurationManager.Current.GetValue(ConfigurationKeys.UpdateAcceleratePrefixes, string.Empty);
+
+    internal static string LoadNormalizedAcceleratePrefixes()
+    {
+        var text = LoadAcceleratePrefixes();
+        return PcrSoftwareUpdateService.ValidateAcceleratePrefixes(text) is null
+            ? string.Join("\n", PcrSoftwareUpdateService.ParseAcceleratePrefixes(text))
+            : string.Empty;
+    }
+
+    public ObservableCollection<LocalizationViewModel> AccelerateModeList => [
+        new("自动") { Other = UpdateAccelerateMode.Auto },
+        new("始终") { Other = UpdateAccelerateMode.Always },
+        new("从不") { Other = UpdateAccelerateMode.Never }
+    ];
+
+    partial void OnAccelerateModeChanged(UpdateAccelerateMode value) =>
+        HandlePropertyChanged(ConfigurationKeys.UpdateAccelerateMode, value.ToString());
+
+    partial void OnAcceleratePrefixesInputChanged(string value) =>
+        ApplyAcceleratePrefixesInput(value, persist: true);
+
+    partial void OnPcrUpdateDownloadingChanged(bool value)
+    {
+        if (!value) AcceleratePreferred = PcrSoftwareUpdateService.PreferredAccelerateLabel();
+    }
+
+    // Unsaved drafts stay in the editor; only a fully valid list replaces the stored value.
+    private void ApplyAcceleratePrefixesInput(string? text, bool persist)
+    {
+        if (PcrSoftwareUpdateService.ValidateAcceleratePrefixes(text) is { } error)
+        {
+            AcceleratePrefixError = error;
+            return;
+        }
+        AcceleratePrefixError = string.Empty;
+        var normalized = string.Join("\n", PcrSoftwareUpdateService.ParseAcceleratePrefixes(text));
+        AcceleratePrefixes = normalized;
+        if (persist) HandlePropertyChanged(ConfigurationKeys.UpdateAcceleratePrefixes, normalized);
+    }
 
     [RelayCommand]
     private void UpdateResource()

@@ -4,6 +4,8 @@ from base64 import b64encode
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+from http.client import HTTPException
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,8 @@ import time
 import traceback
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit
-from urllib.request import BaseHandler, ProxyHandler, Request, build_opener, urlopen
+from urllib.request import (BaseHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener,
+    getproxies, proxy_bypass, urlopen)
 from uuid import uuid4
 import zipfile
 
@@ -28,6 +31,57 @@ INDEX_NAME = 'update-index.json'
 INDEX_URL = 'https://github.com/' + REPOSITORY + '/releases/latest/download/' + INDEX_NAME
 MAX_METADATA = 1024 * 1024
 TRANSIENT_CONNECTION_ERRORS = (ssl.SSLEOFError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
+GITHUB_UPDATE_HOSTS = frozenset(('github.com', 'release-assets.githubusercontent.com',
+    'objects.githubusercontent.com'))
+GITHUB_ACCELERATE_PREFIXES = (
+    'https://gh-proxy.com/',
+    'https://xsadwsd.kdns.fr/',
+    'https://github.ednovas.xyz/',
+    'https://fastgit.cc/',
+    'https://ghproxy.imciel.com/',
+)
+ACCELERATE_MODES = ('auto', 'always', 'never')
+# Keep the download command line far below the Windows CreateProcess limit of 32767
+# characters: 16 prefixes of 512 characters cost at most 8528 characters, leaving
+# more than 22000 for the interpreter, script and player paths.
+MAX_ACCELERATE_PREFIX_LENGTH = 512
+MAX_ACCELERATE_PREFIXES = 16
+# Automatic mode probes GitHub itself before touching a third-party mirror: the
+# first MiB of the asset must arrive within the probe timeout, which is roughly
+# 100 KiB/s. Slower than that means a patch would take far too long.
+DIRECT_PROBE_BYTES = 1024 * 1024
+DIRECT_PROBE_CHUNK = 256 * 1024
+DIRECT_PROBE_TIMEOUT = 10
+DIRECT_DOWNLOAD_SITE = 'direct'
+PREFERRED_DOWNLOAD_SITE = '.runtime/player-maintenance/accelerate-preferred.json'
+DOWNLOAD_DIRECTORY = '.runtime/player-maintenance/downloads'
+DOWNLOAD_FAILURE_CODES = ('accelerate_sites_failed', 'direct_download_failed')
+ACCELERATE_PREFIX_CODES = ('invalid_accelerate_prefix', 'too_many_accelerate_prefixes')
+DOWNLOAD_REASON_TEXT = {
+    'connection_failed': '连接失败',
+    'timeout': '连接超时',
+    'tls_failed': 'TLS 连接失败',
+    'unsafe_update_redirect': '重定向被拒绝',
+    'invalid_release_asset_url': '下载地址无效',
+    'unexpected_range_response': '续传响应无效',
+    'download_size_mismatch': '大小不符',
+    'download_hash_mismatch': 'SHA256 不符',
+    'download_target_mismatch': '目标清单不匹配',
+    'download_kind_mismatch': '更新包类型不匹配',
+    'invalid_archive': '更新包无效',
+    'archive_too_large': '更新包过大',
+    'invalid_archive_entry': '更新包条目无效',
+    'archive_manifest_missing': '更新包清单缺失',
+    'update_not_newer': '更新包版本未提升',
+    'update_layout_mismatch': '更新包布局不匹配',
+    'archive_inventory_mismatch': '更新包内容不一致',
+    'archive_size_mismatch': '更新包文件大小不符',
+    'archive_hash_mismatch': '更新包文件哈希不符',
+    'update_payload_incomplete': '更新包不完整',
+    'repository_binding_changed': '仓库绑定已变化',
+}
+ACCELERATE_PATH_SEGMENT = re.compile(r'[A-Za-z0-9._~-]+')
+HOST_LABEL = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?')
 BOOTSTRAP = ('scripts/player-update.py', 'scripts/player-maintenance.py',
     'scripts/recover-player-update.ps1',
     'src/pcr_maa/__init__.py', 'src/pcr_maa/player_update.py',
@@ -76,6 +130,127 @@ def _asset_url(url, tag, name):
         and unquote(parsed.path) == '/' + REPOSITORY + '/releases/download/' + tag + '/' + name,
         'invalid_release_asset_url')
     return url
+
+
+def _release_asset_url(url):
+    """Strict this-repository Release asset URL shape; no prefix is accepted."""
+    if type(url) is not str:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    base = '/' + REPOSITORY + '/releases/download/'
+    path = unquote(parsed.path)
+    if (parsed.scheme != 'https' or parsed.netloc != 'github.com'
+            or parsed.query or parsed.fragment or not path.startswith(base)):
+        return False
+    parts = path[len(base):].split('/')
+    return (len(parts) == 2 and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', parts[0]) is not None
+        and bool(parts[1]) and parts[1].lower().endswith('.zip'))
+
+
+def validate_accelerate_prefix(value):
+    """Accept only https://host/ or https://host/one-segment/ for a public host."""
+    _require(type(value) is str and bool(value) and value == value.strip()
+        and not any(char.isspace() or ord(char) < 32 for char in value)
+        and not any(char in value for char in '?#\\')
+        and len(value) <= MAX_ACCELERATE_PREFIX_LENGTH, 'invalid_accelerate_prefix')
+    _require(value.startswith('https://'), 'invalid_accelerate_prefix')
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+    except ValueError:
+        raise ValueError('invalid_accelerate_prefix') from None
+    _require(parsed.scheme == 'https' and parsed.username is None and parsed.password is None
+        and '@' not in parsed.netloc and not parsed.query and not parsed.fragment
+        and type(host) is str and bool(host) and not host.endswith('.'),
+        'invalid_accelerate_prefix')
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError('invalid_accelerate_prefix') from None
+    _require(port in (None, 443), 'invalid_accelerate_prefix')
+    host_lower = host.lower()
+    bracketed = ('[' + host_lower + ']') if ':' in host_lower else host_lower
+    _require(parsed.netloc.lower() in (bracketed, bracketed + ':443'),
+        'invalid_accelerate_prefix')
+    _require(host_lower != 'localhost' and not host_lower.endswith('.localhost'),
+        'invalid_accelerate_prefix')
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split('.')
+        _require(len(host) <= 253 and all(HOST_LABEL.fullmatch(label) for label in labels)
+            and not all(re.fullmatch(r'0x[0-9a-f]+|[0-9]+', label, re.IGNORECASE)
+                for label in labels), 'invalid_accelerate_prefix')
+    else:
+        mapped = getattr(address, 'ipv4_mapped', None)
+        _require(all(not (item.is_private or item.is_loopback or item.is_link_local
+            or item.is_unspecified or item.is_multicast or item.is_reserved)
+            for item in (address, mapped) if item is not None), 'invalid_accelerate_prefix')
+    path = parsed.path
+    _require(path.startswith('/') and path.endswith('/'), 'invalid_accelerate_prefix')
+    if path != '/':
+        segment = path[1:-1]
+        decoded = unquote(segment)
+        _require(bool(segment) and '/' not in segment and ACCELERATE_PATH_SEGMENT.fullmatch(segment)
+            is not None and decoded not in ('.', '..') and '/' not in decoded
+            and '\\' not in decoded, 'invalid_accelerate_prefix')
+    return value
+
+
+def validate_accelerate_prefixes(values):
+    """Validate a list of user prefixes as one unit; reject any invalid entry."""
+    if values is None:
+        return ()
+    _require(isinstance(values, (list, tuple)), 'invalid_accelerate_prefix')
+    prefixes = []
+    for value in values:
+        prefix = validate_accelerate_prefix(value)
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    _require(len(prefixes) <= MAX_ACCELERATE_PREFIXES, 'too_many_accelerate_prefixes')
+    return tuple(prefixes)
+
+
+def accelerate_candidates(custom=()):
+    """Built-in accelerator order, then validated custom prefixes, deduplicated."""
+    candidates = []
+    for prefix in (*GITHUB_ACCELERATE_PREFIXES, *validate_accelerate_prefixes(custom)):
+        if prefix not in candidates:
+            candidates.append(prefix)
+    return tuple(candidates)
+
+
+def accelerate_url(prefix, url):
+    """Prefix a strict this-repository Release asset URL; never relax its checks."""
+    prefix = validate_accelerate_prefix(prefix)
+    _require(_release_asset_url(url), 'invalid_release_asset_url')
+    combined = prefix + url
+    parsed = urlsplit(combined)
+    _require(parsed.scheme == 'https' and parsed.hostname == urlsplit(prefix).hostname
+        and parsed.username is None and parsed.password is None and parsed.port in (None, 443),
+        'invalid_release_asset_url')
+    return combined
+
+
+def _environment_proxy(url):
+    parsed = urlsplit(url)
+    if not parsed.hostname or proxy_bypass(parsed.hostname):
+        return None
+    proxies = getproxies()
+    return proxies.get(parsed.scheme) or proxies.get('all') or None
+
+
+def _accelerate_enabled(mode, url, *, proxy_resolver=None):
+    _require(mode in ACCELERATE_MODES, 'invalid_accelerate_mode')
+    if mode == 'never':
+        return False
+    if mode == 'always':
+        return True
+    resolved = proxy_resolver(url) if proxy_resolver is not None else _environment_proxy(url)
+    return resolved is None
 
 
 def validate_index(index, old_manifest_bytes):
@@ -135,14 +310,22 @@ def validate_index(index, old_manifest_bytes):
 class _SystemUpdateProxy(BaseHandler):
     """Resolve each HTTPS request through the GUI, including GitHub redirects."""
 
-    def https_request(self, request):
-        print('PCR_UPDATE_PROXY ' + request.full_url, file=sys.stderr, flush=True)
+    def resolve(self, url):
+        """Ask the GUI which proxy this URL uses; None means DIRECT."""
+        print('PCR_UPDATE_PROXY ' + url, file=sys.stderr, flush=True)
         reply = sys.stdin.readline(8192).strip()
         if reply == 'DIRECT':
-            return request
+            return None
         proxy = urlsplit(reply)
         _require(proxy.scheme in ('http', 'https') and proxy.hostname and not proxy.query
                  and not proxy.fragment and proxy.path in ('', '/'), 'system_update_proxy_failed')
+        return reply
+
+    def https_request(self, request):
+        reply = self.resolve(request.full_url)
+        if reply is None:
+            return request
+        proxy = urlsplit(reply)
         if proxy.username is not None:
             credentials = unquote(proxy.username) + ':' + unquote(proxy.password or '')
             request.add_unredirected_header('Proxy-Authorization', 'Basic ' + b64encode(
@@ -154,26 +337,94 @@ class _SystemUpdateProxy(BaseHandler):
         raise ValueError('unsafe_update_redirect')
 
 
-def _open(url, opener=None):
-    for attempt in range(3):
-        # Proxy resolution mutates the request. Start from the original URL on every attempt.
-        request = Request(url, headers={'Accept': 'application/octet-stream',
-            'User-Agent': 'Maa-PCR-player-updater/1'})
+def _safe_update_target(url, allowed):
+    """One redirect hop or the final URL: https, allowed host, no credentials, default port."""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    hostname = parsed.hostname
+    bracketed = (('[' + hostname + ']') if hostname and ':' in hostname else hostname or '').lower()
+    if (parsed.scheme != 'https' or hostname not in allowed
+            or parsed.username is not None or parsed.password is not None
+            or port not in (None, 443)
+            or parsed.netloc.lower() not in (bracketed, bracketed + ':443')):
+        return False
+    # A hop back to github.com must still address this repository's releases.
+    return not (hostname == 'github.com'
+        and not unquote(parsed.path).startswith('/' + REPOSITORY + '/releases/'))
+
+
+class _UpdateRedirectHandler(HTTPRedirectHandler):
+    """Validate every hop; the default handler only rejects non-http(s) schemes.
+
+    Without this an untrusted mirror could bounce the updater through arbitrary
+    intermediate hosts, including http:// and private addresses, before landing
+    on an allowed host.
+    """
+
+    def __init__(self, allowed):
+        super().__init__()
+        self._allowed = allowed
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require(_safe_update_target(newurl, self._allowed), 'unsafe_update_redirect')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _direct_opener(allowed):
+    """Accelerated transport: no proxy at all, and every redirect hop is validated."""
+    return build_opener(ProxyHandler({}), _UpdateRedirectHandler(allowed)).open
+
+
+def _open(url, opener=None, *, accelerate_prefix=None, direct_opener=None, attempts=None, timeout=None,
+        headers=None):
+    allowed = set(GITHUB_UPDATE_HOSTS)
+    if accelerate_prefix is None:
+        transport = opener or urlopen
+        attempts = 3 if attempts is None else attempts
+        timeout = 30 if timeout is None else timeout
+    else:
+        prefix = validate_accelerate_prefix(accelerate_prefix)
+        prefix_host = urlsplit(prefix).hostname
+        _require(type(url) is str, 'invalid_release_asset_url')
         try:
-            response = (opener or urlopen)(request, timeout=30)
+            request_url = urlsplit(url)
+            request_port = request_url.port
+        except ValueError:
+            raise ValueError('invalid_release_asset_url') from None
+        _require(request_url.scheme == 'https' and request_url.hostname == prefix_host
+            and request_url.username is None and request_url.password is None
+            and request_port in (None, 443), 'unsafe_update_redirect')
+        _require(url.startswith(prefix) and _release_asset_url(url[len(prefix):]),
+            'invalid_release_asset_url')
+        allowed.add(prefix_host)
+        transport = direct_opener or _direct_opener(allowed)
+        attempts = 1 if attempts is None else attempts
+        timeout = 10 if timeout is None else timeout
+    request_headers = {'Accept': 'application/octet-stream',
+        'User-Agent': 'Maa-PCR-player-updater/1'}
+    if headers is not None:
+        _require(type(headers) is dict and all(type(key) is str
+            and re.fullmatch(r'[A-Za-z][A-Za-z0-9-]*', key) is not None
+            and type(value) is str and '\r' not in value and '\n' not in value
+            for key, value in headers.items()), 'invalid_request_header')
+        request_headers.update(headers)
+    for attempt in range(attempts):
+        # Proxy resolution mutates the request. Start from the original URL on every attempt.
+        request = Request(url, headers=dict(request_headers))
+        try:
+            response = transport(request, timeout=timeout)
             break
         except HTTPError:
             raise
         except OSError as error:
             reason = error.reason if isinstance(error, URLError) else error
-            if attempt == 2 or not isinstance(reason, TRANSIENT_CONNECTION_ERRORS):
+            if attempt == attempts - 1 or not isinstance(reason, TRANSIENT_CONNECTION_ERRORS):
                 raise
             time.sleep(attempt + 1)
-    final = urlsplit(response.geturl())
-    allowed = {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
-    if (final.scheme != 'https' or final.hostname not in allowed or final.username or final.password
-        or final.netloc not in (final.hostname, str(final.hostname) + ':443')
-        or (final.hostname == 'github.com' and not unquote(final.path).startswith('/' + REPOSITORY + '/releases/'))):
+    if not _safe_update_target(response.geturl(), allowed):
         response.close()
         raise ValueError('unsafe_update_redirect')
     return response
@@ -262,34 +513,415 @@ def validate_archive(player, archive, *, expected=None):
         'manifest_sha256': hashlib.sha256(new_bytes).hexdigest()}
 
 
-def download_update(player, *, opener=None):
+def _failure_code(value):
+    return type(value) is str and re.fullmatch('[a-z][a-z0-9_]{2,127}', value) is not None
+
+
+def _failure_reason_text(reason):
+    if type(reason) is str and reason.startswith('http_'):
+        return 'HTTP ' + reason[5:]
+    return DOWNLOAD_REASON_TEXT.get(reason, '下载失败')
+
+
+def _download_failure_message(code, failures):
+    details = []
+    for host, reason in failures:
+        detail = str(host) + '（' + _failure_reason_text(reason) + '）'
+        if detail not in details:
+            details.append(detail)
+    tried = '、'.join(details)
+    if code == 'accelerate_sites_failed':
+        message = '所有 GitHub 加速站均失败'
+        if tried:
+            message += '（已尝试：' + tried + '）'
+        return message + '；回退到 GitHub 也未能下载更新包，请检查网络、切换加速模式或导入离线更新包'
+    message = '无法从 GitHub 下载更新包'
+    if tried:
+        message += '（已尝试：' + tried + '）'
+    return message + '，请检查网络或导入离线更新包'
+
+
+def _accelerate_prefix_message(code):
+    if code == 'too_many_accelerate_prefixes':
+        return '自定义加速前缀最多 %d 个，请删减后重试' % MAX_ACCELERATE_PREFIXES
+    return ('自定义加速前缀格式不合法，请按 https://主机/ 或 https://主机/单段路径/ 填写，每行一个，'
+            '单个不超过 %d 个字符' % MAX_ACCELERATE_PREFIX_LENGTH)
+
+
+def _connection_failure_reason(error):
+    if isinstance(error, HTTPError):
+        return 'http_' + str(error.code)
+    if isinstance(error, TimeoutError):
+        return 'timeout'
+    if isinstance(error, URLError):
+        if isinstance(error.reason, TimeoutError):
+            return 'timeout'
+        if isinstance(error.reason, ssl.SSLError):
+            return 'tls_failed'
+        return 'connection_failed'
+    if isinstance(error, ssl.SSLError):
+        return 'tls_failed'
+    return 'connection_failed'
+
+
+def _response_status(response):
+    status = getattr(response, 'status', None)
+    if type(status) is not int:
+        status = getattr(response, 'code', None)
+    if type(status) is int:
+        return status
+    headers = getattr(response, 'headers', None)
+    if headers is not None and hasattr(headers, 'get') and headers.get('Content-Range'):
+        return 206
+    return 200
+
+
+def _response_validator(response):
+    """Strong-ish validator for If-Range: ETag when usable, else Last-Modified."""
+    headers = getattr(response, 'headers', None)
+    if headers is None or not hasattr(headers, 'get'):
+        return None
+    for name in ('ETag', 'Last-Modified'):
+        value = headers.get(name)
+        if (type(value) is str and 0 < len(value) <= 256
+                and all(32 <= ord(char) < 127 for char in value)):
+            return value
+    return None
+
+
+def _download_site_host(site):
+    return 'github.com' if site == DIRECT_DOWNLOAD_SITE else urlsplit(site).hostname
+
+
+def _mirror_order(candidates, preferred):
+    # Only a remembered accelerator prefix is promoted; direct is decided separately.
+    mirrors = [prefix for prefix in candidates if prefix != preferred]
+    return ([preferred] if preferred in candidates else []) + mirrors
+
+
+def _download_site_order(candidates, preferred):
+    return _mirror_order(candidates, preferred) + [DIRECT_DOWNLOAD_SITE]
+
+
+def _direct_download_works(url, size, *, opener=None):
+    """Probe GitHub itself: the first MiB must arrive within the probe timeout.
+
+    Automatic mode uses this to keep traffic off third-party mirrors whenever
+    GitHub can still serve the asset at a usable rate. Reachability alone is not
+    enough: a slow link would pass it and then stall the real download. Never
+    raises, never writes a file and never emits progress.
+    """
+    expected = min(DIRECT_PROBE_BYTES, size)
+    deadline = time.monotonic() + DIRECT_PROBE_TIMEOUT
+    try:
+        response = _open(url, opener, attempts=1, timeout=DIRECT_PROBE_TIMEOUT,
+            headers={'Range': 'bytes=0-' + str(expected - 1)})
+    except (HTTPError, URLError, OSError, HTTPException, ValueError):
+        return False
+    try:
+        if _response_status(response) not in (200, 206):
+            return False
+        # A socket timeout limits idle time, not the duration of a slow stream.
+        read = getattr(response, 'read1', response.read)
+        count = 0
+        while count < expected and time.monotonic() < deadline:
+            block = read(min(DIRECT_PROBE_CHUNK, expected - count))
+            if not block:
+                return False
+            count += len(block)
+        return count >= expected and time.monotonic() <= deadline
+    except (OSError, HTTPException):
+        return False
+    finally:
+        response.close()
+
+
+def _preferred_download_site(player, candidates):
+    """Last successful site, or None when missing, corrupt, unreadable or stale."""
+    try:
+        path = maintenance._path(player, PREFERRED_DOWNLOAD_SITE, optional=True)
+        if not path.exists():
+            return None
+        _require(maintenance._plain(path).st_size <= maintenance.MAX_JSON, 'json_too_large')
+        record = maintenance._json(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    prefix = record.get('prefix')
+    if (type(record.get('schema_version')) is not int or record['schema_version'] != 1
+            or type(prefix) is not str):
+        return None
+    return prefix if prefix == DIRECT_DOWNLOAD_SITE or prefix in candidates else None
+
+
+def _remember_download_site(player, site):
+    """Best-effort atomic memory of the last fully validated download site."""
+    temporary = None
+    try:
+        path = maintenance._path(player, PREFERRED_DOWNLOAD_SITE, optional=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
+        with temporary.open('x', encoding='utf-8', newline='\n') as stream:
+            json.dump({'schema_version': 1, 'prefix': site}, stream, ensure_ascii=False, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    except (OSError, ValueError):
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _report_download(count, total, mirror):
+    print(json.dumps({'phase': 'download', 'progress': int(count * 100 / total),
+        'bytes': count, 'total': total, 'mirror': mirror}), file=sys.stderr, flush=True)
+
+
+def _partial_state_path(partial):
+    return partial.with_name(partial.name + '.json')
+
+
+def _discard_partial(partial):
+    """Drop retained bytes together with the record of which site produced them."""
+    for path in (partial, _partial_state_path(partial)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _retain_partial(partial, asset):
+    """Keep only an incomplete prefix that can still be resumed from the same site."""
+    try:
+        if partial.is_file() and 0 < maintenance._plain(partial).st_size < asset['size']:
+            return
+    except (OSError, ValueError):
+        pass
+    _discard_partial(partial)
+
+
+def _read_partial_state(partial, asset, sites):
+    """Retained bytes count only for this exact asset and a site still in this order."""
+    state = _partial_state_path(partial)
+    try:
+        if not partial.is_file() or not state.is_file():
+            return None
+        if not 0 < maintenance._plain(partial).st_size < asset['size']:
+            return None
+        _require(maintenance._plain(state).st_size <= maintenance.MAX_JSON, 'json_too_large')
+        record = maintenance._json(state.read_bytes())
+    except (OSError, ValueError):
+        return None
+    validator = record.get('validator')
+    if (type(record.get('schema_version')) is not int or record['schema_version'] != 1
+            or record.get('asset') != asset['name'] or type(record.get('size')) is not int
+            or record['size'] != asset['size'] or record.get('sha256') != asset['sha256']
+            or record.get('site') not in sites
+            or (validator is not None and type(validator) is not str)):
+        return None
+    return record
+
+
+def _write_partial_state(partial, asset, site, validator):
+    """Record the site and validator before reading the body, so a killed process can resume."""
+    state = _partial_state_path(partial)
+    temporary = None
+    try:
+        temporary = state.with_name(state.name + '.' + uuid4().hex + '.tmp')
+        with temporary.open('x', encoding='utf-8', newline='\n') as stream:
+            json.dump({'schema_version': 1, 'asset': asset['name'], 'size': asset['size'],
+                'sha256': asset['sha256'], 'site': site, 'validator': validator}, stream,
+                ensure_ascii=False, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, state)
+        temporary = None
+    except (OSError, ValueError):
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _prune_downloads(downloads, partial):
+    """Remove earlier run directories and every retained partial except this asset's."""
+    keep = (partial.name, _partial_state_path(partial).name)
+    try:
+        for entry in downloads.iterdir():
+            if entry.name in keep:
+                continue
+            if entry.is_dir():
+                if entry.name.startswith('download-'):
+                    shutil.rmtree(entry, ignore_errors=True)
+            elif entry.name.endswith(('.part', '.part.json')):
+                entry.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _download_site(player, result, asset, site, *, opener, direct_opener, partial, resume=None):
+    """Download and validate one site; return None on success or a short failure reason."""
+    url = asset['url'] if site == DIRECT_DOWNLOAD_SITE else accelerate_url(site, asset['url'])
+    mirror = _download_site_host(site)
+    validator = resume.get('validator') if resume is not None else None
+    ranged = resume is not None
+    for phase in (0, 1):
+        headers, existing = None, 0
+        if phase == 1 or ranged:
+            if not partial.is_file() or partial.stat().st_size <= 0:
+                if phase == 1:
+                    return 'connection_failed'
+                # The retained bytes vanished; fall back to a whole-package request.
+                ranged = False
+            else:
+                existing = partial.stat().st_size
+                if existing >= asset['size']:
+                    return 'download_size_mismatch'
+                headers = {'Range': 'bytes=' + str(existing) + '-'}
+                if validator is not None:
+                    headers['If-Range'] = validator
+        request_ranged = headers is not None
+        try:
+            if site == DIRECT_DOWNLOAD_SITE:
+                response = _open(url, opener, headers=headers)
+            else:
+                response = _open(url, accelerate_prefix=site, direct_opener=direct_opener,
+                    headers=headers)
+        except HTTPError as error:
+            return 'http_' + str(error.code)
+        except (URLError, OSError, HTTPException) as error:
+            return _connection_failure_reason(error)
+        except ValueError as error:
+            code = str(error)
+            if site == DIRECT_DOWNLOAD_SITE and code in ('unsafe_update_redirect',
+                    'invalid_release_asset_url'):
+                raise
+            return code if _failure_code(code) else type(error).__name__
+        try:
+            status = _response_status(response)
+            if request_ranged and status == 200:
+                # Server ignored Range: discard the partial file and read this whole response.
+                digest, count, mode = hashlib.sha256(), 0, 'wb'
+            elif request_ranged and status == 206:
+                digest = hashlib.sha256()
+                with partial.open('rb') as reader:
+                    while block := reader.read(1024 * 1024):
+                        digest.update(block)
+                count, mode = existing, 'ab'
+            elif request_ranged:
+                return 'unexpected_range_response'
+            else:
+                digest, count, mode = hashlib.sha256(), 0, 'wb'
+            # Written before the body so an interrupted or killed process still knows the site.
+            validator = _response_validator(response)
+            _write_partial_state(partial, asset, site, validator)
+            interrupted = None
+            expected_length = asset['size'] - count
+            with partial.open(mode) as writer:
+                while True:
+                    try:
+                        block = response.read(1024 * 1024)
+                    except (OSError, HTTPException) as error:
+                        interrupted = _connection_failure_reason(error)
+                        break
+                    if not block:
+                        break
+                    count += len(block)
+                    if count > asset['size']:
+                        return 'download_size_mismatch'
+                    writer.write(block)
+                    digest.update(block)
+                    _report_download(count, asset['size'], mirror)
+            if count != asset['size']:
+                # Sized reads may return EOF without raising IncompleteRead.
+                declared = (getattr(response, 'headers', None) or {}).get('Content-Length')
+                if phase == 0 and count > 0 and (interrupted or declared == str(expected_length)):
+                    continue
+                return interrupted or 'download_size_mismatch'
+            try:
+                _require(digest.hexdigest() == asset['sha256'], 'download_hash_mismatch')
+                validate_archive(player, partial, expected=result)
+            except (ValueError, OSError, zipfile.BadZipFile, EOFError) as error:
+                code = str(error)
+                return code if _failure_code(code) else type(error).__name__
+            return None
+        finally:
+            response.close()
+
+
+def download_update(player, *, opener=None, accelerate='never', accelerate_prefixes=(),
+        proxy_resolver=None, direct_opener=None):
+    _require(accelerate in ACCELERATE_MODES, 'invalid_accelerate_mode')
+    accelerate_prefixes = validate_accelerate_prefixes(accelerate_prefixes)
     result = check_update(player, opener=opener)
     _require(result['status'] == 'update_available', 'no_update_available')
     player = maintenance._root(player)
-    maintenance._path(player, '.runtime/player-maintenance/downloads/placeholder', optional=True)
-    directory = player / '.runtime/player-maintenance/downloads' / ('download-' + uuid4().hex)
+    asset = result['asset']
+    candidates = accelerate_candidates(accelerate_prefixes)
+    accelerated = bool(candidates) and _accelerate_enabled(accelerate, asset['url'],
+        proxy_resolver=proxy_resolver)
+    maintenance._path(player, DOWNLOAD_DIRECTORY + '/placeholder', optional=True)
+    downloads = player / DOWNLOAD_DIRECTORY
+    downloads.mkdir(parents=True, exist_ok=True)
+    maintenance._root(downloads)
+    # One stable path per asset, so a cancelled or killed run can resume the same site later.
+    # The state is written before the body is read, so a killed process still leaves a usable record.
+    retained = downloads / (asset['name'] + '.part')
+    state = _read_partial_state(retained, asset,
+        [*candidates, DIRECT_DOWNLOAD_SITE] if accelerated else [DIRECT_DOWNLOAD_SITE])
+    _prune_downloads(downloads, retained)
+    if not accelerated:
+        sites = [DIRECT_DOWNLOAD_SITE]
+    else:
+        mirrors = _mirror_order(candidates, _preferred_download_site(player, candidates))
+        # A retained partial already names a working site, so probing again would
+        # only waste time and traffic.
+        direct_first = (state is None and accelerate == 'auto'
+            and _direct_download_works(asset['url'], asset['size'], opener=opener))
+        sites = ([DIRECT_DOWNLOAD_SITE, *mirrors] if direct_first
+            else [*mirrors, DIRECT_DOWNLOAD_SITE])
+    if state is not None and state['site'] in sites and sites[0] != state['site']:
+        # Resuming saves the most traffic, so the interrupted site goes first.
+        sites = [state['site'], *(site for site in sites if site != state['site'])]
+    directory = downloads / ('download-' + uuid4().hex)
     directory.mkdir(parents=True)
     maintenance._root(directory)
-    asset = result['asset']
-    partial = directory / (asset['name'] + '.part')
     archive = directory / asset['name']
-    count, digest = 0, hashlib.sha256()
     try:
-        with _open(asset['url'], opener) as reader, partial.open('xb') as writer:
-            while block := reader.read(1024 * 1024):
-                count += len(block)
-                _require(count <= asset['size'], 'download_size_mismatch')
-                writer.write(block)
-                digest.update(block)
-                print(json.dumps({'phase': 'download', 'progress': int(count * 100 / asset['size']),
-                    'bytes': count, 'total': asset['size']}), file=sys.stderr, flush=True)
-        _require(count == asset['size'], 'download_size_mismatch')
-        _require(digest.hexdigest() == asset['sha256'], 'download_hash_mismatch')
-        validate_archive(player, partial, expected=result)
-        os.replace(partial, archive)
+        failures, succeeded = [], None
+        for site in sites:
+            resume = state if state is not None and site == state['site'] else None
+            # Only the site that produced the retained bytes may resume them.
+            if resume is None:
+                _discard_partial(retained)
+            failure = _download_site(player, result, asset, site, opener=opener,
+                direct_opener=direct_opener, partial=retained, resume=resume)
+            if failure is None:
+                succeeded = site
+                break
+            _retain_partial(retained, asset)
+            failures.append((_download_site_host(site), failure))
+        if succeeded is None:
+            code = 'accelerate_sites_failed' if accelerated else 'direct_download_failed'
+            error = ValueError(code)
+            error.update_failures = failures
+            raise error
+        os.replace(retained, archive)
+        _discard_partial(retained)
+        _remember_download_site(player, succeeded)
     except BaseException:
-        if partial.exists():
-            partial.unlink()
+        _retain_partial(retained, asset)
+        if not archive.exists():
+            shutil.rmtree(directory, ignore_errors=True)
         raise
     return {'status': 'downloaded', 'archive': str(archive), 'revision': result['revision'],
         'version': result['version'], 'tag': result['tag'], 'sha256': asset['sha256']}
@@ -602,6 +1234,11 @@ def main(argv=None):
         command.add_argument('--player', type=Path, required=True)
         if name in ('check', 'download'):
             command.add_argument('--system-proxy', action='store_true', help=argparse.SUPPRESS)
+        if name == 'download':
+            command.add_argument('--accelerate', choices=ACCELERATE_MODES, default='never',
+                help='GitHub acceleration mode for the release asset download')
+            command.add_argument('--accelerate-prefix', action='append', default=[],
+                metavar='PREFIX', help='custom https://host/ or https://host/path/ prefix; repeatable')
         if name == 'inspect':
             command.add_argument('--archive', type=Path, required=True)
         if name in ('launch', 'worker'):
@@ -614,9 +1251,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command in ('check', 'download'):
-            action = check_update if args.command == 'check' else download_update
-            opener = build_opener(ProxyHandler({}), _SystemUpdateProxy()).open if args.system_proxy else None
-            result = action(args.player, opener=opener)
+            proxy = _SystemUpdateProxy() if args.system_proxy else None
+            opener = build_opener(ProxyHandler({}), proxy).open if proxy else None
+            if args.command == 'check':
+                result = check_update(args.player, opener=opener)
+            else:
+                result = download_update(args.player, opener=opener, accelerate=args.accelerate,
+                    accelerate_prefixes=args.accelerate_prefix,
+                    proxy_resolver=proxy.resolve if proxy else None)
         elif args.command == 'inspect':
             result = {'status': 'validated', **validate_archive(args.player, args.archive)}
         elif args.command == 'recover':
@@ -649,6 +1291,12 @@ def main(argv=None):
         code = str(error) if re.fullmatch('[a-z][a-z0-9_]{2,127}', str(error)) else type(error).__name__
         stage = getattr(error, 'update_stage', args.command)
         failure = {'status': 'failed', 'error': code}
+        if code in DOWNLOAD_FAILURE_CODES:
+            failure['error'] = _download_failure_message(code, getattr(error, 'update_failures', ()))
+            failure['error_code'] = code
+        elif code in ACCELERATE_PREFIX_CODES:
+            failure['error'] = _accelerate_prefix_message(code)
+            failure['error_code'] = code
         if isinstance(error, FileNotFoundError) or code in (
                 'payload_missing', 'payload_hash_mismatch', 'installer_startup_failed'):
             failure['stage'] = stage

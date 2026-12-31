@@ -41,7 +41,7 @@ if (args.Length == 2 && Path.IsPathFullyQualified(args[0]) && args[1] == "--glob
 }
 
 if (args.Length is not (1 or 2 or 3) || !Path.IsPathFullyQualified(args[0])
-    || args.Length == 2 && args[1] is not ("--controls-only" or "--persistence-only" or "--startup-actions-only" or "--startup-restart-fixture")
+    || args.Length == 2 && args[1] is not ("--accelerate-only" or "--controls-only" or "--persistence-only" or "--startup-actions-only" or "--startup-restart-fixture")
     || args.Length == 3 && (args[1] is not ("--startup-actions-only" or "--startup-restart-fixture") || !Path.IsPathFullyQualified(args[2])))
 {
     Console.Error.WriteLine("PCR GUI update checks: an absolute evidence directory is required.");
@@ -49,6 +49,12 @@ if (args.Length is not (1 or 2 or 3) || !Path.IsPathFullyQualified(args[0])
 }
 try
 {
+if (args.Length == 2 && args[1] == "--accelerate-only")
+{
+    var accelerated = AccelerateChecks.Run();
+    Console.WriteLine($"PCR accelerate checks passed: {accelerated}; offline literals only; game inputs=0");
+    return 0;
+}
 if (args.Length >= 2 && args[1] is "--startup-actions-only" or "--startup-restart-fixture")
 {
     StartupActionsChecks.Run(args[0], args[1] == "--startup-restart-fixture", args.Length == 3 ? args[2] : null);
@@ -202,6 +208,7 @@ Require(PcrSoftwareUpdateService.DownloadProgress(JObject.Parse("{\"phase\":\"do
     "out_of_range_progress_ignored");
 Require(PcrSoftwareUpdateService.DownloadProgress(JObject.Parse("{\"phase\":\"download\",\"bytes\":0,\"total\":0}")) == null,
     "zero_total_progress_ignored");
+count += AccelerateChecks.Run();
 var testRoot = Path.Combine(args[0], "gui-update-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(testRoot);
 Require(PcrSoftwareUpdateService.InstalledVersion(testRoot) == "Maa-PCR（开发模式）", "missing_manifest_is_not_a_release");
