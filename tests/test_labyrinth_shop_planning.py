@@ -131,15 +131,16 @@ def visit(monkeypatch, *, balance=3000, remaining=1, final=False, strategy=None,
             value = dict(state='shop', items=items, balance=state['coins'], viewport=state['viewport'],
                          stock_state='ready' if any(i['kind'] == 'relic' for i in items) else 'exhausted',
                          refresh_allowed=True, words={'Refresh': [word(f"用{state['fee']}更新")]})
-            if compact:
-                value.update(source='maa',status='observed',same_frame=True,balance_reads=[state['coins']]*2)
-                if state['viewport']=='bottom':
-                    buttons={i:dict(sold=True,enabled=False) for i in range(3)}
-                    for item in items:
-                        item.update(shop.imprint_identity(item['name']),balance=state['coins'])
-                        item['box'][1]=500
-                        buttons[item['slot']]=dict(enabled=True,box=item['box'])
-                    value['buttons']=buttons
+            if compact or state['viewport'] == 'bottom':
+                value.update(source='maa', status='observed', same_frame=True, balance_reads=[state['coins']] * 2)
+            if state['viewport'] == 'bottom':
+                buttons = {i: dict(sold=True, enabled=False) for i in range(3)}
+                for item in items:
+                    enabled = item['price'] <= state['coins']
+                    item.update(shop.imprint_identity(item['name']), balance=state['coins'], purchasable=enabled)
+                    item['box'][1] = 500
+                    buttons[item['slot']] = dict(enabled=enabled, box=item['box'])
+                value['buttons'] = buttons
             if unknown_top and state['viewport'] == 'top':
                 value['stock_state'] = 'unknown'
         else:

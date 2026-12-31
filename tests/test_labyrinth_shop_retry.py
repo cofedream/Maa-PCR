@@ -290,3 +290,86 @@ def test_bottom_scroll_does_not_accept_a_different_card(visit, monkeypatch):
     with pytest.raises(BatchStopped, match='^shop_scroll_readback_unknown$'):
         visit.adapter._change_row(visit.batch, 1, 40801, dict(balance=7820), 'bottom')
     assert not visit.inputs
+
+
+def _scroll_readings(visit, monkeypatch, frames, balance=7820):
+    frames = iter(frames)
+    monkeypatch.setattr('pcr_maa.labyrinth.autoplay._poll_pause', lambda *args: None)
+    visit.adapter._scroll = lambda *_: {'native_ok': True}
+
+    def capture():
+        value = next(frames)
+        receipt = reading(value, len(visit.reads) + 1)
+        visit.reads.append(receipt)
+        return value, receipt
+
+    visit.adapter._capture = capture
+    return visit.adapter._change_row(visit.batch, 1, 50701, dict(balance=balance), 'bottom')
+
+
+@pytest.mark.parametrize('sold_count,coins,role', [(1, 9475, '坦克'), (2, 1800, '增益')])
+def test_bottom_scroll_waits_for_sold_seals_before_first_imprint(visit, monkeypatch, sold_count, coins, role):
+    def lower(y, settled):
+        value = shelf(y, coins=coins)
+        words = value['words']
+        words['Name0'] = [word(f'{role}型职能的随机印记')]
+        words['Name1'] = [word('强化型职能的随机印记')]
+        words['Price0'], words['Price1'] = [word('900')], [word('900')]
+        buttons = value['buttons']
+        for i in range(3 - sold_count, 3):
+            words[f'Name{i}'] = [word('踏风鞋')]
+            words[f'Price{i}'] = [word('1,350')]
+            buttons[str(i)]['enabled'] = False
+            if settled:
+                buttons[str(i)] = dict(enabled=False, sold=True)
+        _, value['items'] = shop.parse_shop_inventory(words, {int(i): b for i, b in buttons.items()})
+        return value
+
+    frames = [lower(506, False), lower(522, True), lower(522, True)]
+    observed, receipt = _scroll_readings(visit, monkeypatch, frames, coins)
+    assert receipt['task_id'] == 3
+    assert not visit.inputs
+    visit.failures.clear()
+    selected = observed['items'][0]
+    fields = dict(enter_id=1, item_id='1:50701:0:1:' + selected['item_id'], phase='shop_confirmation')
+    visit.adapter._propose_item(visit.batch, enter_id=1, current=observed, receipt=receipt,
+                                selected=selected, fields=fields)
+    assert [(action, box, params['price']) for action, box, params in visit.inputs] == [
+        ('shop', [303, 522, 48, 25], 900)]
+
+
+def test_bottom_scroll_partial_frame_breaks_consecutive_reads(visit, monkeypatch):
+    partial = shelf(522)
+    partial['buttons'].pop('2')
+    partial['stock_state'] = 'unknown'
+    _, receipt = _scroll_readings(visit, monkeypatch, [shelf(522), partial, shelf(522), shelf(522)])
+    assert receipt['task_id'] == 4
+    assert not visit.inputs
+
+
+def test_bottom_scroll_partial_frame_does_not_allow_a_card_change(visit, monkeypatch):
+    changed = shelf(522)
+    changed['items'][0]['price'] += 1
+    with pytest.raises(BatchStopped, match='^shop_scroll_readback_unknown$'):
+        _scroll_readings(visit, monkeypatch, [shelf(522), dict(shelf(522), stock_state='unknown'), changed])
+    assert not visit.inputs
+
+
+def test_bottom_scroll_all_sold_is_complete(visit, monkeypatch):
+    sold = dict(shelf(522), items=[], buttons={str(i): dict(enabled=False, sold=True) for i in range(3)})
+    observed, _ = _scroll_readings(visit, monkeypatch, [sold])
+    assert observed == sold
+    assert not visit.inputs
+
+
+def test_bottom_scroll_unreadable_shelf_times_out_without_proposal(visit, monkeypatch):
+    from itertools import repeat
+
+    clock = iter(range(1000))
+    monkeypatch.setattr(native, 'active_now', lambda: next(clock))
+    partial = dict(shelf(522), stock_state='unknown')
+    with pytest.raises(BatchStopped, match='^shop_scroll_readback_unknown$'):
+        _scroll_readings(visit, monkeypatch, repeat(partial))
+    assert 1 < len(visit.reads) < 30
+    assert not visit.inputs
+    assert all(row['operation'] == 'shop_scroll' for row in visit.batch.journal.events())

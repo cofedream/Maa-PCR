@@ -984,24 +984,30 @@ class MaaShop:
         # The scrollbar can reach bottom a frame before the cards stop bouncing.
         # Confirm the same shelf twice before a new proposal can be journaled.
         previous = None
+        consecutive = False
         def arrived(obs):
-            nonlocal previous
+            nonlocal previous, consecutive
             if obs.get('viewport') != target or obs.get('balance') != current['balance']:
-                previous = None
+                consecutive = False
                 return False
             if target != 'bottom':
                 return True
             cards = _bottom_imprint_row(obs)
-            if not cards:
-                if previous is not None:
-                    return False
-                return True
-            prior, previous = previous, cards
-            if prior is None:
+            # A grey button without its sold seal is an incomplete read, not
+            # an empty shelf. Keep the last identities across gaps, not the boxes.
+            if cards is None:
+                consecutive = False
                 return False
-            if (prior.keys() != cards.keys() or
+            if not cards:
+                consecutive = False
+                return previous is None
+            prior, previous = previous, cards
+            if prior is not None and (prior.keys() != cards.keys() or
                     any(dict(row, box=None) != dict(cards[i], box=None) for i, row in prior.items())):
                 raise BatchStopped('shop_scroll_readback_unknown')
+            if not consecutive:
+                consecutive = True
+                return False
             return all(abs(a-b) <= 5 for i, row in prior.items()
                        for a, b in zip(row['box'], cards[i]['box']))
 
