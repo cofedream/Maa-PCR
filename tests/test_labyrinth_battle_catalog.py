@@ -172,7 +172,18 @@ def test_incompatible_or_incomplete_master_is_rejected(master, sql):
         catalog.build_candidate(base, _changed(snapshot, sql))
 
 
+def test_single_equipment_table_preserves_both_slots(master):
+    base, snapshot = master
+    snapshot = _changed(snapshot, 'INSERT INTO unit_unique_equipment SELECT * FROM unit_unique_equip')
+    snapshot = _changed(snapshot, 'DROP TABLE unit_unique_equip')
+    units = catalog.build_candidate(base, snapshot)['units']
+    assert units['100101']['has_ue1'] and units['100101']['has_ue2']
+    assert not units['136301']['has_ue1']
+
+
 @pytest.mark.parametrize('sql', [
+    'DROP TABLE unit_unique_equipment',
+    'ALTER TABLE unit_unique_equip RENAME COLUMN equip_slot TO broken',
     'DELETE FROM skill_action WHERE action_id=11', 'DELETE FROM skill_data WHERE skill_id=2',
     'DROP TABLE unit_skill_data_rf',
     'DELETE FROM unit_rarity WHERE unit_id=136301',

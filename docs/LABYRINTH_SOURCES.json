@@ -3501,7 +3501,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/battle_catalog.py",
-      "local_sha256": "b12c648daae25eb808b6ec2904e4bebe3566a491396d4361d3eaaa1c3dd4d4e3",
+      "local_sha256": "0fc2a9ce50e9b1f814ea5cf6c785159dc04d8081c1ac6841e474ea4b879401c6",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },

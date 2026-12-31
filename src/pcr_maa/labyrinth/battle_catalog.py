@@ -183,7 +183,11 @@ def _units(db, baseline, facts):
     ranks = _records(db, f'SELECT unit_id, * FROM unit_promotion_status WHERE unit_id IN ({_ROSTER}) '
                          'ORDER BY promotion_level DESC', first=True)
     equipment = defaultdict(set)
-    for table in ('unit_unique_equipment', 'unit_unique_equip'):
+    # The CN master dropped the supplemental table in December 2026.
+    tables = ['unit_unique_equipment']
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='unit_unique_equip'").fetchone():
+        tables.append('unit_unique_equip')
+    for table in tables:
         sql = f'SELECT unit_id, equip_slot FROM {table} WHERE equip_id>0 AND unit_id IN ({_ROSTER})'
         for uid, slot in db.execute(sql):
             _require(slot in (1, 2))
