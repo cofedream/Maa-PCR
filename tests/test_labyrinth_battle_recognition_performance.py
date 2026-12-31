@@ -73,7 +73,7 @@ def test_battle_has_bounded_recognition_work_without_result_claim():
     assert actual['payload']['clear_verified'] is False
 
 
-def battle_scan(*keys, timer='1:02', labels=None, **guard):
+def battle_scan(*keys, timer='1:02', menu=False, labels=None, **guard):
     context = SceneContext(keys)
     read = context.run_recognition
     miss = NS(hit=False, reco_id=1, raw_detail=dict(all=[], filtered=[], best=None))
@@ -84,6 +84,10 @@ def battle_scan(*keys, timer='1:02', labels=None, **guard):
         if name == 'LabySceneBattleTimer':
             word = dict(text=timer, score=.98, box=[1044, 15, 53, 29])
             return NS(hit=True, reco_id=2, raw_detail=dict(filtered=[word]))
+        if name == 'LabySceneBattleMenu':
+            context.calls.append(name)
+            word = dict(text='菜单', score=.98, box=[1140, 16, 90, 30])
+            return NS(hit=True, reco_id=3, raw_detail=dict(filtered=[word])) if menu else miss
         if name == 'LabySceneBattleLabels':
             context.calls.append(name)
             return labels if labels is not None else miss
@@ -106,8 +110,18 @@ def test_owned_battle_combines_title_misses_on_the_same_frame():
     detail, calls = battle_scan('BATTLE_IN_PROGRESS_MENU_BUTTON')
     assert detail['kind'] == 'battle'
     assert calls.count('LabySceneBattleLabels') == 1
+    assert 'LabySceneBattleMenu' not in calls
     assert not {'LabySceneWord_' + key for key in scene._BATTLE_LABELS}.intersection(calls)
     assert {'LabySceneWord_DATE', 'LabySceneWord_DISCONNECT'} <= set(calls)
+
+
+@pytest.mark.parametrize('menu', [False, True])
+def test_timer_and_menu_text_can_skip_titles_but_never_authorize_input(menu):
+    detail, calls = battle_scan(menu=menu)
+    assert detail['kind'] == 'unknown' and not detail['payload']['controls']
+    assert 'LabySceneBattleMenu' in calls
+    assert ('LabySceneBattleLabels' in calls) is menu
+    assert ('LabySceneWord_CLEAR' in calls) is not menu
 
 
 @pytest.mark.parametrize('kwargs', [dict(timer=''), dict(timer='1:62'), dict(kind='battle'),

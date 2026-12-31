@@ -89,6 +89,7 @@ _OCR={
  'SHOP_CLOSE':(r'^关闭$',[947,600,287,77]),
 }
 _BATTLE_WORDS=('WIN','LOSE','DEFEAT')
+BATTLE_MENU=(r'^菜单$', (1138,12,134,44))
 BATTLE_TIMER=(r'^[0-9]{1,2}[:：][0-5][0-9]$', (1040,13,90,40))
 _BOSS_STRIP=[81,502,74,30]
 _BOSS_STRIP_SCORE=.90
@@ -231,8 +232,8 @@ def scene_pipeline():
         roi=_LINK_NAME_ROI.copy(), expected=r'.+', threshold=.90)
     nodes['LabySceneBattleWords']=dict(nodes['LabySceneWord_WIN'],
         expected=[_OCR[key][0] for key in _BATTLE_WORDS])
-    nodes['LabySceneBattleTimer']=dict(nodes['LabySceneWord_WIN'],
-        expected=BATTLE_TIMER[0], roi=list(BATTLE_TIMER[1]))
+    for name, (pattern, roi) in (('Timer', BATTLE_TIMER), ('Menu', BATTLE_MENU)):
+        nodes['LabySceneBattle'+name]=dict(nodes['LabySceneWord_WIN'], expected=pattern, roi=list(roi))
     nodes['LabySceneBattleLabels']=dict(nodes['LabySceneWord_CLEAR'],
         expected=[_OCR[key][0] for key in sorted(_BATTLE_LABELS)], roi=[230,0,820,650])
     nodes['LabySceneBossMemberStrip']=dict(nodes['LabySceneWord_BOSS_MEMBER'],
@@ -694,11 +695,13 @@ class SceneRecognition(CustomRecognition):
         else:
             read('DATE');read('DISCONNECT')
             if (full_probe and guard.get('expect_battle') is True and passive_observation
-                    and battle_words_absent and not anchors and read('BATTLE_IN_PROGRESS_MENU_BUTTON')):
+                    and battle_words_absent and not anchors):
                 # On a live HUD, a single negative title search can replace nine
                 # individual crops. Only the original crops may establish a page.
                 timer=_primitive(context.run_recognition('LabySceneBattleTimer',argv.image),'TIMER')
                 if (timer and re.fullmatch(BATTLE_TIMER[0],timer['text'] or '')
+                        and (read('BATTLE_IN_PROGRESS_MENU_BUTTON')
+                             or _primitive(context.run_recognition('LabySceneBattleMenu',argv.image),'MENU'))
                         and _complete_ocr_miss(context.run_recognition('LabySceneBattleLabels',argv.image))):
                     scanned.update(_BATTLE_LABELS)
             if guard.get('expect_joined') is True and full_probe:
