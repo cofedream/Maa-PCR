@@ -216,13 +216,19 @@ def _post(port, payload, count, remaining):
 def _exchange(process, ready, payload, count, deadline):
     port = _await_port(process, ready, deadline)
     # The socket timeout alone would restart on each arriving chunk.
-    watchdog = threading.Timer(max(0, deadline - time.monotonic()), process.kill)
+    expired = threading.Event()
+
+    def expire():
+        expired.set()
+        process.kill()
+
+    watchdog = threading.Timer(max(0, deadline - time.monotonic()), expire)
     watchdog.daemon = True
     watchdog.start()
     try:
         return _post(port, payload, count, deadline - time.monotonic())
     except (OSError, http.client.HTTPException) as exc:
-        if time.monotonic() >= deadline or isinstance(exc, TimeoutError):
+        if expired.is_set() or time.monotonic() >= deadline or isinstance(exc, TimeoutError):
             raise CalculatorError('本地计算器模拟超时。') from exc
         raise CalculatorError('本地计算器在返回完整响应之前断开。') from exc
     finally:

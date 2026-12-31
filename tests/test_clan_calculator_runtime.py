@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -92,6 +93,24 @@ def test_failure_reaps_child_and_releases_work_directory(local_server, mode, mes
     timeout = .5 if mode == 'no_listen' else 15
     with pytest.raises(runtime.CalculatorError, match=message):
         install(mode)(timeout=timeout)
+
+
+@pytest.mark.parametrize('expired, message', [(True, '模拟超时'), (False, '断开')])
+def test_disconnect_distinguishes_watchdog_from_server(monkeypatch, expired, message):
+    process = Mock()
+    timer = Mock()
+
+    def arm(delay, kill):
+        if expired:
+            timer.start.side_effect = kill
+        return timer
+
+    monkeypatch.setattr(runtime.threading, 'Timer', arm)
+    monkeypatch.setattr(runtime, '_await_port', Mock(return_value=1))
+    monkeypatch.setattr(runtime, '_post', Mock(side_effect=ConnectionResetError()))
+    with pytest.raises(runtime.CalculatorError, match=message):
+        runtime._exchange(process, None, b'', 1, runtime.time.monotonic() + 15)
+    assert process.kill.call_count == int(expired)
 
 
 def test_bounded_response_is_checked_before_read(local_server, monkeypatch):
