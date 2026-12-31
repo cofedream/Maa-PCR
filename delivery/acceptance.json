@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
   "status": "passed",
-  "expected_version": "v0.4.3",
-  "verified_at_utc": "2026-12-30T16:14:56.446663+00:00",
-  "base_release_manifest_sha256": "32d341df28a47decdfdb2bd670484fc83b33fa9646e20f97631ffa4b5b180864",
-  "accepted_owned_payload_sha256": "b241b8c2da08d85d7e61958fc95b2f0d78f47cdeaf9e506c95961af9b9727855",
-  "accepted_staging_manifest_sha256": "1e9d6b6e780835d163fa984c5ffeaf2292f526301779bc4ee48cdc310cc5ebed",
+  "expected_version": "v0.4.4",
+  "verified_at_utc": "2026-12-31T06:13:18.828535+00:00",
+  "base_release_manifest_sha256": "fe01d46c58e7424413d2610ead6fa712dfb24706d5124fcc6fd3ad8d861ad8d9",
+  "accepted_owned_payload_sha256": "4a0ee3d01e276781875390225d7f7cc6594eeebf8ad2679f54e39a65713caa6b",
+  "accepted_staging_manifest_sha256": "ccd00a03c9fe7756e2c838c22e8340c3626c5d899e84c3955241c3e8f7d5a8c0",
   "accepted_ci_artifact": {
     "repository": "shiwandehongbai/Maa-PCR",
-    "run_id": 52773271460,
+    "run_id": 52904330549,
     "run_attempt": 1,
-    "artifact_id": 18254440238,
-    "source_commit": "d08c7138d1fec46d5d40ecbe59a1c82d62e5ccb2",
+    "artifact_id": 18306863464,
+    "source_commit": "a7f8c7f143b00edabc5f19640202983622eed940",
     "runtime_archive": {
-      "name": "Maa-PCR-v0.4.3-win-x64.zip",
-      "size": 331328258,
-      "sha256": "1b348d438a0b7d478b5d52a34700acbd3e07cba7d5836abe004e5c2e408c1a94"
+      "name": "Maa-PCR-v0.4.4-win-x64.zip",
+      "size": 331328486,
+      "sha256": "0349633a57b7a6a7f62009f075166335ce475fd2d924b89846911a65f9770692"
     }
   },
   "offline_tests_passed": true,
@@ -24,7 +24,7 @@
   "gui_verified": true,
   "clean_build_verified": true,
   "public_tests": {
-    "passed": 15586,
+    "passed": 15590,
     "skipped": 488,
     "failed": 0,
     "errors": 0
@@ -37,10 +37,9 @@
   },
   "release_scope": {
     "pull_requests": [
-      146,
-      147
+      148
     ],
-    "base_upgrade": "v0.4.1",
+    "base_upgrade": "v0.4.3",
     "upgrade_routes": [
       "delta",
       "full"
@@ -49,41 +48,39 @@
     "legacy_ready_restored": true,
     "bundled_model": "Flysky701/LimingjieNN R3",
     "model_golden_cases_per_route": 7,
-    "current_clan_calibration": [
+    "december_2026_clan_calibration": [
       "simulation",
       "formal",
       "carryover"
     ],
-    "artifact_digest": "sha256:8a9c29da682a70a4a7290075db25211a1e201ba5cf81bbc65dd784cc70c839a7"
+    "artifact_digest": "sha256:24079077534f4c32588cf944c00dcd07a1adeedf34e52c639c92a62d18910d94"
   },
   "limits": [
-    "Two synthetic Windows installations exercised full and delta upgrades and rollback. The settings diagnostic ran in isolation. Normal restart was intercepted. The packaged GUI startup cleanup was invoked on both isolated copies to remove the stale empty pcr-data metadata directory before verifying version 0.7.1.",
-    "No live account or game was used during package acceptance. A compatible old READY checkpoint was read without starting it. Changed settings can prevent resumption.",
-    "Gameplay was exercised on a local test build. An initial cold connection required a manual Connect. Daily and labyrinth were started separately. Difficulty 5 cleared at 47,600 out of a 50,000 target."
+    "Two isolated v0.4.3 installations exercised delta and full upgrades. Both restored synthetic data on rollback, preserved eight files on upgrade, and launched the packaged settings diagnostic. The worker restart command was intercepted.",
+    "The 426-entry CN guide catalog was checked in both upgraded copies. The bundled R3 model passed seven golden cases on each route. Three database snapshots and synthetic account refresh were tested offline.",
+    "No live account, game task, or device connection. December calibration is historical. The next clan battle map has not been validated."
   ],
   "receipts_sha256": {
-    "run.json": "4592a9d4311fb0f70bb8e7c6ac8cf48f5902559201a677e5a02b4cc0f787b4d6",
-    "artifact.json": "c871053f8337d2223a78ac9f1abc17ec0327dbe12465bd733630617a89cd4240",
-    "qa-review.json": "a43830bd1db9666cdcfea5839b1bdfbfea273b0811910b261d6023adbeb59d7a",
-    "ci/public-tests.xml": "9b0cee68c2648698221f3d179f44c443778a4e1db39fcfe5f289d79e1e5e556e",
-    "ci/bundled-runtime.xml": "d54530d9d0b325be2c542d85694f0480e05a546f5001b890b050bb5cfa9e21bd",
-    "ci/build/BUILD_RECEIPT.json": "abeab7914200e8b58b4a09049221c0f8b39ba945e9f6746df57c7623ecc22b30",
-    "ci/build/SOURCE_ALIGNMENT.json": "2e293f5474d0d7152ea377b4d5b7bcb094dfcf7dafc63f9422c69794ca38e5a5",
-    "delta/private-before.json": "9ba61c7e7ecebb0bd21069ed940275d1f8a8fb48fa18a57cba8fb6648e8a2af1",
-    "delta/rollback.json": "04a6c49f5b3b29ada354e1e7781b74db205a018224cbab95bf8b77e343d5f146",
-    "delta/upgrade.json": "8c23a6d492143c9290164cf47d7a534253ecd4a1c6ec811db6bc83081e35d84d",
-    "delta/gui.json": "2f4a516108eee0fac35842fa342f3da097ab1ddfbff70ca093d409cfb801f7f9",
+    "run.json": "338f3d8be0c5be36d8c6e2428dba520e4df9ddadd20f5d8657952ee7a44d79eb",
+    "artifact.json": "5aab059c2eeae2beeaf71ad5d4d3548abc7a5531d55af26a9c74c4e928c05254",
+    "qa-review.json": "e3ed473ea0c321d3f8aab14d93dcb12696dcce819a4cc3a704d44bcf7e7bad6b",
+    "ci/public-tests.xml": "e76072e9fbe3ccb7646f61d6254ef3745d6d43a57edab2dfa901131cb4886709",
+    "ci/bundled-runtime.xml": "0c229d997b2b96e5f78ccbb9939270fb2ca0d26a21996f21357210a521912032",
+    "ci/build/BUILD_RECEIPT.json": "678e9695ad0cbefdf711b42fefc10471228fcc3f4a6d1893aad57a4e5513b4ec",
+    "ci/build/SOURCE_ALIGNMENT.json": "d63a07d1832b5d095aa26a047f35f1e416f28f2e2c831145c141060b18ca46e8",
+    "delta/private-before.json": "7388d5cee7720304e1af149b773cde99c7edcdc45b781c0ee7c321ee1fdb91a2",
+    "delta/rollback.json": "ecb7ad3c4aa4a3b158483c561909a8840b38ce68d343818d6868a9e1892336fc",
+    "delta/upgrade.json": "712ba1c40620a147a96dfc8f9fa69bcd2209158c90d6296faf5601b1dfb10cc0",
+    "delta/gui.json": "91abbf706623bef2cbd47d4d04f230fbadf6faacdcab31cad6555f1ad2651e09",
     "delta/legacy-restore.json": "387b5a663f85fb91bdc1e8a61f25c0b905c9f9509326513af495a4271f8aeef9",
     "delta/model.json": "ed12d367469847a1206f4c102e7c9de2908db756ba2e336e6216e64df6705d45",
-    "delta/installed.json": "692cd58b6d0f7b75def337dba909c557fdd9206e789a658c5692130f4a6cdcac",
-    "delta/startup.json": "915d4a4a60634940e43efe99da2b9666cb4bf67dc9f4c7c6ecfee3e61b3d6c32",
-    "full/private-before.json": "eca7c8b9aa75001b6fdc30ca427d264dff160f4a7c5be94d30ed581c46cc1810",
-    "full/rollback.json": "04a6c49f5b3b29ada354e1e7781b74db205a018224cbab95bf8b77e343d5f146",
-    "full/upgrade.json": "0653d68aa1806407f88563348e46681b82520bf2f5475e93dd0492e015338679",
-    "full/gui.json": "d3f8e3793880db68aafabf4e2ecaeacc58badf333d49361dcc281984a07a0ad5",
+    "delta/installed.json": "4483aadcc14aa27cc0dae00c66b62aba77b6c0c89aac75dff8197c3486725a62",
+    "full/private-before.json": "77c92e40991b35495c8faafeaa4823a1c6d6ec8865d5a567e399d0b5e48b8fec",
+    "full/rollback.json": "ecb7ad3c4aa4a3b158483c561909a8840b38ce68d343818d6868a9e1892336fc",
+    "full/upgrade.json": "f032c6536296082df9916cb61b19329342958b1e31ab5ab2fe52dc26e3709555",
+    "full/gui.json": "a2d6a84aa4ef98e192f8cf33bee6ce37b7010d1fa61ed9f0c5d5ce99fcce7dee",
     "full/legacy-restore.json": "387b5a663f85fb91bdc1e8a61f25c0b905c9f9509326513af495a4271f8aeef9",
     "full/model.json": "ed12d367469847a1206f4c102e7c9de2908db756ba2e336e6216e64df6705d45",
-    "full/installed.json": "57e0272c1a523de52dc3f7feae366b0f5519ca8bdca8a640f5cae6ce6a9121e6",
-    "full/startup.json": "d17640f0e2c12b5be1184fd99f25946aeead66daa853fc03171a18d851b5b824"
+    "full/installed.json": "ec231d7e42da307230071fdf564db1fd812e73448e489379997bf6d56321dd85"
   }
 }
