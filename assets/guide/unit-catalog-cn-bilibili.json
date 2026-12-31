@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "server": "cn-bilibili",
-  "content_version": "202612111840",
+  "content_version": "202612301934",
   "source": {
     "kind": "official_game_database",
-    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202612111840/manifest/masterdata_assetmanifest",
-    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/c0/c02cd86e2c5c7c52",
-    "asset_sha256": "f1adae9ffa4bb240ff10b15a7306dbf937fea25d05b208fbae168c8be96d1d11",
-    "database_sha256": "5e9a7e289ba706e66db8016d74ea047782c22bb45181bee0d03750f6b1349b7e",
-    "version": "202611301558"
+    "url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/Manifest/AssetBundles/Android/202612301934/manifest/masterdata_assetmanifest",
+    "asset_url": "https://l1-prod-patch-gzlj.bilibiligame.net/client_ob_771/pool/AssetBundles/Android/6d/6d27c6537c7ac9a5",
+    "asset_sha256": "0d6d4c277338a5455e818cb7e5ae05eb88c5de24d175be8b51dd6f7bfdade7eb",
+    "database_sha256": "2727c5fb09d338032ff250e4855872e80d459ce850c581b2fa76f26e3bb73bd5",
+    "version": "202612301934"
   },
   "units": [
     {"unit_id": 100101, "name": "日和莉"},
@@ -346,6 +346,7 @@
     {"unit_id": 136201, "name": "纳娜"},
     {"unit_id": 136301, "name": "美空（圣诞节）"},
     {"unit_id": 136401, "name": "优衣（圣诞节）"},
+    {"unit_id": 136501, "name": "静流（新年）"},
     {"unit_id": 136601, "name": "美杜莎"},
     {"unit_id": 136701, "name": "菈比莉斯塔（阿尔法）"},
     {"unit_id": 136801, "name": "兰法（礼服）"},
@@ -354,6 +355,7 @@
     {"unit_id": 137301, "name": "花音"},
     {"unit_id": 137401, "name": "香澄（修女）"},
     {"unit_id": 137501, "name": "艾拉"},
+    {"unit_id": 137601, "name": "可可萝（向导幼君）"},
     {"unit_id": 137801, "name": "雪乃"},
     {"unit_id": 137901, "name": "璃乃（新年）"},
     {"unit_id": 138601, "name": "樱花"},
