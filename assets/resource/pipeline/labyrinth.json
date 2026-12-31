@@ -995,7 +995,7 @@
     "pre_delay": 0,
     "post_delay": 0
   },
-  "LabyNormalChallengeMap": {
+  "LabyClassicChallengeMap": {
     "recognition": "OCR",
     "expected": "^查看地图$",
     "roi": [
@@ -1010,6 +1010,90 @@
     "timeout": 1000,
     "pre_delay": 0,
     "post_delay": 0
+  },
+  "LabyCompactChallengeMap": {
+    "recognition": "OCR",
+    "expected": "^地图$",
+    "roi": [
+      693,
+      625,
+      47,
+      24
+    ],
+    "threshold": 0.85,
+    "only_rec": true,
+    "action": "DoNothing",
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyCompactChallengeSkip": {
+    "recognition": "OCR",
+    "expected": "^跳过$",
+    "roi": [
+      822,
+      579,
+      134,
+      60
+    ],
+    "threshold": 0.85,
+    "only_rec": false,
+    "action": "DoNothing",
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyCompactChallengeText": {
+    "recognition": "OCR",
+    "expected": "^挑战$",
+    "roi": [
+      1045,
+      578,
+      150,
+      60
+    ],
+    "threshold": 0.85,
+    "only_rec": false,
+    "action": "DoNothing",
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyCompactChallengeHeader": {
+    "recognition": "OCR",
+    "expected": "^(战斗格子[（(](普通|极难|极限)[）)]|首领战格子)$",
+    "roi": [
+      85,
+      54,
+      205,
+      39
+    ],
+    "threshold": 0.85,
+    "only_rec": true,
+    "action": "DoNothing",
+    "next": [],
+    "pre_delay": 0,
+    "post_delay": 0
+  },
+  "LabyCompactChallengeFooter": {
+    "recognition": "And",
+    "all_of": [
+      "LabyCompactChallengeMap",
+      "LabyCompactChallengeSkip",
+      "LabyCompactChallengeText",
+      "LabyCompactChallengeHeader"
+    ],
+    "action": "DoNothing",
+    "next": []
+  },
+  "LabyNormalChallengeMap": {
+    "recognition": "Or",
+    "any_of": [
+      "LabyClassicChallengeMap",
+      "LabyCompactChallengeFooter"
+    ],
+    "action": "DoNothing",
+    "next": []
   },
   "LabyNormalChallengeObserved": {
     "recognition": "And",

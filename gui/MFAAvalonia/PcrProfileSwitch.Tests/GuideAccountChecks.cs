@@ -113,7 +113,7 @@ internal static class GuideAccountChecks
         Check(refreshStore.Stamp(catalog,"123")==refreshedHash,"changed_history_preserves_live_snapshot");
         var migration = Path.Combine(root, "catalog-migration", "guide-review.json");
         var migrationStore = new PcrGuideAccountStore(Path.GetDirectoryName(migration)!);
-        var oldCatalog = new PcrGuideCatalog { Server = "cn-bilibili", ContentVersion = "202611301558",
+        var oldCatalog = new PcrGuideCatalog { Server = "cn-bilibili", ContentVersion = "202612111840",
             Source = "synthetic old catalog", Sha256 = new string('a', 64), Units = new() { new(100101, "日和莉") } };
         var oldSnapshot = (JObject)data.DeepClone();
         oldSnapshot["content_version"] = oldCatalog.ContentVersion;
@@ -124,15 +124,17 @@ internal static class GuideAccountChecks
         _ = oldDocument.Load();
         oldDocument.Save(new() { Input = new() { Catalog = oldCatalog } });
         var currentSnapshot = (JObject)oldSnapshot.DeepClone();
-        currentSnapshot["content_version"] = "202612111840";
-        foreach (var unitId in new[] { 136201, 136301, 136401 })
+        currentSnapshot["content_version"] = "202612301934";
+        foreach (var unitId in new[] { 136201, 136301, 136401, 136501, 137601 })
             ((JArray)currentSnapshot["units"]!).Add(new JObject { ["unit_id"] = unitId, ["level"] = 365 });
         var migrated = new PcrGuideReviewView(migration, (request, _) =>
         {
-            Check(request.Catalog?.ContentVersion == "202612111840"
+            Check(request.Catalog?.ContentVersion == "202612301934"
                 && request.Catalog.Units.Any(u => u.UnitId == 136201 && u.Name == "纳娜")
                 && request.Catalog.Units.Any(u => u.UnitId == 136301 && u.Name == "美空（圣诞节）")
-                && request.Catalog.Units.Any(u => u.UnitId == 136401 && u.Name == "优衣（圣诞节）"), "request_uses_shipped_catalog");
+                && request.Catalog.Units.Any(u => u.UnitId == 136401 && u.Name == "优衣（圣诞节）")
+                && request.Catalog.Units.Any(u => u.UnitId == 136501 && u.Name == "静流（新年）")
+                && request.Catalog.Units.Any(u => u.UnitId == 137601 && u.Name == "可可萝（向导幼君）"), "request_uses_shipped_catalog");
             return Task.FromResult(Bytes(currentSnapshot));
         }, () => "123", repository);
         migrated.ReadSnapshot();
@@ -141,8 +143,8 @@ internal static class GuideAccountChecks
         var snapshotPath = PcrClanGuide.SnapshotPaths(Path.GetDirectoryName(migration)!).Single(path =>
             PcrClanGuide.Hash(File.ReadAllBytes(path)).Equals(reloaded.Snapshot?.Sha256, StringComparison.OrdinalIgnoreCase));
         var roster = PcrGuideData.AccountSnapshot(File.ReadAllBytes(snapshotPath), reloaded.Catalog!, "123", now)["units"]!;
-        Check(reloaded.Catalog!.ContentVersion == "202612111840"
-            && roster.Select(u => (int)u["unit_id"]!).SequenceEqual(new[] { 100101, 136201, 136301, 136401 })
+        Check(reloaded.Catalog!.ContentVersion == "202612301934"
+            && roster.Select(u => (int)u["unit_id"]!).SequenceEqual(new[] { 100101, 136201, 136301, 136401, 136501, 137601 })
             && migrationStore.Stamp(oldCatalog, "123") == oldHash, "shipped_catalog_and_complete_roster_survive_reload");
         var clanDirectory = Path.GetDirectoryName(migration)!;
         var clan = new PcrClanGuideView(repository, Path.Combine(clanDirectory, "agent-guide-review.json"), clanDirectory);

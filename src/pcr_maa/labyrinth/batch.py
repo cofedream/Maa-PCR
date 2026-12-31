@@ -532,8 +532,10 @@ class Batch:
         price,balance=quote.get('price'),quote.get('balance')
         if (type(price) is not int or price<=0 or type(balance) is not int or balance<price
                 or quote.get('purchasable') is not True): raise BatchStopped('purchase_quote_invalid')
+        buy_relic=getattr(self.port,'buy_relic',None)
+        if not callable(buy_relic):raise BatchStopped('shop_purchase_unbound')
         result=self.transaction('purchase',dict(enter_id=enter_id,item_id=item_id,price=price),
-            lambda oid:self.port.buy_relic(quote,oid))
+            lambda oid:buy_relic(quote,oid))
         if readback is not None:
             result=self.observation(readback(result),enter_id=enter_id,item_id=item_id,price=price,inventory_added=True)
         if result.get('inventory_added') is not True: raise BatchStopped('purchase_result_unknown')

@@ -24,7 +24,7 @@ _LABELS={
     'LabyNodeMoveCancelLabel':((375,460,245,70),r'^取消$'),
     'LabyNodeChallengeTitle':((76,52,214,43),r'^战斗格子[（(]普通[）)]$'),
     'LabyNodeChallengeLabel':((945,560,310,110),r'^挑战$'),
-    'LabyNodeChallengeMapLabel':((650,560,310,110),r'^查看地图$'),
+    'LabyNodeChallengeMapLabel':((650,560,310,110),r'^(?:查看地图|地图)$'),
 }
 _PAGES={
     (2,'preview'):('LabyNodeMoveNormalWait','LabyNodeMoveNormalObserved','normal_move_confirmation'),

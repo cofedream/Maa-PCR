@@ -732,7 +732,7 @@ def test_offline_wheelhouse_accepts_direct_url_wheel_lock(tmp_path):
 def test_runtime_lock_pins_pcr_data_release_wheel():
     lock = (ROOT / 'requirements-runtime.lock').read_text(encoding='utf-8')
     assert (
-        'pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.4.0/'
-        'pcr_data-0.4.0-py3-none-any.whl --hash=sha256:'
-        'e986b17db95dd7fd5fa4ea9d0144beb349f2ebf5a411029c96832062ba0de7a2'
+        'pcr-data @ https://github.com/cofedream/pcr-data/releases/download/v0.7.1/'
+        'pcr_data-0.7.1-py3-none-any.whl --hash=sha256:'
+        '442ecf550cf0af54759179631ec61200860067b8449a20f2b7c88e18e03e4033'
     ) in lock

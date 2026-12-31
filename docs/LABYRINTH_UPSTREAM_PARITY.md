@@ -42,7 +42,7 @@
 
 ## 角色图鉴初始化
 
-角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的共享 `pcr-data` 依赖（上游 `v0.4.0` release 附件 `pcr_data-0.4.0-py3-none-any.whl`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
+角色图鉴、头像索引和头像 PNG 不再随版本分发，也不再放在 `assets/labyrinth`。客户端通过 `pyproject.toml` 声明、`requirements-runtime.lock` 哈希锁定的共享 `pcr-data` 依赖（上游 `v0.7.1` release 附件 `pcr_data-0.7.1-py3-none-any.whl`，运行包安装到运行时 site-packages）从官方国服数据库与客户端 `unit_icon_unit_*` 资源包初始化到 `assets/character-pack`：
 
 ```powershell
 python -X utf8 -B scripts/init-character-data.py --update   # 或 pcr-maa character-data init

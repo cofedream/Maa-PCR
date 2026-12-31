@@ -463,7 +463,9 @@ def _replace_open_manifest(source, destination):
         handles.callback(_winapi.CloseHandle, staged)
         name = str(destination).encode('utf-16-le')
         # FILE_RENAME_INFO: REPLACE_IF_EXISTS | POSIX_SEMANTICS, root, byte length, UTF-16 name.
-        info = struct.pack('@IPI', 0x1 | 0x2, 0, len(name)) + name
+        # Win32 also reads the path as a wide string. Terminate it explicitly,
+        # keeping FileNameLength in bytes exclusive of the UTF-16 terminator.
+        info = struct.pack('@IPI', 0x1 | 0x2, 0, len(name)) + name + b'\0\0'
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         file_rename_info_ex = 22
         if not kernel.SetFileInformationByHandle(ctypes.c_void_p(staged), file_rename_info_ex, info, len(info)):

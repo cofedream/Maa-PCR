@@ -62,7 +62,7 @@ def read_facts(db_path):
 
 def verified_database(data_dir=None, *, version=None):
     """Only the requested version, or the newest verified file for unpinned callers."""
-    settings = DataSettings.load(data_dir)
+    settings = DataSettings.load(data_dir, region='cn')
     if version is not None:
         if not isinstance(version, str) or not re.fullmatch(r'[1-9][0-9]{11}', version):
             return None
@@ -125,7 +125,9 @@ def _discard_stage(stage, stopped=lambda: False):
         return
     version, pid = match[2].decode(), match[3].decode()
     # Only pcr-data's files for this version and writer are disposable.
-    expected = {'db': f'{version}.db', 'manifest': f'{version}.compact.msgpack', 'image': None}
+    # pcr-data 0.7 also creates empty asset/ and ub/ caches during init.
+    expected = {'db': f'{version}.db', 'manifest': f'{version}.compact.msgpack',
+                'image': None, 'asset': None, 'ub': None}
     for entry in stage.iterdir():
         if entry == owner:
             continue
@@ -171,7 +173,7 @@ def _discard_stage(stage, stopped=lambda: False):
 def _update_stage(settings):
     stage = Path(mkdtemp(dir=settings.data_dir, prefix=UPDATE_STAGE_PREFIX))
     try:
-        yield DataSettings.load(stage, rainbow_path=settings.rainbow_path)
+        yield DataSettings.load(stage, rainbow_path=settings.rainbow_path, region='cn')
     finally:
         # A busy Windows file must not mask a completed update or cancellation.
         # Before the version check the directory may still be empty and unmarked.
@@ -202,7 +204,7 @@ def _discard_stale_staging(settings, stopped):
 def current_snapshot(data_dir=None):
     """Pin the server-required database, or a verified fallback for the first offline run."""
     try:
-        settings = DataSettings.load(data_dir)
+        settings = DataSettings.load(data_dir, region='cn')
         candidates = list_cached_databases(settings.db_dir)
         required = _remembered_game_version(settings)
     except (OSError, ValueError):
@@ -247,7 +249,7 @@ def database_write_lock(data_dir=None, *, wait=0.0):
     this lock while preparing and publishing, so a second writer can either
     wait for the verified result or fail fast instead of downloading it again.
     """
-    settings = DataSettings.load(data_dir)
+    settings = DataSettings.load(data_dir, region='cn')
     with (settings.data_dir / UPDATE_LOCK_FILE).open('a+b') as stream:
         deadline = time.monotonic() + max(0.0, wait)
         while True:

@@ -257,10 +257,11 @@ class EncounterRecognition(CustomRecognition):
                 if context.tasker.stopping:return None
                 return self.AnalyzeResult(box,fields)
             if mode not in ('read','open'):return None
-            button=context.run_recognition('LabySceneTemplate_BATTLE_CHALLENGE_BUTTON_0',argv.image)
+            from .scene import challenge_visible
+            if not challenge_visible(context,argv.image):return None
             extreme=context.run_recognition('LabySceneWord_EXTREME',argv.image)
             suffix=context.run_recognition('LabySceneTemplate_BATTLE_CHALLENGE_SUFFIX_EXTREME_0',argv.image)
-            if button is None or not button.hit or not any(v is not None and v.hit for v in (extreme,suffix)):return None
+            if not any(v is not None and v.hit for v in (extreme,suffix)):return None
             layout,target=ex_layout(argv.image);strategy=None;name=None
             if layout=='single':
                 name=word('SingleName');strategy=match_name(name['text']) if name else None

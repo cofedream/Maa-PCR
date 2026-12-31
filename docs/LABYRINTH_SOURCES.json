@@ -889,11 +889,11 @@
   },
   "character_pack_current": {
     "distributed_with_release": false,
-    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.4.0 release wheel (sha256:e986b17db95dd7fd5fa4ea9d0144beb349f2ebf5a411029c96832062ba0de7a2)",
+    "source": "official CN master database (unit_data + unlock_unit_condition) and CN client unit_icon_unit_* bundles fetched at runtime through the pinned pcr-data v0.7.1 release wheel (sha256:442ecf550cf0af54759179631ec61200860067b8449a20f2b7c88e18e03e4033)",
     "curated_overrides": "src/pcr_maa/character/overrides.json (aliases and element attribute retained from the previous reviewed LandosolRoster-derived catalog; identities absent from the CN unlock table kept as extraCharacters)"
   },
   "release_status": "r38_user_approved_reused_clear_delivery",
-  "updated_at": "2026-12-27T08:43:12.183835+00:00",
+  "updated_at": "2026-12-30T12:01:14.666769+00:00",
   "asset_packages": [
     {
       "local_root": "assets/resource/image/labyrinth",
@@ -3501,7 +3501,7 @@
     },
     {
       "local": "src/pcr_maa/labyrinth/battle_catalog.py",
-      "local_sha256": "b12c648daae25eb808b6ec2904e4bebe3566a491396d4361d3eaaa1c3dd4d4e3",
+      "local_sha256": "0fc2a9ce50e9b1f814ea5cf6c785159dc04d8081c1ac6841e474ea4b879401c6",
       "kind": "frozen-labyrinth-source-file",
       "production_runtime": true
     },

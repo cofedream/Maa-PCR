@@ -324,14 +324,14 @@ PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 Require(!Directory.Exists(oldMaaMetadata) && File.Exists(Path.Combine(newMaaMetadata, "METADATA")),
     "empty_legacy_metadata_pruned_without_touching_current_metadata");
-var oldDataMetadata = Path.Combine(sitePackages, "pcr_data-0.2.0.dist-info");
-var newDataMetadata = Path.Combine(sitePackages, "pcr_data-0.4.0.dist-info");
+var oldDataMetadata = Path.Combine(sitePackages, "pcr_data-0.4.0.dist-info");
+var newDataMetadata = Path.Combine(sitePackages, "pcr_data-0.7.1.dist-info");
 Directory.CreateDirectory(Path.Combine(oldDataMetadata, "licenses"));
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 Require(Directory.Exists(oldDataMetadata), "pcr_data_preserved_without_replacement");
 Directory.CreateDirectory(newDataMetadata);
 var dataMetadata = Path.Combine(newDataMetadata, "METADATA");
-File.WriteAllText(dataMetadata, "Name: pcr-data\nVersion: 0.4.0\n");
+File.WriteAllText(dataMetadata, "Name: pcr-data\nVersion: 0.7.1\n");
 File.WriteAllText(metadataUpdateMarker, "{}");
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 Require(Directory.Exists(oldDataMetadata), "pcr_data_preserved_during_update");
@@ -343,7 +343,7 @@ Require(File.ReadAllText(oldNotice) == "keep", "pcr_data_preserves_remaining_lic
 File.Delete(oldNotice);
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
-Require(!Directory.Exists(oldDataMetadata) && File.ReadAllText(dataMetadata).Contains("Version: 0.4.0"),
+Require(!Directory.Exists(oldDataMetadata) && File.ReadAllText(dataMetadata).Contains("Version: 0.7.1"),
     "empty_pcr_data_metadata_pruned_independently_of_maafw");
 var lowerDataMetadata = Path.Combine(sitePackages, "pcr_data-0.1.0.dist-info");
 Directory.CreateDirectory(lowerDataMetadata);
@@ -352,7 +352,7 @@ Directory.CreateDirectory(Path.Combine(nestedDataMetadata, "licenses", "nested",
 Directory.CreateDirectory(Path.Combine(nestedDataMetadata, "share", "empty"));
 var lowerMaaMetadata = Path.Combine(sitePackages, "maafw-5.9.0.dist-info");
 Directory.CreateDirectory(Path.Combine(lowerMaaMetadata, "licenses", "nested", "deeper"));
-var newerDataMetadata = Path.Combine(sitePackages, "pcr_data-0.5.0.dist-info");
+var newerDataMetadata = Path.Combine(sitePackages, "pcr_data-0.8.0.dist-info");
 Directory.CreateDirectory(Path.Combine(newerDataMetadata, "licenses", "deep"));
 var newerMaaMetadata = Path.Combine(sitePackages, "maafw-5.17.0.dist-info");
 Directory.CreateDirectory(Path.Combine(newerMaaMetadata, "licenses"));
@@ -433,7 +433,7 @@ Directory.CreateDirectory(Path.Combine(dependentOldData, "licenses", "deep"));
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 Require(!Directory.Exists(independentOldMaa) && Directory.Exists(dependentOldData),
     "maafw_cleanup_independent_of_missing_pcr_data_replacement");
-File.WriteAllText(dataMetadata, "Name: pcr-data\nVersion: 0.4.0\n");
+File.WriteAllText(dataMetadata, "Name: pcr-data\nVersion: 0.7.1\n");
 PcrRuntimePaths.RemoveEmptyLegacyMaaMetadata(testRoot, testRoot);
 Require(!Directory.Exists(dependentOldData) && File.Exists(dataMetadata) && File.Exists(maaCurrentMetadata),
     "replacement_metadata_restored_and_remaining_legacy_pruned");

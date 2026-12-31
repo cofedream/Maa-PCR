@@ -245,9 +245,10 @@ def build_catalog(db_path, overrides=None):
         if key in seen:
             continue
         seen.add(key)
-        override = overrides['characters'].get(key, {})
+        # A new unlock can promote a previously configured extra into the official roster.
+        override = overrides['characters'].get(key) or overrides['extraCharacters'].get(key, {})
         aliases = []
-        for word in (unit_name, *override.get('aliases', ())):
+        for word in (unit_name, override.get('name'), *override.get('aliases', ())):
             if type(word) is str and word.strip() and word not in aliases:
                 aliases.append(word)
         characters.append({
@@ -544,7 +545,7 @@ async def initialize_pack(root=None, *, data_dir=None, update=False, force=False
         except ImportError as error:
             raise CharacterDataError('character_data_dependency_missing', str(error)) from error
         try:
-            service = DataService(DataSettings.load(data_dir))
+            service = DataService(DataSettings.load(data_dir, region='cn'))
         except Exception as error:
             raise CharacterDataError('character_data_download_failed', str(error)) from error
     try:

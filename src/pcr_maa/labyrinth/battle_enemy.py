@@ -11,7 +11,7 @@ from ..frame_recognition import frame_pixel_sha256, same_frame_context
 from .battle_difficulty import boss_matches, valid_area
 from .encounters import BY_ID, EX, MaaEncounter, _DUAL, _MULTI, _detail_present, ex_layout
 from .readback import single_task_node
-from .scene import _inside, _primitive
+from .scene import _inside, _primitive, challenge_visible
 
 
 # Maa scales the owner's capture to a 720px short side. The panel title is
@@ -63,8 +63,7 @@ def read_panel(context, image, namespace):
     if image.shape != (720, 1280, 3) or _detail_present(image):
         return dict(reason='enemy_panel_layout')
     context = same_frame_context(context, image)
-    button = context.run_recognition('LabySceneTemplate_BATTLE_CHALLENGE_BUTTON_0', image)
-    if button is None or button.hit is not True:
+    if not challenge_visible(context, image):
         return dict(reason='enemy_challenge_missing')
     if ex_layout(image)[0] != 'single':
         return dict(reason='enemy_multiple_targets')
