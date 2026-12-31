@@ -88,7 +88,7 @@ def _battle_hud(port, scene):
     """Match the timer, menu and HP or AUTO control on the same live battle frame."""
     from maa.pipeline import JOCR
     from .. import native
-    from .scene import _primitive
+    from .scene import BATTLE_TIMER, _primitive
 
     if not (owns_battle_start(port.progress) and scene.payload.get('same_frame') is True):
         return None
@@ -106,7 +106,7 @@ def _battle_hud(port, scene):
 
     if not read((1138, 12, 134, 44), r'^菜单$'):
         return None
-    timer = read((1040, 13, 90, 40), r'^[0-9]{1,2}[:：][0-5][0-9]$')
+    timer = read(BATTLE_TIMER[1], BATTLE_TIMER[0])
     if not timer:
         return None
     health = read((688, 52, 239, 32), r'^[0-9]{1,12}[/／][0-9]{1,12}$')

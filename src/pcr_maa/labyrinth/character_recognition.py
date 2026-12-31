@@ -1468,13 +1468,14 @@ class MaaCharacters:
             batch.checkpoint()
             return observation
 
-    def wait_for(self,batch,page,predicate,*,roster=None,expected_roster=None,timeout=12,members_only=False):
+    def wait_for(self,batch,page,predicate,*,roster=None,expected_roster=None,timeout=12,members_only=False,confirm_candidates=False):
         from .. import native
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+timeout)
         started = native.active_now()
         observations=0
         last=None
         stalls=0
+        probe_members = members_only or confirm_candidates
 
         def report(error,*,retrying=False):
             from .. import player_log
@@ -1493,7 +1494,8 @@ class MaaCharacters:
                 if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
                 token=native.RUN_DEADLINE.set(deadline)
                 try:
-                    arguments=dict(roster=roster,stable=False,**({'members_only':True} if members_only else {}))
+                    arguments=dict(roster=roster,stable=False)
+                    if probe_members:arguments['members_only']=True
                     if expected_roster is not None:arguments['expected_roster']=expected_roster
                     observation,receipt=self.read(batch,page,**arguments)
                     observations+=1;last=observation
@@ -1503,7 +1505,14 @@ class MaaCharacters:
                                                       last_task=receipt.get('task_id'),
                                                       last_filter=observation.get('filter'))
                     if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
-                    accepted=observation['stable'] and predicate(observation)
+                    if confirm_candidates:
+                        # Only scan the grid after the expected members appear. A
+                        # changed selection or tab sends us back to member probes.
+                        matched = predicate(observation)
+                        accepted = matched and observation['stable'] and not probe_members
+                        probe_members = not matched
+                    else:
+                        accepted=observation['stable'] and predicate(observation)
                     batch.checkpoint()
                     if native.active_now()>=deadline:raise BatchStopped('character_feedback_unknown')
                     if accepted:return observation,receipt

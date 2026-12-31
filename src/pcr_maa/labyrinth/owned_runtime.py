@@ -573,7 +573,7 @@ class OwnedRuntime:
         batch = Batch(self.request.settings,self.port,journal,binding,
                       stopped=self.stop,progress=self._progress,log=self._log,resume=True,
                       clock=self.stop.now if hasattr(self.stop,'now') else time.monotonic,
-                      keep_old_run=False,require_fresh_start=True,
+                      keep_old_run=False,require_fresh_start=True,journal_locked=True,
                       animation_setting_off=self.animation_setting_status in ('already_off','fixed'))
         if not self.request.settings.strategy.use_battle_model:
             return batch.run()
@@ -684,11 +684,13 @@ class OwnedRuntime:
                 from .legacy_checkpoint import reconcile_idle
                 reconcile_idle(server, self.port, self._legacy)
                 return dict(outcome='legacy_idle_confirmed', batch_complete=False), True
-            self._prepare_restart(journal)
-            self._checkpoint()
-            self._progress(dict(stage='ready'))
-            reached = True
-            return self._run_batch(binding,journal), True
+            # Keep the validated ledger through handoff. A retry takes a fresh lock.
+            with journal.locked():
+                self._prepare_restart(journal)
+                self._checkpoint()
+                self._progress(dict(stage='ready'))
+                reached = True
+                return self._run_batch(binding,journal), True
         except BatchStopped as error:
             if self.timings.phase and error.args in (('runtime_ocr_preparation_failed',),('runtime_resources_timeout',)):
                 player_log.text(f'文字识别初始化停止（阶段 {self.timings.phase[0]}）：{error.args[0]}。')
@@ -744,8 +746,8 @@ class OwnedRuntime:
             self._retry_target = None
 
     def _prepare_restart(self, journal):
-        from .restart import prepare_restart
-        prepare_restart(self.request, self.port, journal, self.stop, self._progress,
+        from .restart import prepare_restart_locked
+        prepare_restart_locked(self.request, self.port, journal, self.stop, self._progress,
             retry_target=self._retry_target)
 
     def _retry_ledger_reconcilable(self, journal):

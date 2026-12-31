@@ -776,7 +776,7 @@ class MaaRunActions:
                     self.batch.checkpoint();sampled_at=native.active_now();remaining=deadline-sampled_at
                     if remaining<=0:raise BatchStopped('battle_timeout')
                     try:
-                        scene=self.runtime.observe(timeout=min(30,remaining),probe_kinds=tuple(_RULES))
+                        scene=self.runtime.observe(timeout=min(30,remaining),probe_kinds=tuple(_RULES),expect_battle=True)
                     except RuntimeError as error:
                         # Only repeat the observation, never the battle start or a poll action.
                         self.batch.checkpoint()
@@ -792,7 +792,10 @@ class MaaRunActions:
                     if now>=deadline:raise BatchStopped('battle_timeout')
                     if scene.kind in ('battle_victory','battle_defeat','boss_summary'):
                         revived=scene.kind=='battle_defeat' and scene.payload.get('battle_failure_layout')=='two_button'
-                        if revived:self.battle_result_scene=scene
+                        # The battle receipt already owns this page. The click still checks a fresh frame.
+                        if revived or (scene.kind=='battle_victory' and node.block_type in (2,3)
+                                       and scene.payload.get('controls',{}).get('next')):
+                            self.battle_result_scene=scene
                         return dict(verified=True,enter_id=enter,block_id=block,
                             outcome='revived' if revived else 'defeated' if scene.kind=='battle_defeat' else 'won',native=scene.native)
                     recovered=_owned_boss_summary_scene(scene,node)
@@ -1250,7 +1253,8 @@ class AutoplayRunner:
         self.actions.battle_result_scene=None;batch.checkpoint()
         if type(recovered) is not Scene:raise BatchStopped('battle_result_unknown')
         revived=recovered.kind=='battle_defeat' and recovered.payload.get('battle_failure_layout')=='two_button'
-        if not revived and (recovered.kind!='boss_summary' or node.block_type!=8):
+        if not (revived or recovered.kind=='boss_summary' and node.block_type==8
+                or recovered.kind=='battle_victory' and node.block_type in (2,3)):
             raise BatchStopped('battle_result_unknown')
         self.last_scene=recovered
         return recovered

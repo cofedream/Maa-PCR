@@ -64,7 +64,7 @@ def closing_need(score, forecast, block_id):
         return 0
     report = score.report or {}
     # The shop can secure the requested score even when clearing takes priority.
-    target = score.policy.settlement_min_score or score.policy.target_score
+    target = score.policy.target_score
     nodes = forecast.route.nodes
     if (not target or forecast.offset != len(nodes) - 1 or len(nodes) < 2
             or nodes[-2].block_type != SHOP or nodes[-2].block_id != block_id or nodes[-1].block_type != BOSS

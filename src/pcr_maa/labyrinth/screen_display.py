@@ -87,17 +87,15 @@ def parse_display(activity, input_report, package):
 
 
 def discover_display(connection, server):
-    prefix = [connection['adb_path'], '-s', connection['serial'], 'shell', 'dumpsys']
-
-    def read(*args):
-        try:
-            result = subprocess.run([*prefix, *args], stdin=subprocess.DEVNULL,
-                                    capture_output=True, timeout=5, check=True,
-                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        except (OSError, subprocess.SubprocessError) as error:
-            raise BatchStopped('screen_display_read_failed') from error
-        if result.stderr.strip():
-            raise BatchStopped('screen_display_read_failed')
-        return result.stdout.decode('utf-8', errors='replace')
-
-    return parse_display(read('activity', 'activities'), read('input'), get_server(server).package)
+    # Read fresh foreground and input state together, without a second ADB startup.
+    command = 'dumpsys activity activities && echo __PCR_INPUT__ && dumpsys input'
+    try:
+        result = subprocess.run([connection['adb_path'], '-s', connection['serial'], 'shell', command],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BatchStopped('screen_display_read_failed') from error
+    activity, marker, inputs = result.stdout.decode('utf-8', errors='replace').partition('__PCR_INPUT__')
+    if not marker or result.stderr.strip():
+        raise BatchStopped('screen_display_read_failed')
+    return parse_display(activity, inputs, get_server(server).package)

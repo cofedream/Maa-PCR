@@ -190,9 +190,6 @@ class MaaTeam:
             if removals:
                 role=removals.pop(0)
             else:
-                # Member feedback omits candidates; acquire the current full list before seeking.
-                if observation.get('members_only'):observation,_=characters.read(batch,page,roster=self.roster)
-                if observation['selected']!=before or observation.get('boss_tab')!=tab:raise BatchStopped('team_selection_changed')
                 visible={c['character_id'] for c in observation.get('cards',()) if c['trusted']}
                 role=next((uid for uid in additions if uid in visible),additions[0])
                 additions.remove(role)
@@ -200,6 +197,7 @@ class MaaTeam:
                 observation,_=nav.seek(batch,enter_id,page,observation,(role,),block_id=block_id,filters=(attribute,) if attribute else ())
                 if observation['selected']!=before or observation.get('boss_tab')!=tab:raise BatchStopped('team_selection_changed')
             after=sorted(set(before)^{role})
+            need_cards = bool(additions) and not removals
             fields=dict(enter_id=enter_id,block_id=block_id,role_id=role,selected=role in after)
             def send(oid):
                 params=dict(mode='toggle',page=page,roster=list(self.roster),role_id=role,expected_selected=before)
@@ -208,7 +206,7 @@ class MaaTeam:
                 player_log.begin_transition('team_toggle', oid, page, (page,), team=tab, block_id=block_id,
                     combat_kind=getattr(self, 'combat_kind', None), roster=player_log.role_ids(self.roster),
                     role_id=role, expected_selected=player_log.role_ids(after),
-                    previous_selected=player_log.role_ids(before), members_only=True,
+                    previous_selected=player_log.role_ids(before), members_only=not need_cards,
                     operation_budget_ms=round(SELECTION_CONFIRMATION_TIMEOUT_SECONDS * 1000))
                 _,sent=characters.run('ToggleOnce',params,input=True)
                 player_log.transition_confirmed(sent)
@@ -220,7 +218,8 @@ class MaaTeam:
                 actual, receipt = characters.wait_for(batch, page,
                     lambda value: value['selected'] == after and value.get('boss_tab') == tab
                     and all(c['trusted'] for c in value['members']),
-                    roster=self.roster, members_only=True, timeout=SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
+                    roster=self.roster, members_only=not need_cards, confirm_candidates=need_cards,
+                    timeout=SELECTION_CONFIRMATION_TIMEOUT_SECONDS)
                 batch.observation(self.stamp(source='maa',operation_id=clicked['operation_id'],**fields,native=receipt,input_native=clicked['input_native'],selection_verified=True),**fields)
             except Exception as error:
                 player_log.transition_error(error)

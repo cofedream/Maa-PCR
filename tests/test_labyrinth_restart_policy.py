@@ -469,6 +469,50 @@ def test_unexpected_recovery_operation_stops_and_preserves_original_records(tmp_
     assert recovery.path.read_bytes() == before and not port.calls
 
 
+@pytest.mark.parametrize('changed', [False, True])
+def test_owner_reuses_locked_history_after_restart_and_rechecks_changes(tmp_path, monkeypatch, changed):
+    from pathlib import Path
+    from test_labyrinth_owned_startup import runtime
+    from pcr_maa.labyrinth.acquisition import ProtocolAcquisitionPort
+
+    owner, _, _ = runtime(tmp_path, monkeypatch)
+    del owner._prepare_restart, owner._run_batch
+    journal = Journal(tmp_path / '.runtime/labyrinth-work/ledger')
+    original = pending(journal, binding=Binding(123, '127.0.0.1:65530').payload())
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def count(path):
+        if path == journal.path:
+            reads.append(path)
+        return read_bytes(path)
+
+    def stop_before_enter(batch, guild_id):
+        assert batch.journal.last_event()['state'] == 'historical_unknown'
+        raise BatchStopped('stopped')
+
+    def handoff(binding, main):
+        # Only the main lock spans the handoff. The separate RETIRE lock is free.
+        with Journal(main.directory / 'restart').locked(), pytest.raises(OSError), journal.locked():
+            pytest.fail('competing owner took the main lock')
+        if changed:
+            with main.path.open('ab') as stream:
+                stream.write(b'{"state":"in_flight"}\n')
+        return run_batch(binding, main)
+
+    run_batch = owner._run_batch
+    owner._run_batch = handoff
+    monkeypatch.setattr(Path, 'read_bytes', count)
+    monkeypatch.setattr(ProtocolAcquisitionPort, 'top', lambda port: port.stamp(enter_id=0, fresh_start=True))
+    monkeypatch.setattr(Batch, 'acquire', stop_before_enter)
+    assert owner.run()['outcome'] == ('adapter_failed' if changed else 'stopped')
+    assert reads == [journal.path]
+    with journal.locked():
+        rows = journal.events()
+    assert rows[0] == original and rows[1]['state'] == 'historical_unknown'
+    assert len(rows) == (3 if changed else 2)
+
+
 @pytest.mark.parametrize('keep', [False, True])
 def test_real_owned_start_reaches_restart_check_instead_of_early_unknown_block(tmp_path, monkeypatch, keep):
     from test_labyrinth_owned_startup import runtime

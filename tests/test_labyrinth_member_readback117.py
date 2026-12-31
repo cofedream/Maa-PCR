@@ -157,38 +157,62 @@ def test_untrusted_actual_member_is_not_filled_from_expected_roster(saved117,mon
     assert not actual['members'][0]['trusted'] and actual['selected']==['1112','1297','1351']
 
 
-def test_add_after_member_feedback_acquires_full_list_before_each_seek(monkeypatch):
+@pytest.mark.parametrize('page,tab', [('battle', None), ('boss', 2)])
+def test_next_add_uses_cards_from_confirmation_frame(monkeypatch, page, tab):
     from pcr_maa.labyrinth.team_execution import MaaTeam
-    selected=['1059'];calls=[]
+    selected=['1059','1105'];calls=[]
+    stable=False
     def view(partial=False):
         return dict(selected=sorted(selected),members=[dict(character_id=r,trusted=True) for r in selected],
+            stable=stable, boss_tab=tab,
             cards=[] if partial else [dict(character_id=r,trusted=True) for r in SELECTED],
             **({'members_only':True} if partial else {}))
-    def read(*a,**kw):calls.append('full');return view(),{}
-    def wait(batch,page,predicate,**kw):
-        assert kw['members_only'] is True;calls.append('members')
-        value=view(True);assert predicate(value);return value,{}
+    def read(*a,members_only=False,**kw):
+        nonlocal stable
+        calls.append('members' if members_only else 'full')
+        value=view(members_only)
+        stable=True
+        return value,{}
     def run(suffix,params,**kw):
+        nonlocal stable
         assert suffix=='ToggleOnce' and kw['input'] is True and 'members_only' not in params
+        assert params.get('expected_tab')==tab and params['expected_selected']==sorted(selected)
+        stable=False
         role=params['role_id'];calls.append('toggle:'+role)
         selected.remove(role) if role in selected else selected.append(role)
         return None,dict(native_ok=True)
-    chars=NS(read=read,wait_for=wait,run=run)
+    chars=object.__new__(m.MaaCharacters)
+    chars.read,chars.run=read,run
     class Navigation:
         def __init__(self,*a,roster):assert roster==ROSTER
         def seek(self,batch,enter,page,observation,targets,**kw):
-            assert not observation.get('members_only') and observation['cards']
+            assert observation['stable'] and not observation.get('members_only') and observation['cards']
             calls.append('seek');return observation,[dict(character_id=targets[0],trusted=True)]
     monkeypatch.setattr(m,'CharacterNavigation',Navigation)
     batch=NS(checkpoint=lambda:None,transaction=lambda kind,fields,send:send('offline-input'),
         observation=lambda value,**kw:value)
     team=object.__new__(MaaTeam);team._characters=chars;team.stamp=lambda **v:v
     team.roster=ROSTER;team.optimizer=NS(profiles={r:NS(data={'attribute':'DARK'}) for r in ROSTER})
-    actual,_=team._edit(batch,117,20502,'battle',['1075','1351'],view())
+    actual,_=team._edit(batch,117,20502,page,['1075','1351'],view())
     assert actual['selected']==['1075','1351'] and not actual.get('members_only')
-    # 1351 is already visible. 1075 still gets its own fresh list, search and checked click.
-    assert calls==['toggle:1059','members','full','seek','toggle:1351','members',
-        'full','seek','toggle:1075','members','full']
+    # The last removal and first addition supply the next seek's cards.
+    assert calls==['toggle:1059','members','members','toggle:1105','members','full',
+                   'seek','toggle:1351','members','full','seek','toggle:1075','members','members','full']
+
+
+def test_candidate_confirmation_rechecks_members_and_tab_after_a_change():
+    chars = object.__new__(m.MaaCharacters)
+    frames = iter([(1, True), (2, False), (1, True), (2, False), (2, True)])
+    scopes = []
+    def read(*args, members_only=False, **kwargs):
+        tab, stable = next(frames)
+        scopes.append(members_only)
+        return dict(boss_tab=tab, stable=stable, members_only=members_only), {}
+    chars.read = read
+    actual, _ = chars.wait_for(NS(checkpoint=lambda: None), 'boss', lambda v: v['boss_tab']==2,
+                               confirm_candidates=True)
+    assert scopes == [True, True, False, True, False]
+    assert actual['stable'] and not actual['members_only'] and actual['boss_tab']==2
 
 
 @pytest.mark.parametrize('role,expected,filter_name,fast,allowed',[

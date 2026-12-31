@@ -108,7 +108,7 @@ def test_shop_need_uses_verified_map_and_battles_only():
     report = dict(inventory_verified=True, complete=True, conservative_score=49_600,
                   offset=f.offset-1, revived_battles=0)
     wins = {n.block_id for n in route.nodes[:-2] if n.block_type in (2, 3, 8)}
-    score = NS(report=report, policy=NS(settlement_min_score=50_000, target_score=50_000), won_blocks=wins)
+    score = NS(report=report, policy=NS(settlement_min_score=49_000, target_score=50_000), won_blocks=wins)
     assert closing_need(score, f, 50301) == 200
     # A scoring goal may guide shopping without authorizing a withdrawal.
     score.policy.settlement_min_score = 0

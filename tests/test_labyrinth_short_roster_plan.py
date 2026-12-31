@@ -68,7 +68,7 @@ class Characters:
     def read(self,batch,page,*,roster):
         assert tuple(roster)==self.roster
         return self.view(),{'native_ok':True}
-    def wait_for(self,batch,page,predicate,*,roster,members_only=False,timeout=12):
+    def wait_for(self,batch,page,predicate,*,roster,members_only=False,confirm_candidates=False,timeout=12):
         value,receipt=self.read(batch,page,roster=roster)
         assert predicate(value)
         return value,receipt

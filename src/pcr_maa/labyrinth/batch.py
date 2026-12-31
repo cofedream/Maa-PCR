@@ -60,9 +60,10 @@ class GameRunSession:
     accepted_frame: int
 
 class Batch:
-    def __init__(self, settings, port, journal, binding, *, stopped=lambda:False, clock=monotonic, progress=lambda v:None,log=lambda text:None,resume=False,keep_old_run=False,require_fresh_start=False,animation_setting_off=False):
+    def __init__(self, settings, port, journal, binding, *, stopped=lambda:False, clock=monotonic, progress=lambda v:None,log=lambda text:None,resume=False,keep_old_run=False,require_fresh_start=False,animation_setting_off=False,journal_locked=False):
         self.settings,self.port,self.journal,self.binding=settings,port,journal,binding
         self.stopped,self.clock,self.progress=stopped,clock,progress
+        self._journal_locked=journal_locked
         # Owner-supplied live trace. Never business evidence: a failure to
         # deliver one line must not change any result or settlement.
         self.log=log
@@ -545,7 +546,7 @@ class Batch:
         self.invalidate_game_session()
         try:
             outcome='unknown'
-            with self.journal.locked():
+            with nullcontext() if self._journal_locked else self.journal.locked():
                 recovered=RunRecord.recover(self.journal.directory,self.binding,self.settings.payload()) if self.resume else None
                 if recovered:
                     self.run_id=recovered['run_id'];self.completed={int(k):v for k,v in recovered['completed'].items()}

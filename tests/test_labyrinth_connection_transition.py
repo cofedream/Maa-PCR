@@ -133,7 +133,8 @@ def test_pending_item_reward_waits_through_recognized_map_without_input(monkeypa
 def test_battle_read_stall_only_rechecks_an_idle_owner_once(monkeypatch, idle, stalls, parent, expected):
     clock = [0]
     reads, starts, failures = [], [], []
-    def observe(*, timeout, probe_kinds):
+    def observe(*, timeout, probe_kinds, expect_battle):
+        assert expect_battle
         reads.append(timeout)
         if len(reads) <= stalls:
             clock[0] += timeout

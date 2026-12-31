@@ -129,6 +129,21 @@ def test_clear_condition_and_final_gate(units, relics, expected):
     runner(settings(settlement_min_score=0)).before_final_boss(route)
 
 
+def test_higher_target_does_not_raise_the_settlement_floor():
+    cfg = settings(target_score=50000, settlement_min_score=49000)
+    assert cfg.policy.target_score == 50000
+    assert Settings.parse(cfg.payload()) == cfg
+    assert settings(target_score=48000, settlement_min_score=49000).policy.target_score == 49000
+    route, _, _ = fixture()
+    score = runner(cfg)
+    score.last_offset = len(route.nodes) - 1
+    score.final_score = 48999
+    with pytest.raises(BatchStopped, match='below_minimum'):
+        score.before_final_boss(route)
+    score.final_score = 49000
+    score.before_final_boss(route)
+
+
 def test_uncertain_wins_rewards_or_inventory_cannot_release_the_last_boss():
     route, evidence, wins = fixture()
     for override in [dict(revived_battles=1), dict(offset=34), dict(inventory_verified=False),

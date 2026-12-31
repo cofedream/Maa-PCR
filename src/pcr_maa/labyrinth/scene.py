@@ -89,6 +89,7 @@ _OCR={
  'SHOP_CLOSE':(r'^关闭$',[947,600,287,77]),
 }
 _BATTLE_WORDS=('WIN','LOSE','DEFEAT')
+BATTLE_TIMER=(r'^[0-9]{1,2}[:：][0-5][0-9]$', (1040,13,90,40))
 _BOSS_STRIP=[81,502,74,30]
 _BOSS_STRIP_SCORE=.90
 # Long names can move the left ornament. The wider search is reserved for
@@ -230,6 +231,10 @@ def scene_pipeline():
         roi=_LINK_NAME_ROI.copy(), expected=r'.+', threshold=.90)
     nodes['LabySceneBattleWords']=dict(nodes['LabySceneWord_WIN'],
         expected=[_OCR[key][0] for key in _BATTLE_WORDS])
+    nodes['LabySceneBattleTimer']=dict(nodes['LabySceneWord_WIN'],
+        expected=BATTLE_TIMER[0], roi=list(BATTLE_TIMER[1]))
+    nodes['LabySceneBattleLabels']=dict(nodes['LabySceneWord_CLEAR'],
+        expected=[_OCR[key][0] for key in sorted(_BATTLE_LABELS)], roi=[230,0,820,650])
     nodes['LabySceneBossMemberStrip']=dict(nodes['LabySceneWord_BOSS_MEMBER'],
         expected='^队伍[1-3]$',roi=_BOSS_STRIP.copy(),only_rec=True,threshold=_BOSS_STRIP_SCORE)
     nodes['LabySceneWord_AREA']['only_rec']=area_pipeline()['LabyAreaCurrent']['only_rec']
@@ -582,6 +587,7 @@ def _victory_reward_transition(kind, anchors):
 # input guard, transaction readback, day/session check or navigation control.
 _PASSIVE_LABELS = frozenset(('CHEST_TITLE', 'CHEST_ANIMATION', 'FREE_ROLE_TITLE',
                             'ITEM_TITLE', 'NO_REWARD_TITLE', 'JOINED', 'REST'))
+_BATTLE_LABELS = _PASSIVE_LABELS | {'CLEAR', 'TRANSITION'}
 
 
 class SceneRecognition(CustomRecognition):
@@ -600,7 +606,7 @@ class SceneRecognition(CustomRecognition):
         if type(guard) is not dict:guard={}
         scope=_probe_scope(guard.get('probe_kinds'))
         full_probe=scope is not None and set(scope)==set(_RULES)
-        observation_keys = {'probe_kinds', 'expect_joined', 'expect_idle_home', 'expect_shop_modal', 'expect_item_reward'}
+        observation_keys = {'probe_kinds', 'expect_joined', 'expect_idle_home', 'expect_shop_modal', 'expect_item_reward', 'expect_battle'}
         passive_observation = guard.keys() <= observation_keys
         update_kind = _data_update_kind(context, argv.image)
         if update_kind is not None:
@@ -687,6 +693,14 @@ class SceneRecognition(CustomRecognition):
                 if key not in ('REVIVE_NEXT','DAMAGE_REPORT'):read(key)
         else:
             read('DATE');read('DISCONNECT')
+            if (full_probe and guard.get('expect_battle') is True and passive_observation
+                    and battle_words_absent and not anchors and read('BATTLE_IN_PROGRESS_MENU_BUTTON')):
+                # On a live HUD, a single negative title search can replace nine
+                # individual crops. Only the original crops may establish a page.
+                timer=_primitive(context.run_recognition('LabySceneBattleTimer',argv.image),'TIMER')
+                if (timer and re.fullmatch(BATTLE_TIMER[0],timer['text'] or '')
+                        and _complete_ocr_miss(context.run_recognition('LabySceneBattleLabels',argv.image))):
+                    scanned.update(_BATTLE_LABELS)
             if guard.get('expect_joined') is True and full_probe:
                 # A joined modal outranks every unscanned page once its higher
                 # priority competitors are excluded on this frame.
@@ -821,7 +835,7 @@ def scene_readback(receipt):
     if kind not in _RULES and kind not in ('unknown','connecting','date_changed','disconnected'):raise BatchStopped('scene_unknown')
     return Scene(kind,receipt,payload)
 
-def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False,expect_link_entrance=False):
+def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False,expect_link_entrance=False,expect_battle=False):
     _checkpoint(tasker,stopped)
     if type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=90:raise ValueError('scene_timeout_invalid')
     timings=timings or Timings()
@@ -831,6 +845,7 @@ def observe_scene(tasker,*,stopped=None,timings=None,timeout=OBSERVATION_TIMEOUT
             previous=dict(resource.get_node_data(NODE))
             recognition=previous['recognition']
             params=dict(probe_kinds=scope)
+            if expect_battle:params['expect_battle']=True
             if expect_joined:params['expect_joined']=True
             if expect_idle_home:params['expect_idle_home']=True
             if expect_shop_modal:params['expect_shop_modal']=expect_shop_modal
@@ -977,12 +992,12 @@ class MaaSceneRuntime:
     def __init__(self,tasker,stamp=None,*,timings=None,stopped=None):
         self.tasker=tasker;self.stamp=stamp;self.timings=timings or Timings();self.stopped=stopped
         self.observer=install_scene(runtime_resource(tasker),stopped=stopped)
-    def observe(self,*,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False,expect_link_entrance=False):
+    def observe(self,*,timeout=OBSERVATION_TIMEOUT_SECONDS,probe_kinds=None,expect_joined=False,expect_idle_home=False,expect_shop_modal=None,expect_item_reward=False,expect_link_entrance=False,expect_battle=False):
         scope=probe_kinds if probe_kinds is not None else getattr(self,'_scene_probe_kinds',None)
         return observe_scene(self.tasker,stopped=self.stopped,timings=self.timings,timeout=timeout,
                              probe_kinds=scope,expect_joined=expect_joined,expect_idle_home=expect_idle_home,
                              expect_shop_modal=expect_shop_modal,expect_item_reward=expect_item_reward,
-                             expect_link_entrance=expect_link_entrance)
+                             expect_link_entrance=expect_link_entrance,expect_battle=expect_battle)
     def perform(self,scene,action,*,target=None):return perform_scene_action(self.tasker,scene,action,stopped=self.stopped,timings=self.timings,target=target)
     def wait_for(self,batch,allowed,*,source=None,accept=None,timeout=30,reason='scene_readback_unknown',
                  acquisition_fields=None,final_fields=None,confirm_team_entry=False):

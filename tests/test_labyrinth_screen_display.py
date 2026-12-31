@@ -95,10 +95,23 @@ def test_discovery_uses_selected_transport_for_both_readbacks(monkeypatch):
         calls.append(args)
         assert options['timeout'] > 0
         assert options['stdin'] == DEVNULL
-        output = ACTIVITIES if args[-2:] == ['activity', 'activities'] else INPUT
+        assert options['check']
+        output = ACTIVITIES + '__PCR_INPUT__\r\n' + INPUT
         return CompletedProcess(args, 0, output.encode(), b'')
 
     monkeypatch.setattr('pcr_maa.labyrinth.screen_display.subprocess.run', run)
     assert discover_display({'adb_path': 'selected-adb', 'serial': 'device'}, 'cn-bilibili') == (2, PHYSICAL)
-    prefix = ['selected-adb', '-s', 'device', 'shell', 'dumpsys']
-    assert calls == [[*prefix, 'activity', 'activities'], [*prefix, 'input']]
+    assert calls == [['selected-adb', '-s', 'device', 'shell',
+                      'dumpsys activity activities && echo __PCR_INPUT__ && dumpsys input']]
+
+
+@pytest.mark.parametrize('stdout, stderr', [
+    (ACTIVITIES + INPUT, b''),
+    (ACTIVITIES + '__PCR_INPUT__\n' + INPUT, b'dumpsys failed'),
+])
+def test_partial_display_read_cannot_confirm_focus(monkeypatch, stdout, stderr):
+    from subprocess import CompletedProcess
+    monkeypatch.setattr('pcr_maa.labyrinth.screen_display.subprocess.run',
+                        lambda args, **kw: CompletedProcess(args, 0, stdout.encode(), stderr))
+    with pytest.raises(BatchStopped, match='screen_display_read_failed'):
+        discover_display({'adb_path': 'selected-adb', 'serial': 'device'}, 'cn-bilibili')

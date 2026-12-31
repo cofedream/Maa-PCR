@@ -214,7 +214,7 @@ def _usable_tail_or_stop(journal, binding, operation=None):
 
 def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, retry_target=None):
     """A new Start may retire an active run. Automatic retries only reconcile it."""
-    with journal.locked(), recovery.locked():
+    with recovery.locked():
         retiring = _usable_tail_or_stop(recovery, binding, 'restart_retire')
         pending = _usable_tail_or_stop(journal, binding)
         top = _top(port, binding)
@@ -255,15 +255,17 @@ def _fresh_start(request, port, journal, recovery, binding, stop, progress, *, r
             raise BatchStopped('stopped')
         try:
             _archive(recovery, retiring, top, session_reestablished=session_reestablished)
-        except (ValueError, OSError) as error:
-            raise BatchStopped('restart_records_invalid') from error
-        try:
             _archive(journal, pending, top, session_reestablished=session_reestablished)
         except (ValueError, OSError) as error:
             raise BatchStopped('restart_records_invalid') from error
 
 
 def prepare_restart(request, port, journal, stop, progress, *, retry_target=None):
+    with journal.locked():
+        prepare_restart_locked(request, port, journal, stop, progress, retry_target=retry_target)
+
+
+def prepare_restart_locked(request, port, journal, stop, progress, *, retry_target=None):
     if stop():
         raise BatchStopped('stopped')
     binding = port.binding
@@ -275,7 +277,7 @@ def prepare_restart(request, port, journal, stop, progress, *, retry_target=None
         return
     # The player asked to keep the old run: only then may old unknowns stop the
     # start, because discarding them is exactly what keep_old_run forbids.
-    with journal.locked(), recovery.locked():
+    with recovery.locked():
         pending = pending_intent(journal, binding)
         retiring = pending_intent(recovery, binding)
         if retiring is not None and retiring['operation'] != 'restart_retire':

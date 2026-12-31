@@ -19,7 +19,8 @@ def recognize(keys, *, scoped):
 
 def test_battle_poll_uses_all_page_rules(monkeypatch):
     class Poll(Runtime):
-        def observe(self, timeout=scene.OBSERVATION_TIMEOUT_SECONDS, *, probe_kinds=None):
+        def observe(self, timeout=scene.OBSERVATION_TIMEOUT_SECONDS, *, probe_kinds=None, expect_battle=False):
+            assert expect_battle
             assert set(probe_kinds or ()) == set(scene._RULES)
             return super().observe(timeout)
 
@@ -70,3 +71,63 @@ def test_battle_has_bounded_recognition_work_without_result_claim():
     assert actual['kind'] == full['kind'] == 'battle'
     assert len(calls) < len(full_calls) // 2
     assert actual['payload']['clear_verified'] is False
+
+
+def battle_scan(*keys, timer='1:02', labels=None, **guard):
+    context = SceneContext(keys)
+    read = context.run_recognition
+    miss = NS(hit=False, reco_id=1, raw_detail=dict(all=[], filtered=[], best=None))
+
+    def recognize(name, image):
+        if name == 'LabySceneBattleWords' and not set(keys).intersection(scene._BATTLE_WORDS):
+            return miss
+        if name == 'LabySceneBattleTimer':
+            word = dict(text=timer, score=.98, box=[1044, 15, 53, 29])
+            return NS(hit=True, reco_id=2, raw_detail=dict(filtered=[word]))
+        if name == 'LabySceneBattleLabels':
+            context.calls.append(name)
+            return labels if labels is not None else miss
+        return read(name, image)
+
+    context.run_recognition = recognize
+    args = dict(probe_kinds=list(scene._RULES), expect_battle=True) | guard
+    result = context.observer.analyze(context, NS(image=np.zeros((720, 1280, 3), np.uint8),
+                                                  custom_recognition_param=args))
+    return result.detail, context.calls
+
+
+def test_owned_battle_combines_title_misses_on_the_same_frame():
+    nodes = scene.scene_pipeline()
+    combined = nodes['LabySceneBattleLabels']
+    for key in scene._BATTLE_LABELS:
+        label = nodes['LabySceneWord_' + key]
+        assert scene._inside(label['roi'], combined['roi'])
+        assert label['expected'] in combined['expected']
+    detail, calls = battle_scan('BATTLE_IN_PROGRESS_MENU_BUTTON')
+    assert detail['kind'] == 'battle'
+    assert calls.count('LabySceneBattleLabels') == 1
+    assert not {'LabySceneWord_' + key for key in scene._BATTLE_LABELS}.intersection(calls)
+    assert {'LabySceneWord_DATE', 'LabySceneWord_DISCONNECT'} <= set(calls)
+
+
+@pytest.mark.parametrize('kwargs', [dict(timer=''), dict(timer='1:62'), dict(kind='battle'),
+                                    dict(expect_battle=False), dict(probe_kinds=['battle'])])
+def test_title_probe_requires_passive_owned_battle_and_timer(kwargs):
+    _, calls = battle_scan('BATTLE_IN_PROGRESS_MENU_BUTTON', **kwargs)
+    assert 'LabySceneBattleLabels' not in calls
+    if 'probe_kinds' not in kwargs:
+        assert 'LabySceneWord_CLEAR' in calls
+
+
+@pytest.mark.parametrize('keys', [('CLEAR',), ('TRANSITION',), ('JOINED','JOINED_CLOSE'),
+                                  ('WIN','NEXT'), ('DEFEAT',), ('DISCONNECT',), ('DATE',),
+                                  ('BATTLE_RESULT_REWARD_BANNER','BATTLE_RESULT_NEXT_BUTTON')])
+@pytest.mark.parametrize('labels', [NS(hit=True), NS(hit=False)])
+def test_battle_overlay_and_incomplete_title_probe_keep_original_classification(keys, labels):
+    evidence = ('BATTLE_IN_PROGRESS_MENU_BUTTON', *keys)
+    original, _ = recognize(evidence, scoped=True)
+    actual, calls = battle_scan(*evidence, labels=labels)
+    assert actual['kind'] == original['kind']
+    if set(keys).intersection(scene._BATTLE_LABELS):
+        assert 'LabySceneBattleLabels' in calls
+        assert 'LabySceneWord_' + keys[0] in calls

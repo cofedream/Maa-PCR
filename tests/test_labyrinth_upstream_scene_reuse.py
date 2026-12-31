@@ -29,7 +29,7 @@ class Batch:
 
 class Runtime:
     def __init__(self,pages):self.pages=list(pages);self.reads=0
-    def observe(self,timeout=scene_module.OBSERVATION_TIMEOUT_SECONDS,*,probe_kinds=None):
+    def observe(self,timeout=scene_module.OBSERVATION_TIMEOUT_SECONDS,*,probe_kinds=None,expect_battle=False):
         self.reads+=1
         if not self.pages:raise AssertionError('unexpected scene read')
         return self.pages.pop(0)
@@ -54,6 +54,43 @@ def unknown_boss_scene(key='BATTLE_RESULT_BOSS_SUMMARY_NEXT_BUTTON',score=.9):
                  frame_pixel_sha256='a'*64,same_frame=True,source='maa',
                  complete_map=False,clear_verified=False)
     return Scene('unknown',receipt(10),payload)
+
+
+@pytest.mark.parametrize('block_type', [2, 3])
+def test_victory_reuses_owned_page_once_and_click_rechecks_next(monkeypatch, block_type):
+    tasker, batch = owner(), Batch()
+    won = Scene('battle_victory', receipt(), dict(controls=dict(next=hit('NEXT'))))
+    runtime = Runtime([won])
+    adapter = actions(runtime, batch, tasker)
+    runner = AutoplayRunner(tasker, dict, runtime=runtime, actions=adapter)
+    route, node = SimpleNamespace(enter_id=7), SimpleNamespace(block_id=10201, block_type=block_type)
+    assert adapter.start_battle(route, node)['outcome'] == 'won'
+    result = runner._battle_following_scene(batch, route, node)
+    assert result is won and runner.last_scene is won
+    assert adapter.battle_result_scene is None and runtime.reads == 1
+
+    monkeypatch.setattr(autoplay_module.native, 'run', lambda *a, **kw: receipt(2, action=True))
+    perform_scene_action(tasker, result, 'settlement_next')
+    nodes = tasker.installed[-1]
+    guard = nodes['LabySceneActionGuard']['custom_recognition_param']
+    assert guard['kind'] == 'battle_victory' and guard['control_logical'] == 'next'
+    assert nodes['LabySceneActionOnce']['all_of'] == ['LabySceneActionControl', 'LabySceneActionGuard']
+
+
+@pytest.mark.parametrize('block_type,has_next', [(2, False), (3, False), (5, True), (8, True)])
+def test_victory_without_next_or_outside_regular_fights_still_reads_page(block_type, has_next):
+    tasker, batch = owner(), Batch()
+    controls = {'next': hit('NEXT')} if has_next else {}
+    following = Scene('item_reward', receipt(2), {})
+    runtime = Runtime([Scene('battle_victory', receipt(), dict(controls=controls)), following])
+    runtime.wait_for = lambda *args, **kwargs: runtime.observe()
+    batch.observation = lambda value, **kwargs: value
+    adapter = actions(runtime, batch, tasker)
+    runner = AutoplayRunner(tasker, dict, runtime=runtime, actions=adapter)
+    route, node = SimpleNamespace(enter_id=7), SimpleNamespace(block_id=10201, block_type=block_type)
+    assert adapter.start_battle(route, node)['outcome'] == 'won'
+    assert runner._battle_following_scene(batch, route, node) is following
+    assert runtime.reads == 2 and not tasker.installed
 
 
 def test_battle_result_reuses_upstream_template_pair_without_win_ocr():

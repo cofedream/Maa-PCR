@@ -242,7 +242,7 @@ class Settings:
         policy=Policy(**{k:tuple(x) if k.endswith('_bosses') else x for k,x in r.items()})
         if policy.split_budget:
             flags['reroll'] = flags['reroll'] and policy.score_max_rerolls > 0
-            target = policy.settlement_min_score or policy.target_score or SCORE_TARGETS[nums['difficulty'] - 1]
+            target = max(policy.target_score, policy.settlement_min_score) or SCORE_TARGETS[nums['difficulty'] - 1]
             policy = replace(policy, score_action='continuous' if policy.settlement_min_score else
                              'opening' if flags['reroll'] else 'hint', score_screening='smart',
                              score_max_rerolls=policy.score_max_rerolls if flags['reroll'] else 0,
