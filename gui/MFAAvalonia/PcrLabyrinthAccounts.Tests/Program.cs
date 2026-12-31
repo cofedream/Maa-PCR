@@ -800,7 +800,11 @@ try {
         openingPanel.IsExpanded=true; Dispatcher.UIThread.RunJobs(); System.Threading.Thread.Sleep(350); Dispatcher.UIThread.RunJobs();
         openingPanel.BringIntoView(); Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
         var guildOne=guiSettings.Goals[0];
-        foreach (var pick in guildOne.Pool.Take(3).ToArray()) pick.ToggleCommand!.Execute(null);
+        // 旧账号已有三人，先清空，再选择本用例要核对的角色。
+        foreach (var previousPick in guildOne.Slots.SelectMany(slot=>slot.Candidates).ToArray())
+            guildOne.Toggle(previousPick);
+        var selectedPicks=guildOne.Pool.Take(3).ToArray();
+        foreach (var pick in selectedPicks) pick.ToggleCommand!.Execute(null);
         Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
         var guildOneTexts=view.GetLogicalDescendants().OfType<TextBlock>().Where(node=>node.DataContext==guildOne).ToArray();
         Require(guildOne.HasCustomRoster && guildOne.PlanLabel=="已自定义"
@@ -814,9 +818,12 @@ try {
             "account_switch_updates_bound_plan_label: "+string.Join("|",guildOneTexts.Select(node=>node.Text)));
         guiSettings.SelectedAccount=guiSettings.Accounts[0];
         Dispatcher.UIThread.RunJobs(); view.UpdateLayout();
-        Require(guildOne.HasCustomRoster && guildOneTexts.Any(node=>node.Text=="已自定义")
-            && guildOne.Pool.Take(3).All(c=>c.IsSelected) && guildOne.Pool.Take(3).Select(c=>c.Badge).SequenceEqual(new[]{"1","2","3"}),
+        Require(guildOne.HasCustomRoster && guildOneTexts.Any(node=>node.Text=="已自定义"),
             "account_switch_back_restores_custom_plan_label");
+        Require(guildOne.Slots.Select(slot=>slot.Candidates.Single()).SequenceEqual(selectedPicks),
+            "account_switch_back_restores_selected_characters");
+        Require(selectedPicks.All(c=>c.IsSelected) && selectedPicks.Select(c=>c.Badge).SequenceEqual(new[]{"1","2","3"}),
+            "account_switch_back_restores_selection_badges");
         openingPanel.IsExpanded=false;
         var serverSelector=view.GetLogicalDescendants().OfType<ComboBox>().Single(control=>control.Name=="ServerSelector");
         Require(serverSelector.Items.OfType<PcrLabyrinthServer>().Take(2).Select(item=>item.Id).SequenceEqual(new[]{"cn-bilibili","cn-tencent"}),
