@@ -2,18 +2,17 @@
 
 Windows x64 的 PCR 国服自动化。提供“日常&扫荡”“黎明界bot”“公会战”和“打轴器”四个独立配置，使用 MaaFramework 识别页面和执行输入。
 
-## v0.4.3
+## v0.4.4
 
-**升级前请先打完当前局。** 黎明界点击「开始」会放弃已有进度。更新程序本身不会启动游戏任务。
+**升级前请先打完当前局。** 黎明界点击「开始」会放弃已有进度。
 
-- **黎明界**　适配国服 12.6.1 普通战、EX 和首领战的新版挑战面板，保留旧版识别。修复商店滚动回弹后误判货架变化的问题。遇到数据下载提示时停止操作，请先在游戏内下载并核对进度。
-- **角色数据**　修复国服更新后首次下载角色数据失败的问题，更新主库和头像时固定使用国服缓存。感谢 @cofedream 提供修复。
-- **更新**　修复 Windows 上其他程序读取版本清单时，文件名可能多出字符、导致升级失败的问题。此修复从新版更新器生效。用旧版升级前，请先关闭占用安装目录文件的程序。
-- **实测范围**　国服 B 服 MuMu 测试版分别启动日常和黎明界，已勾选的日常完成，难度 5 单局打完 16 场，结算 47,600 分。目标分数不保证达成。冷启动若提示 Mapping read failed，请先在设备页点「连接」再开始。
+- **公会战**　修复国服更新后「刷新资料」因版本不匹配而停止的问题。角色表新增静流（新年）和可可萝（向导幼君）。更新后请在账号资料页点「刷新资料」，读取完成后点「使用资料并返回」。角色表收录不代表已开放获取，也不代表新一期公会战已完成画面校准。
+- **选人识别**　可可萝（向导幼君）进入国服解锁表后，继续支持「导妈」「导可」等已有别名，并保留风属性。
+- **黎明界**　修复国服数据库移除旧专武表后，战斗估算无法加载角色数据的问题。新旧数据库均可读取两栏专武。
 
-v0.4.1 修复版可在「更新设置」检查更新，清单匹配时自动选增量包。其他版本请用「导入更新包」选择完整运行包，请勿直接覆盖原目录。
+v0.4.3 可在「更新设置」检查更新。安装清单匹配时会自动选择增量包。其他版本请用「导入更新包」选择完整运行包，请勿直接覆盖原目录。
 
-[完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.3/Maa-PCR-v0.4.3-win-x64.zip) · [v0.4.1 修复版增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.3/Maa-PCR-v0.4.1-to-v0.4.3.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.3/SHA256SUMS.txt) · [完整更新记录](CHANGELOG.md#v043)
+[完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/Maa-PCR-v0.4.4-win-x64.zip) · [v0.4.3 增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/Maa-PCR-v0.4.3-to-v0.4.4.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/SHA256SUMS.txt) · [完整更新记录](CHANGELOG.md#v044)
 
 ## 开始使用
 

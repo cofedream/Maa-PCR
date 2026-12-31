@@ -67,6 +67,19 @@ def test_build_catalog_keeps_aliases_when_db_name_already_matches(tmp_path):
     assert [row['aliases'] for row in result['characters']][:2] == [['日和莉'], ['优衣']]
 
 
+def test_new_official_unlock_preserves_existing_aliases_and_element(tmp_path):
+    db = tmp_path / '202612301934.db'
+    _official_database(db)
+    with sqlite3.connect(db) as cx:
+        cx.execute("INSERT INTO unit_data VALUES (137601, '可可萝（向导幼君）', 1, 200)")
+        cx.execute("INSERT INTO unlock_unit_condition VALUES (137601)")
+    rows = [row for row in dataset.build_catalog(db)['characters'] if row['id'] == '1376']
+    assert len(rows) == 1
+    assert rows[0]['name'] == rows[0]['officialName'] == '可可萝（向导幼君）'
+    assert {'可可萝(向导幼君)', '导妈', 'LGKokkoro'} <= set(rows[0]['aliases'])
+    assert rows[0]['attribute'] == 'WIND'
+
+
 def test_build_catalog_rejects_missing_or_unreadable_database(tmp_path):
     with pytest.raises(dataset.CharacterDataError, match='character_data_database_missing'):
         dataset.build_catalog(tmp_path / 'missing.db', _overrides())

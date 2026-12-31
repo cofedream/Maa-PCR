@@ -245,9 +245,10 @@ def build_catalog(db_path, overrides=None):
         if key in seen:
             continue
         seen.add(key)
-        override = overrides['characters'].get(key, {})
+        # A new unlock can promote a previously configured extra into the official roster.
+        override = overrides['characters'].get(key) or overrides['extraCharacters'].get(key, {})
         aliases = []
-        for word in (unit_name, *override.get('aliases', ())):
+        for word in (unit_name, override.get('name'), *override.get('aliases', ())):
             if type(word) is str and word.strip() and word not in aliases:
                 aliases.append(word)
         characters.append({
