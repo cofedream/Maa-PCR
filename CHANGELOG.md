@@ -1,5 +1,16 @@
 # 更新记录
 
+## v0.4.4
+
+[完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/Maa-PCR-v0.4.4-win-x64.zip) · [v0.4.3 增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/Maa-PCR-v0.4.3-to-v0.4.4.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/SHA256SUMS.txt)
+
+**升级前请先打完当前局。** 黎明界点击「开始」会放弃已有进度。
+
+- **公会战**　修复国服更新后「刷新资料」因版本不匹配而停止的问题。角色表新增静流（新年）和可可萝（向导幼君）。更新后请在账号资料页点「刷新资料」，读取完成后点「使用资料并返回」。角色表收录不代表已开放获取，也不代表新一期公会战已完成画面校准。
+- **选人识别**　可可萝（向导幼君）进入国服解锁表后，继续支持「导妈」「导可」等已有别名，并保留风属性。
+
+v0.4.3 可在「更新设置」检查更新。安装清单匹配时会自动选择增量包。其他版本请用「导入更新包」选择完整运行包，请勿直接覆盖原目录。
+
 ## v0.4.3
 
 [完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.3/Maa-PCR-v0.4.3-win-x64.zip) · [v0.4.1 修复版增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.3/Maa-PCR-v0.4.1-to-v0.4.3.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.3/SHA256SUMS.txt)
