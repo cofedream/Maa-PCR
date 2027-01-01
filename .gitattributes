@@ -1,2 +1,3 @@
 # Keep release inventory hashes stable across Windows and Linux checkouts.
-* -text
+# Recognize CRLF terminators in whitespace checks without converting files.
+* -text whitespace=cr-at-eol
