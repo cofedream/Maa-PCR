@@ -68,7 +68,8 @@ def visit():
 
     def propose():
         selected = dict(case.original['items'][case.slot])
-        fields = dict(enter_id=1, item_id='1:40601:0:0:' + selected['item_id'], phase='shop_confirmation')
+        identity = selected['relic']['relic_id'] if selected['kind'] == 'relic' else selected['item_id']
+        fields = dict(enter_id=1, item_id='1:40601:0:0:' + identity, phase='shop_confirmation')
         return adapter._propose_item(batch, enter_id=1, current=case.original, receipt=reading(case.original, 10),
                                      selected=selected, fields=fields)
 
@@ -292,7 +293,7 @@ def test_bottom_scroll_does_not_accept_a_different_card(visit, monkeypatch):
     assert not visit.inputs
 
 
-def _scroll_readings(visit, monkeypatch, frames, balance=7820):
+def _scroll_readings(visit, monkeypatch, frames, balance=7820, target="bottom"):
     frames = iter(frames)
     monkeypatch.setattr('pcr_maa.labyrinth.autoplay._poll_pause', lambda *args: None)
     visit.adapter._scroll = lambda *_: {'native_ok': True}
@@ -304,7 +305,7 @@ def _scroll_readings(visit, monkeypatch, frames, balance=7820):
         return value, receipt
 
     visit.adapter._capture = capture
-    return visit.adapter._change_row(visit.batch, 1, 50701, dict(balance=balance), 'bottom')
+    return visit.adapter._change_row(visit.batch, 1, 50701, dict(balance=balance), target)
 
 
 @pytest.mark.parametrize('sold_count,coins,role', [(1, 9475, '坦克'), (2, 1800, '增益')])
@@ -373,3 +374,75 @@ def test_bottom_scroll_unreadable_shelf_times_out_without_proposal(visit, monkey
     assert 1 < len(visit.reads) < 30
     assert not visit.inputs
     assert all(row['operation'] == 'shop_scroll' for row in visit.batch.journal.events())
+
+
+def top_shelf(y=338):
+    value = dict(shelf(y), viewport='top', stock_state='ready')
+    for i, name in enumerate(('杀戮之矛', '裂空拳套')):
+        value['items'][i] = dict(kind='relic', slot=i, name=name, price=1350, balance=7820,
+            box=value['buttons'][str(i)]['box'], verified=True, currency='run_coins',
+            purchasable=True, rarity=1, current_stacks=8, catalog_id=13001+2*i,
+            relic=dict(relic_id=name, mark='暴击', bonus=1, recognized=True))
+    return value
+
+
+@pytest.mark.parametrize('delta,reads', [(0,2), (5,2), (6,3), (7,3), (12,3)])
+def test_top_scroll_needs_stable_boxes_before_replanning(visit, monkeypatch, delta, reads):
+    first = top_shelf(338+delta)
+    first['items'][0]['catalog_match'] = {'score': .98}
+    result, receipt = _scroll_readings(visit, monkeypatch, [first, top_shelf(), top_shelf()], target='top')
+    assert receipt['task_id'] == reads and result == top_shelf()
+    assert not visit.inputs
+
+
+@pytest.mark.parametrize('change', ['name','price','catalog_id','current_stacks','unknown','wallet',
+                                    'sold','missing','other_page','unreadable','same_price_swap'])
+def test_top_scroll_resets_on_uncertain_or_changed_frame(visit, monkeypatch, change):
+    gap = top_shelf()
+    if change == 'unknown':
+        gap['stock_state'] = 'unknown'
+    elif change == 'wallet':
+        gap['balance_reads'][0] = 1
+    elif change == 'sold':
+        gap['buttons']['1'] = dict(sold=True, enabled=False)
+        del gap['items'][1]
+    elif change == 'missing':
+        del gap['buttons']['2']
+    elif change == 'other_page':
+        gap['state'] = 'confirmation'
+    elif change == 'unreadable':
+        gap = None
+    elif change == 'same_price_swap':
+        a,b = gap['items'][:2]
+        gap['items'][:2] = [dict(b, slot=0, box=a['box']), dict(a, slot=1, box=b['box'])]
+    else:
+        gap['items'][1][change] = '别的遗物' if change == 'name' else 42
+    _, receipt = _scroll_readings(visit, monkeypatch, [top_shelf(), gap, top_shelf(), top_shelf()], target='top')
+    assert receipt['task_id'] == 4 and not visit.inputs
+
+
+def test_top_scroll_respects_stop_before_replanning(visit, monkeypatch):
+    visit.batch.stopped = lambda: bool(visit.reads)
+    with pytest.raises(BatchStopped, match='^stopped$'):
+        _scroll_readings(visit, monkeypatch, [top_shelf(), top_shelf()], target='top')
+    assert not visit.inputs
+
+
+def test_upper_miss_records_the_target_without_retry_or_payment(visit, monkeypatch):
+    messages = []
+    monkeypatch.setattr(shop.player_log, 'text', messages.append)
+    visit.original = top_shelf()
+    with pytest.raises(BatchStopped, match='^native_input_not_sent$'):
+        visit.propose()
+    assert any('第 2 格 裂空拳套' in m and '1350 币' in m and '[688, 338' in m for m in messages)
+    assert len(visit.inputs) == 1 and not visit.reads
+    assert all(e['operation'] == 'shop_proposal' for e in visit.batch.journal.events())
+
+
+def test_upper_shelf_never_stabilizes_no_proposal(visit, monkeypatch):
+    from itertools import cycle
+    clock = iter(range(1000))
+    monkeypatch.setattr(native, 'active_now', lambda: next(clock))
+    with pytest.raises(BatchStopped, match='^shop_scroll_readback_unknown$'):
+        _scroll_readings(visit, monkeypatch, cycle([top_shelf(345), top_shelf()]), target='top')
+    assert len(visit.reads) > 2 and not visit.inputs

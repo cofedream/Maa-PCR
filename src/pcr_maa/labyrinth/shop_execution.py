@@ -491,6 +491,43 @@ def _verified_shop_balance(reading):
             and all(n is None or type(n) is int and n == amount for n in reads))
 
 
+def _top_shelf(reading):
+    """Compare the physical slots, ignoring OCR confidence and icon match scores."""
+    if (reading.get('source') != 'maa' or reading.get('status') != 'observed'
+            or reading.get('stock_state') not in ('ready', 'exhausted')
+            or not _verified_shop_balance(reading)):
+        return None
+    buttons, items = reading.get('buttons'), reading.get('items')
+    if not isinstance(buttons, dict) or len(buttons) != 3 or not isinstance(items, list):
+        return None
+    identity, boxes = [], []
+    cards = {}
+    for item in items:
+        slot = item.get('slot')
+        if (type(slot) is not int or slot not in range(3) or slot in cards
+                or item.get('balance') != reading['balance'] or item.get('verified') is not True):
+            return None
+        cards[slot] = item
+    for slot in range(3):
+        button = buttons.get(str(slot), buttons.get(slot))
+        if not isinstance(button, dict) or type(button.get('enabled')) is not bool:
+            return None
+        item = cards.get(slot)
+        if button.get('sold'):
+            if button['enabled'] or item is not None:
+                return None
+            identity.append('sold')
+            continue
+        box = button.get('box')
+        if not _box(box) or (item is not None and item.get('box') != box):
+            return None
+        # Disabled controls and special cards without a series can have no offer.
+        facts = {k: v for k, v in (item or {}).items() if k not in ('box', 'catalog_match')}
+        identity.append((button['enabled'], facts))
+        boxes.extend(box)
+    return (reading['stock_state'], identity), boxes
+
+
 def _bottom_imprint_row(reading):
     """Bind all three slots, including sold seals. Only the button boxes may move."""
     if (not isinstance(reading, dict) or reading.get('source') != 'maa' or reading.get('status') != 'observed'
@@ -731,6 +768,7 @@ class ShopRecognition(CustomRecognition):
                     payload['stock_state']=_stock_state(words,buttons,items)
                 payload['viewport'] = viewport
                 if guard.get('viewport') is not None and guard['viewport'] != viewport:
+                    self.proposal_miss = '货架位置变化'
                     return self.AnalyzeResult(None, payload)
                 payload.update(balance=balance,items=[dict(i,relic=dict(relic_id=i['relic'].relic_id,mark=i['relic'].mark,bonus=i['relic'].bonus,recognized=True)) if i['kind']=='relic' else i for i in items])
             except BatchStopped:return self.AnalyzeResult(None,dict(payload,status='unknown'))
@@ -747,6 +785,7 @@ class ShopRecognition(CustomRecognition):
                 return self.AnalyzeResult(None,payload)
             if param.get('purchase_balance') is not None and (
                     state != 'shop' or balance != param['purchase_balance']):
+                self.proposal_miss = '页面或余额变化'
                 return self.AnalyzeResult(None,payload)
             if param.get('dialog_balance') is not None:
                 try: current_balance = refresh_dialog_balance(payload)
@@ -764,11 +803,22 @@ class ShopRecognition(CustomRecognition):
             if param.get('name'):
                 if state=='shop':
                     item=next((i for i in payload.get('items',()) if i['slot']==param.get('slot')),None)
-                    if (item is None or not item['purchasable'] or item['name']!=param['name']
-                            or viewport in ('middle', 'unknown') or payload.get('stock_state') == 'unknown'
-                            or (param.get('purchase_box') is not None and
-                                any(abs(a-b)>5 for a,b in zip(item['box'], param['purchase_box'])))
-                            or param.get('price') is not None and item['price']!=param['price']):
+                    wanted = param.get('purchase_box')
+                    if item is None or not item['purchasable']:
+                        miss = '该格缺失或不可购买'
+                    elif item['name'] != param['name']:
+                        miss = '商品名不一致'
+                    elif viewport in ('middle', 'unknown') or payload.get('stock_state') == 'unknown':
+                        miss = '货架未读全'
+                    elif wanted is not None and any(abs(a-b)>5 for a,b in zip(item['box'], wanted)):
+                        delta = max(abs(a-b) for a,b in zip(item['box'], wanted))
+                        miss = f"按钮偏差 {delta} 像素，当前框 {item['box']}"
+                    elif param.get('price') is not None and item['price'] != param['price']:
+                        miss = '价格变化'
+                    else:
+                        miss = None
+                    if miss:
+                        self.proposal_miss = miss
                         return self.AnalyzeResult(None,payload)
                 else:
                     kind='relic' if param.get('mark') is not None else 'role_imprint' if imprint_identity(param['name']) else None
@@ -782,7 +832,9 @@ class ShopRecognition(CustomRecognition):
                 self.icon_capture.icon=None
                 if param.get('name') and item['kind']=='relic':
                     captured=context.run_recognition('LabyShopSelectedIconCapture',argv.image)
-                    if captured is None or not captured.hit:return self.AnalyzeResult(None,payload)
+                    if captured is None or not captured.hit:
+                        self.proposal_miss = '未能截取遗物图标'
+                        return self.AnalyzeResult(None,payload)
         return self.AnalyzeResult([0,0,1280,720],dict(payload,status='observed'))
 
 def _readback(receipt, entry=NODE):
@@ -840,7 +892,7 @@ class MaaShop:
                 if error.args!=('shop_readback_unknown',):raise
                 return None,None
 
-    def _wait_state(self,batch,expected,*,accept=None,reason='shop_readback_unknown'):
+    def _wait_state(self,batch,expected,*,accept=None,reason='shop_readback_unknown',on_gap=None):
         from .autoplay import _poll_pause
         deadline=min(native.RUN_DEADLINE.get(),native.active_now()+30)
         token=native.RUN_DEADLINE.set(deadline)
@@ -850,6 +902,7 @@ class MaaShop:
                 batch.checkpoint()
                 checked=native.active_now()
                 if checked>=deadline:raise BatchStopped(reason)
+                observed = False
                 try:current,receipt=self._capture_bounded(min(SHOP_READ_BUDGET,deadline-checked))
                 except BatchStopped as error:
                     if error.args!=('shop_readback_unknown',):raise
@@ -865,8 +918,12 @@ class MaaShop:
                 else:
                     if current is not None:
                         batch.checkpoint();observations+=1
-                        if (native.active_now()<deadline and current['state']==expected
-                                and (accept is None or accept(current))):return current,receipt
+                        if native.active_now()<deadline and current['state']==expected:
+                            if accept is None or accept(current):
+                                return current,receipt
+                            observed = True
+                if not observed and on_gap is not None:
+                    on_gap()
                 _poll_pause(self.tasker,batch,'LabyShopPollSpacing',reason)
         except RuntimeError as error:
             if not native.wait_timeout(error):raise
@@ -974,23 +1031,43 @@ class MaaShop:
             raise BatchStopped('shop_scroll_unknown')
         return receipt
 
-    def _change_row(self, batch, enter_id, block_id, current, target):
+    def _change_row(self, batch, enter_id, block_id, current, target, *, allow_partial_top=False):
         fields = dict(enter_id=enter_id, block_id=block_id, navigation_target=target)
         def send(oid):
             sent = self._scroll(current, target)
             return self.stamp(operation_id=oid, **fields, native=sent, input_native=sent,
                               input_action_verified=True, source='maa')
         clicked = batch.transaction('shop_scroll', fields, send)
-        # The scrollbar can reach bottom a frame before the cards stop bouncing.
-        # Confirm the same shelf twice before a new proposal can be journaled.
+        # The scrollbar reaches either end before the cards stop moving.
         previous = None
         consecutive = False
+        def gap():
+            nonlocal consecutive
+            consecutive = False
+
         def arrived(obs):
             nonlocal previous, consecutive
             if obs.get('viewport') != target or obs.get('balance') != current['balance']:
-                consecutive = False
+                gap()
                 return False
-            if target != 'bottom':
+            if target == 'top':
+                # Area four may only leave this unquotable row, never buy from it.
+                if allow_partial_top and obs.get('stock_state') == 'unknown':
+                    return True
+                shelf = _top_shelf(obs)
+                if shelf is None:
+                    gap()
+                    return False
+                prior, previous = previous, shelf
+                if not consecutive:
+                    consecutive = True
+                    return False
+                if prior[0] != shelf[0]:
+                    return False
+                shift = max((abs(a-b) for a,b in zip(prior[1], shelf[1])), default=0)
+                if shift > 5:
+                    batch.emit_log(f'上排购买按钮仍在移动（偏差 {shift} 像素），等待货架稳定')
+                    return False
                 return True
             cards = _bottom_imprint_row(obs)
             # A grey button without its sold seal is an incomplete read, not
@@ -1012,7 +1089,7 @@ class MaaShop:
                        for a, b in zip(row['box'], cards[i]['box']))
 
         after, receipt = self._wait_state(batch, 'shop', accept=arrived,
-            reason='shop_scroll_readback_unknown')
+            reason='shop_scroll_readback_unknown', on_gap=gap)
         batch.observation(self.stamp(operation_id=clicked['operation_id'], **fields, native=receipt,
             input_native=clicked['input_native'], source='maa'), **fields)
         return after, receipt
@@ -1020,8 +1097,15 @@ class MaaShop:
     def _propose_item(self, batch, *, enter_id, current, receipt, selected, fields):
         """Open a quote. A failed recognition may refresh a bottom imprint's location once."""
         def proposal(oid):
-            sent = self._input('shop', selected['box'], name=selected['name'], price=selected['price'],
-                               purchase_balance=current['balance'])
+            self.observer.proposal_miss = None
+            try:
+                sent = self._input('shop', selected['box'], name=selected['name'], price=selected['price'],
+                                   purchase_balance=current['balance'])
+            except native.NativeInputNotSent:
+                reason = self.observer.proposal_miss or '未取得明确的校验原因'
+                player_log.text(f"商店未点击 · 第 {selected['slot']+1} 格 {selected['name']}，"
+                                f"{selected['price']} 币，目标框 {selected['box']}，最后校验记录：{reason}")
+                raise
             return self.stamp(operation_id=oid, **fields, native=sent, input_native=sent,
                               input_action_verified=True, source='maa')
 
@@ -1336,7 +1420,8 @@ class MaaShop:
                                    roster=roster, mode=mode, focus=locked_focus, need=need)
                 if plan.offer is not None and not any(plan.offer is item for item in items):
                     target = 'top' if viewport == 'bottom' else 'bottom'
-                    current, receipt = self._change_row(batch, enter_id, block_id, current, target)
+                    current, receipt = self._change_row(batch, enter_id, block_id, current, target,
+                                                        allow_partial_top=area == 4)
                     continue
                 selected = plan.offer
                 # The first three cards can hide the entire random-imprint row.
@@ -1349,7 +1434,8 @@ class MaaShop:
                     continue
                 if not selected and viewport == 'bottom':
                     lower_floor = refresh_floor(items)
-                    current, receipt = self._change_row(batch, enter_id, block_id, current, 'top')
+                    current, receipt = self._change_row(batch, enter_id, block_id, current, 'top',
+                                                        allow_partial_top=area == 4)
                     continue
                 if can_refresh and not ordinary and not current.get('refresh_known', True):
                     current, receipt = self._wait_state(batch, 'shop',
