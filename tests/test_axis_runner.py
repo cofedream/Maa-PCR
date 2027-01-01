@@ -4183,15 +4183,47 @@ def test_monitor_stops_when_the_countdown_makes_no_progress(
 def test_monitor_waits_for_the_delay_point_then_sleeps_its_delay(
         calibration, tmp_path, monkeypatch, delay_ms):
     sleeps = []
-    monkeypatch.setattr(module.time, 'sleep', lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(module.time, 'monotonic', lambda: sum(sleeps))
+    monkeypatch.setattr(module.time, 'sleep', sleeps.append)
     request = axis_request_for([row(71, 0, delay_ms=delay_ms)])
     runner = axis_runner(calibration, request, tmp_path)
-    ticks = iter([ready_tick(72), ready_tick(71)])
+    ticks = iter([ready_tick(72), ready_tick(71), ready_tick(69)])
     runner._poll_tick = lambda: next(ticks)
     tick = runner._monitor_row(dict(remaining_seconds=71, unit_id=0, delay_ms=delay_ms),
         axis_contract.slots_of(request))
-    assert tick['remaining_seconds'] == 71
-    assert sleeps[-1] == delay_ms / 1000
+    assert tick['remaining_seconds'] == (69 if delay_ms > 1000 else 71)
+    assert sum(sleeps[1:]) == pytest.approx(delay_ms / 1000)
+
+
+def test_long_delay_honours_stop_before_resuming(calibration, tmp_path, monkeypatch):
+    request = axis_request_for([row(71, 0, delay_ms=60_000)])
+    runner = axis_runner(calibration, request, tmp_path)
+    runner._poll_tick = lambda: ready_tick(71)
+    sleeps = []
+    monkeypatch.setattr(module.time, 'sleep', sleeps.append)
+
+    def checkpoint():
+        if sleeps:
+            raise RuntimeError('owner_stopped')
+
+    runner.checkpoint = checkpoint
+    with pytest.raises(RuntimeError, match='owner_stopped'):
+        runner._monitor_row(dict(remaining_seconds=71, unit_id=0, delay_ms=60_000),
+            axis_contract.slots_of(request))
+    assert sum(sleeps) <= .2
+
+
+def test_battle_ends_during_long_delay(calibration, tmp_path, monkeypatch):
+    request = axis_request_for([row(71, 0, delay_ms=5000)])
+    runner = axis_runner(calibration, request, tmp_path)
+    ticks = iter([ready_tick(71), dict(page='result', result=True)])
+    runner._tick = lambda: next(ticks)
+    sleeps = []
+    monkeypatch.setattr(module.time, 'monotonic', lambda: sum(sleeps))
+    monkeypatch.setattr(module.time, 'sleep', sleeps.append)
+    with pytest.raises(module.AxisBattleFinished):
+        runner._monitor_row(dict(remaining_seconds=71, unit_id=0, delay_ms=5000),
+            axis_contract.slots_of(request))
 
 
 def test_state_step_applies_the_absolute_state_and_updates_tracking(calibration, tmp_path):
@@ -5552,27 +5584,19 @@ def test_return_mode_auto_start_and_warning_speak_return_time(calibration, tmp_p
     assert events == ['configure', 'AXStartBattle', 'AXCarryConfirm', 'AXOpenMenu']
 
 
-def test_return_mode_auto_clicks_formal_and_carry_dialogs(calibration,
-        tmp_path, monkeypatch):
-    messages = []
-    monkeypatch.setattr(module.player_log, 'text', messages.append)
-    request = return_axis_request([row(85, UNITS[0])])
+@pytest.mark.parametrize('seconds', [70, 90])
+@pytest.mark.parametrize('prefix', [[], ['AXPage_support_confirm'], ['AXPage_carry_confirm']])
+def test_return_mode_never_confirms_a_normal_ticket(calibration, tmp_path, seconds, prefix):
+    request = axis_request_for([row(85, UNITS[0])], start_page='formation',
+        start_scene='clan_formal', battle_seconds=seconds, return_mode=True)
     runner, events, _ = start_script_runner(calibration, request, tmp_path,
-        pages=['AXPage_formation', 'AXPage_formal_confirm', 'AXPage_carry_confirm',
-            'AXPage_battle', 'AXPage_paused'],
+        pages=['AXPage_formation', *prefix, 'AXPage_formal_confirm'],
         choose=scene_choose(AXTrainingStart='AXTrainingStart'))
-    runner.read_clock = lambda: 70
+    runner.pause_for_user = lambda: dict(attempted=True, paused=False, page=None)
     result = runner.run_startup()
-    assert result['outcome'] == 'complete' and result.get('error') is None
-    assert result['player_start_required'] is False
-    assert result['battle_start'] == 'sent'
-    assert events == ['configure', 'AXStartBattle', 'AXFormalConfirm', 'AXCarryConfirm',
-        'AXOpenMenu']
-    assert sum('检测到“团队战开始确认”（将消耗挑战次数）' in message
-        for message in messages) == 1
-    assert sum('检测到“团队战开始确认：使用返还时间”' in message
-        for message in messages) == 1
-    assert not any('返还时间确认框' in message for message in messages)
+    assert result['outcome'] == 'stopped'
+    assert result['error'] == 'axis_runner_return_ticket_mismatch'
+    assert 'AXFormalConfirm' not in events
 
 
 @pytest.mark.parametrize('seconds,clock', [

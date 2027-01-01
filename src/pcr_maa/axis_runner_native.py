@@ -1252,6 +1252,8 @@ def _stop_notice(reason, readback=None):
         return '返时刀本次未开始：返时模式必须从队伍编组页开始。请在游戏内手动选好“使用延长时间”并停在编队页后重试，本次未发出任何输入。'
     if reason.startswith('axis_runner_battle_seconds_invalid'):
         return '返时时间设置无效：只有公会战正式战与模拟战可以填写 6 到 90 秒的返时时间，训练模式固定 90 秒。本次未发出任何输入。'
+    if reason == 'axis_runner_return_ticket_mismatch':
+        return '本次选择了返时刀，游戏却提示消耗挑战次数。已停止，未点击确认，请核对返还时间。'
     if reason == 'axis_runner_carry_time_unverified':
         return '仅支持 90 秒普通刀。检测到返还时间确认框，程序已停止，未确认使用返还时间。'
     if reason == 'axis_runner_manual_start_timeout':
@@ -1789,10 +1791,7 @@ class NativeAxisRunner:
     def _await_battle(self, *, clan, manual):
         # One bounded wait covers player input and every intervening dialog.
         # Support precedes a possible spend dialog. It may be confirmed once.
-        # Formal auto-start confirms both the ordinary spend dialog and, in
-        # return-time mode, the carry dialog once each. A T=90 formal fight that
-        # unexpectedly shows the carry dialog still stops instead of spending
-        # return time. A return-time simulation has no carry dialog: it clicks
+        # Only confirm the selected spend type, even for an explicit T=90. A return-time simulation has no carry dialog: it clicks
         # 模拟战开始 and enters battle directly. Only a training formation start
         # waits for the player.
         waiting_for_player = manual
@@ -1840,11 +1839,10 @@ class NativeAxisRunner:
             if hit == 'AXPage_formal_confirm':
                 if self.start_scene != START_SCENE_CLAN_FORMAL:
                     raise RuntimeError('axis_runner_training_formal_dialog')
+                if self.return_mode:
+                    raise RuntimeError('axis_runner_return_ticket_mismatch')
                 if manual:
-                    if self.return_mode:
-                        player_log.text('打轴器：请在游戏内确认本次返时刀后点“战斗”，程序不会点击开战确认。')
-                    else:
-                        player_log.text('打轴器：确认是本次普通刀后，请在游戏内点“战斗”。')
+                    player_log.text('打轴器：确认是本次普通刀后，请在游戏内点“战斗”。')
                     targets = ['AXPage_battle', 'AXPage_carry_confirm']
                     continue
                 player_log.text('打轴器：检测到“团队战开始确认”（将消耗挑战次数），正在点击“战斗”。')
@@ -2601,8 +2599,20 @@ class NativeAxisRunner:
                     raise RuntimeError(f'axis_runner_miss:passed_second:{target}:{remaining}')
                 # No UB gauge exists for a 跳秒 row; pause after the row's own
                 # delay so the recorded second has already played out.
-                time.sleep(row['delay_ms'] / 1000)
-                return tick
+                delay = row['delay_ms'] / 1000
+                if delay <= 1:
+                    time.sleep(delay)
+                    return tick
+                deadline = time.monotonic() + delay
+                while (left := deadline - time.monotonic()) > 0:
+                    time.sleep(min(left, .2))
+                    self.checkpoint()
+                # A long wait can outlast combat. Verify the HUD before using
+                # the cached menu position; _poll_tick handles the result page.
+                while (fresh := self._poll_tick()) is None:
+                    self.checkpoint()
+                    time.sleep(MONITOR_SLEEP)
+                return fresh
         slot = display.index(unit_id)
         early = None
         washed_wait = 0
