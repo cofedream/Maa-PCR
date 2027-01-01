@@ -186,6 +186,38 @@ def test_normal_when_ex_is_too_risky_and_override_stays_first(event):
     assert select(event, context(), planner=forced).choice.choice_id == event*10+2
 
 
+@pytest.mark.parametrize('mode', ['smart_score', 'value'])
+@pytest.mark.parametrize('roster', [('1075', '1119', '1351'), ('1075', '1119', '1351', '1211')])
+def test_opening_arena_prefers_normal_with_short_roster(mode, roster):
+    forecast = replace(context(units=len(roster)), area=1, battle={'revive_available': True})
+    planner = Planner(NS(profiles={}), route_mode=mode)
+    pick = select(1105, forecast, planner=planner, owned=roster)
+    assert pick.choice.choice_id == 11051
+    assert '不足 5 人' in pick.explanation and '70%' not in pick.explanation
+
+
+def test_opening_arena_respects_manual_choice_and_controls():
+    roster = ('1075', '1119', '1351', '1211')
+    f = EventForecast(area=1)
+    manual = Planner(NS(profiles={}), event_choice_overrides={1105: 11052})
+    assert select(1105, f, planner=manual, owned=roster).choice.choice_id == 11052
+    assert select(1105, f, owned=roster, disabled=[11051]).choice.choice_id == 11052
+    assert select(1105, f, owned=roster, rejected=[11051]).choice.choice_id == 11052
+    assert select(1105, f, owned=roster, disabled=[11052]).choice.choice_id == 11051
+    assert select(1105, f, owned=roster + ('1211',)).choice.choice_id == 11051
+    assert select(1105, f, owned=roster, planner=Planner(NS(profiles={}), normal_win_rate=0)).choice.choice_id == 11052
+
+
+def test_opening_arena_uses_the_current_area_and_full_count_when_known():
+    roster = ('1075', '1119', '1351', '1211')
+    f = EventForecast(area=1)
+    assert select(1105, f, owned=roster + ('1001',)).choice.choice_id == 11052
+    assert select(1105, f, owned=()).choice.choice_id == 11052
+    assert select(1105, replace(f, state={'units': 5}), owned=roster).choice.choice_id == 11052
+    assert select(1105, replace(f, state={'units': 4})).choice.choice_id == 11051
+    assert select(1105, replace(f, area=2), owned=roster).choice.choice_id == 11052
+
+
 def test_event_fight_both_choices_use_same_nn_evidence_and_revival(monkeypatch):
     def risks(ids, **kw):
         return {uid: BattleRisk(.5 if BATTLES[uid][0] else .01, 'nn_candidate_pool', '', 12, 36.) for uid in ids}

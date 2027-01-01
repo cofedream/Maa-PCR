@@ -1005,7 +1005,10 @@ def character_pipeline(namespace):
             roi=FILTER_ROIS[page]
             nodes[namespace+page+'Filter'+name]=dict(recognition='OCR',roi=roi,expected=('^有效(?:效果)?$' if name=='EFFECTIVE_EFFECT' else '^'+text+'$'),threshold=_FILTER_THRESHOLD,
                 action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
-    nodes[namespace+'EffectiveEmptyNotice']=dict(recognition='OCR',roi=[525,250,260,230],expected='^[!！]?未搜索到该角色(?:。)?$',threshold=.8,action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
+    # The red alert icon can be read as ①. Still require the entire empty-list message.
+    nodes[namespace+'EffectiveEmptyNotice']=dict(recognition='OCR',roi=[525,250,260,230],
+        expected='^[!！①]?未搜索到该角色(?:。)?$',threshold=.8,action='DoNothing',next=[],
+        timeout=1000,pre_delay=0,post_delay=0)
     for i,box in enumerate(BOSS_TABS,1):
         nodes[namespace+'BossTabLabel'+str(i)]=dict(recognition='OCR',roi=list(box),expected='^队伍'+str(i)+'$',threshold=.8,
             action='DoNothing',next=[],timeout=1000,pre_delay=0,post_delay=0)
