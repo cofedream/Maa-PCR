@@ -183,7 +183,7 @@ class CheckedCapture(CustomController):
             result = native.wait_job(self.transport.post_shell(cmd, timeout=5000), seconds=6)
             if result.succeeded and self._live():
                 return result.get()
-        except Exception:
+        except Exception as exc:
             self._fail('shell_' + type(exc).__name__)
         if not self.failed:
             self._fail('shell_query_failed')
