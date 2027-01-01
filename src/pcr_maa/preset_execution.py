@@ -13,6 +13,11 @@ from .daily_goal import evaluate_daily_goal
 from .preset_scan import key, identity_key
 
 
+# The preset footer and per-stage daily counters are separate controls.
+DEFAULT_COUNT_LIMIT = 10
+DEEP_DAILY_LIMITS = (10, 15)
+
+
 def identity_ok(rows, kind):
     if kind not in ('deep', 'hard', 'very_hard', 'normal') or not rows or len({key(r) for r in rows}) != len(rows):
         return False
@@ -25,7 +30,9 @@ def identity_ok(rows, kind):
                     or row.get('limit') is not None):
                 return False
         elif kind == 'deep':
-            if row.get('category') != '深域关卡' or row.get('difficulty') is not None or row.get('limit') != 10:
+            if (row.get('category') != '深域关卡' or row.get('difficulty') is not None
+                    or type(row.get('limit')) is not int or row['limit'] not in DEEP_DAILY_LIMITS
+                    or row['limit'] != rows[0]['limit']):
                 return False
         else:
             if row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}[kind]:
@@ -35,6 +42,15 @@ def identity_ok(rows, kind):
             if row.get('limit') not in limits.get(row.get('category'), ()):
                 return False
     return True
+
+
+def count_edit_limit(rows, *, normal):
+    if normal:
+        return 999
+    # Only a consistent deep selection can extend the finite count editor.
+    if identity_ok(rows, 'deep'):
+        return rows[0]['limit']
+    return DEFAULT_COUNT_LIMIT
 
 
 def assess(reading, preset, context):
@@ -525,7 +541,8 @@ def execute_one(port, preset, context, journal, *, execute=False, preview=False,
                 if not fresh():
                     report['outcome'] = 'need_new_observation'
                     return report
-                if type(original) is not int or not 1 <= original <= (999 if normal else 10):
+                limit = count_edit_limit(reading['rows'], normal=normal)
+                if type(original) is not int or not 1 <= original <= limit:
                     report['outcome'] = 'count_fit_original_unknown'
                     return report
                 if original == target:
