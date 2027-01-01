@@ -738,7 +738,7 @@
       "zh-Hans": "^[·•]?强敌出现$"
     },
     "labyrinth.filter.empty_notice": {
-      "zh-Hans": "^[!！]?未搜索到该角色(?:。)?$"
+      "zh-Hans": "^[!！①]?未搜索到该角色(?:。)?$"
     },
     "labyrinth.download_error.title": {
       "zh-Hans": "^下载错误$"

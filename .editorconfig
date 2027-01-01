@@ -1,0 +1,29 @@
+root = true
+
+# Git preserves file bytes for release checks. Apply these defaults on edit only.
+[*.{py,pyi,cs,cpp,h,ps1,sh,axaml,xaml,csproj,vcxproj,props,targets,xml,json,toml,yml,yaml,md}]
+end_of_line = lf
+insert_final_newline = true
+
+[*.{py,pyi,cs,cpp,h}]
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml}]
+indent_style = space
+indent_size = 2
+
+[*.{bat,cmd}]
+end_of_line = crlf
+insert_final_newline = true
+
+[.editorconfig]
+end_of_line = lf
+insert_final_newline = true
+
+# Preserve upstream files, hashed assets and historical update payloads.
+[{assets,vendor,third_party,licenses,delivery,scripts/hotfix_baselines,scripts/v026_short_path_update}/**]
+end_of_line = unset
+insert_final_newline = unset
+indent_style = unset
+indent_size = unset
