@@ -127,6 +127,16 @@ class Planner:
                         else self.normal > 0 or self.extreme == 0)
             uid = next(i for i in eligible if BATTLES[i][0] == ordinary)
             why = '按稳妥路线的胜率设置' if self.route_mode == 'stable' else '按快速路线设置'
+        elif all(i in BATTLES for i in eligible) and self.normal > 0:
+            # Both victories award a recruit. Before we have a full team the
+            # model cannot rate EX, so do not use its generic rate to chase a relic.
+            area = forecast.area if forecast.area is not None else self.area
+            owned = frozenset(owned)
+            units = forecast.state.get('units')
+            size = max(len(owned), units if type(units) is int else 0)
+            if area == 1 and 0 < size < 5:
+                uid = next(i for i in eligible if BATTLES[i][0])
+                why = '第一区队伍不足 5 人，优先普通战，获胜后补充角色'
         result = Evaluation(0., 0., 0., '')
         if uid is None:
             rows = self.evaluations(eligible, owned, forecast=forecast)
