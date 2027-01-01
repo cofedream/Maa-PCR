@@ -7,7 +7,7 @@ from maa.custom_recognition import CustomRecognition
 
 from . import native
 from .frame_recognition import same_frame_context
-from .preset_execution import DEFAULT_COUNT_LIMIT, count_edit_limit, identity_ok
+from .preset_execution import DEFAULT_COUNT_LIMIT, count_edit_limit
 from .preset_scan import scan, key, scan_readers
 
 
@@ -158,6 +158,7 @@ class NativePreset:
         # The scan supplies row OCR; this fresh frame verifies only page and slot.
         observed = self.verify_preset(slot)['ocr_receipt']
         result.update(ocr_receipt=observed, observation=observed['observation'])
+        from .preset_execution import identity_ok
         rows = result.get('rows', [])
         normal = identity_ok(rows, 'normal')
         self.count_limit = count_edit_limit(rows, normal=normal)
@@ -326,6 +327,7 @@ class NativePreset:
             def analyze(self, context, argv):
                 try:
                     # Bind the notice to this dispatch's known preset family.
+                    from .preset_execution import identity_ok
                     if not any(identity_ok(reading.get('rows', []), kind)
                                for kind in ('deep', 'very_hard', 'hard', 'normal')):
                         return None
