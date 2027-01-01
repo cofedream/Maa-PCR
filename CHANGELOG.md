@@ -1,5 +1,17 @@
 # 更新记录
 
+## v0.4.5
+
+[完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.5/Maa-PCR-v0.4.5-win-x64.zip) · [v0.4.4 增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.5/Maa-PCR-v0.4.4-to-v0.4.5.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.5/SHA256SUMS.txt)
+
+**升级前请先打完当前局。** 黎明界点击「开始」会放弃已有进度。
+
+- **软件更新**　运行包和补丁下载中断后，可从同一站点续传。界面中的「GitHub 加速」默认选「自动」。未使用代理且直连较慢或失败时，程序可尝试第三方加速站。站点能看到你的 IP 地址和文件名。只想从 GitHub 下载时，请选「从不」。更新索引始终从 GitHub 获取，下载后仍会校验大小和 SHA-256。
+- **黎明界**　减少编队、事件匹配和战斗中的重复识别，缩短阵容评分和任务预览的等待。战斗菜单图标未匹配时，会结合菜单文字和计时器判断战斗画面。
+- **公会战计算器**　修复模拟超时后有时提示连接断开的问题。模拟时限保持不变。
+
+v0.4.4 用户可在「更新设置」检查更新。安装清单匹配时会自动选择增量包。其他版本可用「导入更新包」选择完整运行包，请勿直接覆盖原目录。
+
 ## v0.4.4
 
 [完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/Maa-PCR-v0.4.4-win-x64.zip) · [v0.4.3 增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/Maa-PCR-v0.4.3-to-v0.4.4.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.4/SHA256SUMS.txt)
