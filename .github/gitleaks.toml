@@ -74,3 +74,13 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^tests[/\\]test_device_token_huawei\.py$''']
 regexes = ['''^9d3d0ccf7f1c4ec99e27b81cbf75a863$''']
+
+# OCR catalog references use dotted keys under the JSON "ocrKey" field. The
+# generic-api-key rule otherwise mistakes those non-secret identifiers (e.g.
+# "abyss.ticket_question1") for leaked credentials in the OCR pipeline assets.
+[[rules.allowlists]]
+description = "Dotted ocrKey catalog references in OCR assets are not credentials"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^assets[/\\](ocr-texts|resource[/\\](pipeline|axis-calibrations|clan-battle-calibrations))[/\\].*\.json$''']
+regexes = ['''"ocrKey"\s*:\s*"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+"''']
