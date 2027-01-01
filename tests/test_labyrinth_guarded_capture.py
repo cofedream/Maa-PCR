@@ -97,3 +97,21 @@ def test_default_focus_query_errors_are_terminal(guarded):
     guard.confirm_focus = unreadable
     assert not guard.click(4, 5)
     assert guard.failed and calls == [()]
+
+
+def test_transient_focus_loss_requires_a_fresh_verified_frame(guarded):
+    guard, calls, checks = guarded
+    state = {'focus': False}
+    guard.confirm_focus = lambda: state['focus']
+    checks.extend([True] * 2)
+    with pytest.raises(RuntimeError, match='capture_display_changed'):
+        guard.screencap()
+    assert guard.failed and guard.failure_reason == 'foreground_not_game'
+    assert not guard.click(1, 1)  # no input before a new verified frame
+    state['focus'] = True
+    checks.extend([True] * 3)
+    guard.screencap()
+    assert not guard.failed and guard.failure_reason is None
+    assert guard.click(2, 3)
+    # The first rejected frame still reached the transport; no input follows it.
+    assert calls == [(), (), (2, 3)]

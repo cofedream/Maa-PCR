@@ -64,6 +64,7 @@ class MaaGamePort:
         self._restore_result=self._restore_snapshot=self._restore_batch=self._restore_facts=None
         self.server=get_server(server);self.stopped=stopped;self._hard_closed=None
         self.on_client_started = None
+        self.defer_client_start = False
         self.before_client_restart = None
 
     def prepare_protocol_login(self,server,account_id):
@@ -267,12 +268,19 @@ class MaaGamePort:
         # The known input ACK is already durable. Waiting is readonly: Stop or
         # an unknown page cannot turn that ACK into an unresolved launch input.
         self._checkpoint(batch)
-        if self.on_client_started is not None:
+        if not self.defer_client_start and self.on_client_started is not None:
             self.on_client_started()
             self._checkpoint(batch)
         page,observed=self.session._entry(batch,recovery=True,protocol_start=True)
         self._checkpoint(batch)
         if page not in ('title','client_home'):raise BatchStopped('game_port_restart_unknown')
+        # The launched display may only be bound after the client has reached a
+        # real game page (title or main home). During Android cold start the
+        # permission/splash activities can still change focus, which would trip
+        # the MuMu foreground/display guard and permanently disable its capture.
+        if self.defer_client_start and self.on_client_started is not None:
+            self.on_client_started()
+            self._checkpoint(batch)
         ready=self.stamp(**fields,launch_operation_id=launched['operation_id'],
             start_app_action_verified=True,client_ready_verified=True,
             session_page=page,native=observed,input_native=launched['input_native'])

@@ -9,7 +9,7 @@ import weakref
 
 from maa.controller import CustomController
 
-from .. import mumu_capture as mm, native
+from .. import mumu_capture as mm, native, player_log
 
 
 def _read_codes(pipe, results):
@@ -87,6 +87,7 @@ class CheckedCapture(CustomController):
         self.readonly = readonly
         self.confirm_focus = confirm_focus
         self.failed = False
+        self.failure_reason = None
         self.observed = False
 
     def connect(self):
@@ -97,6 +98,8 @@ class CheckedCapture(CustomController):
 
     def close(self):
         self.failed = True
+        self.failure_reason = 'closed'
+        self.observed = False
         self.display.close()
 
     def request_uuid(self):
@@ -105,15 +108,34 @@ class CheckedCapture(CustomController):
     def get_features(self):
         return 0
 
-    def _live(self, *, focus=False):
+    def _fail(self, reason):
         if not self.failed:
             try:
-                self.failed = not self.display.matches()
-                if not self.failed and focus and self.confirm_focus is not None:
-                    self.failed = not self.confirm_focus()
+                player_log.text(f'MuMu 直连截图校验失败：{reason}。将在重新核对显示和前台后继续。')
             except Exception:
-                self.failed = True
-        return not self.failed
+                pass
+        self.failed = True
+        self.failure_reason = reason
+        self.observed = False
+
+    def _live(self, *, focus=False):
+        # Re-check on every call instead of latching failure forever: cold start
+        # or in-app transitions can briefly lose the foreground query while the
+        # same verified display is still selected. Input stays blocked until a
+        # fresh frame passes the verification again.
+        try:
+            if not self.display.matches():
+                self._fail('display_watch_mismatch')
+                return False
+            if focus and self.confirm_focus is not None and not self.confirm_focus():
+                self._fail('foreground_not_game')
+                return False
+        except Exception as exc:
+            self._fail('live_check_' + type(exc).__name__)
+            return False
+        self.failed = False
+        self.failure_reason = None
+        return True
 
     def screencap(self):
         if not self._live():
@@ -121,12 +143,18 @@ class CheckedCapture(CustomController):
         try:
             job = native.wait_job(self.transport.post_screencap(), seconds=10, short_frame=True)
             image = job.get() if job.succeeded else None
-            if image is None or image.shape != (720, 1280, 3) or not self._live(focus=True):
+            if image is None or image.shape != (720, 1280, 3):
+                self._fail('invalid_screenshot')
+                raise RuntimeError('capture_display_changed')
+            if not self._live(focus=True):
                 raise RuntimeError('capture_display_changed')
             self.observed = True
+            self.failed = False
+            self.failure_reason = None
             return image
-        except Exception:
-            self.failed = True
+        except Exception as exc:
+            if not (isinstance(exc, RuntimeError) and str(exc) == 'capture_display_changed'):
+                self._fail('screencap_' + type(exc).__name__)
             raise
 
     def _send(self, action, *args):
@@ -137,7 +165,7 @@ class CheckedCapture(CustomController):
                 return True
         except Exception:
             pass
-        self.failed = True
+        self._fail('input_action_failed')
         return False
 
     def click(self, x, y):
@@ -156,7 +184,9 @@ class CheckedCapture(CustomController):
             if result.succeeded and self._live():
                 return result.get()
         except Exception:
-            self.failed = True
+            self._fail('shell_' + type(exc).__name__)
+        if not self.failed:
+            self._fail('shell_query_failed')
         return None
 
     def denied(self, *args):
