@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .daily_goal import evaluate_daily_goal
-from .preset_scan import key, identity_key
+from .preset_scan import (key, identity_key, MAIN_STORY, SIDE_STORY, DEEP_STORY,
+                          NORMAL, HARD, VERY_HARD)
 
 
 def identity_ok(rows, kind):
@@ -20,18 +21,18 @@ def identity_ok(rows, kind):
         if not row.get('title') or row.get('title_score', 1) < .8:
             return False
         if kind == 'normal':
-            if (row.get('category') != '主线关卡' or row.get('difficulty') != '普通'
+            if (row.get('category') != MAIN_STORY or row.get('difficulty') != NORMAL
                     or row.get('unlimited') is not True or row.get('remaining') is not None
                     or row.get('limit') is not None):
                 return False
         elif kind == 'deep':
-            if row.get('category') != '深域关卡' or row.get('difficulty') is not None or row.get('limit') != 10:
+            if row.get('category') != DEEP_STORY or row.get('difficulty') is not None or row.get('limit') != 10:
                 return False
         else:
-            if row.get('difficulty') != {'hard': '困难', 'very_hard': '高难'}[kind]:
+            if row.get('difficulty') != {'hard': HARD, 'very_hard': VERY_HARD}[kind]:
                 return False
             # Main Hard and Very Hard both gain three attempts during campaigns.
-            limits = {'主线关卡': (3, 6), '外传': (5,)}
+            limits = {MAIN_STORY: (3, 6), SIDE_STORY: (5,)}
             if row.get('limit') not in limits.get(row.get('category'), ()):
                 return False
     return True
