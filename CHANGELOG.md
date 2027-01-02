@@ -1,5 +1,17 @@
 # 更新记录
 
+## v0.4.6
+
+[完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.6/Maa-PCR-v0.4.6-win-x64.zip) · [v0.4.5 增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.6/Maa-PCR-v0.4.5-to-v0.4.6.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.6/SHA256SUMS.txt)
+
+**升级前请先打完当前局。** 黎明界点击「开始」会放弃已有进度。
+
+**日常与扫荡**　修复深域挑战上限增至 15 次时，预设扫荡因次数校验失败而停止的问题。程序会根据画面识别 10 次或 15 次上限，仍按你设置的每日目标补足次数。比如画面显示剩余 12/15 次，今天已用 3 次，目标为 10 次时只补 7 次。
+
+想在活动期间扫满 15 次，请把深域每日目标设为 15。活动结束后，请调回 10 或更低。选中关卡的次数上限不一致或无法确认时，程序仍会停止。
+
+v0.4.5 用户可在「更新设置」检查更新。安装清单匹配时会自动选择增量包。其他版本可用「导入更新包」选择完整运行包，请勿直接覆盖原目录。
+
 ## v0.4.5
 
 [完整运行包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.5/Maa-PCR-v0.4.5-win-x64.zip) · [v0.4.4 增量包](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.5/Maa-PCR-v0.4.4-to-v0.4.5.patch.zip) · [校验值](https://github.com/shiwandehongbai/Maa-PCR/releases/download/v0.4.5/SHA256SUMS.txt)
