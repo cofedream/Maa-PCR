@@ -23,7 +23,7 @@ _PAGE = {
     'Title': ((470,25,350,55),ocr_texts.text('labyrinth.roster.title')),
     'RoleTab': ((190,90,120,50),ocr_texts.text('labyrinth.roster.role_tab')),
     'RelicTab': ((510,90,180,50),ocr_texts.text('labyrinth.roster.relic_tab')),
-    'All': ((80,150,110,50),ocr_texts.text('event.filter_all')),
+    'All': ((80,150,110,50),ocr_texts.text('common.filter_all')),
     'Sort': ((900,150,100,50),ocr_texts.text('labyrinth.roster.sort')),
     'Close': ((500,605,280,70),ocr_texts.text('common.close')),
 }
@@ -31,7 +31,7 @@ _PAGE_EVIDENCE={
     'Title':'labyrinth.roster.title',
     'RoleTab':'labyrinth.roster.role_tab',
     'RelicTab':'labyrinth.roster.relic_tab',
-    'All':'event.filter_all',
+    'All':'common.filter_all',
     'Sort':'labyrinth.roster.sort',
     'Close':'common.close',
 }

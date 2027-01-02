@@ -34,7 +34,7 @@ def battle_pipeline(stage='红焰深域 7-3'):
         'GTPausedStage': ocr(ocr_texts.pattern('guide.stage_label',
             {'area': area, 'level': level}, catalog=catalog), [775,157,170,42]),
         'GTPaused': group(['GTPauseTitle','GTPausedStage']),
-        'GTPauseReturn': ocr(ocr_texts.text('guide_trial.pause_return', catalog=catalog), [365,550,165,55]),
+        'GTPauseReturn': ocr(ocr_texts.text('common.back', catalog=catalog), [365,550,165,55]),
         'GTSetOn': ocr(ocr_texts.text('guide_trial.set_on', catalog=catalog), [355,455,178,45]),
         'GTSetOff': ocr(ocr_texts.text('guide_trial.set_off', catalog=catalog), [355,455,178,45]),
         'GTSetDisabled': ocr(ocr_texts.text('guide_trial.set_disabled', catalog=catalog), [355,455,178,45]),
@@ -89,7 +89,7 @@ def battle_pipeline(stage='红焰深域 7-3'):
     for name, key, params in (
             ('GTPauseTitle', 'labyrinth.main_menu', None),
             ('GTPausedStage', 'guide.stage_label', {'area': area, 'level': level}),
-            ('GTPauseReturn', 'guide_trial.pause_return', None),
+            ('GTPauseReturn', 'common.back', None),
             ('GTSetOn', 'guide_trial.set_on', None),
             ('GTSetOff', 'guide_trial.set_off', None),
             ('GTSetDisabled', 'guide_trial.set_disabled', None),

@@ -81,7 +81,7 @@ def verify_result(original, step):
             re.fullmatch('[0-9a-f]{64}', image.get('sha256', '')), 'result_identity_changed')
     for name, text in [
             ('ExecResultTitle', ocr_texts.text('common.sweep_result')),
-            ('ExecResultComplete', ocr_texts.text('abyss_reconcile.result_complete')),
+            ('ExecResultComplete', ocr_texts.text('common.sweep_complete')),
             ('ExecResultButton', ocr_texts.text('common.confirm'))]:
         # Catalog patterns may carry punctuation wildcards; match the raw word
         # with the same regex instead of stripping anchors into a literal.

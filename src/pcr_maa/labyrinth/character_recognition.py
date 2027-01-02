@@ -70,7 +70,7 @@ FILTER_RECTS=tuple((round(x*2/3),round(140*2/3),round(w*2/3),round(80*2/3))
 
 FILTER_ROIS={'opening':[45,120,850,55],'battle':[40,85,750,75],'boss':[40,180,750,75]}
 _FILTER_PATTERNS = {
-    'ALL': ocr_texts.text('labyrinth.filter.all'),
+    'ALL': ocr_texts.text('common.filter_all'),
     'FIRE': ocr_texts.text('labyrinth.filter.fire'),
     'WATER': ocr_texts.text('labyrinth.filter.water'),
     'WIND': ocr_texts.text('labyrinth.filter.wind'),
@@ -79,7 +79,7 @@ _FILTER_PATTERNS = {
     'EFFECTIVE_EFFECT': ocr_texts.text('labyrinth.filter.effective_effect'),
 }
 _FILTER_KEYS = {
-    'ALL': 'labyrinth.filter.all',
+    'ALL': 'common.filter_all',
     'FIRE': 'labyrinth.filter.fire',
     'WATER': 'labyrinth.filter.water',
     'WIND': 'labyrinth.filter.wind',

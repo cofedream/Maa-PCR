@@ -1070,7 +1070,7 @@
   "LabyCompactChallengeSkip": {
     "recognition": "OCR",
     "expected": "(?!)",
-    "ocrKey": "labyrinth.skip",
+    "ocrKey": "common.skip",
     "roi": [
       822,
       579,

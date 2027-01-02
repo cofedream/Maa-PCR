@@ -1040,7 +1040,7 @@
       69
     ],
     "expected": "(?!)",
-    "ocrKey": "preset_execution.result_complete",
+    "ocrKey": "common.sweep_complete",
     "threshold": 0.9,
     "next": []
   },

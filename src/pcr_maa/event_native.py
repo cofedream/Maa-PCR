@@ -374,7 +374,7 @@ class ClosedAdventurePage(CustomRecognition):
         (_plain(ocr_texts.text('home.menu.memorial', catalog=_catalog())), 1080, 205, 1260, 285),
         (_plain(ocr_texts.text('home.menu.explore', catalog=_catalog())), 700, 390, 800, 470),
         (_plain(ocr_texts.text('adventure.deep_story', catalog=_catalog())), 910, 390, 1060, 470),
-        (_plain(ocr_texts.text('home.menu.clan', catalog=_catalog())), 1100, 390, 1250, 470),
+        (_plain(ocr_texts.text('clan_battle.lobby_title', catalog=_catalog())), 1100, 390, 1250, 470),
         (_plain(ocr_texts.text('home.menu.arena', catalog=_catalog())), 670, 535, 800, 620),
         (_plain(ocr_texts.text('abyss.princess_arena', catalog=_catalog())), 860, 535, 1020, 620),
         (_plain(ocr_texts.text('labyrinth.withdraw.map_title', catalog=_catalog())), 1060, 535, 1260, 620),

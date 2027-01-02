@@ -30,7 +30,7 @@ ADVENTURE_ANCHORS = frozenset((
     _plain(ocr_texts.text('adventure.deep_story')),
     _plain(ocr_texts.text('abyss.princess_arena')),
     _plain(ocr_texts.text('home.menu.explore')),
-    _plain(ocr_texts.text('home.menu.clan')),
+    _plain(ocr_texts.text('clan_battle.lobby_title')),
     _plain(ocr_texts.text('home.menu.memorial')),
     _plain(ocr_texts.text('home.menu.arena')),
 ))

@@ -100,7 +100,7 @@ for i,x in enumerate(X):
     _READS[f'Name{i}']=(r'.+',[x+23,153,250,46])
     _READS[f'Attribute{i}']=(r'.+',[x+113,272,202,43])
     _READS[f'Price{i}']=(r'^[0-9][0-9,， ]*$',[x+43,326,126,42])
-    _READS[f'Buy{i}']=(ocr_texts.text('labyrinth.shop.buy'),[x+177,320,195,61])
+    _READS[f'Buy{i}']=(ocr_texts.text('common.buy'),[x+177,320,195,61])
 
 _QUOTE_BALANCE_READ = (ocr_texts.text('labyrinth.shop.balance_or_currency'),[350,480,585,53])
 _READ_EVIDENCE = {
@@ -108,9 +108,9 @@ _READ_EVIDENCE = {
     'DialogTitle': 'labyrinth.shop.dialog_titles',
     'Refresh': 'labyrinth.shop.refresh_line',
     'Confirm': 'common.confirm',
-    'Buy0': 'labyrinth.shop.buy',
-    'Buy1': 'labyrinth.shop.buy',
-    'Buy2': 'labyrinth.shop.buy',
+    'Buy0': 'common.buy',
+    'Buy1': 'common.buy',
+    'Buy2': 'common.buy',
     'QuoteBalance': 'labyrinth.shop.balance_or_currency',
 }
 _ALPHA_COIN = ocr_texts.text('labyrinth.item.alpha_coin')
@@ -1049,11 +1049,11 @@ class MaaShop:
                 guard['viewport'] = 'bottom'
         if paid_quote is not None:
             guard.update(paid_quote=paid_quote, full_receipt=full_receipt)
-        nodes={'LabyShopActionControl':dict(recognition='OCR',expected=ocr_texts.text('labyrinth.shop.buy') if state=='shop' else _READS['Refresh'][0] if state=='refresh' else ocr_texts.text('common.confirm'),roi=roi,threshold=.8,action='DoNothing',next=[]),
+        nodes={'LabyShopActionControl':dict(recognition='OCR',expected=ocr_texts.text('common.buy') if state=='shop' else _READS['Refresh'][0] if state=='refresh' else ocr_texts.text('common.confirm'),roi=roi,threshold=.8,action='DoNothing',next=[]),
           'LabyShopActionGuard':dict(recognition='Custom',custom_recognition=NAME,custom_recognition_param=guard,roi=[0,0,1280,720],action='DoNothing',next=[]),
           'LabyShopActionOnce':dict(recognition='And',all_of=['LabyShopActionControl','LabyShopActionGuard'],action='Click',target=True,max_hit=1,next=[],timeout=3000,pre_delay=0,post_delay=0)}
         _remember_evidence('LabyShopActionControl',
-            'labyrinth.shop.buy' if state=='shop' else 'labyrinth.shop.refresh_line' if state=='refresh' else 'common.confirm')
+            'common.buy' if state=='shop' else 'labyrinth.shop.refresh_line' if state=='refresh' else 'common.confirm')
         if state=='shop':nodes['LabyShopSelectedIconCapture']=dict(custom_recognition_param=dict(slot=slots[0]))
         if not self.tasker.resource.override_pipeline(nodes):raise native.NativeInputNotSent(dict(input_execution='not_sent',pre_input_validation_failed=True,reason='shop_input_unknown'))
         with self.timings.measure('page_wait'):receipt=native.run(self.tasker,'LabyShopActionOnce',reset_hits=('LabyShopActionOnce',))

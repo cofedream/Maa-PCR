@@ -364,8 +364,8 @@ def auto_battle_pipeline(calibration, plan):
         nodes['CBOpening_'+name] = _node(spec[name], name='CBOpening_'+name)
     for speed, marker in spec['speed'].items():
         nodes['CBOpeningSpeed'+speed] = _node(marker,
-            expected=ocr_texts.pattern('clan_battle.speed', {'speed': speed}, catalog=catalog))
-        _keyed('CBOpeningSpeed'+speed, 'clan_battle.speed', {'speed': speed})
+            expected=ocr_texts.pattern('common.speed_label', {'speed': speed}, catalog=catalog))
+        _keyed('CBOpeningSpeed'+speed, 'common.speed_label', {'speed': speed})
     for index in range(5):
         marker = deepcopy(spec['set_badge'])
         marker['roi'] = _roi(marker['roi']).copy()
@@ -676,8 +676,8 @@ def action_label_node(name, spec, plan, selected=None):
     label = dict(selected['label'] if selected is not None else spec.get('label', {}))
     key, params = None, None
     if name == 'open_simulation':
-        key = 'clan_battle.simulation_tab'
-        label['expected'] = ocr_texts.text('clan_battle.simulation_tab', catalog=_catalog())
+        key = 'clan_battle.field.simulation'
+        label['expected'] = ocr_texts.text('clan_battle.field.simulation', catalog=_catalog())
     elif name == 'open_boss':
         key, params = 'clan_battle.boss_action', {'boss': plan['boss']}
         label['expected'] = ocr_texts.pattern('clan_battle.boss_action', params, catalog=_catalog())

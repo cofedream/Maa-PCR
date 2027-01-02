@@ -108,8 +108,8 @@ def formal_opening_pipeline(calibration, plan, *, require_scope=True, carryover=
         raise ValueError('clan_battle_daily_speed_invalid')
     for speed, marker in spec['speed'].items():
         nodes['CBFormalOpeningSpeed' + speed] = _node(marker,
-            expected=ocr_texts.pattern('clan_battle.speed', {'speed': speed}, catalog=_catalog()))
-        ocr_texts.remember_evidence('CBFormalOpeningSpeed' + speed, 'clan_battle.speed',
+            expected=ocr_texts.pattern('common.speed_label', {'speed': speed}, catalog=_catalog()))
+        ocr_texts.remember_evidence('CBFormalOpeningSpeed' + speed, 'common.speed_label',
                                     params={'speed': speed}, catalog=_catalog())
     for name in ('auto_on', 'auto_off'):
         nodes['CBFormalOpening_' + name] = _node(spec[name], name='CBFormalOpening_' + name)

@@ -35,10 +35,10 @@ def inheritance_pipeline(spec):
         ('BattleSelected', 'battle_selected'), ('RadioOn', 'radio_on'), ('RadioOff', 'radio_off'))}
     catalog = _catalog()
     for name, expected, key, roi in (
-            ('SettingsTitle', ocr_texts.text('clan_battle.inheritance.settings', catalog=catalog),
-             'clan_battle.inheritance.settings', [575, 28, 135, 60]),
-            ('SettingsEntry', ocr_texts.text('clan_battle.inheritance.settings', catalog=catalog),
-             'clan_battle.inheritance.settings', [180, 235, 115, 70]),
+            ('SettingsTitle', ocr_texts.text('common.settings', catalog=catalog),
+             'common.settings', [575, 28, 135, 60]),
+            ('SettingsEntry', ocr_texts.text('common.settings', catalog=catalog),
+             'common.settings', [180, 235, 115, 70]),
             ('BattleLabel', ocr_texts.text('clan_battle.battle_button', catalog=catalog),
              'clan_battle.battle_button', [445, 90, 105, 65]),
             ('AllLabel', ocr_texts.text('clan_battle.inheritance.all_label', catalog=catalog),

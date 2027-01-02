@@ -87,17 +87,17 @@ def test_owned_and_recruit_guards_register_at_each_call():
 def test_table_builders_register_their_nodes():
     roster.roster_pipeline()
     assert _keys('LabyRosterTitle') == ['labyrinth.roster.title']
-    assert _keys('LabyRosterAll') == ['event.filter_all']
+    assert _keys('LabyRosterAll') == ['common.filter_all']
     profile.profile_pipeline()
     assert _keys('LabyClientProfileGenerate') == ['labyrinth.profile.generate']
     shop_execution.shop_pipeline()
-    assert _keys('LabyShopRead_Buy1') == ['labyrinth.shop.buy']
+    assert _keys('LabyShopRead_Buy1') == ['common.buy']
     assert _keys('LabyShopRead_QuoteBalance') == ['labyrinth.shop.balance_or_currency']
     relics.relic_pipeline()
     assert _keys('LabyRelicTitle') == ['labyrinth.offer.title']
     assert _keys('LabyRelicButton2') == ['labyrinth.select']
     character_recognition.character_pipeline('T')
-    assert _keys('TopeningFilterALL') == ['labyrinth.filter.all']
+    assert _keys('TopeningFilterALL') == ['common.filter_all']
     assert _keys('TBossTabLabel2') == ['labyrinth.team.boss_tab']
 
 

@@ -65,6 +65,12 @@
     "common.all_stages": {
       "zh-Hans": "^全部关卡$"
     },
+    "common.back": {
+      "zh-Hans": "^返回$"
+    },
+    "common.buy": {
+      "zh-Hans": "^购买$"
+    },
     "common.cancel": {
       "zh-Hans": "^取消$"
     },
@@ -92,6 +98,9 @@
     "common.exp_label": {
       "zh-Hans": "^经验值"
     },
+    "common.filter_all": {
+      "zh-Hans": "^全部$"
+    },
     "common.hard": {
       "zh-Hans": "^困难$"
     },
@@ -110,6 +119,12 @@
     "common.remaining_challenges": {
       "zh-Hans": "^剩余挑战次数$"
     },
+    "common.settings": {
+      "zh-Hans": "^设定$"
+    },
+    "common.skip": {
+      "zh-Hans": "^跳过$"
+    },
     "common.skip_count": {
       "zh-Hans": "^跳过次数$"
     },
@@ -121,6 +136,9 @@
     },
     "common.sweep": {
       "zh-Hans": "^扫荡$"
+    },
+    "common.sweep_complete": {
+      "zh-Hans": "^扫荡完成.$"
     },
     "common.sweep_confirm_body": {
       "zh-Hans": "^消耗扫荡券和体力.进行以下关卡.确认吗.$"
@@ -160,9 +178,6 @@
     },
     "event.coming_soon_notice": {
       "zh-Hans": "^活动即将举办.?$"
-    },
-    "event.filter_all": {
-      "zh-Hans": "^全部$"
     },
     "event.list_toggle": {
       "zh-Hans": "^列表切换$"
@@ -365,9 +380,6 @@
     "labyrinth.select": {
       "zh-Hans": "^选择$"
     },
-    "labyrinth.skip": {
-      "zh-Hans": "^跳过$"
-    },
     "labyrinth.team_members": {
       "zh-Hans": "当前的成员$"
     },
@@ -421,9 +433,6 @@
     },
     "preset_execution.max_exp_unavailable": {
       "zh-Hans": "^无法收取.?$"
-    },
-    "preset_execution.result_complete": {
-      "zh-Hans": "^扫荡完成.$"
     },
     "preset_execution.row_category": {
       "zh-Hans": "^主线关卡$|^外传$|^深域关卡$"
@@ -605,9 +614,6 @@
     "labyrinth.main_menu": {
       "zh-Hans": "^主菜单$"
     },
-    "guide_trial.pause_return": {
-      "zh-Hans": "^返回$"
-    },
     "guide_trial.set_on": {
       "zh-Hans": "(?i)^SET\\s*开启$"
     },
@@ -677,9 +683,6 @@
     "clan_battle.formal_marker": {
       "zh-Hans": "^(?:实战|设定为实战.?|正式战|正式挑战|消耗挑战次数)$"
     },
-    "clan_battle.simulation_tab": {
-      "zh-Hans": "^模拟战$"
-    },
     "clan_battle.start_label_sim": {
       "zh-Hans": "^(?:模拟战开始|开始模拟战|战斗开始)$"
     },
@@ -691,9 +694,6 @@
     },
     "clan_battle.daily.phase": {
       "zh-Hans": "^第[1-9]阶段$"
-    },
-    "clan_battle.inheritance.settings": {
-      "zh-Hans": "^设定$"
     },
     "clan_battle.inheritance.all_label": {
       "zh-Hans": "^所有$"
@@ -715,9 +715,6 @@
     },
     "labyrinth.help": {
       "zh-Hans": "^帮助$"
-    },
-    "labyrinth.settings": {
-      "zh-Hans": "^设定$"
     },
     "labyrinth.join_animation.play": {
       "zh-Hans": "^播放$"
@@ -905,9 +902,6 @@
     "labyrinth.withdraw.no_reward": {
       "zh-Hans": "^[（(]?无报酬[)）]?$"
     },
-    "labyrinth.withdraw.return": {
-      "zh-Hans": "^返回$"
-    },
     "labyrinth.withdraw.has_reward": {
       "zh-Hans": "^[（(]?有报酬[)）]?$"
     },
@@ -949,9 +943,6 @@
     },
     "labyrinth.shop.refresh_line": {
       "zh-Hans": "^(?:用[0-9,， ]+)?(?:更新|刷新)(?:商店)?$"
-    },
-    "labyrinth.shop.buy": {
-      "zh-Hans": "^购买$"
     },
     "labyrinth.shop.balance_or_currency": {
       "zh-Hans": "^(持有阿尔法金币|[0-9][0-9,， ]*)$"
@@ -1073,9 +1064,6 @@
     "axis.abandon_title": {
       "zh-Hans": "^退出训练场战斗$"
     },
-    "labyrinth.filter.all": {
-      "zh-Hans": "^全部$"
-    },
     "labyrinth.filter.fire": {
       "zh-Hans": "^火$"
     },
@@ -1171,9 +1159,6 @@
     },
     "home.menu.explore": {
       "zh-Hans": "^探险$"
-    },
-    "home.menu.clan": {
-      "zh-Hans": "^团队战$"
     },
     "home.menu.memorial": {
       "zh-Hans": "^追忆的战场$"
@@ -1304,9 +1289,6 @@
     "onekey.settings.option.show": {
       "zh-Hans": "^显示$"
     },
-    "onekey.settings.option.skip": {
-      "zh-Hans": "^跳过$"
-    },
     "onekey.settings.option.claim": {
       "zh-Hans": "^领取$"
     },
@@ -1321,9 +1303,6 @@
     },
     "onekey.settings.option.like": {
       "zh-Hans": "^点赞$"
-    },
-    "onekey.settings.option.buy": {
-      "zh-Hans": "^购买$"
     },
     "onekey.settings.option.consume": {
       "zh-Hans": "^消耗$"
@@ -1495,9 +1474,6 @@
     },
     "abyss.event_name_raw": {
       "zh-Hans": "^.{1,40}深渊$"
-    },
-    "abyss_reconcile.result_complete": {
-      "zh-Hans": "^扫荡完成.$"
     },
     "event.period.label": {
       "zh-Hans": "^举办时间$"
@@ -1881,9 +1857,6 @@
     },
     "clan_battle.boss_name": {
       "zh-Hans": "^{boss}$"
-    },
-    "clan_battle.speed": {
-      "zh-Hans": "^{speed}倍速$"
     },
     "clan_battle.boss_action": {
       "zh-Hans": "^BOSS\\s*{boss}$"

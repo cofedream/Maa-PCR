@@ -28,7 +28,7 @@ _MAP_FIELDS = {
     'MapTitle': ([80, 13, 177, 49], ocr_texts.text('labyrinth.withdraw.map_title')),
     'Retreat': ([875, 628, 53, 23], ocr_texts.text('labyrinth.withdraw.retreat')),
     'NoReward': ([869, 650, 87, 24], ocr_texts.text('labyrinth.withdraw.no_reward')),
-    'Return': ([1105, 628, 60, 23], ocr_texts.text('labyrinth.withdraw.return')),
+    'Return': ([1105, 628, 60, 23], ocr_texts.text('common.back')),
     'HasReward': ([1101, 650, 89, 24], ocr_texts.text('labyrinth.withdraw.has_reward')),
 }
 _FIELDS_EVIDENCE = {
@@ -44,7 +44,7 @@ _MAP_FIELDS_EVIDENCE = {
     'MapTitle': 'labyrinth.withdraw.map_title',
     'Retreat': 'labyrinth.withdraw.retreat',
     'NoReward': 'labyrinth.withdraw.no_reward',
-    'Return': 'labyrinth.withdraw.return',
+    'Return': 'common.back',
     'HasReward': 'labyrinth.withdraw.has_reward',
 }
 
