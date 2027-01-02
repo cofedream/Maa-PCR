@@ -83,12 +83,14 @@ def verify_result(original, step):
             ('ExecResultTitle', ocr_texts.text('common.sweep_result')),
             ('ExecResultComplete', ocr_texts.text('abyss_reconcile.result_complete')),
             ('ExecResultButton', ocr_texts.text('common.confirm'))]:
-        # Each key is authored as an anchored literal; the raw word must equal it.
-        expected = text[1:-1] if text.startswith('^') and text.endswith('$') else text
+        # Catalog patterns may carry punctuation wildcards; match the raw word
+        # with the same regex instead of stripping anchors into a literal.
         evidence = image['evidence'][name]
         words = evidence['raw']['filtered']
-        require(evidence.get('hit') is True and len(words) == 1 and
-                words[0].get('text') == expected and words[0].get('score', 0) >= .9,
+        require(evidence.get('hit') is True and len(words) == 1
+                and type(words[0].get('text')) is str
+                and re.fullmatch(text, words[0]['text']) is not None
+                and words[0].get('score', 0) >= .9,
                 'result_anchor_invalid:' + name)
     return image
 

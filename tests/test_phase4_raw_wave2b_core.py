@@ -11,7 +11,7 @@ from pcr_maa import clan_battle_daily_native, clan_battle_native, event_native, 
 def test_event_raw_row_vocabulary_keeps_chinese_values_and_catalog_source():
     assert event_native.CATEGORY_TITLE == '活动'
     assert event_native.DIFFICULTY_HARD == '困难'
-    assert event_native.ROW_EXHAUSTED_PATTERN == '已无剩余挑战次数。?'
+    assert event_native.ROW_EXHAUSTED_PATTERN == '已无剩余挑战次数.?'
     assert event_native.CATEGORY_TITLE == ocr_texts.text('event.title')[1:-1]
     assert event_native.DIFFICULTY_HARD == ocr_texts.text('common.hard')[1:-1]
     assert event_native.ROW_EXHAUSTED_PATTERN == ocr_texts.text('event.row_exhausted')

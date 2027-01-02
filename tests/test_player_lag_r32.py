@@ -191,7 +191,7 @@ def test_wait_changes_never_raise_input_budgets_or_weaken_ocr():
     assert pipeline[name]['post_delay']>=600
   if filename=='preset_execution.json':
    for name,expected_text in (('ExecLevelUpTitle','^等级提升$'),
-       ('ExecLevelUpBody','^体力回复了[！!]$'),('ExecLevelUpButton','^确认$')):
+       ('ExecLevelUpBody','^体力回复了.$'),('ExecLevelUpButton','^确认$')):
     assert pipeline[name]['recognition']=='OCR' and pipeline[name]['threshold']==.9
     assert pipeline[name]['expected']==expected_text and pipeline[name]['next']==[]
   guards={name:{field:node.get(field) for field in fields}

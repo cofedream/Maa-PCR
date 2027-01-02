@@ -5,17 +5,17 @@
   ],
   "shared": {
     "common.event": "(?i)^EVENT$",
-    "common.lose": "(?i)^LOSE!?$",
+    "common.lose": "(?i)^LOSE.?$",
     "common.next": "^NEXT$",
-    "common.win": "(?i)^WIN!?$",
+    "common.win": "(?i)^WIN.?$",
     "axis.result.title_result": "^RESULT$",
-    "axis.result.title_win": "^(?:[Ww][Ii][Nn][!！]?|[Ll][Oo][Ss][Ee][!！]?)$",
+    "axis.result.title_win": "^(?:[Ww][Ii][Nn].?|[Ll][Oo][Ss][Ee].?)$",
     "clan_battle.field.phase": "^(?:B|C|BC|D|E)$",
     "clan_battle.field.boss": "^(?:BOSS\\s*)?[1-5]$",
     "common.pcr_mark": "^PCR$",
     "labyrinth.title.player_id_any": "^ID[:：]\\s*[0-9][0-9\\s]*$",
     "labyrinth.title.version": "^Ver[:：]\\s*[0-9]+\\.[0-9]+\\.[0-9]+$",
-    "labyrinth.stamp.start": "^Start[!！]$",
+    "labyrinth.stamp.start": "^Start.$",
     "optional_sweep.count.min": "^MIN$",
     "optional_sweep.count.max": "^MAX$"
   },
@@ -39,7 +39,7 @@
       "zh-Hans": "^要消耗扫荡券和体力$"
     },
     "abyss.ticket_question2": {
-      "zh-Hans": "^通关关卡吗[？?]$"
+      "zh-Hans": "^通关关卡吗.$"
     },
     "abyss.ticket_title": {
       "zh-Hans": "^扫荡券确认$"
@@ -57,7 +57,7 @@
       "zh-Hans": "^主线关卡$"
     },
     "clan_battle.closed_notice": {
-      "zh-Hans": "^(?:团队战|行会战|公会战)(?:尚未开放|未开放|尚未开始|未开始)[。！!]?$"
+      "zh-Hans": "^(?:团队战|行会战|公会战)(?:尚未开放|未开放|尚未开始|未开始).?$"
     },
     "clan_battle.closed_title": {
       "zh-Hans": "^(?:团队战|行会战|公会战)$"
@@ -123,7 +123,7 @@
       "zh-Hans": "^扫荡$"
     },
     "common.sweep_confirm_body": {
-      "zh-Hans": "^消耗扫荡券和体力，进行以下关卡。确认吗[？?]$"
+      "zh-Hans": "^消耗扫荡券和体力.进行以下关卡.确认吗.$"
     },
     "common.sweep_confirm_title": {
       "zh-Hans": "^一键扫荡确认$"
@@ -135,7 +135,7 @@
       "zh-Hans": "^券$"
     },
     "disconnect.connection_lost": {
-      "zh-Hans": "^连接中断[。.]?$"
+      "zh-Hans": "^连接中断.?$"
     },
     "disconnect.error_code_6002": {
       "zh-Hans": "^错误代码[:：]\\s*6002$"
@@ -144,7 +144,7 @@
       "zh-Hans": "^错误提示$"
     },
     "disconnect.return_message": {
-      "zh-Hans": "^回到标题界面[。.]?$"
+      "zh-Hans": "^回到标题界面.?$"
     },
     "disconnect.return_title": {
       "zh-Hans": "^返回标题$"
@@ -159,7 +159,7 @@
       "zh-Hans": "^解除所有勾选$"
     },
     "event.coming_soon_notice": {
-      "zh-Hans": "^活动即将举办[！!]?$"
+      "zh-Hans": "^活动即将举办.?$"
     },
     "event.filter_all": {
       "zh-Hans": "^全部$"
@@ -168,13 +168,13 @@
       "zh-Hans": "^列表切换$"
     },
     "event.login_reward_notice": {
-      "zh-Hans": "^作为第\\d+天的登录奖励[，,]\\s*收到以下道具[。.]?$"
+      "zh-Hans": "^作为第\\d+天的登录奖励.\\s*收到以下道具.?$"
     },
     "event.login_reward_title": {
       "zh-Hans": "^获得活动登录奖励$"
     },
     "event.no_stage": {
-      "zh-Hans": "^没有对应的关卡[。.]?$"
+      "zh-Hans": "^没有对应的关卡.?$"
     },
     "event.period": {
       "zh-Hans": "^举办时间[:：]\\d{2}/\\d{2}\\s*\\d{2}:\\d{2}[～~]\\d{2}/\\d{2}\\s*\\d{2}:\\d{2}$"
@@ -189,7 +189,7 @@
       "zh-Hans": "^可获得$"
     },
     "event.row_exhausted": {
-      "zh-Hans": "已无剩余挑战次数。?"
+      "zh-Hans": "已无剩余挑战次数.?"
     },
     "event.single_adventure_car": {
       "zh-Hans": "^驾车游$"
@@ -273,13 +273,13 @@
       "zh-Hans": "强敌出现$"
     },
     "labyrinth.event_move_description": {
-      "zh-Hans": "^将移动到事件格子[。.]?$"
+      "zh-Hans": "^将移动到事件格子.?$"
     },
     "labyrinth.event_obtained_message": {
-      "zh-Hans": "^获得了以下道具[。.]?$"
+      "zh-Hans": "^获得了以下道具.?$"
     },
     "labyrinth.event_title": {
-      "zh-Hans": "^触发事件[！!]$"
+      "zh-Hans": "^触发事件.$"
     },
     "labyrinth.gourmet_name": {
       "zh-Hans": "美食殿堂"
@@ -339,7 +339,7 @@
       "zh-Hans": "^阿尔法金币\\s*[×xX]\\s*200$"
     },
     "labyrinth.recruit_identity": {
-      "zh-Hans": "^这里是公会管理协会[！!]$"
+      "zh-Hans": "^这里是公会管理协会.$"
     },
     "labyrinth.region_label": {
       "zh-Hans": "^区域$"
@@ -354,7 +354,7 @@
       "zh-Hans": "^还剩[1-9][0-9]*次$"
     },
     "labyrinth.role_reward_title": {
-      "zh-Hans": "^角色加入奖励[！!]$"
+      "zh-Hans": "^角色加入奖励.$"
     },
     "labyrinth.roster_prompt": {
       "zh-Hans": "邀请选择的角色成为伙伴"
@@ -402,16 +402,16 @@
       "zh-Hans": "恢复|回复|重置|宝石|购买"
     },
     "preset_execution.level_up_body": {
-      "zh-Hans": "^体力回复了[！!]$"
+      "zh-Hans": "^体力回复了.$"
     },
     "preset_execution.level_up_title": {
       "zh-Hans": "^等级提升$"
     },
     "preset_execution.limited_shop_instruction": {
-      "zh-Hans": "^在主页的商店中也能购买。?$"
+      "zh-Hans": "^在主页的商店中也能购买.?$"
     },
     "preset_execution.limited_shop_notice": {
-      "zh-Hans": "^限定商店新增了道具。?$"
+      "zh-Hans": "^限定商店新增了道具.?$"
     },
     "preset_execution.limited_shop_title": {
       "zh-Hans": "^限定商店$"
@@ -420,10 +420,10 @@
       "zh-Hans": "^玩家经验值达到最大$"
     },
     "preset_execution.max_exp_unavailable": {
-      "zh-Hans": "^无法收取[。.]?$"
+      "zh-Hans": "^无法收取.?$"
     },
     "preset_execution.result_complete": {
-      "zh-Hans": "^扫荡完成[！!]$"
+      "zh-Hans": "^扫荡完成.$"
     },
     "preset_execution.row_category": {
       "zh-Hans": "^主线关卡$|^外传$|^深域关卡$"
@@ -438,7 +438,7 @@
       "zh-Hans": "^扫荡的关卡$"
     },
     "preset_execution.stamina_shortage": {
-      "zh-Hans": "^[！!]?由于体力不足，因此有不能进行的关卡。$|^体力不足$"
+      "zh-Hans": "^.?由于体力不足.因此有不能进行的关卡.$|^体力不足$"
     },
     "preset_execution.sweep_round": {
       "zh-Hans": "^第[1-9][0-9]*次$"
@@ -483,13 +483,13 @@
       "zh-Hans": "^礼物箱$"
     },
     "rewards.gift_empty": {
-      "zh-Hans": "^没有可收取的道具[。.]?$"
+      "zh-Hans": "^没有可收取的道具.?$"
     },
     "rewards.gift_history": {
       "zh-Hans": "^收取履历$"
     },
     "rewards.gift_question": {
-      "zh-Hans": "^要一键收取以下礼物吗[？?]$"
+      "zh-Hans": "^要一键收取以下礼物吗.$"
     },
     "rewards.gift_result_title": {
       "zh-Hans": "^收取礼物$"
@@ -501,13 +501,13 @@
       "zh-Hans": "^完成情况$"
     },
     "rewards.received_items": {
-      "zh-Hans": "^收取了以下道具[。.]?$"
+      "zh-Hans": "^收取了以下道具.?$"
     },
     "rewards.stamina_row": {
       "zh-Hans": "^体力\\s*[×xX]\\s*[0-9]+$"
     },
     "schedule.day_change_body": {
-      "zh-Hans": "^日期已变更[。.]?$"
+      "zh-Hans": "^日期已变更.?$"
     },
     "schedule.day_change_title": {
       "zh-Hans": "^日期变更$"
@@ -531,7 +531,7 @@
       "zh-Hans": "^[1-9][0-9]*层$"
     },
     "schedule_onekey.dungeon_skip_confirm_body": {
-      "zh-Hans": "^跳过地下城的全部战斗，直接获得报酬吗？$"
+      "zh-Hans": "^跳过地下城的全部战斗.直接获得报酬吗.$"
     },
     "schedule_onekey.dungeon_skip_confirm_title": {
       "zh-Hans": "^地下城跳过确认$"
@@ -564,7 +564,7 @@
       "zh-Hans": "^行会模式$"
     },
     "clan_battle.simulation_notice": {
-      "zh-Hans": "^[!！]?设定为模拟战[。.]?$"
+      "zh-Hans": "^.?设定为模拟战.?$"
     },
     "clan_battle.start_simulation": {
       "zh-Hans": "^(?:模拟战开始|开始模拟战)$"
@@ -585,22 +585,22 @@
       "zh-Hans": "^团队战开始确认$"
     },
     "clan_battle.formal_confirm_message": {
-      "zh-Hans": "^要消耗挑战次数开始团队战吗[？?]?$"
+      "zh-Hans": "^要消耗挑战次数开始团队战吗.?$"
     },
     "clan_battle.battle_button": {
       "zh-Hans": "^战斗$"
     },
     "clan_battle.carry_confirm_message": {
-      "zh-Hans": "^要使用返还时间进行团队战吗[？?]?$"
+      "zh-Hans": "^要使用返还时间进行团队战吗.?$"
     },
     "clan_battle.result_reward": {
-      "zh-Hans": "^获得挑战报酬[!！]?$"
+      "zh-Hans": "^获得挑战报酬.?$"
     },
     "clan_battle.support_confirm_title": {
       "zh-Hans": "^支援角色确认$"
     },
     "clan_battle.support_confirm_message": {
-      "zh-Hans": "^要借用这个角色吗[？?]?$"
+      "zh-Hans": "^要借用这个角色吗.?$"
     },
     "labyrinth.main_menu": {
       "zh-Hans": "^主菜单$"
@@ -636,7 +636,7 @@
       "zh-Hans": "^放弃关卡$"
     },
     "guide_trial.abandon_text": {
-      "zh-Hans": "^确定要退出吗[？?]?$"
+      "zh-Hans": "^确定要退出吗.?$"
     },
     "clan_battle.field.period": {
       "zh-Hans": "^20[0-9]{2}[-年](?:0[1-9]|1[0-2])月?$"
@@ -657,25 +657,25 @@
       "zh-Hans": "^提升$"
     },
     "clan_battle.difficulty_notice.body": {
-      "zh-Hans": "^魔物的等级\\s*[（(]难度[）)]\\s*提升了[。.]$"
+      "zh-Hans": "^魔物的等级\\s*[（(]难度[）)]\\s*提升了.$"
     },
     "clan_battle.difficulty_notice.simulate": {
-      "zh-Hans": "^进行模拟战[。.]$"
+      "zh-Hans": "^进行模拟战.$"
     },
     "clan_battle.round_label": {
       "zh-Hans": "^第\\s*[1-9][0-9]*\\s*轮$"
     },
     "clan_battle.simulation_notice_plain": {
-      "zh-Hans": "^设定为模拟战[。.]?$"
+      "zh-Hans": "^设定为模拟战.?$"
     },
     "clan_battle.result_no_score_notice": {
-      "zh-Hans": "^模拟战的战斗结果不会显示在团队战成绩中[。.]?$"
+      "zh-Hans": "^模拟战的战斗结果不会显示在团队战成绩中.?$"
     },
     "clan_battle.period_range": {
       "zh-Hans": "^(?:20[0-9]{2}[-年](?:0[1-9]|1[0-2])月?|[0-1]?[0-9]/[0-3]?[0-9]\\s*[:：]?\\s*[0-2][0-9]:[0-5][0-9]\\s*[~～〜至—－-]\\s*[0-1]?[0-9]/[0-3]?[0-9]\\s*[:：]?\\s*[0-2][0-9]:[0-5][0-9])$"
     },
     "clan_battle.formal_marker": {
-      "zh-Hans": "^(?:实战|设定为实战[。.]?|正式战|正式挑战|消耗挑战次数)$"
+      "zh-Hans": "^(?:实战|设定为实战.?|正式战|正式挑战|消耗挑战次数)$"
     },
     "clan_battle.simulation_tab": {
       "zh-Hans": "^模拟战$"
@@ -702,7 +702,7 @@
       "zh-Hans": "^连结爆发立即发动模式的设定$"
     },
     "clan_battle.inheritance.description": {
-      "zh-Hans": "^自动战斗[、，,]连结爆发立即发动模式和战斗速度[。.]?$"
+      "zh-Hans": "^自动战斗.连结爆发立即发动模式和战斗速度.?$"
     },
     "clan_battle.inheritance.on_label": {
       "zh-Hans": "^继承$"
@@ -726,19 +726,19 @@
       "zh-Hans": "^不播放$"
     },
     "labyrinth.join_animation.option": {
-      "zh-Hans": "^设定是否播放角色加入动画[。.]?$"
+      "zh-Hans": "^设定是否播放角色加入动画.?$"
     },
     "labyrinth.joined.single_message": {
-      "zh-Hans": "^.+成为了同伴[。.]?$"
+      "zh-Hans": "^.+成为了同伴.?$"
     },
     "labyrinth.joined.multi_message": {
-      "zh-Hans": "^以下角色已加入到伙伴中[。.]?$"
+      "zh-Hans": "^以下角色已加入到伙伴中.?$"
     },
     "labyrinth.difficulty_enemy_label": {
       "zh-Hans": "^[·•]?强敌出现$"
     },
     "labyrinth.filter.empty_notice": {
-      "zh-Hans": "^[!！①]?未搜索到该角色(?:。)?$"
+      "zh-Hans": "^.?未搜索到该角色.?$"
     },
     "labyrinth.download_error.title": {
       "zh-Hans": "^下载错误$"
@@ -753,16 +753,16 @@
       "zh-Hans": "^数据下载$"
     },
     "labyrinth.data_download.prompt": {
-      "zh-Hans": "^即将下载新增数据[。.]?$"
+      "zh-Hans": "^即将下载新增数据.?$"
     },
     "labyrinth.date_changed.message": {
-      "zh-Hans": "^日期已变更[。.]$"
+      "zh-Hans": "^日期已变更.$"
     },
     "labyrinth.offer.title": {
-      "zh-Hans": "^获得道具的机会[！!]$"
+      "zh-Hans": "^获得道具的机会.$"
     },
     "labyrinth.link.subtitle": {
-      "zh-Hans": "^请选择要获得的连结印记[。.]?$"
+      "zh-Hans": "^请选择要获得的连结印记.?$"
     },
     "labyrinth.offer.remaining": {
       "zh-Hans": "^还剩\\s*[1-9][0-9]{0,18}\\s*次$"
@@ -774,10 +774,10 @@
       "zh-Hans": "^[火暗光风水]属性的随机印记[×?？xX*]?[0-9]+$"
     },
     "labyrinth.move_confirmation.normal": {
-      "zh-Hans": "^将移动到战斗格子[（(]普通[）)][。.]?$"
+      "zh-Hans": "^将移动到战斗格子[（(]普通[）)].?$"
     },
     "labyrinth.move_confirmation.link": {
-      "zh-Hans": "^将移动到连结印记格子[。.]?$"
+      "zh-Hans": "^将移动到连结印记格子.?$"
     },
     "labyrinth.challenge.normal_title": {
       "zh-Hans": "^战斗格子[（(]普通[）)]$"
@@ -804,10 +804,10 @@
       "zh-Hans": "^ID\\s*复制$"
     },
     "labyrinth.relic.subtitle": {
-      "zh-Hans": "^请选择要获得的迷宫遗物[。.]?$"
+      "zh-Hans": "^请选择要获得的迷宫遗物.?$"
     },
     "labyrinth.joined.message": {
-      "zh-Hans": "^.*成为了同伴[。.]?$"
+      "zh-Hans": "^.*成为了同伴.?$"
     },
     "labyrinth.roster.title": {
       "zh-Hans": "^现在的状况$"
@@ -822,13 +822,13 @@
       "zh-Hans": "^等级$"
     },
     "labyrinth.no_reward.body": {
-      "zh-Hans": "^无法获得报酬[。.]?$"
+      "zh-Hans": "^无法获得报酬.?$"
     },
     "labyrinth.retry": {
       "zh-Hans": "^重新挑战$"
     },
     "labyrinth.free_role.prompt": {
-      "zh-Hans": "^邀请选择的角色成为伙伴[。.]?$"
+      "zh-Hans": "^邀请选择的角色成为伙伴.?$"
     },
     "labyrinth.chest.animation_title": {
       "zh-Hans": "^获得宝箱$"
@@ -849,7 +849,7 @@
       "zh-Hans": "^分数明细$"
     },
     "labyrinth.clear_title": {
-      "zh-Hans": "(?i)^(CONGRATULATIONS!?|恭喜通关[！!]?|迷宫通关[！!]?|攻略成功[！!]?|通关成功[！!]?)$"
+      "zh-Hans": "(?i)^(CONGRATULATIONS.?|恭喜通关.?|迷宫通关.?|攻略成功.?|通关成功.?)$"
     },
     "labyrinth.team_members_exact": {
       "zh-Hans": "^当前的成员$"
@@ -870,7 +870,7 @@
       "zh-Hans": "^宝箱开封结果$"
     },
     "labyrinth.data_update.body": {
-      "zh-Hans": "^检测到新数据[。.]?$"
+      "zh-Hans": "^检测到新数据.?$"
     },
     "labyrinth.team.boss_strip": {
       "zh-Hans": "^队伍[1-3]$"
@@ -885,16 +885,16 @@
       "zh-Hans": "^结束确认$"
     },
     "labyrinth.withdraw.forfeit": {
-      "zh-Hans": "^将结束挑战且无法获得报酬[。.]?$"
+      "zh-Hans": "^将结束挑战且无法获得报酬.?$"
     },
     "labyrinth.withdraw.prompt": {
-      "zh-Hans": "^确定吗[？?]?$"
+      "zh-Hans": "^确定吗.?$"
     },
     "labyrinth.withdraw.ticket": {
       "zh-Hans": "^迷宫通行证$"
     },
     "labyrinth.withdraw.refund": {
-      "zh-Hans": "^将返还迷宫通行证[。.]?$"
+      "zh-Hans": "^将返还迷宫通行证.?$"
     },
     "labyrinth.withdraw.map_title": {
       "zh-Hans": "^黎明界迷宫$"
@@ -927,7 +927,7 @@
       "zh-Hans": "^可可萝$"
     },
     "labyrinth.stamp.greeting": {
-      "zh-Hans": "^欢迎回来[，,]?$"
+      "zh-Hans": "^欢迎回来.?$"
     },
     "labyrinth.stamp.player": {
       "zh-Hans": "^主人$"
@@ -963,7 +963,7 @@
       "zh-Hans": ".+选择印记"
     },
     "clan_battle.defeated": {
-      "zh-Hans": "^已击败[!！]?$"
+      "zh-Hans": "^已击败.?$"
     },
     "clan_battle.confirm_extension": {
       "zh-Hans": "^确认延长$"
@@ -981,7 +981,7 @@
       "zh-Hans": "^(?:实战|正式战|正式挑战|消耗挑战次数)$"
     },
     "clan_battle.daily.joined_units_notice": {
-      "zh-Hans": "^[0-9]+位成员进入实战[。.]?$"
+      "zh-Hans": "^[0-9]+位成员进入实战.?$"
     },
     "clan_battle.period_active": {
       "zh-Hans": "^举办中$"
@@ -1002,7 +1002,7 @@
       "zh-Hans": "^模拟战开始$"
     },
     "clan_battle.carry.no_extensions": {
-      "zh-Hans": "^没有已触发的延长战斗[。.]?$"
+      "zh-Hans": "^没有已触发的延长战斗.?$"
     },
     "clan_battle.inheritance.ub_auto_clear.description": {
       "zh-Hans": "^发动连结爆发时解除连结爆发立即发动模式$"
@@ -1017,22 +1017,22 @@
       "zh-Hans": "^进行中战斗$"
     },
     "clan_battle.carry.no_extensions_bang": {
-      "zh-Hans": "^[！!]?没有已触发的延长战斗[。.]?$"
+      "zh-Hans": "^.?没有已触发的延长战斗.?$"
     },
     "clan_battle.carry.joined_notice": {
-      "zh-Hans": "^会编入已参加角色[。.]?$"
+      "zh-Hans": "^会编入已参加角色.?$"
     },
     "clan_battle.carry.remaining_extensions": {
       "zh-Hans": "^剩余延长次数$"
     },
     "clan_battle.carry.info_notice": {
-      "zh-Hans": "^可以确认可用的延长战斗的信息[。.]?$"
+      "zh-Hans": "^可以确认可用的延长战斗的信息.?$"
     },
     "clan_battle.action_formal": {
       "zh-Hans": "^实战$"
     },
     "clan_battle.nav_reward.body": {
-      "zh-Hans": "^打倒以下魔物并收取了报酬[。.]?$"
+      "zh-Hans": "^打倒以下魔物并收取了报酬.?$"
     },
     "clan_battle.nav_reward.title": {
       "zh-Hans": "^报酬确认$"
@@ -1047,7 +1047,7 @@
       "zh-Hans": "^第4阶段$"
     },
     "clan_battle.carry.select_extension": {
-      "zh-Hans": "^请选择要在战斗中使用的延长时间[。.]?$"
+      "zh-Hans": "^请选择要在战斗中使用的延长时间.?$"
     },
     "clan_battle.opening.team_state": {
       "zh-Hans": "^队伍情况$"
@@ -1062,7 +1062,7 @@
       "zh-Hans": "^获得分数$"
     },
     "axis.abandon_confirm_text": {
-      "zh-Hans": "^要退出训练场战斗吗[？?]?$"
+      "zh-Hans": "^要退出训练场战斗吗.?$"
     },
     "axis.character_detail_title": {
       "zh-Hans": "^角色详情$"
@@ -1389,7 +1389,7 @@
       "zh-Hans": "^(?:回廊探索|回廊探险|回廊)$"
     },
     "optional_sweep.risk.dialog": {
-      "zh-Hans": "^(?:确认|确定|OK|扫荡券确认|扫荡券使用确认|使用扫荡券|扫荡确认|购买确认|挑战次数回复|回复确认|扫荡结果|网络错误|通信错误|.*消耗扫荡券.*|通关关卡吗[？?]?)$"
+      "zh-Hans": "^(?:确认|确定|OK|扫荡券确认|扫荡券使用确认|使用扫荡券|扫荡确认|购买确认|挑战次数回复|回复确认|扫荡结果|网络错误|通信错误|.*消耗扫荡券.*|通关关卡吗.?)$"
     },
     "optional_sweep.risk.dialog_short": {
       "zh-Hans": "^(?:确认|确定|取消|关闭)$"
@@ -1470,7 +1470,7 @@
       "zh-Hans": "张"
     },
     "optional_sweep.quote.question": {
-      "zh-Hans": "^(?:是否|要)?(?:消耗|使用)(?:\\d{1,3}张)?扫荡券(?:[，,]?(?:进行|通关|扫荡)(?:回廊探索|回廊|关卡))?(?:吗|确认吗)?[？?]?$"
+      "zh-Hans": "^(?:是否|要)?(?:消耗|使用)(?:\\d{1,3}张)?扫荡券(?:.?(?:进行|通关|扫荡)(?:回廊探索|回廊|关卡))?(?:吗|确认吗)?.?$"
     },
     "optional_sweep.quote.ok": {
       "zh-Hans": "^(?:确认|确定|OK)$"
@@ -1479,7 +1479,7 @@
       "zh-Hans": "宝石|恢复次数|回复次数|要回复吗|要恢复吗|购买体力"
     },
     "optional_sweep.result.complete": {
-      "zh-Hans": "^扫荡完成[！!]?$"
+      "zh-Hans": "^扫荡完成.?$"
     },
     "optional_sweep.result.skip": {
       "zh-Hans": "^(?:全部跳过|跳过)$"
@@ -1497,7 +1497,7 @@
       "zh-Hans": "^.{1,40}深渊$"
     },
     "abyss_reconcile.result_complete": {
-      "zh-Hans": "^扫荡完成！$"
+      "zh-Hans": "^扫荡完成.$"
     },
     "event.period.label": {
       "zh-Hans": "^举办时间$"
@@ -1605,7 +1605,7 @@
       "zh-Hans": "遗物"
     },
     "labyrinth.move.summary": {
-      "zh-Hans": "^将移动到(.+?)[。.！!]?(?:确定吗[?]?)?$"
+      "zh-Hans": "^将移动到(.+?)[。.！!]?(?:确定吗.?)?$"
     },
     "labyrinth.move.battle_cell": {
       "zh-Hans": "战斗格子"
@@ -1632,7 +1632,7 @@
       "zh-Hans": "^ID[:：]([0-9]+)$"
     },
     "labyrinth.opening.effect_source_capture": {
-      "zh-Hans": "^凭借(.+?)的效果[，,。.]?$"
+      "zh-Hans": "^凭借(.+?)的效果.?$"
     },
     "labyrinth.offer.remaining_capture": {
       "zh-Hans": "^还剩([1-9][0-9]{0,18})次$"
@@ -1668,10 +1668,10 @@
       "zh-Hans": "首领战格子"
     },
     "labyrinth.event_gold.arena_title": {
-      "zh-Hans": "发现了魔物们聚集的斗技场[!。.]?"
+      "zh-Hans": "发现了魔物们聚集的斗技场.?"
     },
     "labyrinth.event_gold.arena_description": {
-      "zh-Hans": "向战斗格子[(](普通难度|极难)[)]的敌人发起挑战[+]阿尔法金币[×xX]([1-9][0-9]{0,18})[。.]?$"
+      "zh-Hans": "向战斗格子[(](普通难度|极难)[)]的敌人发起挑战[+]阿尔法金币[×xX]([1-9][0-9]{0,18}).?$"
     },
     "labyrinth.event_gold.kind.normal": {
       "zh-Hans": "普通难度"
@@ -1680,13 +1680,13 @@
       "zh-Hans": "极难"
     },
     "labyrinth.event_gold.guild_title": {
-      "zh-Hans": "这里是公会管理协会[!]?请问要找什么样的伙伴[?]?"
+      "zh-Hans": "这里是公会管理协会.?请问要找什么样的伙伴.?"
     },
     "labyrinth.event_gold.guild_description": {
-      "zh-Hans": "(?:想要(?P<bubble>[\\u4e00-\\u9fff]{1,5}型)成为伙伴[!]?)?(?P<role>[\\u4e00-\\u9fff]{1,5}型)职能的随机印记[×xX](?P<count>[1-9][0-9]{0,18})[+]阿尔法金币[×xX](?P<gold>[1-9][0-9]{0,18})[。.]?"
+      "zh-Hans": "(?:想要(?P<bubble>[\\u4e00-\\u9fff]{1,5}型)成为伙伴[!]?)?(?P<role>[\\u4e00-\\u9fff]{1,5}型)职能的随机印记[×xX](?P<count>[1-9][0-9]{0,18})[+]阿尔法金币[×xX](?P<gold>[1-9][0-9]{0,18}).?"
     },
     "labyrinth.event_gold.guild_option": {
-      "zh-Hans": "想要([\\u4e00-\\u9fff]{1,5}型)成为伙伴[!]?"
+      "zh-Hans": "想要([\\u4e00-\\u9fff]{1,5}型)成为伙伴.?"
     },
     "labyrinth.event_gold.battle_prefix": {
       "zh-Hans": "向战斗格子"
@@ -1874,7 +1874,7 @@
       "zh-Hans": "^红焰深域\\s*{area}\\s*[-－—]\\s*{level}$"
     },
     "schedule_onekey.confirm_body": {
-      "zh-Hans": "^消耗扫荡券和挑战次数，攻略{category}。确认吗？$"
+      "zh-Hans": "^消耗扫荡券和挑战次数.攻略{category}.确认吗.$"
     },
     "schedule_onekey.skip_confirm_title": {
       "zh-Hans": "^{category}跳过确认$"
@@ -1895,7 +1895,7 @@
       "zh-Hans": "^{element}属性的随机印记[×?？xX*]?{quantity}$"
     },
     "labyrinth.opening.effect_source": {
-      "zh-Hans": "^凭借{source}的效果[，,。.]?$"
+      "zh-Hans": "^凭借{source}的效果.?$"
     },
     "labyrinth.opening.acquired_item": {
       "zh-Hans": "^{item}\\s*×\\s*1$"

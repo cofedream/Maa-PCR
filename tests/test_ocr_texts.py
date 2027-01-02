@@ -378,3 +378,26 @@ def test_expand_pipeline_files_rejects_bad_documents(tmp_path):
     catalog = ocr_texts.load_catalog(write_config(tmp_path, texts={'common.confirm': {'zh-Hans': '^确认$'}}))
     with pytest.raises(OcrTextError, match='ocr_pipeline_duplicate_node'):
         ocr_texts.expand_pipeline_files(resource_dir, catalog=catalog)
+
+
+def test_punctuation_tolerance_is_wildcard_only_at_known_punctuation_positions():
+    import re
+    catalog = ocr_texts.load_catalog()
+    def pattern(key):
+        return ocr_texts.text(key, catalog=catalog)
+    # Punctuation positions absorb a misread glyph; optional trailing marks may be absent.
+    assert re.fullmatch(pattern('event.login_reward_notice'), '作为第3天的登录奖励。收到以下道具')
+    assert re.fullmatch(pattern('event.login_reward_notice'), '作为第3天的登录奖励？收到以下道具!')
+    assert re.fullmatch(pattern('clan_battle.inheritance.description'), '自动战斗。连结爆发立即发动模式和战斗速度！')
+    assert re.fullmatch(pattern('labyrinth.filter.empty_notice'), '②未搜索到该角色？')
+    assert re.fullmatch(pattern('common.win'), 'WIN1')
+    # The surrounding Chinese anchors and full-message requirement still reject other texts.
+    assert not re.fullmatch(pattern('labyrinth.filter.empty_notice'), '未搜索到该角色，加载中')
+    assert not re.fullmatch(pattern('labyrinth.filter.empty_notice'), '！！未搜索到该角色。')
+    assert not re.fullmatch(pattern('event.login_reward_notice'), '作为第3天的登录奖励收到以下道具，附加')
+    # Semantic symbols, digit separators and capture-adjacent marks are not wildcarded.
+    assert pattern('labyrinth.link.quantity') == '^[火暗光风水]属性的随机印记[×?？xX*]?[0-9]+$'
+    assert pattern('labyrinth.link.quantity_capture') == '^([火暗光风水])属性的随机印记([×?？xX*]?)([0-9]+)$'
+    assert not re.fullmatch(pattern('schedule_onekey.like_reward'), '获得了体力100')
+    assert re.fullmatch(pattern('schedule_onekey.like_reward'), '获得了体力10。')
+    assert pattern('labyrinth.move.summary').startswith('^将移动到(.+?)[。.！!]?')
