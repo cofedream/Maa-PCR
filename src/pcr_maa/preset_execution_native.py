@@ -7,6 +7,7 @@ from maa.custom_recognition import CustomRecognition
 
 from . import native
 from .frame_recognition import same_frame_context
+from .preset_execution import DEFAULT_COUNT_LIMIT, count_edit_limit
 from .preset_scan import scan, key, scan_readers
 
 
@@ -82,7 +83,7 @@ class PresetNumber(CustomRecognition):
 class NativePreset:
     def __init__(self, tasker):
         self.tasker = tasker
-        self.count_limit = 10
+        self.count_limit = DEFAULT_COUNT_LIMIT
 
     def bind_result_checkpoint(self, callback):
         self._result_checkpoint = callback
@@ -98,7 +99,7 @@ class NativePreset:
         return value if completed(receipt, 'FitCount') and type(value) is int and 1 <= value <= self.count_limit else None
 
     def fit_count(self, slot, target):
-        """At most nine individual native clicks, each with actual OCR readback."""
+        """Bound clicks by the scanned preset family and verify each step by OCR."""
         result = dict(verified=False, target=target, observed=None, steps=[])
         if type(target) is not int or not 1 <= target <= self.count_limit:
             return result
@@ -158,8 +159,9 @@ class NativePreset:
         observed = self.verify_preset(slot)['ocr_receipt']
         result.update(ocr_receipt=observed, observation=observed['observation'])
         from .preset_execution import identity_ok
-        normal = identity_ok(result.get('rows', []), 'normal')
-        self.count_limit = 999 if normal else 10
+        rows = result.get('rows', [])
+        normal = identity_ok(rows, 'normal')
+        self.count_limit = count_edit_limit(rows, normal=normal)
         overrides = {}
         for name in ('FitCount', 'ExecCount', 'FitExpected', 'FitUpdated'):
             params = self.tasker.resource.get_node_data(name)['attach']

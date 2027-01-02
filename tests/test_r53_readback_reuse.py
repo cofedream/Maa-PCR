@@ -110,6 +110,39 @@ def test_count_untrustworthy_readback_stops_before_another_click(monkeypatch, fa
     assert resource.unregistered == ['CountFitNumber']
 
 
+def test_deep_native_count_bound_follows_each_scan(monkeypatch):
+    from test_r39_recognition import Resource as ScanResource, receipt, scanned
+
+    class PresetResource(Resource, ScanResource):
+        pass
+
+    page = scanned()
+    row = page['rows'][0]
+    row.update(category='深域关卡', difficulty=None, remaining=15, limit=15)
+    monkeypatch.setattr(adapter, 'scan', lambda *a, **kw: deepcopy(page))
+    monkeypatch.setattr(native, 'save_receipt', lambda *a: 'synthetic')
+    steps = iter(range(2, 16))
+
+    def run(tasker, entry):
+        if entry == 'PresetReadbackStart':
+            return receipt(['ObservePresets', 'SelectedSlot2'])
+        if entry == 'FitRead':
+            return dict(native_ok=True, nodes=[dict(name='FitCount', completed=True,
+                        recognition=dict(filtered=[dict(text='1', score=.99)]))])
+        assert entry == 'FitIncreaseStart'
+        return adjustment_receipt(next(steps))
+
+    monkeypatch.setattr(native, 'run', run)
+    port = adapter.NativePreset(SimpleNamespace(resource=PresetResource()))
+    port.read(2)
+    assert not port.fit_count(2, 16)['verified']
+    result = port.fit_count(2, 15)
+    assert result['verified'] and len(result['steps']) == 14
+    row.update(remaining=10, limit=10)
+    port.read(2)
+    assert not port.fit_count(2, 11)['verified']
+
+
 def test_count_no_change_keeps_only_initial_independent_read(monkeypatch):
     result, calls, resource, _ = fit(monkeypatch, [], target=3)
     assert result['verified'] and result['observed'] == 3 and result['steps'] == []

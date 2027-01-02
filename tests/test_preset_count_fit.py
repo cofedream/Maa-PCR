@@ -6,8 +6,8 @@ from pcr_maa.preset_execution import Journal, execute_one
 
 
 class FitPort(Port):
-    def __init__(self, remaining=4):
-        r = reading(remaining, 10)
+    def __init__(self, remaining=4, *, limit=10):
+        r = reading(remaining, limit)
         r['rows'][0].update(category='深域关卡', difficulty=None)
         r['rows'] = [dict(r['rows'][0], title=f'测试{i}') for i in range(5)]
         super().__init__(r)
@@ -33,11 +33,63 @@ class FitPort(Port):
         return q
 
 
-def invoke_fit(tmp_path, port, **kwargs):
+def invoke_fit(tmp_path, port, *, target=10, **kwargs):
     port.journal = Journal(tmp_path)
-    return execute_one(port, dict(slot=2, kind='deep', target_per_stage=10),
+    return execute_one(port, dict(slot=2, kind='deep', target_per_stage=target),
                        'user-reported-unreset', port.journal, game_day='2026-09-23',
                        fit_remaining=True, **kwargs)
+
+
+@pytest.mark.parametrize('remaining,target,saved,needed', [
+    (15, 10, 15, 10), (12, 10, 3, 7), (15, 15, 1, 15), (15, 15, 15, 15),
+])
+def test_deep_campaign_fits_only_daily_gap_and_restores(tmp_path, remaining, target, saved, needed):
+    port = FitPort(remaining, limit=15)
+    port.count = saved
+    for row in port.after['rows']:
+        row['remaining'] = remaining - needed
+    result = invoke_fit(tmp_path, port, target=target, execute=True)
+    assert result['outcome'] == 'executed' and result['settlement_verified']
+    assert result['quote']['counts'] == [needed] * 5
+    assert port.count == saved and port.calls.count('submit') == 1
+    again = FitPort(remaining - needed, limit=15)
+    assert invoke_fit(tmp_path, again, target=target, execute=True)['outcome'] == 'skipped_goal_met'
+    assert again.calls == ['read', 'home']
+
+
+@pytest.mark.parametrize('limit', [5, 11, 14, 16, 150])
+def test_deep_unrecognized_limit_stops_before_adjustment(tmp_path, limit):
+    port = FitPort(4, limit=limit)
+    assert invoke_fit(tmp_path, port, execute=True)['outcome'] == 'identity_mismatch'
+    assert port.calls == ['read']
+
+
+def test_deep_conflicting_limits_stop_even_with_equal_usage(tmp_path):
+    port = FitPort(15, limit=15)
+    port.before['rows'][0].update(remaining=10, limit=10)
+    assert invoke_fit(tmp_path, port, execute=True)['outcome'] == 'identity_mismatch'
+    assert port.calls == ['read']
+
+
+def test_deep_same_day_limit_drop_does_not_reopen_goal(tmp_path):
+    port = FitPort(15, limit=15)
+    for row in port.after['rows']:
+        row['remaining'] = 5
+    assert invoke_fit(tmp_path, port, execute=True)['outcome'] == 'executed'
+    again = FitPort(5)
+    assert invoke_fit(tmp_path, again, execute=True)['outcome'] == 'counter_reset_or_identity_change'
+    assert again.calls == ['read']
+
+
+def test_deep_limit_changed_at_settlement_blocks_restart(tmp_path):
+    port = FitPort(15, limit=15)
+    for row in port.after['rows']:
+        row.update(remaining=5, limit=10)
+    assert invoke_fit(tmp_path, port, execute=True)['outcome'] == 'unknown_post_counts'
+    assert port.journal.events()[-1]['state'] == 'in_flight'
+    again = FitPort(5)
+    assert invoke_fit(tmp_path, again, execute=True)['outcome'] == 'blocked_in_flight'
+    assert again.calls == []
 
 
 def test_fit_four_execute_restore_three(tmp_path):
