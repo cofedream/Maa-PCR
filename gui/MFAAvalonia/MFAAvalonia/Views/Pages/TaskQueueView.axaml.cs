@@ -287,6 +287,8 @@ public partial class TaskQueueView : UserControl
     private TaskQueueViewModel? _subscribedViewModel;
     private Func<string?>? _pcrClanGuideConfirmation;
     private Func<MFAAvalonia.Pcr.PcrAxisStartGuard?>? _pcrAxisStartGuard;
+    private System.Action? _pcrAxisRunEnded;
+    private Func<string?>? _pcrAxisSelectionSummary;
     private MFAAvalonia.Pcr.PcrClanGuideView? _pcrClanGuide;
     private MFAAvalonia.Pcr.PcrAxisView? _pcrAxis;
 
@@ -304,7 +306,11 @@ public partial class TaskQueueView : UserControl
     {
         if (_pcrAxis != null || !IsLoaded || !IsEffectivelyVisible || DataContext is not TaskQueueViewModel { IsAxisProfile: true }) return;
         _pcrAxis = new MFAAvalonia.Pcr.PcrAxisView();
+        _pcrAxis.SelectionSummaryChanged += (_, _) => _subscribedViewModel?.NotifyPcrSelectionChanged();
         PcrAxisHost.Content = _pcrAxis;
+        // The page loaded its library in its constructor, before we could listen;
+        // re-read the summary now so the run bar shows the real config immediately.
+        _subscribedViewModel?.NotifyPcrSelectionChanged();
     }
 
     private void UpdateViewModelSubscription(TaskQueueViewModel? newVm)
@@ -321,6 +327,10 @@ public partial class TaskQueueView : UserControl
             }
             if (ReferenceEquals(_subscribedViewModel.PcrAxisStartGuard, _pcrAxisStartGuard))
                 _subscribedViewModel.PcrAxisStartGuard = null;
+            if (ReferenceEquals(_subscribedViewModel.PcrAxisRunEnded, _pcrAxisRunEnded))
+                _subscribedViewModel.PcrAxisRunEnded = null;
+            if (ReferenceEquals(_subscribedViewModel.PcrAxisSelectionSummary, _pcrAxisSelectionSummary))
+                _subscribedViewModel.PcrAxisSelectionSummary = null;
             _subscribedViewModel.PropertyChanged -= OnTaskQueueViewModelPropertyChanged;
             _subscribedViewModel.SetOptionRequested -= OnSetOptionRequested;
             _subscribedViewModel.TaskItemViewModels.CollectionChanged -= OnTaskItemsCollectionChanged;
@@ -339,6 +349,20 @@ public partial class TaskQueueView : UserControl
             _pcrAxisStartGuard = () => ReferenceEquals(DataContext, newVm) && IsEffectivelyVisible && newVm.IsAxisProfile
                 ? _pcrAxis?.RequireStartGuard() : null;
             _subscribedViewModel.PcrAxisStartGuard = _pcrAxisStartGuard;
+            // Only the real run finalizer (MaaProcessor) clears the stored 返时 and
+            // calls NotifyPcrAxisRunEnded; IsRunning true->false during Owner startup
+            // or after Stop is not an end signal. Refresh the page from that explicit
+            // notification, and re-sync an existing page on resubscription when the
+            // run ended while this queue view was hidden/unsubscribed.
+            _pcrAxisRunEnded = () =>
+            {
+                if (!ReferenceEquals(DataContext, newVm) || !newVm.IsAxisProfile) return;
+                _pcrAxis?.RefreshAfterRunEnd();
+            };
+            _subscribedViewModel.PcrAxisRunEnded = _pcrAxisRunEnded;
+            _pcrAxisSelectionSummary = () => _pcrAxis?.SelectionSummary;
+            _subscribedViewModel.PcrAxisSelectionSummary = _pcrAxisSelectionSummary;
+            if (_pcrAxis != null && newVm.IsAxisProfile) _pcrAxis.RefreshAfterRunEnd();
             _subscribedViewModel.PcrClanManualMatch = () => _pcrClanGuide?.ManualMatchActive == true;
             _subscribedViewModel.NotifyPcrSelectionChanged();
             if (_pcrClanGuide != null) _pcrClanGuide.ExecutionModeChanged += OnPcrExecutionModeChanged;

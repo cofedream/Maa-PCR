@@ -44,7 +44,8 @@ def request(value=None, **changes):
               for step in document_value['axis']],
         confirmed_for=contract.fingerprint(document_value),
         adapter=contract.ADAPTER, execution_available=True, end_mode='full',
-        start_page='boss_detail', start_scene='training')
+        start_page='boss_detail', start_scene='training', battle_seconds=90,
+        return_mode=False)
     result.update(changes)
     return result
 
@@ -146,6 +147,191 @@ def test_missing_start_setting_is_a_missing_request_field(key):
     value.pop(key)
     with pytest.raises(ValueError, match='axis_request_fields_invalid'):
         contract.validate_request(value)
+
+
+# --------------------------------------------------------------------------
+# 返时刀: page-level battle_seconds (T). Request data only, never saved.
+# --------------------------------------------------------------------------
+def test_battle_seconds_is_request_only_and_never_part_of_the_fingerprint():
+    saved = document()
+    base = request()
+    assert base['battle_seconds'] == 90
+    # T=90 stays valid for every scene and start page.
+    for page in contract.START_PAGES:
+        for scene in contract.START_SCENES:
+            canonical = contract.validate_request(request(start_page=page, start_scene=scene,
+                battle_seconds=90))
+            assert canonical['battle_seconds'] == 90
+            assert canonical['confirmed_for'] == contract.fingerprint(saved)
+    # Return mode (T < 90) is allowed for both guild-battle scenes, from formation.
+    assert contract.RETURN_TIME_SCENES == ('clan_simulation', 'clan_formal')
+    for scene in ('clan_formal', 'clan_simulation'):
+        for seconds in (6, 7, 18, 23, 70, 89):
+            value = request(start_page='formation', start_scene=scene,
+                battle_seconds=seconds, return_mode=True)
+            canonical = contract.validate_request(value)
+            assert canonical['battle_seconds'] == seconds and canonical == value
+            assert canonical['start_scene'] == scene
+            assert contract.document_from_request(canonical) == saved
+            assert canonical['confirmed_for'] == contract.fingerprint(saved)
+            assert contract.fingerprint(saved) == base['confirmed_for']
+    assert 'battle_seconds' in contract.REQUEST_KEYS
+    assert 'battle_seconds' not in contract.DOCUMENT_KEYS
+    assert 'battle_seconds' not in contract.document_from_request(base)
+
+
+def test_explicit_130_is_return_mode_with_zero_offset_and_no_skipped_rows():
+    saved = document()
+    value = request(saved, start_page='formation', start_scene='clan_formal',
+        battle_seconds=90, return_mode=True)
+    canonical = contract.validate_request(value)
+    assert canonical['battle_seconds'] == 90 and canonical['return_mode'] is True
+    assert canonical['confirmed_for'] == contract.fingerprint(saved)
+    assert contract.document_from_request(canonical) == saved
+    assert 'return_mode' in contract.REQUEST_KEYS
+    assert 'return_mode' not in contract.DOCUMENT_KEYS
+    assert 'return_mode' not in contract.document_from_request(canonical)
+    offset, executable, skipped = contract.battle_plan(canonical)
+    assert offset == 0 and skipped == []
+    assert [row['remaining_seconds'] for row in executable] == [89, 85, 80, 80]
+    assert [row['source_remaining_seconds'] for row in executable] == [89, 85, 80, 80]
+
+
+def test_explicit_130_return_mode_requires_the_formation_start_page():
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_start_page_invalid'):
+        contract.validate_request(request(start_page='boss_detail', start_scene='clan_formal',
+            battle_seconds=90, return_mode=True))
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_start_page_invalid'):
+        contract.validate_request(request(start_page='boss_detail', start_scene='clan_simulation',
+            battle_seconds=90, return_mode=True))
+
+
+@pytest.mark.parametrize('return_mode', [None, 1, 0, 'true', 'false', [], {}])
+def test_invalid_return_mode_rejected(return_mode):
+    with pytest.raises(ValueError, match='axis_request_return_mode_invalid'):
+        contract.validate_request(request(start_scene='clan_formal',
+            start_page='formation', return_mode=return_mode))
+
+
+def test_missing_return_mode_is_a_missing_request_field():
+    value = request()
+    value.pop('return_mode')
+    with pytest.raises(ValueError, match='axis_request_fields_invalid'):
+        contract.validate_request(value)
+
+
+def test_ordinary_mode_requires_standard_seconds_and_clan_scenes():
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_invalid'):
+        contract.validate_request(request(start_page='formation', start_scene='clan_formal',
+            battle_seconds=70, return_mode=False))
+
+
+@pytest.mark.parametrize('scene', ['training', 'training_ground'])
+def test_return_mode_is_not_allowed_outside_clan_scenes(scene):
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_invalid'):
+        contract.validate_request(request(start_page='formation', start_scene=scene,
+            battle_seconds=90, return_mode=True))
+
+
+@pytest.mark.parametrize('scene', ['clan_formal', 'clan_simulation'])
+@pytest.mark.parametrize('seconds', [0, 5, 91, 100, 130, -1, True, False, '90', 90.0, 70.0,
+                                     None, [], {}])
+def test_invalid_battle_seconds_rejected(seconds, scene):
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_invalid'):
+        contract.validate_request(request(start_page='formation', start_scene=scene,
+            battle_seconds=seconds, return_mode=True))
+
+
+def test_missing_battle_seconds_is_a_missing_request_field():
+    value = request()
+    value.pop('battle_seconds')
+    with pytest.raises(ValueError, match='axis_request_fields_invalid'):
+        contract.validate_request(value)
+
+
+@pytest.mark.parametrize('scene', ['training', 'training_ground'])
+@pytest.mark.parametrize('page', ['boss_detail', 'formation'])
+@pytest.mark.parametrize('seconds', [6, 70, 89])
+def test_training_scenes_must_keep_standard_battle_seconds(scene, page, seconds):
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_invalid'):
+        contract.validate_request(request(start_page=page, start_scene=scene,
+            battle_seconds=seconds, return_mode=True))
+
+
+@pytest.mark.parametrize('scene', ['clan_formal', 'clan_simulation'])
+@pytest.mark.parametrize('seconds', [6, 18, 70, 89])
+def test_clan_return_mode_requires_the_formation_start_page(scene, seconds):
+    with pytest.raises(ValueError, match='axis_request_battle_seconds_start_page_invalid'):
+        contract.validate_request(request(start_page='boss_detail', start_scene=scene,
+            battle_seconds=seconds, return_mode=True))
+    canonical = contract.validate_request(request(start_page='formation',
+        start_scene=scene, battle_seconds=seconds, return_mode=True))
+    assert canonical['battle_seconds'] == seconds and canonical['start_page'] == 'formation'
+    assert canonical['start_scene'] == scene
+
+
+@pytest.mark.parametrize('scene', ['training', 'training_ground', 'clan_formal',
+    'clan_simulation'])
+def test_ordinary_ninety_second_request_may_start_from_the_boss_detail_page(scene):
+    canonical = contract.validate_request(request(start_page='boss_detail',
+        start_scene=scene, battle_seconds=90))
+    assert canonical['battle_seconds'] == 90 and canonical['start_page'] == 'boss_detail'
+    assert canonical['start_scene'] == scene
+
+
+@pytest.mark.parametrize('scene', ['clan_formal', 'clan_simulation'])
+def test_battle_plan_shifts_targets_and_skips_unreachable_tail_rows(scene):
+    saved = document()
+    saved['axis'] = [
+        saved_step(remaining_seconds=85, unit_id=UNITS[0]),
+        saved_step(remaining_seconds=60, unit_id=contract.DELAY_UNIT_ID, delay_ms=200),
+        saved_step(remaining_seconds=20, unit_id=UNITS[1]),
+        saved_step(remaining_seconds=10, unit_id=UNITS[2]),
+    ]
+    value = request(saved, start_page='formation', start_scene=scene,
+        battle_seconds=70, return_mode=True)
+    offset, executable, skipped = contract.battle_plan(value)
+    assert offset == 20
+    assert [(row['index'], row['remaining_seconds'], row['source_remaining_seconds'])
+            for row in executable] == [(0, 65, 85), (1, 40, 60)]
+    # 1:25 -> 1:05 and 1:00 -> 0:40; 0:20 -> 0:00 and 0:10 -> -0:10 are skipped.
+    assert [(row['index'], row['remaining_seconds'], row['source_remaining_seconds'])
+            for row in skipped] == [(2, 0, 20), (3, -10, 10)]
+
+
+@pytest.mark.parametrize('seconds,first_actual', [
+    (6, 1), (7, 2), (18, 13), (23, 18), (70, 65), (89, 84)])
+def test_battle_plan_boundary_mapping(seconds, first_actual):
+    offset = 90 - seconds
+    saved = document()
+    saved['axis'] = [
+        saved_step(remaining_seconds=85, unit_id=UNITS[0]),
+        saved_step(remaining_seconds=offset, unit_id=UNITS[1]),
+        saved_step(remaining_seconds=offset - 1, unit_id=UNITS[2]),
+    ]
+    value = request(saved, start_page='formation', start_scene='clan_formal',
+        battle_seconds=seconds, return_mode=True)
+    shift, executable, dropped = contract.battle_plan(value)
+    assert shift == offset
+    assert [(row['remaining_seconds'], row['source_remaining_seconds'])
+            for row in executable] == [(first_actual, 85)]
+    # A row whose actual target is exactly zero is skipped, never executed;
+    # negative actual targets are skipped as well.
+    assert [(row['index'], row['remaining_seconds'], row['source_remaining_seconds'])
+            for row in dropped] == [(1, 0, offset), (2, -1, offset - 1)]
+    assert contract.document_from_request(contract.validate_request(value)) == saved
+
+
+def test_battle_plan_at_ninety_seconds_is_unchanged():
+    saved = document()
+    saved['axis'] = [
+        saved_step(remaining_seconds=85, unit_id=UNITS[0]),
+        saved_step(remaining_seconds=0, unit_id=contract.DELAY_UNIT_ID, delay_ms=200)]
+    value = request(saved)
+    offset, executable, skipped = contract.battle_plan(value)
+    assert offset == 0 and skipped == []
+    assert [(row['index'], row['remaining_seconds'], row['source_remaining_seconds'])
+            for row in executable] == [(0, 85, 85), (1, 0, 0)]
 
 
 def test_fingerprint_is_known_canonical_form_regression():
@@ -295,8 +481,8 @@ def test_delay_step_and_subset_sets_are_accepted():
     assert canonical['axis'][1]['delay_ms'] == 1000
 
 
-@pytest.mark.parametrize('delay_ms', [contract.MIN_DELAY_MS, contract.MAX_DELAY_MS])
-def test_delay_step_accepts_the_bounded_delay(delay_ms):
+@pytest.mark.parametrize('delay_ms', [contract.MIN_DELAY_MS, 1000, 1001, 5000, 60_000, 10**30])
+def test_delay_step_accepts_any_integer_from_the_minimum_without_an_upper_limit(delay_ms):
     value = request_for_axis([saved_step(remaining_seconds=50,
                                          unit_id=contract.DELAY_UNIT_ID, delay_ms=delay_ms)])
     canonical = contract.validate_request(value)
@@ -307,8 +493,8 @@ def test_delay_step_accepts_the_bounded_delay(delay_ms):
     assert rebuilt['version'] == 2
 
 
-@pytest.mark.parametrize('delay_ms', [199, 1001, 0, -200, True, 200.0, '200', [], {}])
-def test_delay_step_rejects_delays_outside_the_recorded_range(delay_ms):
+@pytest.mark.parametrize('delay_ms', [199, 0, -200, True, 200.0, '200', [], {}])
+def test_delay_step_rejects_delays_below_the_minimum_or_non_integers(delay_ms):
     with pytest.raises(ValueError, match='axis_request_step_delay_invalid'):
         contract.validate_request(request_for_axis([
             saved_step(remaining_seconds=50, unit_id=contract.DELAY_UNIT_ID,

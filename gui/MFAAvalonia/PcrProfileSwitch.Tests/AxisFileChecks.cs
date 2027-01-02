@@ -60,7 +60,7 @@ internal static class AxisFileChecks
             "code_round_trips");
         Check(parsed.Document.ConfirmedFor == null, "code_never_carries_confirmation");
         Check(parsed.Document.Axis.Count == 3 && parsed.Document.Axis[1].UnitId == PcrAxisRunner.DelayUnitId
-            && parsed.Document.Axis[1].DelayMs == 200 && parsed.Document.Axis[2].RemainingSeconds == 75,
+            && parsed.Document.Axis[1].DelayMs == 5000 && parsed.Document.Axis[2].RemainingSeconds == 75,
             "code_step_order_and_delay");
         var spaced = code[..40] + "\r\n  \n" + code[40..];
         Check(PcrAxisRunner.Fingerprint(PcrAxisFile.ParseCode(spaced, catalog).Document)
@@ -123,7 +123,7 @@ internal static class AxisFileChecks
             "card_header_and_table");
         Check(card.Contains("| 1:20 | 80 | " + catalog.NameOf(units[0]) + "（"
                 + units[0].ToString(CultureInfo.InvariantCulture) + "）UB |", StringComparison.Ordinal)
-            && card.Contains("| 1:15 | 75 | 跳秒 200ms |", StringComparison.Ordinal),
+            && card.Contains("| 1:15 | 75 | 跳秒 5000ms |", StringComparison.Ordinal),
             "card_rows_show_game_time_and_trigger");
         Check(card.Contains("同一游戏时间有多行时按表中从上到下依次执行", StringComparison.Ordinal)
             && card.Contains("复制分享码", StringComparison.Ordinal),
@@ -440,7 +440,7 @@ internal static class AxisFileChecks
         });
         result.Axis.Add(new PcrAxisStep
         {
-            RemainingSeconds = 75, UnitId = PcrAxisRunner.DelayUnitId, DelayMs = 200,
+            RemainingSeconds = 75, UnitId = PcrAxisRunner.DelayUnitId, DelayMs = 5000,
             Action = PcrAxisRunner.UbAction, Auto = false,
             SetByUnit = new Dictionary<string, bool>(StringComparer.Ordinal)
             { [units[1].ToString(CultureInfo.InvariantCulture)] = true }

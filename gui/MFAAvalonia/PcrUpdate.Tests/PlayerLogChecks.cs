@@ -51,6 +51,7 @@ internal static class PlayerLogChecks
         CheckConnectionNativeLog(root);
         CheckActiveQuota(Path.Combine(root, "active-quota"));
         CheckTransitionExports(Path.Combine(root, "transition-exports"));
+        CheckAxisFailureExport(Path.Combine(root, "axis-failure"));
         var log = Call(null,"Begin",root,"daily","connection")!;
         var path = (string)Property(log,"DirectoryPath")!;
         Call(log,"Append","测试 password=SECRET token=HIDDEN UID:123456789",false);
@@ -307,6 +308,227 @@ internal static class PlayerLogChecks
             Verify("unchecked", [], 0, "未勾选");
             File.Delete(before);
             Verify("rotated", [before], 0, "文件未获得或已轮换");
+        }
+    }
+
+    internal static void CheckAxisFailureExport(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQIHWNQVlYGAADWAGpAJuMtAAAAAElFTkSuQmCC");
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(png));
+        const long taskId = 200013638;
+        var log = Call(null, "Begin", directory, "axis", "task")!;
+        var folder = (string)Property(log, "DirectoryPath")!;
+        long Revision() => (long)Property(log, "Revision")!;
+        void Receive(object target, string kind, JObject data, string function = "axis")
+        {
+            data["run_id"] = (string)Property(target, "RunId")!;
+            data["function"] = function;
+            data["event"] = kind;
+            Call(target, "Receive", data);
+        }
+        var imageName = "image-" + new string('c', 32) + ".png";
+        var imagePath = Path.Combine(folder, imageName);
+        File.WriteAllBytes(imagePath, png);
+        Receive(log, "image", new JObject { ["name"] = imageName, ["role"] = "failure", ["task_id"] = taskId,
+            ["reco_id"] = 601, ["at_ms"] = 1790000000123L, ["sha256"] = digest });
+        var attempts = new JArray();
+        for (var i = 0; i < 10; i++)
+            attempts.Add(new JObject { ["tick_count"] = 9 + i, ["task_id"] = 200013626L + i,
+                ["page"] = i % 2 == 0 ? "battle" : "unknown",
+                ["remaining_seconds"] = i % 2 == 0 ? null : 70 - i,
+                ["auto"] = i % 2 == 0 ? false : null, ["result"] = false,
+                ["missing"] = new JArray("clock", "private", "clock"),
+                ["private"] = "PRIVATE_ATTEMPT_SENTINEL_" + i, ["raw_frame"] = "SECRET_ATTEMPT_FRAME_" + i });
+        var failure = new JObject
+        {
+            ["kind"] = "player_log", ["failure_kind"] = "hud_unreadable", ["code"] = "axis_runner_tick_clock_unknown",
+            ["missing"] = new JArray("clock", "private", "clock", "secret", 7),
+            ["consecutive_failures"] = 7, ["failure_limit"] = 6, ["tick_count"] = 24,
+            ["task_id"] = taskId, ["step"] = 1, ["step_total"] = 12, ["target_seconds"] = 75,
+            ["page"] = "battle", ["paused"] = false, ["result"] = false, ["clock_fresh"] = false,
+            ["gauges_trusted"] = true, ["remaining_seconds"] = 82, ["auto"] = false,
+            ["frame_pixel_sha256"] = digest, ["at_ms"] = 1790000000456L, ["attempts"] = attempts,
+            ["private"] = "PRIVATE_AXIS_SENTINEL", ["secret"] = "SECRET_AXIS_SENTINEL", ["raw_frame"] = "SECRET_RAW_FRAME"
+        };
+        var beforeFailure = Revision();
+        Receive(log, "axis_failure", failure);
+        Check(Revision() > beforeFailure, "axis_failure_revision_bumped");
+        var manifestPath = Path.Combine(folder, "manifest.json");
+        var stored = JObject.Parse(File.ReadAllText(manifestPath));
+        var evidence = stored["axis_failure"] as JObject;
+        Check(evidence is not null && (string?)evidence["failure_kind"] == "hud_unreadable" && evidence.Property("kind") is null
+            && (string?)evidence["code"] == "axis_runner_tick_clock_unknown"
+            && (long?)evidence["consecutive_failures"] == 7 && (long?)evidence["failure_limit"] == 6
+            && (long?)evidence["tick_count"] == 24 && (long?)evidence["task_id"] == taskId
+            && (long?)evidence["step"] == 1 && (long?)evidence["step_total"] == 12
+            && (long?)evidence["target_seconds"] == 75 && (string?)evidence["page"] == "battle"
+            && (bool?)evidence["paused"] == false && (bool?)evidence["result"] == false
+            && (bool?)evidence["clock_fresh"] == false && (bool?)evidence["gauges_trusted"] == true
+            && (long?)evidence["remaining_seconds"] == 82 && (bool?)evidence["auto"] == false
+            && (string?)evidence["frame_pixel_sha256"] == digest && (long?)evidence["at_ms"] == 1790000000456L,
+            "axis_failure_manifest_fields");
+        var allowedEvidence = new HashSet<string> { "failure_kind", "code", "missing", "consecutive_failures", "failure_limit",
+            "tick_count", "task_id", "step", "step_total", "target_seconds", "page", "paused", "result", "clock_fresh",
+            "gauges_trusted", "remaining_seconds", "auto", "frame_pixel_sha256", "at_ms", "attempts" };
+        Check(evidence is not null && evidence.Properties().All(item => allowedEvidence.Contains(item.Name)),
+            "axis_failure_closed_whitelist");
+        Check(((JArray)evidence!["missing"]!).Select(item => (string?)item).SequenceEqual(new[] { "clock" }),
+            "axis_failure_missing_allowed_and_deduplicated");
+        var rows = (JArray)evidence["attempts"]!;
+        var allowedAttempt = new HashSet<string> { "tick_count", "task_id", "page", "remaining_seconds", "auto", "result", "missing" };
+        Check(rows.Count == 8 && (long?)rows[0]!["tick_count"] == 11 && (long?)rows[7]!["tick_count"] == 18
+            && rows.All(item => item is JObject row && row.Properties().All(field => allowedAttempt.Contains(field.Name))
+                && ((JArray)row["missing"]!).Select(value => (string?)value).SequenceEqual(new[] { "clock" })),
+            "axis_failure_attempts_bounded_to_last_eight_and_whitelisted");
+        var rawManifest = File.ReadAllText(manifestPath);
+        Check(!rawManifest.Contains("SENTINEL") && !rawManifest.Contains("SECRET") && !rawManifest.Contains("\"private\"")
+            && !rawManifest.Contains("\"raw_frame\"") && !rawManifest.Contains("\"secret\""),
+            "axis_failure_private_sentinels_discarded");
+        Receive(log, "diagnostic", new JObject { ["stage"] = "battle_tick", ["reason"] = "axis_runner_tick_clock_unknown",
+            ["last_task"] = taskId, ["recent"] = new JArray(new JObject { ["node"] = "AXBattleTick", ["result"] = "miss", ["task_id"] = taskId }),
+            ["private"] = "PRIVATE_DIAGNOSTIC_SENTINEL" });
+        var afterDiagnostic = JObject.Parse(File.ReadAllText(manifestPath));
+        Check(afterDiagnostic["axis_failure"] is not null && JToken.DeepEquals(evidence, afterDiagnostic["axis_failure"])
+            && (string?)afterDiagnostic["diagnostic"]?["stage"] == "battle_tick" && (long?)afterDiagnostic["diagnostic"]?["last_task"] == taskId,
+            "axis_failure_survives_later_generic_diagnostic");
+        Call(log, "Finish", "failed", "合成打轴失败");
+        Receive(log, "axis_failure", new JObject { ["failure_kind"] = "hud_unreadable", ["code"] = "axis_runner_tick_auto_unknown",
+            ["consecutive_failures"] = 1 });
+        var afterFinish = JObject.Parse(File.ReadAllText(manifestPath));
+        Check((string?)afterFinish["axis_failure"]?["code"] == "axis_runner_tick_clock_unknown"
+            && (long?)afterFinish["axis_failure"]?["consecutive_failures"] == 7,
+            "finished_axis_log_ignores_late_axis_failure");
+        var restored = Call(null, "Latest", directory, "axis")!;
+        var exported = Export(restored, "合成复现说明", imagePath);
+        Check(exported.PictureCount == 1, "axis_failure_image_counted");
+        using (var zip = new ZipArchive(new MemoryStream(exported.Bytes)))
+        {
+            var manifest = JObject.Parse(ReadEntry(zip, "manifest.json"));
+            Check(JToken.DeepEquals(evidence, manifest["axis_failure"]), "axis_failure_round_trip_from_disk");
+            var images = (JArray)manifest["exported_images"]!;
+            var pngEntry = zip.GetEntry(imageName);
+            Check(images.Count == 1 && (string?)images[0]["role"] == "failure" && (string?)images[0]["name"] == imageName
+                && (long?)images[0]["task_id"] == taskId && (string?)images[0]["sha256"] == digest && pngEntry is not null,
+                "axis_failure_image_attached_with_role");
+            using (var input = pngEntry!.Open())
+            using (var memory = new MemoryStream())
+            {
+                input.CopyTo(memory);
+                Check(memory.ToArray().SequenceEqual(png), "axis_failure_png_exported_unchanged");
+            }
+            var feedback = ReadEntry(zip, "feedback.txt");
+            Check(feedback.StartsWith("诊断摘要\n") && feedback.Contains("合成打轴失败"), "axis_failure_feedback_keeps_header");
+            Check(feedback.Contains("打轴器 HUD 失败诊断\n失败原因：战斗时钟（剩余秒数）无法读取（axis_runner_tick_clock_unknown）"),
+                "axis_failure_reason_mapped_from_code");
+            Check(feedback.Contains("连续读取失败：7 次（上限 6 次）") && feedback.Contains("tick：24")
+                && feedback.Contains("任务：200013638"), "axis_failure_counts_and_task");
+            Check(feedback.Contains("当前步骤：1 / 12") && feedback.Contains("目标秒数：75 秒"), "axis_failure_step_context");
+            Check(feedback.Contains("失败帧：页面 battle　剩余秒数 82　AUTO 否　已暂停 否　结果页 否　时钟刚刷新 否　计量可信 是"),
+                "axis_failure_frame_state");
+            Check(feedback.Contains("缺少 clock") && feedback.Contains("失败帧像素 SHA-256 " + digest), "axis_failure_missing_and_digest");
+            Check(feedback.Contains("最近失败读取（8 次，按时间顺序）")
+                && feedback.Contains("tick 11　任务 200013628　页面 battle　剩余秒数 未读到　AUTO 否　结果页 否　缺少 clock")
+                && feedback.Contains("tick 18　任务 200013635　页面 unknown　剩余秒数 61　AUTO 未读到　结果页 否　缺少 clock"),
+                "axis_failure_attempts_summary");
+            var axisAt = feedback.IndexOf("打轴器 HUD 失败诊断", StringComparison.Ordinal);
+            var picturesAt = feedback.IndexOf("\n附图\n", StringComparison.Ordinal);
+            var failureImageAt = feedback.IndexOf("失败原帧　" + imageName + "（任务 200013638，识别 601）", StringComparison.Ordinal);
+            Check(axisAt > 0 && picturesAt > axisAt && failureImageAt > picturesAt && !feedback.Contains("SENTINEL")
+                && !feedback.Contains("SECRET"), "axis_failure_summary_before_attached_failure_frame");
+        }
+
+        // Null optionals are omitted; invalid tokens, ranges and types are discarded, not copied.
+        var second = Call(null, "Begin", directory, "axis", "task")!;
+        var secondFolder = (string)Property(second, "DirectoryPath")!;
+        Receive(second, "axis_failure", new JObject
+        {
+            ["failure_kind"] = "hud_unreadable", ["code"] = "axis_runner_tick_clock_auto_unknown",
+            ["missing"] = new JArray("auto", "clock", "auto", "raw", 5),
+            ["remaining_seconds"] = null, ["auto"] = null, ["frame_pixel_sha256"] = new string('A', 64),
+            ["at_ms"] = -1, ["consecutive_failures"] = -2, ["failure_limit"] = 1.5,
+            ["tick_count"] = true, ["task_id"] = "200013638", ["page"] = "battle land",
+            ["paused"] = "false", ["result"] = null, ["gauges_trusted"] = 1,
+            ["step"] = 9007199254740993L, ["step_total"] = 0, ["target_seconds"] = 86401,
+            ["attempts"] = new JArray(
+                new JObject { ["tick_count"] = 3, ["task_id"] = 200013626, ["page"] = "unknown",
+                    ["remaining_seconds"] = null, ["auto"] = null, ["result"] = false,
+                    ["missing"] = new JArray("clock"), ["private"] = "PRIVATE_NULL_SENTINEL" },
+                new JObject { ["tick_count"] = -1, ["task_id"] = 200013627, ["page"] = "battle", ["auto"] = true },
+                "junk",
+                new JObject { ["private"] = "PRIVATE_EMPTY_ATTEMPT" }),
+            ["private"] = "PRIVATE_NULL_SENTINEL", ["nested"] = new JObject { ["private"] = "SECRET_NESTED" }
+        });
+        var secondManifestPath = Path.Combine(secondFolder, "manifest.json");
+        var sparse = JObject.Parse(File.ReadAllText(secondManifestPath))["axis_failure"] as JObject;
+        Check(sparse is not null && (string?)sparse["failure_kind"] == "hud_unreadable"
+            && (string?)sparse["code"] == "axis_runner_tick_clock_auto_unknown"
+            && ((JArray)sparse["missing"]!).Select(item => (string?)item).SequenceEqual(new[] { "auto", "clock" })
+            && (long?)sparse["step_total"] == 0, "axis_failure_sparse_valid_fields_kept");
+        Check(sparse!.Property("remaining_seconds") is null && sparse.Property("auto") is null
+            && sparse.Property("frame_pixel_sha256") is null && sparse.Property("at_ms") is null
+            && sparse.Property("consecutive_failures") is null && sparse.Property("failure_limit") is null
+            && sparse.Property("tick_count") is null && sparse.Property("task_id") is null
+            && sparse.Property("page") is null && sparse.Property("paused") is null && sparse.Property("result") is null
+            && sparse.Property("gauges_trusted") is null && sparse.Property("step") is null
+            && sparse.Property("target_seconds") is null && sparse.Property("private") is null,
+            "axis_failure_null_and_invalid_values_omitted");
+        var sparseRows = (JArray)sparse["attempts"]!;
+        Check(sparseRows.Count == 2 && (long?)sparseRows[0]!["tick_count"] == 3
+            && sparseRows[0]!.Value<JObject>().Property("remaining_seconds") is null
+            && sparseRows[0]!.Value<JObject>().Property("auto") is null
+            && (bool?)sparseRows[0]!["result"] == false && (bool?)sparseRows[1]!["auto"] == true
+            && sparseRows[1]!.Value<JObject>().Property("tick_count") is null,
+            "axis_failure_attempts_keep_valid_optional_shape");
+        Receive(second, "axis_failure", new JObject { ["private"] = "PRIVATE_ONLY_SENTINEL" });
+        Check(JToken.DeepEquals(sparse, JObject.Parse(File.ReadAllText(secondManifestPath))["axis_failure"]),
+            "empty_or_unrecognized_axis_failure_does_not_replace_evidence");
+        Call(second, "Finish", "failed", null);
+        // A restart re-sanitizes whatever is on disk; injected fields never reach the export.
+        var tampered = JObject.Parse(File.ReadAllText(secondManifestPath));
+        tampered["axis_failure"]!["private"] = "PRIVATE_TAMPER_SENTINEL";
+        tampered["axis_failure"]!["unknown_field"] = "SECRET_TAMPER";
+        File.WriteAllText(secondManifestPath, tampered.ToString());
+        var secondRestored = Call(null, "Latest", directory, "axis")!;
+        var sparseExport = Export(secondRestored);
+        Check(sparseExport.PictureCount == 0, "axis_failure_without_image_exports_no_picture");
+        using (var zip = new ZipArchive(new MemoryStream(sparseExport.Bytes)))
+        {
+            var manifest = JObject.Parse(ReadEntry(zip, "manifest.json"));
+            var feedback = ReadEntry(zip, "feedback.txt");
+            Check(JToken.DeepEquals(sparse, manifest["axis_failure"]), "axis_failure_manifest_resanitized_on_restart");
+            Check(feedback.Contains("失败原因：战斗时钟（剩余秒数）与 AUTO 状态均无法读取（axis_runner_tick_clock_auto_unknown）")
+                && feedback.Contains("失败帧：页面 未记录　剩余秒数 未读到　AUTO 未读到　缺少 auto、clock")
+                && feedback.Contains("tick 3　任务 200013626　页面 unknown　剩余秒数 未读到　AUTO 未读到　结果页 否　缺少 clock")
+                && feedback.Contains("\n附图\n无") && !feedback.Contains("SENTINEL") && !feedback.Contains("SECRET")
+                && !feedback.Contains("TAMPER"), "axis_failure_sparse_feedback_and_no_tamper_leak");
+        }
+
+        // Evidence is only meaningful for axis runs; other functions ignore the event entirely.
+        var daily = Call(null, "Begin", directory, "daily", "task")!;
+        Receive(daily, "axis_failure", new JObject { ["failure_kind"] = "hud_unreadable",
+            ["code"] = "axis_runner_tick_auto_unknown", ["missing"] = new JArray("auto") }, "daily");
+        Check(JObject.Parse(File.ReadAllText(Path.Combine((string)Property(daily, "DirectoryPath")!, "manifest.json")))["axis_failure"] is null,
+            "axis_failure_ignored_for_other_functions");
+        Call(daily, "Finish", "complete", null);
+
+        // Old axis logs without the new event keep their previous export shape.
+        var legacyRoot = Path.Combine(directory, "legacy-axis");
+        var legacyRun = new string('d', 32);
+        var legacyFolder = Path.Combine(legacyRoot, ".runtime", "player-logs", "axis", legacyRun);
+        Directory.CreateDirectory(legacyFolder);
+        File.WriteAllText(Path.Combine(legacyFolder, "manifest.json"),
+            new JObject { ["schema"] = "pcr-player-log-v1", ["function"] = "axis", ["run_id"] = legacyRun,
+                ["version"] = "v0.4.0", ["outcome"] = "failed", ["summary"] = "旧日志没有轴失败诊断" }.ToString());
+        var legacy = Call(null, "Latest", legacyRoot, "axis")!;
+        using (var zip = new ZipArchive(new MemoryStream(Export(legacy).Bytes)))
+        {
+            var manifest = JObject.Parse(ReadEntry(zip, "manifest.json"));
+            var feedback = ReadEntry(zip, "feedback.txt");
+            Check(manifest["axis_failure"] is null && manifest["diagnostic"] is null
+                && feedback.StartsWith("诊断摘要\n") && feedback.Contains("旧日志没有轴失败诊断")
+                && !feedback.Contains("打轴器 HUD 失败诊断") && !feedback.Contains("失败原因："),
+                "legacy_axis_log_without_axis_failure_exports_unchanged");
         }
     }
 

@@ -840,3 +840,115 @@ def _save_picture(state, frame, outcome, caption, reason, *, role='reference', *
         return True
     except Exception:
         text('截图未保存：缓存画面或诊断目录暂不可用。')
+
+
+_AXIS_HUD_FIELDS = ('page', 'clock', 'auto')
+_AXIS_HUD_CODES = frozenset({
+    'axis_runner_tick_page_unknown', 'axis_runner_tick_clock_unknown',
+    'axis_runner_tick_auto_unknown', 'axis_runner_tick_clock_auto_unknown',
+})
+_AXIS_HUD_PAGES = frozenset({'battle', 'unknown', 'result'})
+_HEX_SHA256 = re.compile(r'[0-9a-f]{64}\Z')
+_AXIS_HUD_CAPTIONS = {
+    'axis_runner_tick_page_unknown': '未确认战斗 HUD 页面',
+    'axis_runner_tick_clock_unknown': '剩余秒数读不到',
+    'axis_runner_tick_auto_unknown': 'AUTO 状态读不到',
+    'axis_runner_tick_clock_auto_unknown': '剩余秒数和 AUTO 状态读不到',
+}
+
+
+def _axis_counter(value, low=0, high=2 ** 53 - 1):
+    return value if type(value) is int and low <= value <= high else None
+
+
+def _axis_missing(value):
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [field for field in _AXIS_HUD_FIELDS if field in value]
+
+
+def _axis_tick_fields(value):
+    """Small, sanitized subset of one AXBattleTick detail for the feedback ZIP."""
+    if not isinstance(value, dict):
+        return {}
+    clean = {}
+    if value.get('page') in _AXIS_HUD_PAGES:
+        clean['page'] = value['page']
+    for key in ('paused', 'result', 'clock_fresh', 'gauges_trusted'):
+        if type(value.get(key)) is bool:
+            clean[key] = value[key]
+    remaining = _axis_counter(value.get('remaining_seconds'), 0, 999)
+    if remaining is not None:
+        clean['remaining_seconds'] = remaining
+    if type(value.get('auto')) is bool:
+        clean['auto'] = value['auto']
+    digest = value.get('frame_pixel_sha256')
+    if isinstance(digest, str) and _HEX_SHA256.fullmatch(digest):
+        clean['frame_pixel_sha256'] = digest
+    return clean
+
+
+def axis_hud_failure(*, code, missing, consecutive_failures, failure_limit, tick_count,
+                     tick=None, attempts=(), frame=None, task_id=None, step=None,
+                     step_total=None, target_seconds=None):
+    """Publish one bounded HUD-failure record and its original tick frame.
+
+    Display-only evidence for the feedback ZIP: never a business receipt and
+    never allowed to change execution.  Only the four specific HUD error codes
+    are accepted, and every field is bounded or checked before it is emitted.
+    The failing frame is stored through the ordinary player-log image path so
+    the existing feedback picker can preview and attach it as a failure frame.
+    """
+    try:
+        state = _state
+        if state is None or state['function'] != 'axis' or code not in _AXIS_HUD_CODES:
+            return False
+        clean_missing = _axis_missing(missing)
+        failures = _axis_counter(consecutive_failures, 1, 1000)
+        limit = _axis_counter(failure_limit, 0, 1000)
+        ticks = _axis_counter(tick_count, 0, 10 ** 9)
+        if not clean_missing or failures is None or limit is None or ticks is None:
+            return False
+        evidence = dict(failure_kind='hud_unreadable', code=code, missing=clean_missing,
+            consecutive_failures=failures, failure_limit=limit, tick_count=ticks)
+        clean_task = _axis_counter(task_id, 1)
+        if clean_task is not None:
+            evidence['task_id'] = clean_task
+        clean_step = _axis_counter(step, 1, 10000)
+        if clean_step is not None:
+            evidence['step'] = clean_step
+        clean_total = _axis_counter(step_total, 1, 10000)
+        if clean_total is not None:
+            evidence['step_total'] = clean_total
+        target = _axis_counter(target_seconds, 0, 999)
+        if target is not None:
+            evidence['target_seconds'] = target
+        evidence.update(_axis_tick_fields(tick))
+        rows = []
+        if isinstance(attempts, (list, tuple)):
+            for item in list(attempts)[-8:]:
+                if not isinstance(item, dict):
+                    continue
+                row = _axis_tick_fields(item)
+                for key in ('tick_count', 'task_id'):
+                    number = _axis_counter(item.get(key), 0 if key == 'tick_count' else 1)
+                    if number is not None:
+                        row[key] = number
+                row_missing = _axis_missing(item.get('missing'))
+                if row_missing:
+                    row['missing'] = row_missing
+                if row:
+                    rows.append(row)
+        if rows:
+            evidence['attempts'] = rows
+        at_ms = max(0, int(time.time() * 1000))
+        evidence['at_ms'] = at_ms
+        with _lock:
+            _emit('axis_failure', **evidence)
+            caption = ('打轴器 HUD 失败原帧（' + _AXIS_HUD_CAPTIONS.get(code, 'HUD 读取不明')
+                + '；连续 ' + str(failures) + ' 次，tick ' + str(ticks) + '）')
+            _save_picture(state, frame, 'failed', caption, '未取得失败 tick 的原帧',
+                          role='failure', at_ms=at_ms, task_id=evidence.get('task_id'))
+        return True
+    except Exception:
+        return False
