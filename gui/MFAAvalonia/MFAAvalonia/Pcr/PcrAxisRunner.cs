@@ -280,7 +280,7 @@ public sealed class PcrAxisStep
     [JsonProperty("remaining_seconds")] public int RemainingSeconds { get; set; }
     [JsonProperty("unit_id")] public int UnitId { get; set; }
     // 跳秒 row delay in milliseconds; character rows save and send null.
-    [JsonProperty("delay_ms")] public int? DelayMs { get; set; }
+    [JsonProperty("delay_ms")] public long? DelayMs { get; set; }
     [JsonProperty("action")] public string Action { get; set; } = PcrAxisRunner.UbAction;
     [JsonProperty("auto")] public bool? Auto { get; set; }
     [JsonProperty("set_by_unit")] public Dictionary<string, bool> SetByUnit { get; set; } = new(StringComparer.Ordinal);
@@ -309,6 +309,10 @@ public sealed record PcrAxisConfig(string Id, string Name);
 // EndMode/StartPage/StartScene are the page-level settings kept in the index; an
 // old index without those fields reads as "full"/"boss_detail"/"auto", and none of
 // the values is ever part of a document or its confirmation.
+// BattleSeconds is the optional 返时 total (6..90) for one clan_formal or
+// clan_simulation run; null means unfilled. Like the other page-level settings
+// it never enters a document, a fingerprint or a share code, and it is removed
+// from the index when a run ends.
 public sealed record PcrAxisLibraryState(
     IReadOnlyList<PcrAxisConfig> Configs,
     string? ActiveId,
@@ -317,7 +321,8 @@ public sealed record PcrAxisLibraryState(
     string? LegacyDocumentStamp,
     string EndMode = PcrAxisRunner.EndModeFull,
     string StartPage = PcrAxisRunner.DefaultStartPage,
-    string StartScene = PcrAxisRunner.DefaultStartScene)
+    string StartScene = PcrAxisRunner.DefaultStartScene,
+    int? BattleSeconds = null)
 {
     public bool IsLegacy => LegacyDocumentPath != null;
     public PcrAxisConfig? Find(string id) => Configs.FirstOrDefault(config => config.Id == id);
@@ -342,7 +347,7 @@ public sealed class PcrAxisLibrarySession
     private const int MaxIndexBytes = 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly HashSet<string> IndexKeys = new(StringComparer.Ordinal)
-        { "version", "active", "configs", "start_page", "start_scene", "end_mode" };
+        { "version", "active", "configs", "start_page", "start_scene", "end_mode", "battle_seconds" };
     private static readonly HashSet<string> ConfigKeys = new(StringComparer.Ordinal) { "id", "name" };
 
     private readonly string configDirectory;
@@ -364,6 +369,10 @@ public sealed class PcrAxisLibrarySession
     public string EndMode => state.EndMode;
     public string StartPage => state.StartPage;
     public string StartScene => state.StartScene;
+    // Optional page-level 返时 total for clan_formal/clan_simulation; null means
+    // unfilled. Training scenes ignore any stored value and always run with the
+    // standard 90 seconds.
+    public int? BattleSeconds => state.BattleSeconds;
 
     public static PcrAxisLibrarySession Load(string configDirectory)
         => Load(configDirectory, PcrAxisRunner.StatePath(configDirectory));
@@ -397,9 +406,9 @@ public sealed class PcrAxisLibrarySession
         {
             var bytes = ReadFile(indexPath, "打轴器配置列表");
             if (bytes.Length > MaxIndexBytes) throw new InvalidDataException("打轴器配置列表超过 1 MiB。");
-            var (configs, active, endMode, startPage, startScene) = ParseIndex(bytes);
+            var (configs, active, endMode, startPage, startScene, battleSeconds) = ParseIndex(bytes);
             return new PcrAxisLibraryState(configs, active, PcrClanGuide.Hash(bytes), null, null, endMode,
-                startPage, startScene);
+                startPage, startScene, battleSeconds);
         }
         if (File.Exists(legacyPath))
         {
@@ -411,7 +420,8 @@ public sealed class PcrAxisLibrarySession
         return new PcrAxisLibraryState(Array.Empty<PcrAxisConfig>(), null, null, null, null);
     }
 
-    private static (List<PcrAxisConfig> Configs, string? ActiveId, string EndMode, string StartPage, string StartScene)
+    private static (List<PcrAxisConfig> Configs, string? ActiveId, string EndMode, string StartPage, string StartScene,
+        int? BattleSeconds)
         ParseIndex(byte[] bytes)
     {
         JObject root;
@@ -464,6 +474,20 @@ public sealed class PcrAxisLibrarySession
                 ? PcrAxisRunner.StartSceneUnset
                 : PcrAxisRunner.RequireStartScene(rawScene, "打轴器配置列表的开始场景");
         }
+        // 返时 is optional in the index: a missing field or an explicit JSON null
+        // both mean unfilled (null in memory). Any other present value must be an
+        // integer in 6..90; anything else fails closed like the other page-level
+        // settings. Writing an unfilled value still omits the field entirely.
+        int? battleSeconds = null;
+        var battleToken = root["battle_seconds"];
+        if (battleToken != null && battleToken.Type != JTokenType.Null)
+        {
+            if (battleToken.Type != JTokenType.Integer
+                || !long.TryParse(battleToken.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var battle)
+                || battle < PcrAxisRunner.MinBattleSeconds || battle > PcrAxisRunner.MaxBattleSeconds)
+                throw new InvalidDataException("打轴器配置列表的返时设置无效，只能为 6～90 秒。");
+            battleSeconds = (int)battle;
+        }
         if (root["configs"] is not JArray rows || rows.Count > MaxConfigs)
             throw new InvalidDataException("打轴器配置列表无效。");
         var configs = new List<PcrAxisConfig>();
@@ -493,7 +517,7 @@ public sealed class PcrAxisLibrarySession
         }
         else if (active == null || !ids.Contains(active))
             throw new InvalidDataException("打轴器当前配置缺失，请保留原文件。");
-        return (configs, active, endMode, startPage, startScene);
+        return (configs, active, endMode, startPage, startScene, battleSeconds);
     }
 
     private static bool IsConfigId(string value)
@@ -560,13 +584,14 @@ public sealed class PcrAxisLibrarySession
         if (PcrClanGuide.Stamp(configPath) != legacyHash)
             throw new IOException("打轴器配置迁移写后核对失败，请重试。");
         var configs = new List<PcrAxisConfig> { new(LegacyConfigId, LegacyConfigName) };
-        var indexStamp = WriteIndex(configs, LegacyConfigId, latest.EndMode, latest.StartPage, latest.StartScene);
+        var indexStamp = WriteIndex(configs, LegacyConfigId, latest.EndMode, latest.StartPage, latest.StartScene,
+            latest.BattleSeconds);
         return new PcrAxisLibraryState(configs, LegacyConfigId, indexStamp, null, null, latest.EndMode,
-            latest.StartPage, latest.StartScene);
+            latest.StartPage, latest.StartScene, latest.BattleSeconds);
     }
 
     private string WriteIndex(IReadOnlyList<PcrAxisConfig> configs, string? activeId, string endMode,
-        string startPage, string startScene)
+        string startPage, string startScene, int? battleSeconds)
     {
         var root = new JObject
         {
@@ -580,6 +605,11 @@ public sealed class PcrAxisLibrarySession
                 ? PcrAxisRunner.StartSceneUnset
                 : PcrAxisRunner.RequireStartScene(startScene)
         };
+        // 返时 is optional page-level state. An unfilled value is represented by the
+        // absent field; a present value is validated here too, so no caller can write
+        // an invalid number or a stale value from another setting's update.
+        if (battleSeconds is { } battle)
+            root["battle_seconds"] = PcrAxisRunner.RequireBattleSecondsValue(battle, "打轴器配置列表的返时设置");
         var json = JsonConvert.SerializeObject(root, Formatting.Indented);
         var path = IndexPath(configDirectory);
         JsonHelper.SaveJsonTextAtomicallyOrThrow(path, json);
@@ -650,9 +680,10 @@ public sealed class PcrAxisLibrarySession
         var stamp = PcrAxisRunner.Save(draft, ConfigPath(configDirectory, id), null, false, catalog);
         var configs = latest.Configs.ToList();
         configs.Add(new PcrAxisConfig(id, normalized));
-        var indexStamp = WriteIndex(configs, id, latest.EndMode, latest.StartPage, latest.StartScene);
+        var indexStamp = WriteIndex(configs, id, latest.EndMode, latest.StartPage, latest.StartScene,
+            latest.BattleSeconds);
         state = new PcrAxisLibraryState(configs, id, indexStamp, null, null, latest.EndMode,
-            latest.StartPage, latest.StartScene);
+            latest.StartPage, latest.StartScene, latest.BattleSeconds);
         return (new PcrAxisConfig(id, normalized), stamp);
     }
 
@@ -671,7 +702,8 @@ public sealed class PcrAxisLibrarySession
         var configs = latest.Configs
             .Select(other => other.Id == id ? new PcrAxisConfig(other.Id, normalized) : other)
             .ToList();
-        var indexStamp = WriteIndex(configs, latest.ActiveId, latest.EndMode, latest.StartPage, latest.StartScene);
+        var indexStamp = WriteIndex(configs, latest.ActiveId, latest.EndMode, latest.StartPage, latest.StartScene,
+            latest.BattleSeconds);
         state = latest with { Configs = configs, IndexStamp = indexStamp };
         return normalized;
     }
@@ -687,7 +719,8 @@ public sealed class PcrAxisLibrarySession
         configs.RemoveAt(index);
         var active = latest.ActiveId;
         if (active == id) active = configs.Count == 0 ? null : configs[Math.Min(index, configs.Count - 1)].Id;
-        var indexStamp = WriteIndex(configs, active, latest.EndMode, latest.StartPage, latest.StartScene);
+        var indexStamp = WriteIndex(configs, active, latest.EndMode, latest.StartPage, latest.StartScene,
+            latest.BattleSeconds);
         // The index is already durable; a leftover file (or its lock) is ignored by
         // future loads, so a failed cleanup must not report the delete as failed.
         try
@@ -699,7 +732,7 @@ public sealed class PcrAxisLibrarySession
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         state = new PcrAxisLibraryState(configs, active, indexStamp, null, null, latest.EndMode,
-            latest.StartPage, latest.StartScene);
+            latest.StartPage, latest.StartScene, latest.BattleSeconds);
     }
 
     public void Select(string id)
@@ -716,7 +749,8 @@ public sealed class PcrAxisLibrarySession
         if (latest.Find(id) == null)
             throw new InvalidDataException("打轴器配置不存在，请点“还原”。");
         if (latest.ActiveId == id) return;
-        var indexStamp = WriteIndex(latest.Configs, id, latest.EndMode, latest.StartPage, latest.StartScene);
+        var indexStamp = WriteIndex(latest.Configs, id, latest.EndMode, latest.StartPage, latest.StartScene,
+            latest.BattleSeconds);
         state = latest with { ActiveId = id, IndexStamp = indexStamp };
     }
 
@@ -731,7 +765,8 @@ public sealed class PcrAxisLibrarySession
         var latest = Materialize(ReloadUnderLock());
         state = latest;
         if (latest.EndMode == normalized) return;
-        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, normalized, latest.StartPage, latest.StartScene);
+        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, normalized, latest.StartPage, latest.StartScene,
+            latest.BattleSeconds);
         state = latest with { EndMode = normalized, IndexStamp = indexStamp };
     }
 
@@ -749,8 +784,48 @@ public sealed class PcrAxisLibrarySession
         var latest = Materialize(ReloadUnderLock());
         state = latest;
         if (latest.StartPage == pageValue && latest.StartScene == sceneValue) return;
-        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, latest.EndMode, pageValue, sceneValue);
+        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, latest.EndMode, pageValue, sceneValue,
+            latest.BattleSeconds);
         state = latest with { StartPage = pageValue, StartScene = sceneValue, IndexStamp = indexStamp };
+    }
+
+    // The 返时 total is page-level like the ending and start settings: changing it
+    // rewrites only the index, never a document or its fingerprint. null removes the
+    // field (unfilled). Range is validated before anything is written, an unchanged
+    // value does not rewrite the file, and a stale session is reported just like
+    // SetEndMode/SetStartSettings.
+    public void SetBattleSeconds(int? seconds)
+    {
+        if (seconds is { } value) _ = PcrAxisRunner.RequireBattleSecondsValue(value);
+        using var gate = AcquireLock();
+        var latest = Materialize(ReloadUnderLock());
+        state = latest;
+        if (latest.BattleSeconds == seconds) return;
+        var indexStamp = WriteIndex(latest.Configs, latest.ActiveId, latest.EndMode, latest.StartPage,
+            latest.StartScene, seconds);
+        state = latest with { BattleSeconds = seconds, IndexStamp = indexStamp };
+    }
+
+    public void ClearBattleSeconds() => SetBattleSeconds(null);
+
+    // Called when a real axis task ends (success, failure or manual stop) so even a
+    // hidden/never-created page removes the field from disk. It always reloads the
+    // index under the lock and retries a stale read, because the intent is simply
+    // "unfilled after this run": other page-level settings and the active config are
+    // preserved from the latest file. A missing index / unfilled value writes nothing.
+    public static bool ClearBattleSecondsAfterRun(string configDirectory)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var session = Load(configDirectory);
+                if (session.BattleSeconds == null) return false;
+                session.ClearBattleSeconds();
+                return true;
+            }
+            catch (IOException) when (attempt < 2) { }
+        }
     }
 
     public string DefaultNewName()
@@ -812,7 +887,7 @@ public static class PcrAxisRunner
     public const string MinicapStreamBackend = PcrCaptureBackends.MinicapStream;
     public const string EmulatorExtrasBackend = PcrCaptureBackends.EmulatorExtras;
     public const int MinDelayMs = 200;
-    public const int MaxDelayMs = 1000;
+    // 跳秒 delays have no upper limit; the long value is limited only by its type.
     // Save format v1 stored 跳秒 rows as BOSS time points with a fixed 100 ms delay.
     // Reading migrates them to explicit delay_ms = 200 and version 2.
     public const int LegacyVersion = 1;
@@ -825,6 +900,30 @@ public static class PcrAxisRunner
     // The opening pause/resume leaves about 85 seconds before the battle ends, so
     // a confirmed step above this can never be reached. The saved range stays 0..89.
     public const int MaxExecutableSeconds = 85;
+    // 返时刀: the run's total battle time T is page-level request data. Filling
+    // 返时 (including 130/1:30, T=90) sends return_mode=true and runs the
+    // return-time flow: formation-page start, formal carry confirm, and for
+    // T<90 a shift of every target by 90-T with unreachable rows skipped.
+    // Leaving 返时 blank is the ordinary run (T=90, return_mode=false).
+    // Both clan_formal and clan_simulation accept 返时; training and
+    // training_ground always run the ordinary 90 seconds.
+    public const int BattleSecondsStandard = 90;
+    public const int MinBattleSeconds = 6;
+    public const int MaxBattleSeconds = 90;
+    public const string BattleSecondsInvalid = "[axis_runner_battle_seconds_invalid]";
+    public const string BattleSecondsStartPageInvalid = "[axis_runner_battle_seconds_start_page_invalid]";
+    public const string NoExecutableSteps = "[axis_runner_no_executable_steps]";
+    private const string ReturnStartPageMessage =
+        "返时刀需从队伍编组页开始：请先在游戏内选好“使用延长时间”并停在编队页，把开始页面改为“队伍编组页面”后重试。"
+        + BattleSecondsStartPageInvalid;
+    private const string NonFormalBattleMessage =
+        "只有公会战正式战与模拟战可填返时；训练模式和大家的训练场固定按 90 秒执行。"
+        + BattleSecondsInvalid;
+    private const string BattleSecondsRangeMessage =
+        "无效：可填 6～90 或 101～130，不要带冒号。" + BattleSecondsInvalid;
+    private const string BattleSecondsModeMessage =
+        "无效：返时栏留空时按 90 秒普通刀执行；填写返时（含 130）才是返时刀。"
+        + BattleSecondsInvalid;
     private static readonly HashSet<string> DocumentKeys = new(StringComparer.Ordinal)
         { "version", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for" };
     private static readonly HashSet<string> StepKeys = new(StringComparer.Ordinal)
@@ -832,7 +931,7 @@ public static class PcrAxisRunner
     private static readonly HashSet<string> LegacyStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "action", "auto", "set_by_unit" };
     private static readonly HashSet<string> RequestKeys = new(StringComparer.Ordinal)
-        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available", "end_mode", "start_page", "start_scene" };
+        { "version", "kind", "units", "stars", "battle_speed", "auto", "set_by_unit", "axis", "confirmed_for", "adapter", "execution_available", "end_mode", "start_page", "start_scene", "battle_seconds", "return_mode" };
     private static readonly HashSet<string> RequestUnitKeys = new(StringComparer.Ordinal) { "unit_id", "name" };
     private static readonly HashSet<string> RequestStepKeys = new(StringComparer.Ordinal)
         { "remaining_seconds", "unit_id", "name", "action", "auto", "set_by_unit", "delay_ms" };
@@ -893,7 +992,8 @@ public static class PcrAxisRunner
         StartSceneTrainingGround => "大家的训练场",
         _ => throw new InvalidDataException("打轴器开始场景无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。")
     };
-    // A saved scene determines who starts the battle. It never grants a challenge or carry.
+    // A saved scene determines who starts the battle; formal auto-start confirms
+    // its own spend/carry dialogs and may consume real attempts or return time.
     public static string StartDescription(string page, string scene)
     {
         var pageValue = RequireStartPage(page);
@@ -902,12 +1002,17 @@ public static class PcrAxisRunner
         var sceneValue = RequireStartScene(scene);
         var formation = pageValue == StartPageFormation;
         var opening = formation ? "从队伍编组页开始。" : "从魔物详情页开始，程序会点“挑战”进入编队。";
-        const string support = "如已选用支援，程序识别到借用弹窗后会自动确认一次，可能消耗玛那。";
+        const string support = "如选用支援，程序识别到借用弹窗会自动确认一次，可能消耗玛那。";
+        const string returnHint = "返时刀填游戏内“使用延长时间”的总时长并从编队页开始，配队后程序自动点“模拟战开始”并直接进入战斗。";
+        const string formalReturnHint = "返时刀填游戏内“使用延长时间”的总时长并从编队页开始，配队后程序自动点“战斗开始”并确认返还时间。";
         return sceneValue switch
         {
-            StartSceneClanFormal => opening + "公会战正式战仅支持 90 秒普通刀。配队后，请在游戏内核对目标和次数，手动点“战斗开始”。如提示消耗挑战次数，请自行确认。"
-                + Environment.NewLine + "暂不支持补偿刀。程序识别到返还时间确认框会停止，请勿确认。" + support,
-            StartSceneClanSimulation => opening + "程序确认是公会战模拟战后自动开战。" + Environment.NewLine + support,
+            StartSceneClanFormal => opening
+                + "公会战正式战由程序自动点“战斗开始”，并自动确认消耗挑战次数（会消耗真实次数）。"
+                + formalReturnHint
+                + Environment.NewLine + support,
+            StartSceneClanSimulation => opening + "公会战模拟战由程序自动点“模拟战开始”。" + returnHint
+                + Environment.NewLine + support,
             _ => StartSceneLabel(sceneValue) + " · " + opening + (formation
                 ? "配队后，请在游戏内确认当前是训练，再手动点“战斗开始”。"
                 : "识别到训练专属标记后自动开战。若提示手动开战，请先核实当前是训练，再点“战斗开始”。")
@@ -927,6 +1032,89 @@ public static class PcrAxisRunner
         throw new InvalidDataException(label + "无效，只能为训练模式、公会战模拟战、公会战正式战或大家的训练场。");
     }
     public static string RequireStartScene(string? scene) => RequireStartScene(scene, "打轴器开始场景");
+
+    // ---- 返时刀 helpers (request-time data only; the saved axis stays 90s) ----
+    // Validates the stored/request T range. Invalid stored values are data errors;
+    // start-time checks wrap this into an actionable start refusal below.
+    public static int RequireBattleSecondsValue(int seconds, string label = "打轴器返时设置")
+    {
+        if (seconds is < MinBattleSeconds or > MaxBattleSeconds)
+            throw new InvalidDataException(label + BattleSecondsRangeMessage);
+        return seconds;
+    }
+
+    // The 返时 field shows clock notation: 6..60 unchanged, 61..90 shown as
+    // 101..130 (e.g. 70 -> 110, 90 -> 130). The stored value stays 6..90 seconds.
+    public static int DisplayBattleSeconds(int seconds)
+        => seconds is > 60 and <= MaxBattleSeconds ? seconds + 40 : seconds;
+
+    public static string BattleSecondsInputText(int? seconds)
+        => seconds is { } value ? DisplayBattleSeconds(value).ToString(CultureInfo.InvariantCulture) : "";
+
+    // Parses raw 返时栏 text. Empty/whitespace is the allowed "unfilled" state.
+    // Unlike the axis 剩余 column nothing is clamped: only 6..90 (countdown) and
+    // 101..130 (three-digit clock) are accepted; 91..100, 131+, 0..5, signs,
+    // non-digits and any colon are rejected so the caller can restore the last
+    // valid value. Text may be in an intermediate state while the user types.
+    public static bool TryParseBattleSecondsInput(string? text, out int? seconds)
+    {
+        seconds = null;
+        var trimmed = (text ?? "").Trim();
+        if (trimmed.Length == 0) return true;
+        if (!trimmed.All(character => character is >= '0' and <= '9')) return false;
+        if (!int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out var value)) return false;
+        if (value is >= MinBattleSeconds and <= MaxBattleSeconds) { seconds = value; return true; }
+        if (value is >= 101 and <= 130) { seconds = value - 40; return true; }
+        return false;
+    }
+
+    // 本次实际目标 = 原轴剩余 - (90 - T). T=90 is unchanged. Return mode only
+    // executes rows whose actual target is >0; T=90 keeps every row as before.
+    public static int BattleTargetSeconds(int remainingSeconds, int battleSeconds)
+        => remainingSeconds - (BattleSecondsStandard - battleSeconds);
+
+    public static bool IsBattleStepExecutable(int remainingSeconds, int battleSeconds)
+        => battleSeconds == BattleSecondsStandard || BattleTargetSeconds(remainingSeconds, battleSeconds) > 0;
+
+    public static int CountExecutableBattleSteps(IEnumerable<int> remainingSeconds, int battleSeconds)
+        => remainingSeconds.Count(remaining => IsBattleStepExecutable(remaining, battleSeconds));
+
+    // "1:10", "1:05", "0:49", "0:06" for previews and messages (read-only text).
+    public static string FormatBattleClock(int seconds)
+        => (seconds / 60).ToString(CultureInfo.InvariantCulture) + ":"
+            + (seconds % 60).ToString("00", CultureInfo.InvariantCulture);
+
+    public static string BattlePreviewHeader(int battleSeconds, int executableSteps, int totalSteps)
+        => "返时 " + FormatBattleClock(battleSeconds) + " → 整体前移 "
+            + (BattleSecondsStandard - battleSeconds).ToString(CultureInfo.InvariantCulture) + " 秒，可执行 "
+            + executableSteps.ToString(CultureInfo.InvariantCulture) + "/"
+            + totalSteps.ToString(CultureInfo.InvariantCulture) + " 步";
+
+    public static string BattlePreviewRow(int remainingSeconds, int battleSeconds)
+    {
+        var target = BattleTargetSeconds(remainingSeconds, battleSeconds);
+        return IsBattleStepExecutable(remainingSeconds, battleSeconds)
+            ? "本次 " + FormatBattleClock(target) : "本场不执行";
+    }
+
+    // clan_formal and clan_simulation use the 返时栏: an unfilled value (null) is
+    // the ordinary 90-second run, while any explicit value (including 90/130) is
+    // return mode. Training and training_ground are fixed to ordinary 90 seconds
+    // and ignore any stored value.
+    public static bool SupportsBattleSeconds(string? startScene)
+        => startScene is StartSceneClanFormal or StartSceneClanSimulation;
+
+    public static int ResolveBattleSeconds(string? startScene, int? storedBattleSeconds)
+    {
+        if (SupportsBattleSeconds(startScene))
+            return storedBattleSeconds ?? BattleSecondsStandard;
+        return BattleSecondsStandard;
+    }
+
+    // Explicit 返时 (including 130/1:30) is return mode; only an unfilled field
+    // on a clan scene is the ordinary run.
+    public static bool IsReturnMode(string? startScene, int? storedBattleSeconds)
+        => SupportsBattleSeconds(startScene) && storedBattleSeconds is not null;
 
     public static string StatePath(string configDirectory) => Path.Combine(configDirectory, "axis-runner.json");
     public static string DefaultStatePath => StatePath(AppPaths.ConfigDirectory);
@@ -1014,7 +1202,7 @@ public static class PcrAxisRunner
     {
         if (unitId == DelayUnitId)
         {
-            _ = Int(step["delay_ms"], "跳秒延迟", MinDelayMs, MaxDelayMs);
+            _ = Delay(step["delay_ms"], "跳秒延迟");
             return;
         }
         if (!step.ContainsKey("delay_ms") || step["delay_ms"]!.Type != JTokenType.Null)
@@ -1069,6 +1257,15 @@ public static class PcrAxisRunner
         return (int)value;
     }
 
+    private static long Delay(JToken? token, string label)
+    {
+        if (token?.Type != JTokenType.Integer
+            || !long.TryParse(token.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            || value < MinDelayMs)
+            throw new InvalidDataException("打轴器" + label + "无效。");
+        return value;
+    }
+
     private static void Object(JToken? token, string label)
     {
         if (token is not JObject map) throw new InvalidDataException("打轴器" + label + "格式无效。");
@@ -1112,8 +1309,8 @@ public static class PcrAxisRunner
             previous = step.RemainingSeconds;
             if (step.UnitId == DelayUnitId)
             {
-                if (step.DelayMs is not (>= MinDelayMs and <= MaxDelayMs))
-                    throw new InvalidDataException("轴步骤的跳秒延迟必须为 " + MinDelayMs + "～" + MaxDelayMs + " 毫秒。");
+                if (step.DelayMs is not { } delay || delay < MinDelayMs)
+                    throw new InvalidDataException("轴步骤的跳秒延迟必须为不小于 " + MinDelayMs + " 毫秒的整数。");
             }
             else
             {
@@ -1156,12 +1353,19 @@ public static class PcrAxisRunner
     // values stored in the library index (where an unselected scene blocks Start);
     // direct callers that pass no scene use an explicit training scene, never auto.
     public static JObject CreateRequest(PcrAxisDocument document, PcrAxisCatalog catalog,
-        string endMode = EndModeFull, string startPage = DefaultStartPage, string startScene = StartSceneTraining)
+        string endMode = EndModeFull, string startPage = DefaultStartPage, string startScene = StartSceneTraining,
+        int battleSeconds = BattleSecondsStandard, bool? returnMode = null)
     {
         Validate(document, catalog);
         var ending = RequireEndMode(endMode);
         var startingPage = RequireStartPage(startPage);
         var startingScene = RequireStartScene(startScene);
+        // Direct callers that only pass battle_seconds keep the old inference:
+        // below 90 is return mode, 90 is ordinary. The Start path and
+        // RequireRequest always pass the explicit return mode, so explicit
+        // 130/90 is never confused with an unfilled ordinary run.
+        var useReturnMode = returnMode ?? battleSeconds != BattleSecondsStandard;
+        RequireRequestBattle(battleSeconds, startingScene, startingPage, useReturnMode);
         if (document.ConfirmedFor == null || document.ConfirmedFor != Fingerprint(document))
             throw new InvalidOperationException("打轴器配置尚未核对保存。" + ConfigRequired);
         var units = new JArray(document.Units.Select(id => new JObject
@@ -1183,19 +1387,44 @@ public static class PcrAxisRunner
             ["set_by_unit"] = JObject.FromObject(document.SetByUnit ?? new Dictionary<string, bool>()),
             ["axis"] = axis, ["confirmed_for"] = document.ConfirmedFor,
             ["adapter"] = Adapter, ["execution_available"] = true, ["end_mode"] = ending,
-            ["start_page"] = startingPage, ["start_scene"] = startingScene
+            ["start_page"] = startingPage, ["start_scene"] = startingScene,
+            ["battle_seconds"] = battleSeconds, ["return_mode"] = useReturnMode
         };
+    }
+
+    // Request contract for T in all four scenes: clan_formal and clan_simulation
+    // allow 6..90; training and training_ground must stay ordinary 90. Return
+    // mode is explicit (including T=90/130) and only exists in the two clan
+    // scenes, where it always starts from the formation page. An ordinary run
+    // is unfilled 返时 and must stay at 90. The same rules exist in the Python
+    // contract and are enforced again there.
+    private static void RequireRequestBattle(int battleSeconds, string startScene, string startPage,
+        bool returnMode)
+    {
+        _ = RequireBattleSecondsValue(battleSeconds, "打轴器返时设置");
+        if (!returnMode && battleSeconds != BattleSecondsStandard)
+            throw new InvalidDataException(BattleSecondsModeMessage);
+        if (!SupportsBattleSeconds(startScene) && (returnMode || battleSeconds != BattleSecondsStandard))
+            throw new InvalidDataException(NonFormalBattleMessage);
+        if (returnMode && startPage != StartPageFormation)
+            throw new InvalidDataException(ReturnStartPageMessage);
     }
 
     // Builds the request for an explicit Start from the confirmed document of the
     // active library config (or the legacy single file while the library does not
     // exist yet) together with the page-level ending and starting settings stored in
-    // the index. Every failure stays fail-closed with the existing codes.
+    // the index, including the optional 返时 total. An unfilled 返时 is the ordinary
+    // 90-second run; an explicit value (including 90/130) sets return_mode. Every
+    // failure stays fail-closed with the existing codes, and a return run with
+    // no executable row is refused before any request can be sent.
     public static JObject CreateStartRequest(string configDirectory)
     {
-        var (document, catalog, endMode, startPage, startScene) =
+        var (document, catalog, endMode, startPage, startScene, storedBattleSeconds) =
             ConfirmedLibraryDocument(configDirectory, ResolveRepository());
-        return CreateRequest(document, catalog, endMode, startPage, startScene);
+        RequireExecutable(document, startScene, startPage, storedBattleSeconds);
+        var battleSeconds = ResolveBattleSeconds(startScene, storedBattleSeconds);
+        var returnMode = IsReturnMode(startScene, storedBattleSeconds);
+        return CreateRequest(document, catalog, endMode, startPage, startScene, battleSeconds, returnMode);
     }
 
     // Validates a request that came back through the pipeline parameter. Only the
@@ -1222,6 +1451,12 @@ public static class PcrAxisRunner
         if (value["start_scene"]?.Type != JTokenType.String)
             throw new InvalidDataException("打轴器执行请求开始场景无效。");
         var startScene = RequireStartScene((string)value["start_scene"]!, "打轴器执行请求开始场景");
+        var battleSeconds = Int(value["battle_seconds"], "执行请求返时秒数", MinBattleSeconds, MaxBattleSeconds);
+        if (value["return_mode"]?.Type != JTokenType.Boolean)
+            throw new InvalidDataException("打轴器执行请求返时模式无效。");
+        var returnMode = (bool)value["return_mode"]!;
+        try { RequireRequestBattle(battleSeconds, startScene, startPage, returnMode); }
+        catch (InvalidDataException ex) { throw new InvalidDataException("打轴器执行请求返时设置无效：" + ex.Message, ex); }
         if (value["units"] is not JArray units || units.Count != 5)
             throw new InvalidDataException("打轴器执行请求五人数目无效。");
         var document = new PcrAxisDocument();
@@ -1273,17 +1508,17 @@ public static class PcrAxisRunner
         Validate(document, catalog);
         if (document.ConfirmedFor != Fingerprint(document))
             throw new InvalidDataException("打轴器执行请求确认摘要与内容不符。");
-        var rebuilt = CreateRequest(document, catalog, endMode, startPage, startScene);
+        var rebuilt = CreateRequest(document, catalog, endMode, startPage, startScene, battleSeconds, returnMode);
         if (!JToken.DeepEquals(rebuilt, value))
             throw new InvalidDataException("打轴器执行请求与已保存的轴不一致。");
         return rebuilt;
     }
 
-    private static int? ParseRequestDelay(JObject step, int unitId)
+    private static long? ParseRequestDelay(JObject step, int unitId)
     {
         var token = step["delay_ms"];
         if (unitId == DelayUnitId)
-            return Int(token, "执行请求跳秒延迟", MinDelayMs, MaxDelayMs);
+            return Delay(token, "执行请求跳秒延迟");
         if (token?.Type != JTokenType.Null)
             throw new InvalidDataException("打轴器执行请求的跳秒延迟只能用于跳秒行。");
         return null;
@@ -1302,7 +1537,8 @@ public static class PcrAxisRunner
     // Reads the active library config (falling back to the legacy single file only
     // while no library index exists) together with the page-level ending and starting
     // settings, and requires the document to be confirmed.
-    private static (PcrAxisDocument Document, PcrAxisCatalog Catalog, string EndMode, string StartPage, string StartScene)
+    private static (PcrAxisDocument Document, PcrAxisCatalog Catalog, string EndMode, string StartPage, string StartScene,
+        int? BattleSeconds)
         ConfirmedLibraryDocument(string configDirectory, string repository)
     {
         PcrAxisCatalog catalog;
@@ -1313,6 +1549,7 @@ public static class PcrAxisRunner
         string endMode;
         string startPage;
         string startScene;
+        int? battleSeconds;
         try
         {
             var session = PcrAxisLibrarySession.Load(configDirectory);
@@ -1320,11 +1557,12 @@ public static class PcrAxisRunner
             endMode = session.EndMode;
             startPage = session.StartPage;
             startScene = session.StartScene;
+            battleSeconds = session.BattleSeconds;
         }
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException)
         { throw new InvalidOperationException("请先在打轴器页核对五人和轴并保存。" + ConfigRequired, ex); }
         RequireConfirmed(document, catalog);
-        return (document, catalog, endMode, startPage, startScene);
+        return (document, catalog, endMode, startPage, startScene, battleSeconds);
     }
 
     private static void RequireConfirmed(PcrAxisDocument document, PcrAxisCatalog catalog)
@@ -1372,12 +1610,22 @@ public static class PcrAxisRunner
     }
 
     public static void RequireStartAllowed(string configDirectory)
-        => RequireExecutable(ConfirmedLibraryDocument(configDirectory, ResolveRepository()).Document);
+    {
+        var confirmed = ConfirmedLibraryDocument(configDirectory, ResolveRepository());
+        RequireExecutable(confirmed.Document, confirmed.StartScene, confirmed.StartPage, confirmed.BattleSeconds);
+    }
 
     public static void RequireStartAllowed(string statePath, string repository)
-        => RequireExecutable(ConfirmedDocument(statePath, repository).Document);
+        => RequireExecutable(ConfirmedDocument(statePath, repository).Document, null, null, null);
 
-    private static void RequireExecutable(PcrAxisDocument document)
+    // Shared zero-input start checks for the view guard, the request builders and
+    // the start prechecks. The old 4x / >85 refusals keep their exact order and
+    // codes; a direct document path (startScene null) has no page-level 返时 and
+    // keeps the standard 90-second behavior. An unfilled clan 返时 (null) is the
+    // ordinary 90-second flow; any explicit clan value (including 130/90) is
+    // return mode and requires the formation page and at least one axis row.
+    internal static void RequireExecutable(PcrAxisDocument document, string? startScene, string? startPage,
+        int? storedBattleSeconds)
     {
         // Saving and validation still accept 4x, but in-battle execution polls the HUD
         // per game second and 4x is only ~250 ms per game second: refuse before any
@@ -1390,6 +1638,19 @@ public static class PcrAxisRunner
             throw new InvalidOperationException(
                 "轴步骤的剩余秒数最多只能到 85；开局暂停后无法保证执行这些步，请把超过的步改到 85 或以内并重新核对保存。"
                 + StepSecondsUnsupported);
+        if (!SupportsBattleSeconds(startScene)) return;
+        if (storedBattleSeconds is null) return;
+        var battle = RequireBattleSecondsValue(storedBattleSeconds.Value, "打轴器返时设置");
+        if (startPage != StartPageFormation)
+            throw new InvalidOperationException(ReturnStartPageMessage);
+        var steps = document.Axis ?? new List<PcrAxisStep>();
+        if (CountExecutableBattleSteps(steps.Select(step => step?.RemainingSeconds ?? 0), battle) == 0)
+            throw new InvalidOperationException(
+                "按返时 " + FormatBattleClock(battle) + " 换算（整体前移 "
+                + (BattleSecondsStandard - battle).ToString(CultureInfo.InvariantCulture) + " 秒）后，原轴 "
+                + steps.Count.ToString(CultureInfo.InvariantCulture)
+                + " 步里没有可执行的轴步骤；请调整返时或轴步骤后重新核对保存。"
+                + NoExecutableSteps);
     }
 
     public static string Describe(PcrAxisDocument document, PcrAxisCatalog catalog)

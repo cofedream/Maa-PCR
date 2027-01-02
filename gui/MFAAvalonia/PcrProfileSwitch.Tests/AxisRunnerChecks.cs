@@ -93,7 +93,7 @@ internal static class AxisRunnerChecks
             UnitId = unitId,
             Action = action
         };
-        static PcrAxisStep DelayStep(int seconds, int delayMs) => new()
+        static PcrAxisStep DelayStep(int seconds, long delayMs) => new()
         {
             RemainingSeconds = seconds,
             UnitId = PcrAxisRunner.DelayUnitId,
@@ -133,19 +133,21 @@ internal static class AxisRunnerChecks
         PcrAxisRunner.Validate(sameSecond, catalog);
         Check(sameSecond.Axis.Select(step => step.RemainingSeconds).SequenceEqual(new[] { 80, 80, 70 }),
             "same_second_axis_rows_keep_order");
-        // 跳秒 steps use the reserved unit_id 0 with a 200..1000 ms delay; character
-        // steps still need a team id and must not carry a delay.
+        // 跳秒 steps use the reserved unit_id 0 with a delay of at least 200 ms and
+        // no upper limit; character steps still need a team id and no delay.
         var delayStep = Valid();
         delayStep.Axis = new List<PcrAxisStep> { DelayStep(80, 200), Step(70, team[0]) };
         PcrAxisRunner.Validate(delayStep, catalog);
         Check(delayStep.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && PcrAxisRunner.DelayUnitId == 0
             && delayStep.Axis[0].DelayMs == 200, "delay_axis_step_allowed");
-        var maxDelayStep = Valid();
-        maxDelayStep.Axis = new List<PcrAxisStep> { DelayStep(80, PcrAxisRunner.MaxDelayMs) };
-        PcrAxisRunner.Validate(maxDelayStep, catalog);
-        count++;
+        foreach (var delayMs in new long[] { 1000, 1001, 5000, long.MaxValue })
+        {
+            var largeDelayStep = Valid();
+            largeDelayStep.Axis = new List<PcrAxisStep> { DelayStep(80, delayMs) };
+            PcrAxisRunner.Validate(largeDelayStep, catalog);
+            Check(largeDelayStep.Axis[0].DelayMs == delayMs, "delay_above_old_cap_allowed_" + delayMs);
+        }
         Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 199) }, "delay_below_min");
-        Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 1001) }, "delay_above_max");
         Invalid(document => document.Axis = new List<PcrAxisStep> { DelayStep(80, 0) }, "delay_zero");
         Invalid(document => document.Axis = new List<PcrAxisStep>
         {
@@ -206,13 +208,13 @@ internal static class AxisRunnerChecks
         var delayJson = Json();
         var delayRow = (JObject)delayJson["axis"]![0]!;
         delayRow["unit_id"] = PcrAxisRunner.DelayUnitId;
-        delayRow["delay_ms"] = 200;
+        delayRow["delay_ms"] = 5000;
         var delayPath = Path.Combine(root, "delay.json");
         File.WriteAllText(delayPath, delayJson.ToString(Formatting.Indented), new UTF8Encoding(false));
         var delayRead = PcrAxisRunner.Read(delayPath, out _);
         PcrAxisRunner.Validate(delayRead, catalog);
-        Check(delayRead.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && delayRead.Axis[0].DelayMs == 200,
-            "read_round_trips_delay_step");
+        Check(delayRead.Axis[0].UnitId == PcrAxisRunner.DelayUnitId && delayRead.Axis[0].DelayMs == 5000,
+            "read_round_trips_large_delay_step");
         RejectRead("delay-on-character.json", value => value["axis"]![0]!["delay_ms"] = 200,
             "delay_on_character_step_read");
         RejectRead("delay-missing.json", value =>
@@ -320,20 +322,26 @@ internal static class AxisRunnerChecks
         Check((string?)axisRow["name"] == catalog.NameOf(team[0]), "request_axis_row_names_character");
         Check(axisRow["delay_ms"]?.Type == JTokenType.Null, "request_character_row_delay_is_null");
         var delayRequestDocument = Valid();
-        delayRequestDocument.Axis.Add(DelayStep(70, 200));
+        delayRequestDocument.Axis.Add(DelayStep(70, 5000));
         var delayConfirmedPath = Path.Combine(root, "confirmed-delay.json");
         PcrAxisRunner.Save(delayRequestDocument, delayConfirmedPath, null, true, catalog);
         var delayRequest = PcrAxisRunner.CreateRequest(PcrAxisRunner.Read(delayConfirmedPath, out _), catalog);
         var delayRequestRow = delayRequest["axis"]![1]!;
         Check((int)delayRequestRow["unit_id"]! == PcrAxisRunner.DelayUnitId
-            && (int)delayRequestRow["delay_ms"]! == 200
+            && (long)delayRequestRow["delay_ms"]! == 5000
             && (string?)delayRequestRow["name"] == PcrAxisRunner.DelayName,
-            "request_axis_row_names_delay");
+            "request_axis_row_keeps_large_delay");
         Check((string?)request["confirmed_for"] == requestDocument.ConfirmedFor, "request_carries_confirmation");
         Check(PcrAxisRunner.Adapter == "axis_runner_v1"
             && (string?)request["adapter"] == PcrAxisRunner.Adapter, "request_adapter");
         Check(request["execution_available"]?.Type == JTokenType.Boolean && (bool)request["execution_available"]!,
             "request_execution_available");
+        Check(request["battle_seconds"]?.Type == JTokenType.Integer && (int)request["battle_seconds"]! == 90
+            && PcrAxisRunner.BattleSecondsStandard == 90 && PcrAxisRunner.MinBattleSeconds == 6
+            && PcrAxisRunner.MaxBattleSeconds == 90, "request_defaults_to_standard_battle_seconds");
+        Check(!JObject.FromObject(requestDocument).ContainsKey("battle_seconds")
+            && PcrAxisRunner.Fingerprint(requestDocument) == requestDocument.ConfirmedFor,
+            "battle_seconds_is_request_only_and_never_in_the_document_or_fingerprint");
         Check(PcrAxisRunner.Kind == "axis_runner" && !request.ContainsKey("blocked_reason"),
             "request_has_no_blocked_reason");
         // The ending is a page-level request field with default "full". Its three
@@ -418,18 +426,39 @@ internal static class AxisRunnerChecks
         {
             var formalHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanFormal);
             var simulationHint = PcrAxisRunner.StartDescription(page, PcrAxisRunner.StartSceneClanSimulation);
-            Check(formalHint.Contains("90 秒普通刀") && formalHint.Contains("手动点“战斗开始”")
-                && formalHint.Contains("消耗挑战次数，请自行确认") && formalHint.Contains("暂不支持补偿刀")
-                && formalHint.Contains("返还时间确认框会停止") && !formalHint.Contains("自动开战"),
-                "formal_requires_player_and_rejects_carry_" + page);
-            Check(simulationHint.Contains("确认是公会战模拟战后自动开战") && !simulationHint.Contains("普通刀"),
-                "only_verified_simulation_starts_automatically_" + page);
+            Check(formalHint.Contains("程序自动点“战斗开始”")
+                && formalHint.Contains("自动确认消耗挑战次数")
+                && formalHint.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始")
+                && formalHint.Contains("并确认返还时间")
+                && !formalHint.Contains("手动点“战斗开始”")
+                && !formalHint.Contains("返还确认由你手动点“战斗”")
+                && !formalHint.Contains("必须填写") && !formalHint.Contains("每次正式战开始前都要填写")
+                && !formalHint.Contains("默认")
+                && !formalHint.Contains("留空") && !formalHint.Contains("程序内按")
+                && !formalHint.Contains("90 秒") && !formalHint.Contains("1:30")
+                && !formalHint.Contains("暂不支持补偿刀") && !formalHint.Contains("仅支持 90 秒普通刀")
+                && formalHint.Length < 180
+                && formalHint.Split(Environment.NewLine).Length == 2,
+                "formal_auto_starts_and_explains_return_time_" + page);
+            Check(simulationHint.Contains("自动点“模拟战开始”")
+                && simulationHint.Contains("返时刀填游戏内“使用延长时间”的总时长并从编队页开始")
+                && simulationHint.Contains("并直接进入战斗")
+                && !simulationHint.Contains("并确认返还时间")
+                && !simulationHint.Contains("返还确认由你手动点“战斗”")
+                && !simulationHint.Contains("普通刀") && !simulationHint.Contains("必须填写")
+                && !simulationHint.Contains("默认")
+                && !simulationHint.Contains("留空") && !simulationHint.Contains("程序内按")
+                && !simulationHint.Contains("90 秒") && !simulationHint.Contains("1:30")
+                && simulationHint.Length < 180
+                && simulationHint.Split(Environment.NewLine).Length == 2,
+                "simulation_explains_return_time_flow_" + page);
             Check(new[] { formalHint, simulationHint }.All(hint => hint.Contains("支援")
                 && hint.Contains("自动确认一次") && hint.Contains("可能消耗玛那")), "one_support_warning_" + page);
             foreach (var scene in new[] { PcrAxisRunner.StartSceneTraining, PcrAxisRunner.StartSceneTrainingGround })
             {
                 var trainingHint = PcrAxisRunner.StartDescription(page, scene);
                 Check(trainingHint.Contains(PcrAxisRunner.StartSceneLabel(scene))
+                    && !trainingHint.Contains("返时栏")
                     && (page == PcrAxisRunner.StartPageFormation
                         ? trainingHint.Contains("手动点“战斗开始”") && !trainingHint.Contains("自动开战")
                         : trainingHint.Contains("识别到训练专属标记后自动开战") && trainingHint.Contains("手动开战")),
@@ -504,6 +533,10 @@ internal static class AxisRunnerChecks
             Check(JToken.DeepEquals(roundTrip, request), "request_round_trips_directly");
             var fromPipelineText = PcrAxisRunner.RequireRequest(JObject.Parse(request.ToString(Formatting.None)));
             Check(JToken.DeepEquals(fromPipelineText, request), "request_round_trips_through_pipeline_text");
+            var largeDelayFromPipeline = PcrAxisRunner.RequireRequest(
+                JObject.Parse(delayRequest.ToString(Formatting.None)));
+            Check(JToken.DeepEquals(largeDelayFromPipeline, delayRequest),
+                "large_delay_request_round_trips_through_pipeline_text");
             void RejectRequest(Action<JObject> change, string name)
             {
                 var value = (JObject)request.DeepClone();
@@ -559,6 +592,300 @@ internal static class AxisRunnerChecks
             var delayTampered = (JObject)delayRequest.DeepClone();
             delayTampered["axis"]![1]!["delay_ms"] = 300;
             Reject(() => PcrAxisRunner.RequireRequest(delayTampered), "request_tampered_delay");
+        });
+
+        // ---- 返时刀: page-level request field battle_seconds (T) ----
+        // Accepted input: countdown 6..90 or three-digit clock 101..130 (<=60 is
+        // identical in both forms); 61..90 displays as 101..130; nothing clamps.
+        Check(PcrAxisRunner.DisplayBattleSeconds(6) == 6 && PcrAxisRunner.DisplayBattleSeconds(49) == 49
+            && PcrAxisRunner.DisplayBattleSeconds(60) == 60 && PcrAxisRunner.DisplayBattleSeconds(61) == 101
+            && PcrAxisRunner.DisplayBattleSeconds(70) == 110 && PcrAxisRunner.DisplayBattleSeconds(90) == 130,
+            "battle_seconds_display_clock");
+        Check(PcrAxisRunner.BattleSecondsInputText(null) == "" && PcrAxisRunner.BattleSecondsInputText(49) == "49"
+            && PcrAxisRunner.BattleSecondsInputText(70) == "110" && PcrAxisRunner.BattleSecondsInputText(90) == "130",
+            "battle_seconds_input_text");
+        foreach (var (text, expected) in new (string, int?)[]
+        {
+            ("6", 6), ("49", 49), ("60", 60), ("61", 61), ("90", 90), ("101", 61), ("110", 70), ("130", 90),
+            (" 70 ", 70), ("", null), ("   ", null)
+        })
+        {
+            Check(PcrAxisRunner.TryParseBattleSecondsInput(text, out var parsed) && parsed == expected,
+                "battle_seconds_parse_" + (text.Trim().Length == 0 ? "empty" : text.Trim()));
+        }
+        var invalidInputs = new[] { "91", "100", "131", "5", "0", "-6", "+70", "1:10", "1:1", "abc", "70a", "12.5", "999" };
+        for (var index = 0; index < invalidInputs.Length; index++)
+        {
+            Check(!PcrAxisRunner.TryParseBattleSecondsInput(invalidInputs[index], out var parsed) && parsed == null,
+                "battle_seconds_reject_" + index);
+        }
+        Check(PcrAxisRunner.BattleTargetSeconds(85, 70) == 65 && PcrAxisRunner.BattleTargetSeconds(20, 70) == 0
+            && PcrAxisRunner.BattleTargetSeconds(0, 70) == -20 && PcrAxisRunner.BattleTargetSeconds(85, 90) == 85
+            && PcrAxisRunner.BattleTargetSeconds(0, 90) == 0, "battle_targets_shift_only_in_return_mode");
+        Check(PcrAxisRunner.IsBattleStepExecutable(85, 70) && !PcrAxisRunner.IsBattleStepExecutable(20, 70)
+            && !PcrAxisRunner.IsBattleStepExecutable(0, 70) && PcrAxisRunner.IsBattleStepExecutable(21, 70)
+            && PcrAxisRunner.IsBattleStepExecutable(0, 90) && PcrAxisRunner.IsBattleStepExecutable(85, 90),
+            "battle_step_executable_requires_positive_target_in_return_mode");
+        Check(PcrAxisRunner.CountExecutableBattleSteps(new[] { 85, 80, 70, 50, 30, 20, 10, 0 }, 70) == 5
+            && PcrAxisRunner.CountExecutableBattleSteps(new[] { 85, 80, 70, 50, 30, 20, 10, 0 }, 90) == 8,
+            "battle_executable_counts");
+        Check(PcrAxisRunner.FormatBattleClock(70) == "1:10" && PcrAxisRunner.FormatBattleClock(65) == "1:05"
+            && PcrAxisRunner.FormatBattleClock(49) == "0:49" && PcrAxisRunner.FormatBattleClock(6) == "0:06"
+            && PcrAxisRunner.FormatBattleClock(90) == "1:30", "battle_clock_text");
+        Check(PcrAxisRunner.BattlePreviewHeader(70, 12, 15) == "返时 1:10 → 整体前移 20 秒，可执行 12/15 步"
+            && PcrAxisRunner.BattlePreviewHeader(70, 5, 8) == "返时 1:10 → 整体前移 20 秒，可执行 5/8 步"
+            && PcrAxisRunner.BattlePreviewRow(85, 70) == "本次 1:05"
+            && PcrAxisRunner.BattlePreviewRow(20, 70) == "本场不执行"
+            && PcrAxisRunner.BattlePreviewRow(0, 70) == "本场不执行", "battle_preview_texts");
+
+        // Formal and simulation support T=6..90: T=70 must start from formation,
+        // while T=90 keeps the old ordinary behavior on both pages. Training scenes
+        // always send 90 and reject anything else.
+        Check(PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.StartSceneClanFormal)
+            && PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.StartSceneClanSimulation)
+            && !PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.StartSceneTraining)
+            && !PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.StartSceneTrainingGround)
+            && !PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.DefaultStartScene)
+            && !PcrAxisRunner.SupportsBattleSeconds(PcrAxisRunner.LegacyStartSceneAuto),
+            "supports_battle_seconds_only_for_clan_formal_and_simulation");
+        // Unfilled (null) clan 返时 runs the standard 90 seconds; explicit values
+        // stay unchanged and training scenes ignore any stored value.
+        Check(PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanFormal, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanSimulation, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanFormal, 90) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanSimulation, 90) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanFormal, 70) == 70
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneClanSimulation, 70) == 70
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTraining, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTrainingGround, null) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTraining, 70) == 90
+            && PcrAxisRunner.ResolveBattleSeconds(PcrAxisRunner.StartSceneTrainingGround, 70) == 90,
+            "unfilled_clan_battle_seconds_defaults_to_90_and_training_stays_fixed");
+        Check(typeof(PcrAxisRunner).GetField("BattleSecondsRequired") == null
+            && typeof(PcrAxisRunner).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                .Where(field => field.IsLiteral)
+                .All(field => field.GetRawConstantValue() is not string text
+                    || !text.Contains("axis_runner_battle_seconds_required", StringComparison.Ordinal)),
+            "battle_seconds_required_code_and_message_removed");
+        var returnRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 70);
+        Check((int?)returnRequest["battle_seconds"] == 70
+            && (bool?)returnRequest["return_mode"] == true
+            && (string?)returnRequest["start_page"] == PcrAxisRunner.StartPageFormation
+            && (string?)returnRequest["start_scene"] == PcrAxisRunner.StartSceneClanFormal
+            && (string?)returnRequest["confirmed_for"] == requestDocument.ConfirmedFor
+            && JToken.DeepEquals(returnRequest["axis"], request["axis"])
+            && JToken.DeepEquals(returnRequest["units"], request["units"]),
+            "return_mode_request_changes_only_battle_seconds");
+        Check(!JObject.FromObject(requestDocument).ContainsKey("battle_seconds")
+            && PcrAxisRunner.Fingerprint(requestDocument) == requestDocument.ConfirmedFor,
+            "return_mode_never_rewrites_document_or_confirmation");
+        var simulationReturnRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation, 70);
+        Check((int?)simulationReturnRequest["battle_seconds"] == 70
+            && (bool?)simulationReturnRequest["return_mode"] == true
+            && (string?)simulationReturnRequest["start_page"] == PcrAxisRunner.StartPageFormation
+            && (string?)simulationReturnRequest["start_scene"] == PcrAxisRunner.StartSceneClanSimulation
+            && (string?)simulationReturnRequest["confirmed_for"] == requestDocument.ConfirmedFor
+            && JToken.DeepEquals(simulationReturnRequest["axis"], request["axis"])
+            && JToken.DeepEquals(simulationReturnRequest["units"], request["units"]),
+            "simulation_return_mode_request_changes_only_battle_seconds");
+        foreach (var clanScene in new[]
+                 { PcrAxisRunner.StartSceneClanFormal, PcrAxisRunner.StartSceneClanSimulation })
+        {
+            foreach (var page in PcrAxisRunner.StartPages)
+            {
+                var ordinary = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                    page, clanScene, 90);
+                Check((int?)ordinary["battle_seconds"] == 90 && (bool?)ordinary["return_mode"] == false,
+                    "clan_scene_ordinary_90_allows_" + clanScene + "_" + page);
+                if (page == PcrAxisRunner.StartPageBossDetail)
+                {
+                    Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                        page, clanScene, 70), "return_mode_rejects_boss_detail_" + clanScene);
+                }
+            }
+        }
+        // Explicit 130 (T=90) is return mode: formation-page start, round-trips,
+        // and the immediate build rejects a boss-detail start while blank 90 stays ordinary.
+        var explicit130Request = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 90, true);
+        Check((int?)explicit130Request["battle_seconds"] == 90
+            && (bool?)explicit130Request["return_mode"] == true,
+            "explicit_130_formal_request_is_return_mode");
+        var explicit130Simulation = PcrAxisRunner.CreateRequest(requestDocument, catalog,
+            PcrAxisRunner.EndModeFull, PcrAxisRunner.StartPageFormation,
+            PcrAxisRunner.StartSceneClanSimulation, 90, true);
+        Check((int?)explicit130Simulation["battle_seconds"] == 90
+            && (bool?)explicit130Simulation["return_mode"] == true,
+            "explicit_130_simulation_request_is_return_mode");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal, 90, true),
+            "explicit_130_rejects_boss_detail_formal");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanSimulation, 90, true),
+            "explicit_130_rejects_boss_detail_simulation");
+        Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 70, false),
+            "ordinary_mode_requires_standard_90");
+        foreach (var scene in PcrAxisRunner.StartScenes.Where(scene => !PcrAxisRunner.SupportsBattleSeconds(scene)))
+        {
+            foreach (var page in PcrAxisRunner.StartPages)
+            {
+                Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                    page, scene, 70), "training_scene_rejects_return_" + scene + "_" + page);
+                var nonFormal = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                    page, scene, 90);
+                Check((int?)nonFormal["battle_seconds"] == 90,
+                    "training_scene_request_is_fixed_90_" + scene + "_" + page);
+            }
+        }
+        string? trainingReturnMessage = null;
+        try
+        {
+            PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                PcrAxisRunner.DefaultStartPage, PcrAxisRunner.StartSceneTraining, 70);
+        }
+        catch (InvalidDataException ex) { trainingReturnMessage = ex.Message; }
+        Check(trainingReturnMessage != null
+            && trainingReturnMessage.Contains("只有公会战正式战与模拟战可填返时", StringComparison.Ordinal)
+            && trainingReturnMessage.Contains("训练模式和大家的训练场固定按 90 秒执行", StringComparison.Ordinal)
+            && trainingReturnMessage.EndsWith(PcrAxisRunner.BattleSecondsInvalid, StringComparison.Ordinal),
+            "training_return_rejection_message_is_actionable");
+        string? simulationBossDetailMessage = null;
+        try
+        {
+            PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanSimulation, 70);
+        }
+        catch (InvalidDataException ex) { simulationBossDetailMessage = ex.Message; }
+        Check(simulationBossDetailMessage != null
+            && simulationBossDetailMessage.Contains("返时刀需从队伍编组页开始", StringComparison.Ordinal)
+            && simulationBossDetailMessage.Contains("使用延长时间", StringComparison.Ordinal)
+            && simulationBossDetailMessage.Contains("队伍编组页面", StringComparison.Ordinal)
+            && simulationBossDetailMessage.EndsWith(PcrAxisRunner.BattleSecondsStartPageInvalid, StringComparison.Ordinal),
+            "simulation_boss_detail_return_message_is_actionable");
+        foreach (var clanScene in new[]
+                 { PcrAxisRunner.StartSceneClanFormal, PcrAxisRunner.StartSceneClanSimulation })
+        {
+            foreach (var badSeconds in new[] { 5, 0, -1, 91, 130, 131 })
+            {
+                Reject(() => PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                    PcrAxisRunner.StartPageFormation, clanScene, badSeconds),
+                    "request_rejects_battle_seconds_" + clanScene + "_" + badSeconds);
+            }
+        }
+        string? rangeMessage = null;
+        try
+        {
+            PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 91);
+        }
+        catch (InvalidDataException ex) { rangeMessage = ex.Message; }
+        Check(rangeMessage != null
+            && rangeMessage.Contains("6～90 或 101～130", StringComparison.Ordinal)
+            && rangeMessage.Contains("不要带冒号", StringComparison.Ordinal)
+            && rangeMessage.EndsWith(PcrAxisRunner.BattleSecondsInvalid, StringComparison.Ordinal),
+            "battle_seconds_range_message_is_short_and_keeps_code");
+        var minimumRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 6);
+        Check((int?)minimumRequest["battle_seconds"] == 6, "formal_accepts_minimum_battle_seconds");
+        var simulationMinimumRequest = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation, 6);
+        Check((int?)simulationMinimumRequest["battle_seconds"] == 6,
+            "simulation_accepts_minimum_battle_seconds");
+        var zeroStepDocument = Valid();
+        zeroStepDocument.Axis = new List<PcrAxisStep> { Step(80, team[0]), Step(10, team[1]) };
+        zeroStepDocument.ConfirmedFor = PcrAxisRunner.Fingerprint(zeroStepDocument);
+        var zeroRequest = PcrAxisRunner.CreateRequest(zeroStepDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanFormal, 6);
+        Check((int?)zeroRequest["battle_seconds"] == 6 && ((JArray)zeroRequest["axis"]!).Count == 2,
+            "request_contract_allows_return_mode_with_no_executable_row");
+        var simulationZeroRequest = PcrAxisRunner.CreateRequest(zeroStepDocument, catalog, PcrAxisRunner.EndModeFull,
+            PcrAxisRunner.StartPageFormation, PcrAxisRunner.StartSceneClanSimulation, 6);
+        Check((int?)simulationZeroRequest["battle_seconds"] == 6
+            && ((JArray)simulationZeroRequest["axis"]!).Count == 2,
+            "simulation_contract_allows_return_mode_with_no_executable_row");
+        WithCheckoutRepository(() =>
+        {
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)explicit130Request.DeepClone()),
+                    explicit130Request), "explicit_130_formal_return_mode_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)explicit130Simulation.DeepClone()),
+                    explicit130Simulation), "explicit_130_simulation_return_mode_request_round_trips");
+            var mismatchedMode = (JObject)returnRequest.DeepClone();
+            mismatchedMode["return_mode"] = false;
+            Reject(() => PcrAxisRunner.RequireRequest(mismatchedMode),
+                "return_seconds_70_requires_return_mode_true");
+            var nonBooleanMode = (JObject)explicit130Request.DeepClone();
+            nonBooleanMode["return_mode"] = "true";
+            Reject(() => PcrAxisRunner.RequireRequest(nonBooleanMode),
+                "return_mode_must_be_boolean");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)returnRequest.DeepClone()), returnRequest),
+                "return_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)minimumRequest.DeepClone()), minimumRequest),
+                "minimum_return_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)zeroRequest.DeepClone()), zeroRequest),
+                "no_executable_request_round_trips_contract_only");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)simulationReturnRequest.DeepClone()),
+                    simulationReturnRequest), "simulation_return_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)simulationMinimumRequest.DeepClone()),
+                    simulationMinimumRequest), "simulation_minimum_return_request_round_trips");
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)simulationZeroRequest.DeepClone()),
+                    simulationZeroRequest), "simulation_no_executable_request_round_trips_contract_only");
+            void RejectRequest(Action<JObject> change, string name)
+            {
+                var value = (JObject)returnRequest.DeepClone();
+                change(value);
+                Reject(() => PcrAxisRunner.RequireRequest(value), name);
+            }
+            RejectRequest(value => value.Remove("battle_seconds"), "request_missing_battle_seconds");
+            var nonFormalReturn = (JObject)request.DeepClone();
+            nonFormalReturn["battle_seconds"] = 70;
+            Reject(() => PcrAxisRunner.RequireRequest(nonFormalReturn), "request_non_formal_return_seconds");
+            RejectRequest(value => value["battle_seconds"] = 5, "request_battle_seconds_below_min");
+            RejectRequest(value => value["battle_seconds"] = 91, "request_battle_seconds_above_max");
+            RejectRequest(value => value["battle_seconds"] = "70", "request_battle_seconds_string");
+            RejectRequest(value => value["battle_seconds"] = true, "request_battle_seconds_bool");
+            RejectRequest(value => value["battle_seconds"] = 70.5, "request_battle_seconds_fraction");
+            RejectRequest(value => value["battle_seconds"] = JValue.CreateNull(), "request_battle_seconds_null");
+            RejectRequest(value => value["start_page"] = PcrAxisRunner.StartPageBossDetail,
+                "request_return_on_boss_detail_page");
+            void RejectSimulationRequest(Action<JObject> change, string name)
+            {
+                var value = (JObject)simulationReturnRequest.DeepClone();
+                change(value);
+                Reject(() => PcrAxisRunner.RequireRequest(value), name);
+            }
+            RejectSimulationRequest(value => value.Remove("battle_seconds"),
+                "simulation_request_missing_battle_seconds");
+            RejectSimulationRequest(value => value["start_page"] = PcrAxisRunner.StartPageBossDetail,
+                "simulation_request_return_on_boss_detail_page");
+            RejectSimulationRequest(value => value["battle_seconds"] = 5,
+                "simulation_request_battle_seconds_below_min");
+            RejectSimulationRequest(value => value["battle_seconds"] = 91,
+                "simulation_request_battle_seconds_above_max");
+            var trainingGroundReturn = (JObject)request.DeepClone();
+            trainingGroundReturn["start_scene"] = PcrAxisRunner.StartSceneTrainingGround;
+            trainingGroundReturn["battle_seconds"] = 70;
+            Reject(() => PcrAxisRunner.RequireRequest(trainingGroundReturn),
+                "request_training_ground_return_seconds");
+            var ordinaryFormal = PcrAxisRunner.CreateRequest(requestDocument, catalog, PcrAxisRunner.EndModeFull,
+                PcrAxisRunner.StartPageBossDetail, PcrAxisRunner.StartSceneClanFormal, 90);
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)ordinaryFormal.DeepClone()), ordinaryFormal),
+                "ordinary_formal_boss_detail_request_round_trips");
+            var tamperedOrdinary = (JObject)ordinaryFormal.DeepClone();
+            tamperedOrdinary["battle_seconds"] = 70;
+            Reject(() => PcrAxisRunner.RequireRequest(tamperedOrdinary),
+                "ordinary_boss_detail_tampered_to_return_rejected");
+            var ordinarySimulation = PcrAxisRunner.CreateRequest(requestDocument, catalog,
+                PcrAxisRunner.EndModeFull, PcrAxisRunner.StartPageBossDetail,
+                PcrAxisRunner.StartSceneClanSimulation, 90);
+            Check(JToken.DeepEquals(PcrAxisRunner.RequireRequest((JObject)ordinarySimulation.DeepClone()),
+                    ordinarySimulation), "ordinary_simulation_boss_detail_request_round_trips");
+            var tamperedSimulationOrdinary = (JObject)ordinarySimulation.DeepClone();
+            tamperedSimulationOrdinary["battle_seconds"] = 70;
+            Reject(() => PcrAxisRunner.RequireRequest(tamperedSimulationOrdinary),
+                "ordinary_simulation_boss_detail_tampered_to_return_rejected");
         });
 
         var missingPath = PcrAxisRunner.StatePath(Path.Combine(root, "state-missing"));

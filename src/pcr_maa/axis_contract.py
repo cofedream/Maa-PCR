@@ -17,10 +17,21 @@ ADAPTER = 'axis_runner_v1'
 UB = 'ub'
 DELAY_UNIT_ID = 0
 MIN_DELAY_MS = 200
-MAX_DELAY_MS = 1000
 DELAY_NAME = '跳秒'
 MAX_STEPS = 90
 SPEEDS = (1, 2, 4)
+# 返时刀: the run's total battle time ``battle_seconds`` (T) is page-level request
+# data for this run only. The saved axis stays a 90-second axis. ``return_mode``
+# says whether this run uses return time (返时刀): an explicitly filled 返时
+# field, including 130/1:30 (T=90), is a return-time run; an unfilled field is
+# the ordinary run. Return mode shifts every target by ``90 - T`` and (T<90
+# only) skips rows that can no longer be reached, so explicit 130 maps to the
+# same targets with zero shift. Both guild-battle scenes (formal and simulation)
+# may use return mode, and both require starting from the formation page;
+# training scenes stay ordinary at T=90.
+BATTLE_SECONDS_STANDARD = 90
+MIN_BATTLE_SECONDS = 6
+MAX_BATTLE_SECONDS = 90
 # The page-level "结束设置" only chooses where the run ends; it is request data
 # for this run and deliberately not part of the saved axis or its fingerprint.
 END_MODE_FULL = 'full'
@@ -39,10 +50,12 @@ START_SCENE_CLAN_FORMAL = 'clan_formal'
 START_SCENE_TRAINING_GROUND = 'training_ground'
 START_SCENES = (START_SCENE_TRAINING, START_SCENE_CLAN_SIMULATION,
     START_SCENE_CLAN_FORMAL, START_SCENE_TRAINING_GROUND)
+# 返时刀 T<90 is allowed for both guild-battle scenes only (formal and simulation).
+RETURN_TIME_SCENES = (START_SCENE_CLAN_SIMULATION, START_SCENE_CLAN_FORMAL)
 HEX = re.compile(r'[0-9a-f]{64}')
 REQUEST_KEYS = {'version', 'kind', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit',
     'axis', 'confirmed_for', 'adapter', 'execution_available', 'end_mode', 'start_page',
-    'start_scene'}
+    'start_scene', 'battle_seconds', 'return_mode'}
 UNIT_KEYS = {'unit_id', 'name'}
 STEP_KEYS = {'remaining_seconds', 'unit_id', 'name', 'action', 'auto', 'set_by_unit', 'delay_ms'}
 DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_unit', 'axis')
@@ -50,7 +63,8 @@ DOCUMENT_KEYS = ('version', 'units', 'stars', 'battle_speed', 'auto', 'set_by_un
 
 def _integer(value, low, high, label):
     # bool is an int subclass; the GUI and Maa use integer tokens only.
-    if type(value) is not int or not low <= value <= high:
+    # ``high`` may be None for fields without an upper limit.
+    if type(value) is not int or value < low or (high is not None and value > high):
         raise ValueError('axis_request_' + label + '_invalid')
     return value
 
@@ -106,6 +120,17 @@ def validate_request(value):
     start_scene = value['start_scene']
     if type(start_scene) is not str or start_scene not in START_SCENES:
         raise ValueError('axis_request_start_scene_invalid')
+    battle_seconds = _integer(value['battle_seconds'], MIN_BATTLE_SECONDS,
+        MAX_BATTLE_SECONDS, 'battle_seconds')
+    return_mode = value['return_mode']
+    if type(return_mode) is not bool:
+        raise ValueError('axis_request_return_mode_invalid')
+    if not return_mode and battle_seconds != BATTLE_SECONDS_STANDARD:
+        raise ValueError('axis_request_battle_seconds_invalid')
+    if return_mode and start_scene not in RETURN_TIME_SCENES:
+        raise ValueError('axis_request_battle_seconds_invalid')
+    if return_mode and start_page != START_PAGE_FORMATION:
+        raise ValueError('axis_request_battle_seconds_start_page_invalid')
     confirmed = value['confirmed_for']
     if type(confirmed) is not str or HEX.fullmatch(confirmed) is None:
         raise ValueError('axis_request_confirmation_invalid')
@@ -146,7 +171,7 @@ def validate_request(value):
             raise ValueError('axis_request_step_unit_invalid')
         name = _text(row['name'], 'step_name')
         if unit == DELAY_UNIT_ID:
-            delay = _integer(row['delay_ms'], MIN_DELAY_MS, MAX_DELAY_MS, 'step_delay')
+            delay = _integer(row['delay_ms'], MIN_DELAY_MS, None, 'step_delay')
         elif row['delay_ms'] is None:
             delay = None
         else:
@@ -163,7 +188,8 @@ def validate_request(value):
         units=[dict(unit_id=unit, name=name) for unit, name in zip(units, names)],
         stars=stars, battle_speed=speed, auto=auto, set_by_unit=set_by_unit, axis=steps,
         confirmed_for=confirmed, adapter=ADAPTER, execution_available=True, end_mode=end_mode,
-        start_page=start_page, start_scene=start_scene)
+        start_page=start_page, start_scene=start_scene, battle_seconds=battle_seconds,
+        return_mode=return_mode)
     if fingerprint(document_from_request(request)) != confirmed:
         raise ValueError('axis_request_confirmation_mismatch')
     return request
@@ -212,6 +238,40 @@ def set_targets(request):
 
 def clone(value):
     return deepcopy(value)
+
+
+# ---- return-time (返时刀) conversion: request-time data only -----------------
+def battle_offset(battle_seconds):
+    """How many seconds every recorded target moves earlier for this run."""
+    return BATTLE_SECONDS_STANDARD - battle_seconds
+
+
+def battle_plan(request):
+    """Split the saved axis into executable rows and rows skipped this run.
+
+    Only return time shorter than 90 seconds (T < 90) shifts and skips: a row
+    whose actual target ``remaining_seconds - (90 - T)`` is zero or below is
+    skipped for this run. T=90 — ordinary or an explicit 130 return-time run —
+    keeps every row and every target exactly as saved (zero offset). Each
+    returned entry is ``dict(index, remaining_seconds, source_remaining_seconds)``
+    with the actual target in ``remaining_seconds`` and the original axis target
+    in ``source_remaining_seconds``; neither the saved axis nor its order changes.
+    """
+    seconds = request.get('battle_seconds', BATTLE_SECONDS_STANDARD)
+    if (type(seconds) is not int or not MIN_BATTLE_SECONDS <= seconds <= MAX_BATTLE_SECONDS):
+        raise ValueError('axis_request_battle_seconds_invalid')
+    offset = 0 if seconds == BATTLE_SECONDS_STANDARD else battle_offset(seconds)
+    executable, skipped = [], []
+    for index, step in enumerate(request['axis']):
+        source = step['remaining_seconds']
+        actual = source - offset
+        entry = dict(index=index, remaining_seconds=actual,
+            source_remaining_seconds=source)
+        if seconds < BATTLE_SECONDS_STANDARD and actual <= 0:
+            skipped.append(entry)
+        else:
+            executable.append(entry)
+    return offset, executable, skipped
 
 
 # ---- player-facing readback words (display only, never decisions) ----------
