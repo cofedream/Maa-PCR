@@ -676,6 +676,8 @@ class OwnedRuntime:
                 animation_setting=self.animation_setting_status)
             self.port.game.before_client_restart = lambda: self._before_client_restart(resource)
             self.port.game.on_client_started = lambda: self._bind_launched_client(resource)
+            self.port.game.defer_client_start = (
+                getattr(self.request, 'capture_backend', 'raw-gzip') == 'emulator-extras')
             self.client.before_game_login=self.port.game.prepare_protocol_login
             self._authenticate(binding)
             self._checkpoint()

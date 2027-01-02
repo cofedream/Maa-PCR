@@ -285,6 +285,26 @@ def _clean_wait_miss(receipt):
         and proof.get('action_started') is False)
 
 
+def _readonly_wait_miss(receipt):
+    """A read-only startup wait ended without a page; retrying it is safe.
+
+    The protocol launch wait is a passive observation with no input action. A
+    timed-out task can leave an incomplete native proof (for example a
+    recognition still in flight) while the client is still booting on a
+    black/spinner screen; it must not turn the first ten-second sample into an
+    immediate fatal readback inside the sixty-second budget. A receipt without
+    even a started native task remains an unknown readback and stops at once.
+    """
+    if (type(receipt) is not dict or receipt.get('native_ok') is not False
+            or receipt.get('tasker_inited') is not True
+            or type(receipt.get('task_id')) is not int or receipt['task_id'] <= 0):
+        return False
+    proof = receipt.get('native_evidence') or {}
+    return (type(proof) is dict and proof.get('source') == 'native_task_events'
+            and proof.get('task_id') == receipt['task_id']
+            and proof.get('started') is True and proof.get('action_started') is not True)
+
+
 class MaaGameSession:
     server=get_server()
     cold_start_required=False
@@ -536,6 +556,7 @@ class MaaGameSession:
         token=native.RUN_DEADLINE.set(deadline) if recovery else None
         survived=0
         ready=False
+        incomplete_reported=False
         try:
             while True:
                 if self.server.channel:
@@ -547,8 +568,12 @@ class MaaGameSession:
                 if startup is not None:
                     now=native.active_now()
                     if now>=deadline:raise BatchStopped('game_session_readback_unknown')
-                    if not self.server.channel and _clean_wait_miss(receipt):
-                        startup.sample(self.tasker,receipt['task_id'],now)
+                    if not self.server.channel and _readonly_wait_miss(receipt):
+                        if _clean_wait_miss(receipt):
+                            startup.sample(self.tasker,receipt['task_id'],now)
+                        elif not incomplete_reported:
+                            incomplete_reported=True
+                            player_log.text('协议启动等待的只读回执不完整，继续在启动预算内等待客户端。')
                         continue
                 raw=_root(receipt,entry).get('recognition')
                 if (type(raw) is not list or not 1<=len(raw)<=len(names)

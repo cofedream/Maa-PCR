@@ -66,7 +66,7 @@ def drive(monkeypatch, tmp_path, *, brief=BRIEF, output=STARTED):
     return game, batch, journal, nodes, calls, snapshot
 
 
-def test_display_switch_occurs_only_after_durable_start_before_title(monkeypatch, tmp_path):
+def test_non_direct_display_switch_occurs_only_after_durable_start_before_title(monkeypatch, tmp_path):
     game, batch, journal, _, calls, snapshot = drive(monkeypatch, tmp_path)
     def bind_display():
         last = journal.last_event()
@@ -81,6 +81,44 @@ def test_display_switch_occurs_only_after_durable_start_before_title(monkeypatch
         with pytest.raises(BatchStopped, match='already_attempted'):
             game._restart_client(batch, snapshot)
     assert calls == [STOP_NODE, START_NODE, 'bind']
+
+
+def test_direct_display_switch_occurs_only_after_confirmed_page(monkeypatch, tmp_path):
+    game, batch, journal, _, calls, snapshot = drive(monkeypatch, tmp_path)
+    game.defer_client_start = True
+    observed = []
+
+    def entry(*args, **kwargs):
+        assert kwargs == {'recovery': True, 'protocol_start': True}
+        last = journal.last_event()
+        assert last['state'] == 'settled' and last['operation'] == 'client_start_after_protocol'
+        observed.append('page')
+        return ('title', {'native': 1})
+
+    game.session = NS(_entry=entry)
+
+    def bind_display():
+        assert observed == ['page']
+        calls.append('bind')
+    game.on_client_started = bind_display
+    with journal.locked():
+        result = game._restart_client(batch, snapshot)
+    assert result['session_page'] == 'title'
+    assert calls == [STOP_NODE, START_NODE, 'bind']
+
+
+def test_direct_display_switch_is_not_attempted_before_a_game_page(monkeypatch, tmp_path):
+    game, batch, journal, _, calls, snapshot = drive(monkeypatch, tmp_path)
+    game.defer_client_start = True
+    game.session = NS(_entry=lambda *a, **kw: ('unknown', {'native': 1}))
+    bound = []
+    game.on_client_started = lambda: bound.append('bind')
+    with journal.locked():
+        with pytest.raises(BatchStopped, match='^game_port_restart_unknown$'):
+            game._restart_client(batch, snapshot)
+        with pytest.raises(BatchStopped, match='already_attempted'):
+            game._restart_client(batch, snapshot)
+    assert calls == [STOP_NODE, START_NODE] and not bound
 
 
 def test_start_launches_the_resolved_component_instead_of_monkey(monkeypatch, tmp_path):
@@ -272,6 +310,52 @@ def test_protocol_cold_launch_waits_without_relaunch(monkeypatch, tmp_path, read
         assert frame.shape[1] < 1280 and np.all(frame==row['task_id'])
 
 
+@pytest.mark.parametrize('ready_at', [22, None])
+def test_protocol_cold_launch_continues_past_incomplete_readback(monkeypatch, tmp_path, ready_at):
+    from pcr_maa import player_log
+    game, batch, journal, nodes, calls, snapshot = drive(monkeypatch, tmp_path)
+    game.session = MaaGameSession(game.tasker, game.stamp)
+    launch = native.run
+    clock = [0]
+    rows = []
+    player_log.configure(tmp_path, 'c'*32, 'labyrinth', rows.append)
+    monkeypatch.setattr(native, 'active_now', lambda: clock[0])
+
+    def run(tasker, node, **kwargs):
+        if node != RECOVERY_NODE:
+            return launch(tasker, node, **kwargs)
+        calls.append(node)
+        assert native.RUN_DEADLINE.get() == 60
+        clock[0] += 10
+        if ready_at is not None and clock[0] >= ready_at:
+            clock[0] = ready_at
+            return dict(tasker_inited=True, task_id=100, native_ok=True, nodes=[dict(
+                name=node, completed=True, recognition=[
+                    dict(algorithm='And', name='LabyDateChangedObserved', box=None),
+                    dict(algorithm='And', name='LabyClientTitleObserved', box=[1,2,3,4])])])
+        if clock[0] >= 60:
+            raise RuntimeError('Native task exceeded 90 seconds or inspection deadline')
+        damaged = _miss(clock[0])
+        damaged['native_evidence']['complete'] = False
+        return damaged
+
+    monkeypatch.setattr(native, 'run', run)
+    try:
+        with journal.locked():
+            if ready_at is not None:
+                assert game._restart_client(batch, snapshot)['session_page'] == 'title'
+            else:
+                with pytest.raises(BatchStopped, match='^game_session_readback_unknown$'):
+                    game._restart_client(batch, snapshot)
+        player_log.flush()
+    finally:
+        player_log.close()
+    assert calls[:2] == [STOP_NODE, START_NODE]
+    assert calls[2:].count(RECOVERY_NODE) == (3 if ready_at == 22 else 6)
+    assert clock[0] == (ready_at or 60)
+    assert not any(row.get('event') == 'image' for row in rows)
+
+
 @pytest.mark.parametrize('server, protocol_start, outer, expected', [
     ('cn-bilibili', False, 180, 30),
     ('cn-bilibili', True, 17, 17),
@@ -282,7 +366,8 @@ def test_protocol_cold_launch_waits_without_relaunch(monkeypatch, tmp_path, read
 def test_launch_deadlines_stay_scoped(monkeypatch, server, protocol_start, outer, expected):
     session = MaaGameSession(NS(stopping=False), lambda **k: k, server=server)
     batch = NS(checkpoint=lambda: None)
-    monkeypatch.setattr(native, 'active_now', lambda: 10)
+    clock = [10]
+    monkeypatch.setattr(native, 'active_now', lambda: clock[0])
     seen = []
 
     def observe(_, node, **kwargs):
@@ -291,6 +376,9 @@ def test_launch_deadlines_stay_scoped(monkeypatch, server, protocol_start, outer
             assert kwargs['seconds'] == expected
         damaged = _miss(7)
         damaged['native_evidence']['complete'] = False
+        if not session.server.channel and protocol_start:
+            # 不完整的只读回执会在启动预算内重试；让预算在此依次调用后到期。
+            clock[0] = 10 + expected
         return damaged
 
     monkeypatch.setattr(native, 'run', observe)
