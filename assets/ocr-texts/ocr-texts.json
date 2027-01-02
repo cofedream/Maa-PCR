@@ -1647,7 +1647,7 @@
       "zh-Hans": "发现了魔物们聚集的斗技场.?"
     },
     "labyrinth.event_gold.arena_description": {
-      "zh-Hans": "向战斗格子[(](普通难度|极难)[)]的敌人发起挑战[+]阿尔法金币[×xX]([1-9][0-9]{0,18}).?$"
+      "zh-Hans": "向战斗格子[(](普通难度|极难)[)]的敌人发起挑战[+]阿尔法金币[×xX]([1-9][0-9]{0,18})[。.]?$"
     },
     "labyrinth.event_gold.kind.normal": {
       "zh-Hans": "普通难度"
@@ -1659,7 +1659,7 @@
       "zh-Hans": "这里是公会管理协会.?请问要找什么样的伙伴.?"
     },
     "labyrinth.event_gold.guild_description": {
-      "zh-Hans": "(?:想要(?P<bubble>[\\u4e00-\\u9fff]{1,5}型)成为伙伴[!]?)?(?P<role>[\\u4e00-\\u9fff]{1,5}型)职能的随机印记[×xX](?P<count>[1-9][0-9]{0,18})[+]阿尔法金币[×xX](?P<gold>[1-9][0-9]{0,18}).?"
+      "zh-Hans": "(?:想要(?P<bubble>[\\u4e00-\\u9fff]{1,5}型)成为伙伴[!]?)?(?P<role>[\\u4e00-\\u9fff]{1,5}型)职能的随机印记[×xX](?P<count>[1-9][0-9]{0,18})[+]阿尔法金币[×xX](?P<gold>[1-9][0-9]{0,18})[。.]?"
     },
     "labyrinth.event_gold.guild_option": {
       "zh-Hans": "想要([\\u4e00-\\u9fff]{1,5}型)成为伙伴.?"
